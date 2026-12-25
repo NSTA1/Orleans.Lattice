@@ -42,7 +42,9 @@ VARIABLES
     rmapR,      \* R's own registry entry's map, which the resize swap carries onto the logical row
     rmapOld,    \* the logical row's map captured when the resize began, which an undo restores
     row,        \* row[c][s][k]: committed projection value on shard s of copy c
-    pend,       \* pend[c][s][k]: the saga's prepared bucket: "none", "old" (stamped before the later write) or "new"
+    pend,       \* pend[c][s][k]: the saga's prepared bucket: "none", "old" (stamped before the later write), "new",
+                \* "left": it stays on the leaf that k2 has moved away from (LeafSplit), or
+                \* "found": the leaf that k2 has moved to has read it from the log (Reactivate)
     term,       \* term[c][s]: the leaf activation's memory that the saga's terminal applied here
     sp,         \* adaptive split phase
     spCopy,     \* the physical copy the split is bound to
@@ -57,7 +59,8 @@ VARIABLES
     dec,        \* the registry's recorded decision for the saga
     masked,     \* the registry declines to report the saga's row (TxStatus.Indeterminate)
     forgotten,  \* the saga's row has left the registry (it reads InFlight)
-    wit,        \* the split destination's leaf holding k2 durably witnesses that the saga's terminal settled k2 there
+    wit,        \* the split destination's leaf holding k2 durably witnesses that the saga's terminal settled k2 there:
+                \* it drained or dropped a bucket, or brought the value. A terminal that found nothing leaves none
     vis,        \* ghost: vis[k] is the highest value a fresh reader has been served for k
     late,       \* a delayed shadow-forwarded prepare of k2 en route to the split destination
     wDone,      \* the later plain write of k2 has happened
@@ -85,7 +88,7 @@ FwdPhases == {"snap", "copied", "swapped", "retired", "undoing"}
 
 ResizeMirrors(c, s) == c = T /\ s \in rzShards /\ rz \in FwdPhases
 
-SplitWindow == {"shadow", "swept"}
+SplitWindow == {"shadow", "replaying", "swept"}
 SplitFrozen == {"frozen", "done"}
 
 \* The split source mirrors moved-slot writes to the destination.
@@ -127,44 +130,43 @@ RegistryView ==
 \* A hidden read is the gate declining to answer, not a value.
 Hidden == 99
 
+\* The buckets that a read of the key finds.
+Buckets == {"old", "new", "found"}
+
 \* The leaf read gate: a bucket of a committed saga surfaces unless the
 \* activation remembers applying its terminal (the orphan guard). A bucket
 \* stamped after the later write outranks the row; an older one is LWW-merged.
-Surfaced(c, s, k) == pend[c][s][k] \in {"old", "new"} /\ RegistryView = "committed" /\ ~term[c][s]
+Surfaced(c, s, k) == pend[c][s][k] \in Buckets /\ RegistryView = "committed" /\ ~term[c][s]
 
-\* A "mark" is a destination-side shadow marker without a bucket
-\* (ShadowedMigrationReadGuard): it gates the migrated value while the saga may
-\* have committed and its terminal has not landed here. Markers live in
-\* activation memory only. The base never installs one without a bucket.
+\* What the read gates make of the registry's answer, for a marker and for a
+\* bucket. An Indeterminate one is followed by the recorded decision, and an
+\* aborted saga leaves no value to wait for (#7114). Production also drops the
+\* marker then. The model leaves that out, because the gate would answer the same
+\* each time.
+GateView == IF RegistryView = "indeterminate" /\ dec = "aborted" THEN "aborted" ELSE RegistryView
+
 \* The leaf-level read gate on the split destination's k2 (#4545): a shadow
-\* marker gates the migrated row while the registry reports the saga decided
-\* or undeterminable, the leaf has not applied the terminal, and the row is
-\* older than the saga's prepare stamp, so it does not yet hold the saga's
-\* value (the marker verifies itself against the row).
+\* marker (ShadowedMigrationReadGuard) gates the migrated row while the saga may
+\* have committed, no durable witness says that its terminal settled the key
+\* here, and the row is older than the saga's prepare stamp, so it does not yet
+\* hold the saga's value (the marker verifies itself against the row). The gate
+\* does not ask whether the activation remembers the terminal: that is per saga,
+\* and the terminal may have come without a value for this key. Markers live in
+\* activation memory only.
 LeafGated(c, s, k) ==
     /\ c = spCopy /\ s = s2 /\ k = k2
-    /\ RegistryView \in {"committed", "indeterminate"}
-    /\ lk /\ ~term[c][s] /\ ~wit
+    /\ GateView \in {"committed", "indeterminate"}
+    /\ lk /\ ~wit
     /\ row[c][s][k] < SagaV
-
-ValueAt(c, s, k) ==
-    IF LeafGated(c, s, k) THEN Hidden
-    ELSE IF pend[c][s][k] = "mark"
-    THEN IF RegistryView \in {"committed", "indeterminate"} /\ ~term[c][s] THEN Hidden ELSE row[c][s][k]
-    ELSE IF pend[c][s][k] # "none" /\ RegistryView = "indeterminate" THEN Hidden
-    ELSE IF Surfaced(c, s, k)
-    THEN IF pend[c][s][k] = "new" THEN SagaV ELSE Max(row[c][s][k], SagaV)
-    ELSE row[c][s][k]
 
 ValueAtRow(c, s, k, r) ==
     IF LeafGated(c, s, k) THEN Hidden
-    ELSE IF pend[c][s][k] = "mark"
-    THEN IF RegistryView \in {"committed", "indeterminate"} /\ ~term[c][s] THEN Hidden ELSE r
-    ELSE IF pend[c][s][k] # "none" /\ RegistryView = "indeterminate" THEN Hidden
+    ELSE IF pend[c][s][k] \in Buckets /\ GateView = "indeterminate" THEN Hidden
     ELSE IF Surfaced(c, s, k)
     THEN IF pend[c][s][k] = "new" THEN SagaV ELSE Max(r, SagaV)
     ELSE r
 
+ValueAt(c, s, k) == ValueAtRow(c, s, k, row[c][s][k])
 
 ReadVia(p, k) == ValueAt(p[1], MapOf(p[2], k), k)
 \* A read the split source refuses during the freeze is retried once the map has
@@ -247,7 +249,7 @@ TermTargets ==
 TermRow(c, s, k) ==
     IF term[c][s] \/ dec = "aborted" THEN row[c][s][k]
     ELSE IF pend[c][s][k] = "new" THEN SagaV
-    ELSE IF pend[c][s][k] = "old" \/ MapOf(CopyMap(c), k) = s THEN Max(row[c][s][k], SagaV)
+    ELSE IF pend[c][s][k] \in {"old", "left", "found"} \/ MapOf(CopyMap(c), k) = s THEN Max(row[c][s][k], SagaV)
     ELSE row[c][s][k]
 
 \* The shards a terminal the old copy mirrors from its shard s also reaches on
@@ -257,7 +259,20 @@ TermClosure(s) == IF spCopy = R /\ sp # "idle" /\ s = s1 THEN {<<R, s2>>} ELSE {
 
 \* A closure shard gets the terminal without committed values: it consumes a
 \* bucket it holds and installs nothing else.
-TermRowBare(c, s, k) == IF pend[c][s][k] \in {"old", "new"} THEN TermRow(c, s, k) ELSE row[c][s][k]
+TermRowBare(c, s, k) == IF pend[c][s][k] # "none" THEN TermRow(c, s, k) ELSE row[c][s][k]
+
+\* What a terminal does to the marker and the witness on the split destination's
+\* leaf that holds k2. values says whether it brings k2's value, if it is a commit.
+\*
+\* An abort goes to the leaves that took a prepare (ShardRootGrain.TxAffectedLeaves).
+\* A leaf that k2 has moved to since does not hear of it, not even if it has read
+\* the prepare from the log. Of a commit it does: the old leaf passes the value on.
+TermReachesK2 == ~(dec = "aborted" /\ pend[spCopy][s2][k2] \in {"left", "found"})
+TermSettlesK2(values) ==
+    TermReachesK2 /\ (pend[spCopy][s2][k2] # "none" \/ (dec = "committed" /\ values))
+\* A repeat that finds nothing to do returns before it removes the marker
+\* (MigrationTerminalCore.IsNoOpRedelivery).
+MarkerStays(values) == ~TermReachesK2 \/ (term[spCopy][s2] /\ ~TermSettlesK2(values))
 -----------------------------------------------------------------------------
 Init ==
     /\ alias = T
@@ -310,31 +325,56 @@ SplitBegin ==
 
 \* Retroactive sweep of prepares that predate the window: a bucket whose saga
 \* the registry reports decided is resolved at the destination (with the
-\* committed-values backstop for a commit) instead of being replayed; one the
-\* registry reports InFlight is replayed. An Indeterminate answer is resolved to
-\* the recorded decision behind it, as the #4445 leaf refusal does (#4473, fixed
-\* by #4561).
+\* committed-values backstop for a commit) instead of being replayed. An
+\* Indeterminate answer is resolved to the recorded decision behind it, as the
+\* #4445 leaf refusal does (#4473, fixed by #4561). One the registry reports
+\* InFlight is replayed in a step of its own: the saga can end in between.
 SplitSweep ==
     /\ sp = "shadow"
     /\ alias = spCopy
     /\ LET c == spCopy
            b == pend[c][s1][k2]
            view == IF RegistryView = "indeterminate" THEN dec ELSE RegistryView
+       IN IF b # "none" /\ view \in {"committed", "aborted"}
+          THEN /\ sp' = "swept"
+               /\ row' = IF view = "committed"
+                         THEN [row EXCEPT ![c][s2][k2] = Max(@, SagaV)]
+                         ELSE row
+               /\ term' = [term EXCEPT ![c][s2] = @ \/ TermReachesK2]
+               /\ wit' = (wit \/ TermSettlesK2(TRUE))
+               /\ lk' = (lk /\ MarkerStays(TRUE))
+          ELSE /\ sp' = IF b = "none" THEN "swept" ELSE "replaying"
+               /\ UNCHANGED <<row, term, wit, lk>>
+    /\ UNCHANGED <<pend, alias, rmap, published, rmapR, rmapOld, spCopy, rz, rzShards, fence, redir, sg, bound, prepped, told, dec, masked, forgotten, late, wDone, reacted, ackOn>>
+
+\* The sweep's replay. The destination takes it as a forwarded prepare, and
+\* refuses it if the saga has ended meanwhile. The sweep then sets the marker,
+\* whether the prepare was refused or not, unless the leaf witnesses the key.
+\* Last it looks for sagas that have ended since, by the recorded decision, and
+\* sends their terminal once more.
+SplitReplay ==
+    /\ sp = "replaying"
+    /\ alias = spCopy
+    /\ LET c == spCopy
+           b == pend[c][s1][k2]
            dests == {<<c, s2>>} \cup (IF ResizeMirrors(c, s2) THEN {<<R, s2>>} ELSE {})
-       IN IF b = "none"
-          THEN UNCHANGED <<row, pend, term, lk, wit>>
-          ELSE IF view \in {"committed", "aborted"}
-               THEN /\ row' = IF view = "committed"
-                              THEN [row EXCEPT ![c][s2][k2] = Max(@, SagaV)]
-                              ELSE row
-                    /\ term' = [term EXCEPT ![c][s2] = TRUE]
-                    /\ wit' = TRUE
-                    /\ UNCHANGED pend
-               ELSE /\ pend' = [x \in Copies |-> [s \in Shards |-> [k \in Keys |->
-                                   IF <<x, s>> \in dests \ RefusedAt(k2) /\ k = k2 THEN b ELSE pend[x][s][k]]]]
-                    /\ UNCHANGED <<row, term, lk, wit>>
+           refused == term[c][s2] \/ RegistryView # "inflight"
+           marked == lk \/ ~wit
+           settle == dec # "none" /\ ~forgotten
+       IN /\ pend' = IF refused THEN pend
+                     ELSE [x \in Copies |-> [s \in Shards |-> [k \in Keys |->
+                              IF <<x, s>> \in dests \ RefusedAt(k2) /\ k = k2 THEN b ELSE pend[x][s][k]]]]
+          /\ IF settle
+             THEN /\ row' = IF dec = "committed"
+                            THEN [row EXCEPT ![c][s2][k2] = Max(@, SagaV)]
+                            ELSE row
+                  /\ term' = [term EXCEPT ![c][s2] = @ \/ TermReachesK2]
+                  /\ wit' = (wit \/ TermSettlesK2(TRUE))
+                  /\ lk' = (marked /\ MarkerStays(TRUE))
+             ELSE /\ lk' = marked
+                  /\ UNCHANGED <<row, term, wit>>
     /\ sp' = "swept"
-    /\ UNCHANGED <<alias, rmap, published, rmapR, rmapOld, spCopy, rz, rzShards, fence, redir, sg, bound, prepped, told, dec, masked, forgotten, late, wDone, reacted, ackOn, lk>>
+    /\ UNCHANGED <<alias, rmap, published, rmapR, rmapOld, spCopy, rz, rzShards, fence, redir, sg, bound, prepped, told, dec, masked, forgotten, late, wDone, reacted, ackOn>>
 
 \* Mark the source's leaves moved away and enter Reject: the source refuses k2.
 SplitFreeze ==
@@ -366,7 +406,7 @@ SplitCommit ==
 \* (TreeShardSplitGrain.AbandonRetargetedSplitAsync). Reachable since a split
 \* may run on the resized copy while its resize can still be undone (#4478).
 SplitAbandon ==
-    /\ sp \in {"shadow", "swept", "frozen"}
+    /\ sp \in {"shadow", "replaying", "swept", "frozen"}
     /\ alias # spCopy
     /\ sp' = "done"
     /\ UNCHANGED <<alias, rmap, published, rmapR, rmapOld, row, pend, term, spCopy, rz, rzShards, fence, redir, sg, bound, prepped, told, dec, masked, forgotten, wit, late, wDone, reacted, ackOn, lk>>
@@ -386,7 +426,10 @@ ResizeBegin ==
 
 \* The online snapshot copies T's committed entries index-for-index, keeping an
 \* entry only on the shard the copy's map routes it to, and carries T's prepared
-\* buckets at their stamps (#4455, fixed by #4506; #4522, fixed by #4629).
+\* buckets at their stamps (#4455, fixed by #4506; #4522, fixed by #4629). A
+\* bucket on a leaf that its key has left is copied to the leaf that has the key.
+\* What an abort has left behind is not copied: the snapshot's sweep goes by the
+\* recorded decision, and a prepare of a forgotten saga is refused.
 SnapCopy ==
     /\ rz = "snap"
     /\ row' = [x \in Copies |-> [s \in Shards |-> [k \in Keys |->
@@ -394,7 +437,8 @@ SnapCopy ==
                  THEN Max(row[R][s][k], row[T][s][k]) ELSE row[x][s][k]]]]
     /\ pend' = [x \in Copies |-> [s \in Shards |-> [k \in Keys |->
                  IF x = R /\ s \in rzShards /\ pend[R][s][k] = "none"
-                 THEN pend[T][s][k] ELSE pend[x][s][k]]]]
+                 THEN (IF pend[T][s][k] = "found" /\ dec = "aborted" THEN "none"
+                       ELSE IF pend[T][s][k] \in {"left", "found"} THEN "old" ELSE pend[T][s][k]) ELSE pend[x][s][k]]]]
     /\ rz' = "copied"
     /\ UNCHANGED <<alias, rmap, published, rmapR, rmapOld, term, sp, spCopy, rzShards, fence, redir, sg, bound, prepped, told, dec, masked, forgotten, wit, late, wDone, reacted, ackOn, lk>>
 
@@ -478,6 +522,10 @@ SagaStart ==
 \* the bound one and refuses when the tree really moved (#4358), but dispatches
 \* to the bound copy while it mirrors into the resolved one; the bound copy's
 \* shards admit the bound batch through a resize fence (#4369).
+\*
+\* The forward into the split destination can outlive its call. Then the call
+\* fails, the key does not count as dispatched, and the forward is still on its
+\* way: the saga sends the key again, or gives up.
 SagaPrepare(k, p) ==
     /\ sg = "exec"
     /\ k \notin prepped
@@ -490,12 +538,14 @@ SagaPrepare(k, p) ==
           /\ ~Redirected(c)
           /\ ~Gone(c)
           /\ Landable(c, s, k)
-          /\ pend' = [x \in Copies |-> [y \in Shards |-> [j \in Keys |->
-                         IF j = k /\ <<x, y>> \in Landing(c, s, k) /\ (<<x, y>> = <<c, s>> \/ <<x, y>> \notin RefusedAt(k))
-                         THEN IF wDone THEN "new" ELSE "old"
-                         ELSE pend[x][y][j]]]]
           /\ late' = IF SplitMirrors(c, s, k) /\ late = "none" THEN "inflight" ELSE late
-    /\ prepped' = prepped \cup {k}
+          /\ \E timesOut \in IF SplitMirrors(c, s, k) /\ late = "none" THEN BOOLEAN ELSE {FALSE} :
+                LET lands == IF timesOut THEN {<<c, s>>} ELSE Landing(c, s, k)
+                IN /\ pend' = [x \in Copies |-> [y \in Shards |-> [j \in Keys |->
+                                  IF j = k /\ <<x, y>> \in lands /\ (<<x, y>> = <<c, s>> \/ <<x, y>> \notin RefusedAt(k))
+                                  THEN IF wDone THEN "new" ELSE "old"
+                                  ELSE pend[x][y][j]]]]
+                   /\ prepped' = IF timesOut THEN prepped ELSE prepped \cup {k}
     /\ UNCHANGED <<alias, rmap, published, rmapR, rmapOld, row, term, sp, spCopy, rz, rzShards, fence, redir, sg, bound, told, dec, masked, forgotten, wit, wDone, reacted, ackOn, lk>>
 
 \* Record the commit decision: the tree still resolves to the bound copy, or
@@ -524,14 +574,17 @@ SagaTerminal(s) ==
                   ELSE {<<target, s>>} \cup (IF ResizeMirrors(target, s) THEN {<<R, s>>} \cup TermClosure(s) ELSE {})
            bare == IF ResizeMirrors(target, s) THEN TermClosure(s) \ {<<R, s>>} ELSE {}
            apply(x, y, k) == IF <<x, y>> \in bare THEN TermRowBare(x, y, k) ELSE TermRow(x, y, k)
+           dest == <<spCopy, s2>>
+           values == dest \notin bare /\ MapOf(CopyMap(spCopy), k2) = s2
        IN /\ row' = [x \in Copies |-> [y \in Shards |-> [k \in Keys |->
                         IF <<x, y>> \in hit THEN apply(x, y, k) ELSE row[x][y][k]]]]
           /\ pend' = [x \in Copies |-> [y \in Shards |-> [k \in Keys |->
-                        IF <<x, y>> \in hit THEN "none" ELSE pend[x][y][k]]]]
+                        IF <<x, y>> \in hit /\ ~(dec = "aborted" /\ pend[x][y][k] = "found")
+                        THEN "none" ELSE pend[x][y][k]]]]
           /\ term' = [x \in Copies |-> [y \in Shards |->
-                        IF <<x, y>> \in hit THEN TRUE ELSE term[x][y]]]
-          /\ lk' = IF <<spCopy, s2>> \in hit THEN FALSE ELSE lk
-          /\ wit' = (wit \/ <<spCopy, s2>> \in hit)
+                        IF <<x, y>> \in hit /\ (<<x, y>> = dest => TermReachesK2) THEN TRUE ELSE term[x][y]]]
+          /\ lk' = (lk /\ (dest \in hit => MarkerStays(values)))
+          /\ wit' = (wit \/ (dest \in hit /\ TermSettlesK2(values)))
     /\ UNCHANGED <<alias, rmap, published, rmapR, rmapOld, sp, spCopy, rz, rzShards, fence, redir, sg, bound, prepped, dec, masked, forgotten, late, wDone, reacted, ackOn>>
 
 \* The broadcast has visited every target: the saga completes, and a committed
@@ -553,11 +606,13 @@ SagaComplete ==
 \* saga (#4445): an Indeterminate answer is resolved to the recorded decision
 \* the registry holds behind its mask. It also refuses one the registry reports
 \* undecided when the saga's participant row is gone: the saga was forgotten
-\* (#4632).
+\* (#4632). The marker comes with it, also when the prepare is refused, unless
+\* the leaf witnesses the key. That its activation remembers the terminal is not
+\* enough, since an abort that found nothing here settled nothing.
 DeliverLate ==
     /\ late = "inflight"
     /\ late' = "delivered"
-    /\ lk' = IF ~Gone(spCopy) /\ ~term[spCopy][s2] /\ ~wit THEN TRUE ELSE lk
+    /\ lk' = IF ~Gone(spCopy) /\ ~wit THEN TRUE ELSE lk
     /\ IF term[spCopy][s2] \/ RegistryView # "inflight" \/ Gone(spCopy) \/ GuardRefuses
        THEN UNCHANGED pend
        ELSE pend' = [x \in Copies |-> [y \in Shards |-> [k \in Keys |->
@@ -566,22 +621,30 @@ DeliverLate ==
                         ELSE pend[x][y][k]]]]
     /\ UNCHANGED <<alias, rmap, published, rmapR, rmapOld, row, term, sp, spCopy, rz, rzShards, fence, redir, sg, bound, prepped, told, dec, masked, forgotten, wit, wDone, reacted, ackOn>>
 
-\* A later plain write of k2, through a routing activation holding pair p.
 \* A leaf split moves k2 from the split destination's leaf to a fresh sibling
 \* leaf, which has no memory of the terminal (in this instance the split
 \* destination's shard holds only k2, so its activation memory is that leaf's)
 \* (BPlusLeafGrain.TransferShadowMarkersToSiblingAsync). The sibling inherits
-\* the donor's marker, unless the donor has applied the saga's terminal (#4545
-\* fix (ii)). Environment action: a leaf splits whenever it fills, any number
-\* of times; one that carries no marker and precedes no late forward changes
-\* nothing the module observes, so it is offered only then.
+\* the donor's marker, unless the donor witnesses the key (#4545 fix (ii)). A
+\* prepared bucket stays on the donor, and the sibling gets a marker for it,
+\* unless the donor has applied the saga's terminal. No shard has to move for
+\* that: the shard split may be long over. What an abort has left behind on the
+\* donor counts as gone, since no read finds it there. Environment action: a leaf splits
+\* whenever it fills, any number of times; one that carries no marker and no
+\* bucket and precedes no late forward changes nothing the module observes, so
+\* it is offered only then.
 LeafSplit ==
     /\ sp # "idle"
-    /\ lk \/ late = "inflight"
-    /\ lk' = (lk /\ ~term[spCopy][s2])
+    /\ LET held == pend[spCopy][s2][k2] \in Buckets
+           rest == IF pend[spCopy][s2][k2] = "found" /\ dec = "aborted" THEN "none" ELSE "left"
+       IN /\ lk \/ held \/ late = "inflight"
+          /\ lk' = ((lk /\ ~wit) \/ (held /\ ~term[spCopy][s2]))
+          /\ pend' = IF held THEN [pend EXCEPT ![spCopy][s2][k2] = rest] ELSE pend
     /\ term' = [term EXCEPT ![spCopy][s2] = FALSE]
-    /\ <<lk', term'>> # <<lk, term>>
-    /\ UNCHANGED <<alias, rmap, published, rmapR, rmapOld, row, pend, sp, spCopy, rz, rzShards, fence, redir, sg, bound, prepped, told, dec, masked, forgotten, wit, late, wDone, reacted, ackOn>>
+    /\ <<lk', term', pend'>> # <<lk, term, pend>>
+    /\ UNCHANGED <<alias, rmap, published, rmapR, rmapOld, row, sp, spCopy, rz, rzShards, fence, redir, sg, bound, prepped, told, dec, masked, forgotten, wit, late, wDone, reacted, ackOn>>
+
+\* A later plain write of k2, through a routing activation holding pair p.
 LaterWrite(p) ==
     /\ ~wDone
     /\ dec # "none"
@@ -629,15 +692,17 @@ RegistryForget ==
     /\ UNCHANGED <<alias, rmap, published, rmapR, rmapOld, row, pend, term, sp, spCopy, rz, rzShards, fence, redir, sg, bound, prepped, told, dec, late, wDone, reacted, ackOn, lk, wit>>
 
 \* A leaf activation is replaced: its memory of applied terminals and its shadow
-\* markers are lost; its prepared buckets are rebuilt from the log.
+\* markers are lost; its prepared buckets are rebuilt from the log. A leaf that
+\* k2 has moved to finds the saga's prepare there too. It then has a bucket that
+\* only its next replay ends if the saga aborts, and that replay is left out.
 \* Next offers it on s2 only: nothing reaches a shard after its terminal except
 \* at the split destination (a late forward, a sweep replay or its marker), so
 \* on s1 the lost memory is never read and the step would only spend the budget.
 Reactivate(c, s) ==
     /\ ~reacted
-    /\ term[c][s] \/ \E k \in Keys : pend[c][s][k] = "mark"
+    /\ term[c][s] \/ (c = spCopy /\ s = s2 /\ (lk \/ pend[c][s][k2] = "left"))
     /\ term' = [term EXCEPT ![c][s] = FALSE]
-    /\ pend' = [pend EXCEPT ![c][s] = [k \in Keys |-> IF @[k] = "mark" THEN "none" ELSE @[k]]]
+    /\ pend' = [pend EXCEPT ![c][s] = [k \in Keys |-> IF @[k] = "left" THEN "found" ELSE @[k]]]
     /\ reacted' = TRUE
     /\ lk' = IF c = spCopy /\ s = s2 THEN FALSE ELSE lk
     /\ UNCHANGED <<alias, rmap, published, rmapR, rmapOld, row, sp, spCopy, rz, rzShards, fence, redir, sg, bound, prepped, told, dec, masked, forgotten, wit, late, wDone, ackOn>>
@@ -659,6 +724,7 @@ Stutter ==
 Next ==
     \/ SplitBegin
     \/ SplitSweep
+    \/ SplitReplay
     \/ SplitFreeze
     \/ SplitCommit
     \/ SplitAbandon
@@ -702,7 +768,7 @@ VisStep ==
 
 Spec ==
     /\ Init /\ [][Next /\ VisStep]_vars
-    /\ WF_svars(SplitSweep) /\ WF_svars(SplitFreeze) /\ WF_svars(SplitCommit) /\ WF_svars(SplitAbandon)
+    /\ WF_svars(SplitSweep) /\ WF_svars(SplitReplay) /\ WF_svars(SplitFreeze) /\ WF_svars(SplitCommit) /\ WF_svars(SplitAbandon)
     /\ WF_svars(SnapCopy) /\ WF_svars(\E s \in Shards : ResizeFence(s)) /\ WF_svars(ResizeFlip)
     /\ WF_svars(ResizeRetire) /\ WF_svars(ResizePurge) /\ WF_svars(UndoSwap) /\ WF_svars(UndoClear)
     /\ WF_svars(\E k \in Keys : SagaPrepare(k, CurrentPair))
@@ -719,9 +785,9 @@ TypeOK ==
     /\ rmapR \in Shards
     /\ rmapOld \in Shards
     /\ row \in [Copies -> [Shards -> [Keys -> Vals]]]
-    /\ pend \in [Copies -> [Shards -> [Keys -> {"none", "old", "new", "mark"}]]]
+    /\ pend \in [Copies -> [Shards -> [Keys -> {"none", "old", "new", "left", "found"}]]]
     /\ term \in [Copies -> [Shards -> BOOLEAN]]
-    /\ sp \in {"idle", "shadow", "swept", "frozen", "done"}
+    /\ sp \in {"idle", "shadow", "replaying", "swept", "frozen", "done"}
     /\ spCopy \in Copies
     /\ rz \in {"idle", "snap", "copied", "swapped", "retired", "purged", "undoing", "undone"}
     /\ rzShards \subseteq Shards
@@ -766,24 +832,29 @@ AtomicOnOwner ==
 OwnerMonotonic ==
     \A k \in Keys : OwnerValue(k) = Hidden \/ OwnerValue(k) >= vis[k]
 
-\* Once the saga has completed, and while its row is neither retired nor
-\* masked, no read at the owner is hidden: every shadow marker that gates a key
-\* was cleared by the saga's terminal or no longer applies (#4545). Stated as an
-\* invariant rather than as eventual readability, because production recovers
-\* once the decision ages out.
+\* Once the saga has completed, no read at the owner is hidden, whether the
+\* registry still reports its decision or not: every shadow marker that gates a
+\* key was cleared by the saga's terminal or no longer applies (#4545, #7114).
+\* The masked time counts too. A marker that stays then does not go by itself:
+\* the row leaves the registry only when another saga ends on the tree. Stated
+\* as an invariant rather than as eventual readability, since production recovers
+\* once the row is gone.
 ReadableOnceComplete ==
-    (sg = "done" /\ ~forgotten /\ ~masked) => \A k \in Keys : OwnerValue(k) # Hidden
+    sg = "done" => \A k \in Keys : OwnerValue(k) # Hidden
 
-SplitCompletes == sp \in {"shadow", "swept", "frozen"} ~> sp = "done"
+SplitCompletes == sp \in {"shadow", "replaying", "swept", "frozen"} ~> sp = "done"
 ResizeCompletes == rz \in {"snap", "copied", "swapped", "retired", "undoing"} ~> rz \in {"purged", "undone"}
 SagaCompletes == sg \in {"exec", "decided"} ~> sg = "done"
 
 \* No stranded bucket: a prepared bucket of a decided saga on a copy that can
 \* still become the tree is eventually consumed by its terminal, unless the
-\* registry has retired the saga's row first. A bucket admitted after that is
+\* registry has retired the saga's row first. One bucket is left out: the one that a
+\* leaf has read from the log and that the abort misses. The leaf's next replay
+\* ends it, and until then ReadableOnceComplete holds it to be harmless. A bucket admitted after that is
 \* outside it: the read gate reads it as InFlight and falls through to the
 \* projection, and only a later prepare of the key shadows it (#4445).
-LiveBucket == \E c \in Copies, s \in Shards, k \in Keys : Live(c) /\ pend[c][s][k] \in {"old", "new"}
+LiveBucket == \E c \in Copies, s \in Shards, k \in Keys : Live(c) /\ pend[c][s][k] # "none"
+                    /\ ~(dec = "aborted" /\ pend[c][s][k] = "found")
 
 \* Stated as one leads-to rather than one per bucket: with one saga, no bucket
 \* appears after the decision until the row is retired (a forwarded prepare

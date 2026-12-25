@@ -9,11 +9,11 @@ SUMMARY: a reactivation loses the witness, so a later unstamped marker gates the
 PERTURBS: Reactivate
 
 --- FIND
-    /\ lk /\ ~term[c][s] /\ ~wit
+    /\ lk /\ ~wit
     /\ row[c][s][k] < SagaV
 --- REPLACE
 \* MUTATION: the marker carries no prepare stamp.
-    /\ lk /\ ~term[c][s] /\ ~wit
+    /\ lk /\ ~wit
 --- END
 
 --- FIND

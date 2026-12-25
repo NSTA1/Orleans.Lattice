@@ -11,7 +11,8 @@ PERTURBS: SnapCopy
 --- FIND
     /\ pend' = [x \in Copies |-> [s \in Shards |-> [k \in Keys |->
                  IF x = R /\ s \in rzShards /\ pend[R][s][k] = "none"
-                 THEN pend[T][s][k] ELSE pend[x][s][k]]]]
+                 THEN (IF pend[T][s][k] = "found" /\ dec = "aborted" THEN "none"
+                       ELSE IF pend[T][s][k] \in {"left", "found"} THEN "old" ELSE pend[T][s][k]) ELSE pend[x][s][k]]]]
     /\ rz' = "copied"
 --- REPLACE
 \* MUTATION: prepared buckets are not copied.

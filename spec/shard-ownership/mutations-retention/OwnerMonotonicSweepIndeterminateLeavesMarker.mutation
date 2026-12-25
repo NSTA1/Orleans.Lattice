@@ -12,7 +12,7 @@ MODULE: OwnerMonotonicSweepIndeterminateLeavesMarker
 TARGET: OwnerMonotonic
 CLASS: Invariant
 SUMMARY: the sweep replays an Indeterminate prepare that the destination refuses, leaving only an activation-scoped marker
-PERTURBS: SplitSweep
+PERTURBS: SplitSweep, SplitReplay
 
 --- FIND
            view == IF RegistryView = "indeterminate" THEN dec ELSE RegistryView
@@ -22,17 +22,8 @@ PERTURBS: SplitSweep
 --- END
 
 --- FIND
-               ELSE /\ pend' = [x \in Copies |-> [s \in Shards |-> [k \in Keys |->
-                                   IF <<x, s>> \in dests \ RefusedAt(k2) /\ k = k2 THEN b ELSE pend[x][s][k]]]]
-                    /\ UNCHANGED <<row, term, lk, wit>>
-    /\ sp' = "swept"
+           settle == dec # "none" /\ ~forgotten
 --- REPLACE
-\* MUTATION: an Indeterminate replay is refused; only the marker lands where no bucket is.
-               ELSE /\ pend' = [x \in Copies |-> [s \in Shards |-> [k \in Keys |->
-                                   IF <<x, s>> \in dests \ RefusedAt(k2) /\ k = k2
-                                   THEN IF view # "indeterminate" THEN b
-                                        ELSE IF pend[x][s][k] = "none" THEN "mark" ELSE pend[x][s][k]
-                                   ELSE pend[x][s][k]]]]
-                    /\ UNCHANGED <<row, term, lk, wit>>
-    /\ sp' = "swept"
+\* MUTATION: so does the look at the sagas that have ended since.
+           settle == RegistryView \in {"committed", "aborted"}
 --- END

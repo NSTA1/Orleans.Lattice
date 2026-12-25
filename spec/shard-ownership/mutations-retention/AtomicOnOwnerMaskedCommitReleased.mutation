@@ -1,0 +1,17 @@
+# Pairs with AtomicOnOwner. A repair of #7114 that goes too far: an Indeterminate
+# answer opens the marker's gate whatever the recorded decision is. The marker of
+# a committed saga whose value has not arrived is then ignored, and a reader sees
+# the old value of one key beside the new value of the other. The edit lies in
+# LeafGated, the operator every read goes through, so the mutation declares no
+# PERTURBS.
+MODULE: AtomicOnOwnerMaskedCommitReleased
+TARGET: AtomicOnOwner
+CLASS: Invariant
+SUMMARY: the marker's gate also opens for a recorded commit whose value has not arrived
+
+--- FIND
+    /\ GateView \in {"committed", "indeterminate"}
+--- REPLACE
+\* MUTATION: any masked saga counts as aborted.
+    /\ GateView = "committed"
+--- END

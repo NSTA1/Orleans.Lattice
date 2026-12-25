@@ -14,7 +14,7 @@ SUMMARY: a marker installed after its terminal is copied to a fresh sibling leaf
 PERTURBS: DeliverLate, LeafSplit
 
 --- FIND
-    /\ lk /\ ~term[c][s] /\ ~wit
+    /\ lk /\ ~wit
     /\ row[c][s][k] < SagaV
 --- REPLACE
 \* MUTATION: the gate reads neither the prepare stamp nor a durable witness.
@@ -22,15 +22,15 @@ PERTURBS: DeliverLate, LeafSplit
 --- END
 
 --- FIND
-    /\ lk' = IF ~Gone(spCopy) /\ ~term[spCopy][s2] /\ ~wit THEN TRUE ELSE lk
+    /\ lk' = IF ~Gone(spCopy) /\ ~wit THEN TRUE ELSE lk
 --- REPLACE
 \* MUTATION: the marker is installed even when the leaf applied the terminal.
     /\ lk' = IF ~Gone(spCopy) THEN TRUE ELSE lk
 --- END
 
 --- FIND
-    /\ lk' = (lk /\ ~term[spCopy][s2])
+          /\ lk' = ((lk /\ ~wit) \/ (held /\ ~term[spCopy][s2]))
 --- REPLACE
 \* MUTATION: the transfer copies a marker whose terminal the donor applied.
-    /\ lk' = lk
+          /\ lk' = (lk \/ (held /\ ~term[spCopy][s2]))
 --- END

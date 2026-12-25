@@ -1,0 +1,17 @@
+# Pairs with ReadableOnceComplete. The repair of #7114 for markers only. A leaf that
+# got the key by a leaf split and opened again before the saga ended has read the
+# prepare from the log. The abort goes to the old leaf, so the prepare stays, and
+# while the registry is masked a read finds no key at all. The edit lies in
+# ValueAtRow, the operator every read goes through, so the mutation declares no
+# PERTURBS.
+MODULE: ReadableOnceCompleteMaskedAbortHidesItsPrepare
+TARGET: ReadableOnceComplete
+CLASS: Invariant
+SUMMARY: the recorded decision is asked for a marker only, so a prepare read from the log hides the key after its saga aborted
+
+--- FIND
+    ELSE IF pend[c][s][k] \in Buckets /\ GateView = "indeterminate" THEN Hidden
+--- REPLACE
+\* MUTATION: for a prepare the recorded decision is not asked for.
+    ELSE IF pend[c][s][k] \in Buckets /\ RegistryView = "indeterminate" THEN Hidden
+--- END

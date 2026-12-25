@@ -32,7 +32,7 @@ own name.
   lands, the mutation stays, as the regression check for the behaviour it
   replaced. The refinement notes list them against their issues.
 - **Regression checks for fixed defects.** The #4357, #4358, #4362 and #4369
-  torn-batch family, #4453, #4452, #4454, #4455, #4473, #4474, #4475, #4503, #4522, #4545, #4564, #4611, #4613, #4618, #4619, #4689, #5125, #5130, #6083, #6089 and #6903, are reproduced as standing checks.
+  torn-batch family, #4453, #4452, #4454, #4455, #4473, #4474, #4475, #4503, #4522, #4545, #4564, #4611, #4613, #4618, #4619, #4689, #5125, #5130, #6083, #6089, #6903 and #7114, are reproduced as standing checks.
 - **Checks against a naive fix.** Where the obvious fix for an open defect
   would break a different property, a mutation stands against it:
   `AtomicOnOwnerDiscardedCopyTerminalRedirects` is #4474's broadcast following
@@ -41,6 +41,9 @@ own name.
   witness's carriage or durability, and `NoLiveBucketAfterForgetForwardRecreatesRow`
   and `AtomicOnOwnerParticipantRowBestEffort` are #4619's fix without its
   join-only registration or with a best-effort participant row.
+  `ReadableOnceCompleteRepeatedAbortClearsTheMarker` is #7114's first plan, which misses two of
+  three ways, `ReadableOnceCompleteMaskedAbortHidesItsPrepare` a repair for markers alone, and
+  `AtomicOnOwnerMaskedCommitReleased` and `AtomicOnOwnerMaskedCommitShowsTheOldRow` open a gate for commits too.
 - **Pairings.** Every other mutation pairs an action with a property, so that
   every action in each module's `Next` is perturbed by at least one mutation
   and every checked property fires under at least one.
@@ -122,6 +125,9 @@ are deadlocks by construction and declare `DEADLOCK: off`:
 
 | Mutation | Target | Class | Perturbs | What it breaks |
 |----------|--------|-------|----------|----------------|
+| [`AtomicOnOwnerLeafSplitMarksNoBucket`](../mutations-retention/AtomicOnOwnerLeafSplitMarksNoBucket.mutation) | `AtomicOnOwner` | Invariant | `LeafSplit` | a leaf split sets no marker for a prepared bucket that stays behind, so a committed batch reads torn |
+| [`AtomicOnOwnerMaskedCommitReleased`](../mutations-retention/AtomicOnOwnerMaskedCommitReleased.mutation) | `AtomicOnOwner` | Invariant | none (edits `LeafGated`) | the marker's gate also opens for a recorded commit whose value has not arrived |
+| [`AtomicOnOwnerMaskedCommitShowsTheOldRow`](../mutations-retention/AtomicOnOwnerMaskedCommitShowsTheOldRow.mutation) | `AtomicOnOwner` | Invariant | none (edits `ValueAtRow`) | a masked saga's prepare no longer hides the key, so a recorded commit reads torn |
 | [`AtomicOnOwnerParticipantRowBestEffort`](../mutations-retention/AtomicOnOwnerParticipantRowBestEffort.mutation) | `AtomicOnOwner` | Invariant | none (edits `PRow`) | with a best-effort participant row the guard refuses a live saga's forward, tearing the batch |
 | [`AtomicOnOwnerPrepareNotMirrored`](../mutations-retention/AtomicOnOwnerPrepareNotMirrored.mutation) | `AtomicOnOwner` | Invariant | `SagaPrepare` | a prepare during a resize is not mirrored, so the resized copy reads the batch torn |
 | [`AtomicOnOwnerRetainedDecidesEarly`](../mutations-retention/AtomicOnOwnerRetainedDecidesEarly.mutation) | `AtomicOnOwner` | Invariant | `SagaDecide` | the decision is recorded once any entry is dispatched, so readers see the batch torn |
@@ -147,9 +153,12 @@ are deadlocks by construction and declare `DEADLOCK: off`:
 | [`OwnerMonotonicReactivationDropsBuckets`](../mutations-retention/OwnerMonotonicReactivationDropsBuckets.mutation) | `OwnerMonotonic` | Invariant | `Reactivate` | a reactivation loses the leaf's prepared buckets, so a visible commit reverts |
 | [`OwnerMonotonicRetainedAbortOverturns`](../mutations-retention/OwnerMonotonicRetainedAbortOverturns.mutation) | `OwnerMonotonic` | Invariant | `SagaAbort` | an abort overwrites a recorded commit, so a key already read committed reverts |
 | [`OwnerMonotonicRetainedSnapshotDropsBuckets`](../mutations-retention/OwnerMonotonicRetainedSnapshotDropsBuckets.mutation) | `OwnerMonotonic` | Invariant | `SnapCopy` | the snapshot copies committed entries only, so a commit decided before the flip reverts on the resized copy |
-| [`OwnerMonotonicSweepIndeterminateLeavesMarker`](../mutations-retention/OwnerMonotonicSweepIndeterminateLeavesMarker.mutation) | `OwnerMonotonic` | Invariant | `SplitSweep` | the sweep replays an Indeterminate prepare that the destination refuses, leaving only an activation-scoped marker |
+| [`OwnerMonotonicSweepIndeterminateLeavesMarker`](../mutations-retention/OwnerMonotonicSweepIndeterminateLeavesMarker.mutation) | `OwnerMonotonic` | Invariant | `SplitSweep`, `SplitReplay` | the sweep replays an Indeterminate prepare that the destination refuses, leaving only an activation-scoped marker |
 | [`ReadableOnceCompleteDeadMarkerTransferred`](../mutations-retention/ReadableOnceCompleteDeadMarkerTransferred.mutation) | `ReadableOnceComplete` | Invariant | `DeliverLate`, `LeafSplit` | a marker installed after its terminal is copied to a fresh sibling leaf, which gates the key after the saga completed |
 | [`ReadableOnceCompleteMarkerWithoutSelfCheck`](../mutations-retention/ReadableOnceCompleteMarkerWithoutSelfCheck.mutation) | `ReadableOnceComplete` | Invariant | `DeliverLate` | an unstamped marker on a leaf with no durable witness of the terminal gates the key after the saga completed |
+| [`ReadableOnceCompleteMaskedAbortHidesItsPrepare`](../mutations-retention/ReadableOnceCompleteMaskedAbortHidesItsPrepare.mutation) | `ReadableOnceComplete` | Invariant | none (edits `ValueAtRow`) | the recorded decision is asked for a marker only, so a prepare read from the log hides the key after its saga aborted |
+| [`ReadableOnceCompleteMaskedAbortStaysGated`](../mutations-retention/ReadableOnceCompleteMaskedAbortStaysGated.mutation) | `ReadableOnceComplete` | Invariant | none (edits `GateView`) | the gate does not ask for the recorded decision, so a marker of an aborted saga hides the key while the registry is masked |
+| [`ReadableOnceCompleteRepeatedAbortClearsTheMarker`](../mutations-retention/ReadableOnceCompleteRepeatedAbortClearsTheMarker.mutation) | `ReadableOnceComplete` | Invariant | none (edits `GateView`, `MarkerStays`) | only a repeated abort removes the marker, and one no abort reaches any more still hides the key |
 | [`ReadableOnceCompleteWitnessNotCarried`](../mutations-retention/ReadableOnceCompleteWitnessNotCarried.mutation) | `ReadableOnceComplete` | Invariant | `LeafSplit` | a leaf split drops the witness, so an unstamped marker on the sibling gates the key after the saga completed |
 | [`ReadableOnceCompleteWitnessNotDurable`](../mutations-retention/ReadableOnceCompleteWitnessNotDurable.mutation) | `ReadableOnceComplete` | Invariant | `Reactivate` | a reactivation loses the witness, so a later unstamped marker gates the key after the saga completed |
 | [`ResizeCompletesFenceNeverLands`](../mutations-retention/ResizeCompletesFenceNeverLands.mutation) | `ResizeCompletes` | Temporal | `ResizeFence` | the fence step records nothing, so the flip never becomes enabled |

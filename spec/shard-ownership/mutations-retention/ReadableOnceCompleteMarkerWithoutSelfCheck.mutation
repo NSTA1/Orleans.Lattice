@@ -12,7 +12,7 @@ SUMMARY: an unstamped marker on a leaf with no durable witness of the terminal g
 PERTURBS: DeliverLate
 
 --- FIND
-    /\ lk /\ ~term[c][s] /\ ~wit
+    /\ lk /\ ~wit
     /\ row[c][s][k] < SagaV
 --- REPLACE
 \* MUTATION: an unstamped marker, and no durable witness of the terminal.
@@ -20,7 +20,7 @@ PERTURBS: DeliverLate
 --- END
 
 --- FIND
-    /\ lk' = IF ~Gone(spCopy) /\ ~term[spCopy][s2] /\ ~wit THEN TRUE ELSE lk
+    /\ lk' = IF ~Gone(spCopy) /\ ~wit THEN TRUE ELSE lk
 --- REPLACE
 \* MUTATION: the install consults only the activation's memory.
     /\ lk' = IF ~Gone(spCopy) /\ ~term[spCopy][s2] THEN TRUE ELSE lk

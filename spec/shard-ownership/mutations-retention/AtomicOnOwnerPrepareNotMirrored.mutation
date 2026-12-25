@@ -9,8 +9,8 @@ SUMMARY: a prepare during a resize is not mirrored, so the resized copy reads th
 PERTURBS: SagaPrepare
 
 --- FIND
-                         IF j = k /\ <<x, y>> \in Landing(c, s, k)
+                LET lands == IF timesOut THEN {<<c, s>>} ELSE Landing(c, s, k)
 --- REPLACE
 \* MUTATION: the prepare lands only where it was routed.
-                         IF j = k /\ <<x, y>> = <<c, s>>
+                LET lands == {<<c, s>>}
 --- END

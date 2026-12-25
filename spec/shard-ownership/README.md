@@ -159,8 +159,8 @@ writing, a saga re-binding, a reshard-driven split, a refused flip, an undo
 before the flip, a write stamp that disagrees with real time, or a migrated row.
 They are checked by composing the modules, rather than argued.
 The review (#4435, finding F7) first built the compositions from
-`ShardOwnershipRetention.tla`. Its confirmation pass re-measured them on the
-current modules, after #4574, #4609 and #4670 had changed both, with tla2tools
+`ShardOwnershipRetention.tla`. Its confirmation pass re-measured them
+after #4574, #4609 and #4670 had changed both modules and before #7114 changed this one, with tla2tools
 v1.7.4 on two TLC workers, liveness checked at the end:
 
 | Composition | Added to the retention module | Result |
@@ -175,8 +175,8 @@ v1.7.4 on two TLC workers, liveness checked at the end:
 `NoLiveBucketAfterForget`, `SplitCompletes`, `ResizeCompletes`, `SagaCompletes`
 and `NoStrandedBucket`. (c) was also checked against the four properties only
 `ShardOwnership` states, all fifteen in one run: `UniqueOwner`,
-`SagaBatchOnOneCopy` (read over buckets, since a retention `"mark"` is a shadow
-marker, not a bucket), `ReshardCompletes` and `RoutingConverges`. (d) was checked
+`SagaBatchOnOneCopy` (read over buckets, since the module then also had a shadow
+marker in `pend`), `ReshardCompletes` and `RoutingConverges`. (d) was checked
 under (c)'s configuration, all fifteen properties in one run.
 
 (c) adds every **action** `ShardOwnership` has that the retention module lacks.
@@ -338,7 +338,7 @@ them with their issues.
 | `ResizeCompletes` | liveness | both | A resize that started is purged or undone. |
 | `SagaCompletes` | liveness | both, fold | A saga that started completes. |
 | `RoutingConverges` | liveness | ownership, fold | Eventually the registry's own pair serves every key. |
-| `ReadableOnceComplete` | invariant | retention | Once a saga has completed, and while its row is neither retired nor masked, no read at the owner is gated (#4545). |
+| `ReadableOnceComplete` | invariant | retention | Once a saga has completed, no read at the owner is gated, whether the registry reports its decision, masks it or has dropped it (#4545, #7114). |
 | `NoLiveBucketAfterForget` | invariant | retention | No copy that can still become the tree keeps a bucket of a saga whose registry row is retired (#4619). |
 | `NoLostContribution` | invariant | crdt | The owner's copy of a CRDT key holds every contribution acknowledged to a writer. |
 | `NoStrandedBucket` | liveness | retention | A decided saga's bucket on a copy that can still become the tree is eventually consumed, unless the registry retired the row first. |
@@ -469,6 +469,7 @@ standing mutation. The refinement notes record which are fixed.
 | #7088 | A leaf that a division bore did not know that a row was a counter, nor which copy from the other shard it contained, and refused newer copies (found by a leaf test; no order is known in which an amount is lost; fixed) | `DivisionKeepsKindAndCopyBack`, `DivisionKeepsTheCopyBack`, `CopyInTheRowIsNotLogged`, `DivisionForgetsTheCopy` |
 | #7098 | A fold deleted acknowledged keys while a leaf of the donor was dividing: it took the range the leaf declares for the one its answer covers, and asked only the leaf that the parent names. A first repair missed a prepare that stays on the old leaf (found by a test and in a review; the module shows what each rule of the repair is for; never released; fixed) | `DividingLeafIsNotNoticed`, `ComparesToTheDeclaredEnd`, `PreparesAreAskedForLater`, `FirstHalfAnswers` |
 | #7104 | The copy of a shard merge, a shard split, a resize or a snapshot sent the older row of a key and left out the newer one, if a leaf was dividing and both halves held the key (found by reading, with unit tests; the module shows it for a merge; fixed) | `LaterRowReplacesTheFirst` |
+| #7114 | A key could not be read after an atomic batch on it had aborted while the key moved to another shard or leaf: the abort left the marker behind, and the read gate took it for one of a commit as soon as the registry no longer reported the decision (found by an upgrade test; the module left that time out and gave every terminal a witness; fixed) | `ReadableOnceCompleteMaskedAbortStaysGated`, `ReadableOnceCompleteRepeatedAbortClearsTheMarker`, `ReadableOnceCompleteMaskedAbortHidesItsPrepare` |
 | #7053 | A range delete is undone by a copy that is joined shortly before the delete arrives (found by the counter module; open, the module leaves it out) | `RangeDeleteUnderAJoinedCopy` |
 | #6981 | During a fold, or after one that was given up, a scan showed a deleted key, because the delete had not reached the survivor's copy (found by the range-delete module; fixed) | `DeleteNotMirrored`, `RangeDeleteNotMirrored`, `RepeatedWalkNotMirrored`, `GivenUpCopiesStayOpen` |
 | #6984 | A range delete can count a key on both shards of a fold, on neither shard at the end of a split, and twice if its slot moves twice meanwhile (found by the range-delete module; documented, not fixed) | none: `CountedOnce` does not claim it |
@@ -530,7 +531,7 @@ includes JVM start-up):
 
 ```
 ShardOwnership:          100,666 distinct states, depth 26, clean, 1 min 32 s
-ShardOwnershipRetention: 142,980 distinct states, depth 24, clean, 1 min 18 s
+ShardOwnershipRetention: 479,604 distinct states, depth 27, clean
 ShardOwnershipCrdt:        1,573 distinct states, depth 11, clean, 2 s
 ShardOwnershipCutover:     2,088 distinct states, depth 15, clean, 1 s
 ShardOwnershipFold:      403,217 distinct states, clean, 131 s (in CI)
@@ -553,7 +554,7 @@ TLC's own state counts.
 | Module | Invariants | Properties | Actions | Mutations | Behaviour rows | Distinct states |
 |--------|------------|------------|---------|-----------|----------------|-----------------|
 | `ShardOwnership` | 7 | 5 | 29 | 45 | 39 | 100,666 |
-| `ShardOwnershipRetention` | 7 | 4 | 27 | 36 | 36 | 142,980 |
+| `ShardOwnershipRetention` | 7 | 4 | 28 | 42 | 37 | 479,604 |
 | `ShardOwnershipCrdt` | 2 | 0 | 10 | 10 | 10 | 1,573 |
 | `ShardOwnershipCutover` | 3 | 1 | 14 | 15 | 16 | 2,088 |
 | `ShardOwnershipFold` | 8 | 3 | 18 | 31 | 27 | 403,217 |

@@ -1,0 +1,18 @@
+# Pairs with ReadableOnceComplete. Production before #7114 was fixed: the read
+# gate takes an Indeterminate answer for a possible commit and asks no further.
+# An aborted saga can leave a marker behind, because its abort found nothing on
+# the leaf and the marker came later, or because the leaf split handed the
+# marker to a leaf the abort does not reach. Once the retention is over, every
+# read of the key is refused. The edit lies in GateView, the operator the gate
+# reads the registry through, so the mutation declares no PERTURBS.
+MODULE: ReadableOnceCompleteMaskedAbortStaysGated
+TARGET: ReadableOnceComplete
+CLASS: Invariant
+SUMMARY: the gate does not ask for the recorded decision, so a marker of an aborted saga hides the key while the registry is masked
+
+--- FIND
+GateView == IF RegistryView = "indeterminate" /\ dec = "aborted" THEN "aborted" ELSE RegistryView
+--- REPLACE
+\* MUTATION: the recorded decision is not asked for.
+GateView == RegistryView
+--- END

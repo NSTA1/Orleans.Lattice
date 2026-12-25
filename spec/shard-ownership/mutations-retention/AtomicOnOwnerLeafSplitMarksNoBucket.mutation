@@ -1,0 +1,15 @@
+# Pairs with AtomicOnOwner. A leaf split moves a key whose prepare stays on the
+# old leaf, and tells the new leaf nothing. Until the saga's value is passed on,
+# the new leaf serves the old value although the saga has committed.
+MODULE: AtomicOnOwnerLeafSplitMarksNoBucket
+TARGET: AtomicOnOwner
+CLASS: Invariant
+SUMMARY: a leaf split sets no marker for a prepared bucket that stays behind, so a committed batch reads torn
+PERTURBS: LeafSplit
+
+--- FIND
+          /\ lk' = ((lk /\ ~wit) \/ (held /\ ~term[spCopy][s2]))
+--- REPLACE
+\* MUTATION: only the donor's own markers are handed on.
+          /\ lk' = (lk /\ ~wit)
+--- END

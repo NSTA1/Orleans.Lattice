@@ -5,10 +5,10 @@
   "counts": {
     "invariants": 7,
     "properties": 4,
-    "actions": 27,
-    "mutations": 36,
-    "behaviourRows": 36,
-    "distinctStates": 142980
+    "actions": 28,
+    "mutations": 42,
+    "behaviourRows": 37,
+    "distinctStates": 479604
   }
 }
 

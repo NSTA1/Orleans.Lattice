@@ -1,0 +1,23 @@
+# Pairs with ReadableOnceComplete. The repair of #7114 that was planned first: a
+# repeated abort removes the marker, and the gate stays as it was. It helps after
+# the split's sweep, which sends the abort once more. It does not help a leaf
+# that got the marker by a leaf split, or a forward that comes after the last
+# abort. The edits lie in operators, so the mutation declares no PERTURBS.
+MODULE: ReadableOnceCompleteRepeatedAbortClearsTheMarker
+TARGET: ReadableOnceComplete
+CLASS: Invariant
+SUMMARY: only a repeated abort removes the marker, and one no abort reaches any more still hides the key
+
+--- FIND
+GateView == IF RegistryView = "indeterminate" /\ dec = "aborted" THEN "aborted" ELSE RegistryView
+--- REPLACE
+\* MUTATION: the recorded decision is not asked for.
+GateView == RegistryView
+--- END
+
+--- FIND
+MarkerStays(values) == ~TermReachesK2 \/ (term[spCopy][s2] /\ ~TermSettlesK2(values))
+--- REPLACE
+\* MUTATION: a repeat that finds nothing to do removes the marker first.
+MarkerStays(values) == ~TermReachesK2
+--- END

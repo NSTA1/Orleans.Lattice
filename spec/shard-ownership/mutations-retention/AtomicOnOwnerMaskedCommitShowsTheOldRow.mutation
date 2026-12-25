@@ -1,0 +1,14 @@
+# Pairs with AtomicOnOwner. The same mistake for a prepare the leaf holds: an
+# Indeterminate answer serves the row beneath it, although a commit is on record.
+# The edit lies in ValueAtRow, the operator every read goes through, so the
+# mutation declares no PERTURBS.
+MODULE: AtomicOnOwnerMaskedCommitShowsTheOldRow
+TARGET: AtomicOnOwner
+CLASS: Invariant
+SUMMARY: a masked saga's prepare no longer hides the key, so a recorded commit reads torn
+
+--- FIND
+    ELSE IF pend[c][s][k] \in Buckets /\ GateView = "indeterminate" THEN Hidden
+--- REPLACE
+\* MUTATION: the row is served, whatever the recorded decision is.
+--- END

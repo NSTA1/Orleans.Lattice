@@ -123,7 +123,7 @@ reader is most likely to over-read are these.
 | `SplitCompletes`, `ReshardCompletes`, `ResizeCompletes`, `SagaCompletes` | Each operation that started finishes, under fair scheduling of the steps its coordinator takes on its own. | both, `ReshardCompletes` in `ShardOwnership` |
 | `RoutingConverges` | Eventually the registry's own routing pair serves every key: no fence or redirect outlives the operation that set it. | `ShardOwnership` |
 | `NoStrandedBucket` | A decided atomic write's prepared bucket on a copy that can still become the tree is eventually consumed. | `ShardOwnershipRetention` |
-| `ReadableOnceComplete` | Once an atomic write has completed, no read of its keys is held back by a leftover shadow marker. | `ShardOwnershipRetention` |
+| `ReadableOnceComplete` | Once an atomic write has completed, no read of its keys is held back by a leftover shadow marker, also when it aborted and the registry no longer reports that (#7114, fixed). | `ShardOwnershipRetention` |
 | `NoLiveBucketAfterForget` | No copy that can still become the tree keeps a prepared bucket of an atomic write the registry has forgotten. | `ShardOwnershipRetention` |
 | `NoLostContribution` | A CRDT-mode key keeps every acknowledged contribution across a leaf split, a shard split and an online resize. | `ShardOwnershipCrdt` |
 | `AtomicAcrossCutover` | No reader, fresh or stale, is served an atomic write's batch on one key and not the other across a shadow-cutover restore or its revert. | `ShardOwnershipCutover` |
