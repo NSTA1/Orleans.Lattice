@@ -1732,6 +1732,7 @@ internal sealed partial class BPlusLeafGrain(
         // Admission precedes the guard: see the remarks above. On a leaf with
         // no declared span - the steady state - this returns on its first line,
         // so the common path pays nothing.
+        await HandOnBeforePassingOnAsync();
         var result = ContainsOutOfSpanKey(entries)
             ? await ForwardOutOfSpanConditionalSetManyAsync(entries, predicate, routing)
             // Every entry is in span, so the guard's "absent means non-matching"
@@ -2339,6 +2340,7 @@ internal sealed partial class BPlusLeafGrain(
         // here would report "nothing to delete" while leaving the row live, and
         // committing here would append a tombstone this leaf's own replay filter
         // drops. Forwarding is the only answer that makes the returned bool true.
+        await HandOnBeforePassingOnAsync();
         if (TryResolveSpanForwardTarget(key, out var spanTarget, out var spanFailOpen))
         {
             var sibling = grainFactory.GetGrain<IBPlusLeafGrain>(spanTarget);
@@ -2603,6 +2605,7 @@ internal sealed partial class BPlusLeafGrain(
 
         EnsureInternalOrigin(LatticeOperation.RangeDelete);
         using var _mutationScope = EnterMutationScope();
+        await HandOnBeforePassingOnAsync();
         // A ranged walk cannot observe the upper bound. Probe separately so
         // the coordinator still stops at the right leaf, ignoring frame keys
         // removed from hydrated blocks earlier in this activation (#2841).

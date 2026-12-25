@@ -121,6 +121,7 @@ internal sealed partial class BPlusLeafGrain
             while (HasInterruptedSplit);
         }
 
+        await HandOnBeforePassingOnAsync();
         return IsPastRange(key) && TryResolveSpanForwardTarget(key, out var target, out _)
             ? (recovered, target)
             : (recovered, null);

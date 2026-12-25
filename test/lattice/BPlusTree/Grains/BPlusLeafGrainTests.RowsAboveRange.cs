@@ -184,6 +184,48 @@ public partial class BPlusLeafGrainTests
         Assert.That(leaf.Grain.CacheForTest.ContainsKey("p"), Is.True);
     }
 
+    /// <summary>
+    /// The owner would find no row to delete or to compare with, answer so, and get the row afterwards: a deleted key
+    /// would be back, or an existing value replaced (issue #7085).
+    /// </summary>
+    [Test]
+    public async Task Leaf_with_an_empty_range_hands_its_rows_on_before_it_passes_on_a_call_that_depends_on_them(
+        [Values("delete", "tracked delete", "range delete", "set if version", "set where")] string call, [Values] bool ownerTakesThem)
+    {
+        var leaf = await LeafWithRowsAboveItsRangeAsync();
+        leaf.State.State.LowKeyInclusive = "m";
+        leaf.Sibling.MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>())
+            .Returns<SplitResult?>(_ => ownerTakesThem ? null : throw new IOException("no answer"));
+        leaf.Sibling.ClearReceivedCalls();
+        Func<Task> run = call switch
+        {
+            "delete" => () => leaf.Grain.DeleteAsync("p"),
+            "tracked delete" => () => leaf.Grain.DeleteTrackedAsync("p"),
+            "range delete" => () => leaf.Grain.DeleteRangeAsync("p", "q"),
+            "set if version" => () => leaf.Grain.SetIfVersionAsync("p", DeferredWorkValue("new"), HybridLogicalClock.Zero),
+            _ => () => leaf.Grain.SetManyWherePredicateAsync([new("p", DeferredWorkValue("new"))], default),
+        };
+
+        if (!ownerTakesThem)
+        {
+            await Assert.ThatAsync(run, Throws.InstanceOf<TimeoutException>());
+        }
+        else
+        {
+            try { await run(); }
+            catch (NullReferenceException) { /* The stub's answer to the call that was passed on. */ }
+        }
+
+        var calls = leaf.Sibling.ReceivedCalls().Select(c => c.GetMethodInfo().Name).ToList();
+        var writes = calls.Where(name => name.StartsWith("Delete", StringComparison.Ordinal) || name.StartsWith("GetOrSet", StringComparison.Ordinal) || name.StartsWith("Set", StringComparison.Ordinal)).ToList();
+        Assert.That(leaf.Grain.CacheForTest.ContainsKey("p"), Is.EqualTo(!ownerTakesThem));
+        Assert.That(calls, Has.Member(nameof(IBPlusLeafGrain.MergeManyAsync)));
+        if (ownerTakesThem && call != "range delete")
+            Assert.That(calls.IndexOf(writes[0]), Is.GreaterThan(calls.IndexOf(nameof(IBPlusLeafGrain.MergeManyAsync))));
+        else if (!ownerTakesThem)
+            Assert.That(writes, Is.Empty, "nothing is passed on");
+    }
+
     /// <summary>Only a range that is empty by both of its bounds, and not while a division is under way.</summary>
     [TestCase("c", "m", false)]
     [TestCase(null, "m", false)]

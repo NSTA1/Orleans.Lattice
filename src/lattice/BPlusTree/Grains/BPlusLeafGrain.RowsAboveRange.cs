@@ -166,6 +166,24 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// Finishes the hand-over before this leaf passes on a call whose answer depends on the row (issue #7085): a delete,
+    /// or a write with a condition. The owner would find no row, and the row would come later. Costs a healthy leaf one
+    /// comparison of its bounds.
+    /// </summary>
+    private ValueTask HandOnBeforePassingOnAsync() =>
+        RangeIsEmpty && HoldsRowsAboveRange ? new ValueTask(HandOnOrFailAsync()) : ValueTask.CompletedTask;
+
+    private async Task HandOnOrFailAsync()
+    {
+        await HandOnRowsOfAnEmptyRangeAsync();
+        if (HoldsRowsAboveRange)
+        {
+            throw new TimeoutException(
+                $"Leaf {context.GrainId} of tree '{state.State.TreeId}' still holds rows of another leaf and could not hand them over (issue #7085). The call was not carried out; repeat it.");
+        }
+    }
+
+    /// <summary>
     /// The rows to hand on, each counter joined with what its owner holds. The owner joins as well, but only if it knows
     /// that its row is a counter. One that got the row by a division may not, and would keep the newer row alone.
     /// </summary>
