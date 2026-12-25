@@ -982,7 +982,8 @@ internal interface IShardRootGrain : IGrainWithStringKey
 
     /// <summary>
     /// Marks this shard as deleted. Subsequent reads and writes will throw
-    /// <see cref="InvalidOperationException"/>. Idempotent.
+    /// <see cref="InvalidOperationException"/>. Idempotent. Returns once the batch writes let in before
+    /// have ended, or fails with a <see cref="TimeoutException"/> after a few seconds; the mark stays.
     /// </summary>
     Task MarkDeletedAsync();
 

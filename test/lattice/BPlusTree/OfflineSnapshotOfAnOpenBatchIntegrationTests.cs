@@ -105,6 +105,37 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
     }
 
     /// <summary>
+    /// The shards have let the batch's prepares in and were then locked, before a leaf had one. If the lock
+    /// does not wait for them, the snapshot sees no open batch, and the leaf that is loaded again settles it.
+    /// </summary>
+    [Test]
+    public async Task The_copy_has_all_or_nothing_of_a_batch_whose_prepares_were_on_their_way([Values] bool deletes)
+    {
+        var (id, tree, all, keys) = await CreateTwoShardsAsync();
+        var onTheirWay = Hold.Arm(nameof(IBPlusLeafGrain.SetManyPreparedAsync), typeof(ShardRootGrain));
+        var batch = StartBatch(tree, keys, deletes);
+        await (await Task.WhenAny(onTheirWay, batch)).WaitAsync(Limit);
+        Assert.That(batch.IsCompleted, Is.False, "precondition: the batch is open");
+        var firstCopied = Hold.Arm(nameof(IShardRootGrain.UnmarkDeletedAsync), typeof(TreeSnapshotGrain));
+        var committed = Hold.Arm(nameof(IShardRootGrain.AppendTxTerminalAsync), typeof(AtomicWriteGrain));
+
+        var snapshot = SnapshotAsync(tree, $"{id}-copy");
+        await Task.WhenAny(firstCopied, snapshot, Task.Delay(TimeSpan.FromSeconds(2)));
+        Hold.Release(nameof(IBPlusLeafGrain.SetManyPreparedAsync));
+        await (await Task.WhenAny(committed, batch)).WaitAsync(Limit);
+        await (await Task.WhenAny(firstCopied, snapshot)).WaitAsync(Limit);
+        await ReloadLeavesAsync(id, shard: 1);
+        Hold.Release(nameof(IShardRootGrain.UnmarkDeletedAsync));
+        await snapshot;
+
+        var copy = await ReadAsync($"{id}-copy", keys);
+        Assert.That(await ReadAsync($"{id}-copy", all.Except(keys)), Is.All.EqualTo("old"), "precondition: the copy has the rest");
+        Hold.ReleaseAll();
+        await batch.WaitAsync(Limit);
+        Assert.That(copy, Is.All.EqualTo(deletes ? "absent" : "batch"));
+    }
+
+    /// <summary>
     /// Issue #7111: the shards are copied one after the other, and the batch commits after the first
     /// one was copied. It was not decided when the shards were locked, so the copy has nothing of it.
     /// One that was committed before is there with both shards.

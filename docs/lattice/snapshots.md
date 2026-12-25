@@ -26,6 +26,8 @@ Each shard follows this phased pattern:
 1. **Lock** (once) - mark every source shard in the copied range (see
    [Requirements](#requirements)) as deleted. The intent is persisted
    before marking so that a crash mid-lock can be recovered.
+   A shard counts as locked once the batch writes it had let in before have ended. If one has not after
+   5 seconds, the step fails and is repeated, like any failing step (see [Crash Safety](#crash-safety)).
    Once every shard is locked, the snapshot waits up to 5 seconds for open atomic
    batches to be decided, asks which are committed, and stores the answer. All shards are copied by it, so a batch that
    commits later, while the shards are copied one after the other, is on none of them.

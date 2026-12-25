@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Orleans.Lattice.BPlusTree.State;
 
@@ -8,10 +9,36 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// </summary>
 internal sealed partial class ShardRootGrain
 {
+    /// <summary>
+    /// How long <see cref="MarkDeletedAsync"/> waits for the batch writes let in before the mark. The shard
+    /// refuses new ones, so only a leaf that does not answer can make it longer. The call then fails with
+    /// the mark in place, and both callers repeat it.
+    /// </summary>
+    internal TimeSpan MaxBatchWriteWait { get; set; } = TimeSpan.FromSeconds(5);
+
     public async Task MarkDeletedAsync()
     {
-        if (state.State.IsDeleted) return;
+        if (!state.State.IsDeleted)
+            await PersistDeletedMarkAsync();
 
+        // A batch write runs beside this turn, and one let in before the mark can still have a prepare on
+        // its way to a leaf. An offline snapshot looks for open batches next and would miss it (issue
+        // #7111). A repeated call waits as well: the one before can have given up.
+        var started = Stopwatch.GetTimestamp();
+        while (Volatile.Read(ref _interleavedBatchWritesInFlight) is > 0 and var writes)
+        {
+            var left = MaxBatchWriteWait - Stopwatch.GetElapsedTime(started);
+            var ended = (_batchEpochDrained ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            if (left <= TimeSpan.Zero || await Task.WhenAny(ended, Task.Delay(left)) != ended)
+            {
+                throw new TimeoutException(
+                    $"Shard {context.GrainId.Key} is marked as deleted, but {writes} batch write(s) let in before have not ended within {MaxBatchWriteWait.TotalSeconds:0.#} s. Repeat the call.");
+            }
+        }
+    }
+
+    private async Task PersistDeletedMarkAsync()
+    {
         // Snapshot the pre-mutation IsDeleted. Without this revert, the
         // idempotency guard above short-circuits every retry from this
         // activation - turning a transient storage failure into a permanent

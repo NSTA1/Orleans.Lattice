@@ -60,6 +60,44 @@ public class ShardRootGrainLifecycleTests
         Assert.That(state.State.IsDeleted, Is.False);
     }
 
+    /// <summary>
+    /// An offline snapshot locks a shard this way and then looks for open batches (issue #7111). A batch
+    /// write let in before must have ended by then, also when the lock is set again after a time-out.
+    /// </summary>
+    [Test]
+    public async Task MarkDeleted_waits_for_the_batch_writes_let_in_before([Values] bool isRepeated)
+    {
+        var (grain, state) = CreateGrain();
+        var first = grain.BeginBatchWrite();
+        var earlierDrain = grain.DrainBatchWritesAdmittedBeforeAsync();
+        var second = grain.BeginBatchWrite();
+        state.State.IsDeleted = isRepeated;
+
+        var marked = grain.MarkDeletedAsync();
+        Assert.That((marked.IsCompleted, state.State.IsDeleted), Is.EqualTo((false, true)));
+
+        grain.EndBatchWrite(second);
+        await Task.Delay(50);
+        Assert.That(marked.IsCompleted, Is.False, "the other batch write is still on its way");
+        grain.EndBatchWrite(first);
+        await Task.WhenAll(marked, earlierDrain).WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
+    [Test]
+    public async Task MarkDeleted_fails_with_the_mark_in_place_when_a_batch_write_hangs_and_can_be_repeated()
+    {
+        var (grain, state) = CreateGrain();
+        grain.MaxBatchWriteWait = TimeSpan.FromMilliseconds(50);
+        var hanging = grain.BeginBatchWrite();
+
+        Assert.ThrowsAsync<TimeoutException>(() => grain.MarkDeletedAsync());
+        Assert.That(state.State.IsDeleted, Is.True);
+        Assert.ThrowsAsync<TimeoutException>(() => grain.MarkDeletedAsync(), "a repeated call waits as well");
+
+        grain.EndBatchWrite(hanging);
+        await grain.MarkDeletedAsync().WaitAsync(TimeSpan.FromSeconds(10));
+    }
+
     [Test]
     public async Task UnmarkDeleted_reverts_in_memory_state_when_WriteStateAsync_throws()
     {
