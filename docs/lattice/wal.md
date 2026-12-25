@@ -2116,7 +2116,9 @@ and below the heads. So a new leaf never starts reading higher than that: per WA
 partition, an appended leaf applies the lower of the birth hint and the old rightmost
 leaf's checkpoint, read in the same step that narrows it, and a split sibling the lower
 of the heads and its donor's checkpoint, read before the division's intent is persisted
-([#5752](https://github.com/NSTA1/Orleans.Lattice/issues/5752)), and a bulk load's leaves
+([#5752](https://github.com/NSTA1/Orleans.Lattice/issues/5752)), where a donor that was
+born just before and has not read a partition yet counts the position its own birth gave it
+([#7042](https://github.com/NSTA1/Orleans.Lattice/issues/7042)), and a bulk load's leaves
 the lower of the birth hint and the lowest checkpoint of the leaves of the root the load
 replaced, each read in the same call that copies that leaf's rows into the loaded tree
 ([#5766](https://github.com/NSTA1/Orleans.Lattice/issues/5766)); a load that replaced no

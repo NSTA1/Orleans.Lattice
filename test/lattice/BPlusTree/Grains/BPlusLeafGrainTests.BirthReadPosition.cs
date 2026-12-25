@@ -188,6 +188,46 @@ public partial class BPlusLeafGrainTests
         await pair.AssertServesMovedRowsAsync();
     }
 
+    /// <summary>
+    /// Issue #7042. The donor divides with records left to read in the last partition. The born leaf is over its own
+    /// limit, hears of its positions one partition at a time and stores a snapshot after each, and the first of these
+    /// divides it: it must not take the head of the log for the partition it has no position in yet.
+    /// </summary>
+    [Test]
+    public async Task Leaf_that_divides_while_it_hears_its_birth_positions_skips_no_record([Values] bool undecidedBatch)
+    {
+        var born = new DeferredWorkLeaf { Unborn = true, WritesLog = true, DetectsTrim = true, MaxLeafBytes = 1024 };
+        var pair = new DividingPair(born);
+        born.OnSave = _ => LeafSnapshotSaveOutcome.Kept;
+        await pair.Donor.ActivateAsync();
+        await born.ActivateAsync();
+        for (var i = 0; i < 16; i++)
+            await pair.Donor.Grain.SetAsync($"m{i % 8:D2}", new byte[400]);
+        await pair.Donor.RestartAsync(cleanly: true);
+        if (undecidedBatch)
+            await PrepareAsync(pair.Donor.Grain, Guid.NewGuid(), "m07");
+        const int last = DeferredWorkPartitions - 1;
+        var wal = pair.Donor.Wal[last];
+        var unread = Enumerable.Range(0, 200).Select(i => $"m{4 + (i / 50):D2}-{i:D3}")
+            .Where(k => WalPartitionHash.Compute(k, DeferredWorkPartitions) == last).ToList();
+        var from = wal.NewestOffset;
+        wal.GrowTo(from + unread.Count, offset => BuildCommittedSet(unread[(int)(offset - from - 1)], DeferredWorkValue("unread"), hlcPhysical: 100));
+        var second = new List<SiblingInitialization>();
+        born.Sibling.InitializeSiblingAsync(Arg.Do<SiblingInitialization>(second.Add)).Returns(Task.CompletedTask);
+
+        await pair.DivideAsync();
+
+        Assert.That(pair.BirthPins[last], Is.LessThanOrEqualTo(from), "precondition: the donor has not read them");
+        Assert.That(second, Is.Not.Empty, "precondition: the born leaf divided too");
+        Assert.That(second[0].WalHeadsAtBirth![last], Is.LessThanOrEqualTo(from), "where its new half starts to read");
+        born.Crash();
+        await born.ActivateAsync();
+        var own = unread.Where(k => string.CompareOrdinal(k, born.Row.LowKeyInclusive) >= 0 && string.CompareOrdinal(k, born.Row.HighKeyExclusive) < 0).ToList();
+        Assert.That(own, Is.Not.Empty, "precondition: it keeps keys of these records");
+        foreach (var key in own)
+            Assert.That(await born.Grain.GetAsync(key), Is.EqualTo(DeferredWorkValue("unread")), key);
+    }
+
     [Test]
     public async Task Division_repeated_after_a_failed_transfer_keeps_the_position_of_the_first_birth()
     {

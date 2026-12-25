@@ -3697,6 +3697,7 @@ internal sealed partial class BPlusLeafGrain(
             var prevParentAwaitsLink = _birthParentAwaitsLink;
             var prevReadPositions = state.State.BirthReadPositions;
             var prevLogEnds = state.State.LogEndsAtBirth;
+            var prevBirthHints = _birthHints;
 
             // #5837, P1: this call performs the birth only if it seeds the unseeded range.
             bornHere = state.State.LowKeyInclusive is null && init.LowKeyInclusive is not null;
@@ -3734,6 +3735,11 @@ internal sealed partial class BPlusLeafGrain(
             {
                 state.State.BirthReadPositions = [.. readFrom];
                 changed = true;
+            }
+
+            if (bornHere)
+            {
+                _birthHints = init.WalHeadsAtBirth is { } hints ? [.. hints] : null;
             }
 
             if (bornHere && init.LogEndsAtBirth is { } logEnds)
@@ -3847,6 +3853,7 @@ internal sealed partial class BPlusLeafGrain(
                     _birthParentAwaitsLink = prevParentAwaitsLink;
                     state.State.BirthReadPositions = prevReadPositions;
                     state.State.LogEndsAtBirth = prevLogEnds;
+                    _birthHints = prevBirthHints;
                     throw;
                 }
                 finally

@@ -23,14 +23,36 @@ internal sealed partial class BPlusLeafGrain
     /// The positions below which this leaf has applied every record, per partition: the lower of
     /// <paramref name="heads"/>, in checkpoint space, and its read frontier. A partition it has
     /// never read has no frontier and gets <c>-1</c>: a record another author appended below the
-    /// head would be missed (issue #5752).
+    /// head would be missed (issue #5752). A born leaf that has not read it since has its birth
+    /// position there: the donor handed over every row from below that.
     /// </summary>
     private long[] ProvenReadPositions(long[] heads)
     {
         for (var p = 0; p < heads.Length; p++)
-            heads[p] = Math.Min(heads[p], GetCurrentCheckpointForPartition(p));
+        {
+            var frontier = GetCurrentCheckpointForPartition(p);
+            heads[p] = Math.Min(heads[p], frontier < 0 ? BirthReadPosition(p, heads.Length) ?? -1 : frontier);
+        }
 
         return heads;
+    }
+
+    /// <summary>
+    /// The read positions this activation's birth named, which its donor stamps only once the rows
+    /// have moved, and one partition at a time (issue #7042). A leaf born over its byte limit can
+    /// divide before that: the snapshot it stores after the first of them divides it.
+    /// </summary>
+    private long[]? _birthHints;
+
+    /// <summary>How far this leaf has read <paramref name="partition"/>, or was told at its birth to start; -1 if neither is known.</summary>
+    private long ReadFrontierOrBirthHint(int partition, int partitionCount)
+    {
+        var frontier = GetCurrentCheckpointForPartition(partition);
+        if (frontier >= 0)
+            return frontier;
+
+        return BirthReadPosition(partition, partitionCount)
+            ?? (_birthHints is { } hints && hints.Length == partitionCount ? hints[partition] : -1);
     }
 
     /// <summary>

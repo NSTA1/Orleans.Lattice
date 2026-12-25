@@ -1402,8 +1402,9 @@ internal sealed partial class BPlusLeafGrain
             // tree's WAL trim (#3094). There the sibling keeps the head, as in
             // 10.2.0: the residue of #5752 is a record of the moved range another
             // author appended after such a leaf activated, which the live advance
-            // closes once it keeps frontiers current.
-            var frontier = GetCurrentCheckpointForPartition(p);
+            // closes once it keeps frontiers current. A leaf born by a division knows
+            // where to start before it has read anything (issue #7042).
+            var frontier = ReadFrontierOrBirthHint(p, capped.Length);
             capped[p] = frontier < 0 ? heads[p] : Math.Min(heads[p], frontier);
         }
 
