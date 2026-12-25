@@ -3748,15 +3748,18 @@ internal sealed partial class BPlusLeafGrain(
                 changed = true;
             }
 
-            // Sibling pointers: overwrite unconditionally (the split flow
-            // is the sole authority for the freshly created sibling's
-            // links at birth).
-            if (!Equals(state.State.NextSibling, init.NextSibling))
+            // Sibling pointers: a division sets them only with the range, in the same write
+            // (issue #7084). A resumed one seeds the leaf again, and by then it may have
+            // divided or have had a leaf attached behind it: the neighbour it was born with
+            // would take that leaf out of the chain. A repeated bulk append may still move
+            // the neighbours of a leaf it has not attached yet, unless that leaf has divided.
+            var keepsNeighbours = state.State.SplitSiblingId is not null || (init.SplitBirth && prevLowKey is not null);
+            if (!keepsNeighbours && !Equals(state.State.NextSibling, init.NextSibling))
             {
                 state.State.NextSibling = init.NextSibling;
                 changed = true;
             }
-            if (!Equals(state.State.PrevSibling, init.PrevSibling))
+            if (!keepsNeighbours && !Equals(state.State.PrevSibling, init.PrevSibling))
             {
                 state.State.PrevSibling = init.PrevSibling;
                 changed = true;
@@ -4471,6 +4474,12 @@ internal sealed partial class BPlusLeafGrain(
         await AwaitReplayBarrierAsync();
 
         EnsureInternalOrigin(LatticeOperation.Write);
+        var handsOn = SplitTransferScope.IsTransfer;
+        if (handsOn && RowsPastRange(entries) is { } past && await HandOnAsync(past, notes))
+        {
+            entries = Without(entries, past);
+        }
+
         using var _mutationScope = EnterMutationScope();
 #if LATTICE_DIAG
         // DIAG leaf-cross-leaf-merge: fires when a sibling leaf or
@@ -4715,6 +4724,13 @@ internal sealed partial class BPlusLeafGrain(
             PublishVersionAdvance(maxIncoming);
             BumpLocalRevision();
             RefreshResidentFootprint();
+        }
+
+        // A division of this leaf that ended while the rows were logged has moved its bound.
+        if (handsOn && RowsPastRange(entries) is { } passedOver && await HandOnAsync(passedOver, notes))
+        {
+            RemoveTransferredRows(passedOver);
+            BumpLocalRevision();
         }
 
         // Forward the projection-hash delta to the parent internal

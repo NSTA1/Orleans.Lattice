@@ -108,6 +108,53 @@ public sealed class BPlusLeafGrainSiblingInitTests
             "no-op re-call must not pay a second persist");
     }
 
+    /// <summary>
+    /// A resumed division seeds its new leaf again. When that leaf has divided meanwhile, its next
+    /// leaf is its own new half: linking the older one again would take the half out of the chain.
+    /// </summary>
+    [Test]
+    public async Task InitializeSibling_again_keeps_the_new_half_of_a_leaf_that_has_divided([Values] bool splitBirth)
+    {
+        var state = new FakePersistentState<LeafNodeState>();
+        var grain = CreateGrain(state);
+        var birth = new SiblingInitialization
+        {
+            SplitBirth = splitBirth,
+            TreeId = "tree-1",
+            LowKeyInclusive = "m",
+            HighKeyExclusive = "z",
+            NextSibling = GrainId.Create("leaf", "next"),
+            PrevSibling = GrainId.Create("leaf", "prev"),
+        };
+        await grain.InitializeSiblingAsync(birth);
+        var newHalf = GrainId.Create("leaf", "new-half");
+        state.State.HighKeyExclusive = "t";
+        state.State.SplitKey = "t";
+        state.State.SplitSiblingId = newHalf;
+        state.State.NextSibling = newHalf;
+
+        await grain.InitializeSiblingAsync(birth);
+
+        Assert.That(state.State.NextSibling, Is.EqualTo(newHalf));
+        Assert.That(state.State.HighKeyExclusive, Is.EqualTo("t"));
+    }
+
+    /// <summary>A bulk append attaches a leaf behind the new half before the division that made it is resumed.</summary>
+    [Test]
+    public async Task InitializeSibling_again_by_a_division_keeps_a_leaf_attached_since()
+    {
+        var state = new FakePersistentState<LeafNodeState>();
+        var grain = CreateGrain(state);
+        var birth = new SiblingInitialization { SplitBirth = true, TreeId = "tree-1", LowKeyInclusive = "m", PrevSibling = GrainId.Create("leaf", "prev") };
+        await grain.InitializeSiblingAsync(birth);
+        var attached = GrainId.Create("leaf", "attached");
+        await grain.SetNextSiblingAsync(attached);
+
+        await grain.InitializeSiblingAsync(birth);
+
+        Assert.That(state.State.NextSibling, Is.EqualTo(attached));
+    }
+
     [Test]
     public async Task InitializeSibling_leaves_shard_index_unseeded_when_null()
     {

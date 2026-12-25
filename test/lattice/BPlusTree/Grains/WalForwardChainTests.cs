@@ -40,6 +40,26 @@ public sealed class WalForwardChainTests
         });
     }
 
+    /// <summary>Issue #7084: a leaf missing from the chain between two others.</summary>
+    [Test]
+    public void A_write_that_goes_back_and_forth_fails_however_it_got_there([Values(0, 1, 3, 40)] int forwardsBefore)
+    {
+        var hops = Enumerable.Range(0, forwardsBefore).Select(_ => Guid.NewGuid()).Concat([First, Second, First, Second, First]).ToArray();
+
+        Assert.That(async () => await ForwardAlongAsync(hops), Throws.InvalidOperationException);
+        Assert.That((RequestContext.Get(WalForwardChain.ContextKey), RequestContext.Get(WalForwardChain.VisitedKey)), Is.EqualTo(((object?)null, (object?)null)));
+    }
+
+    [Test]
+    public async Task A_long_way_through_new_leaves_and_one_return_are_carried_out()
+    {
+        await ForwardAlongAsync([.. Enumerable.Range(0, 200).Select(_ => Guid.NewGuid())]);
+        await ForwardAlongAsync([First, Second, First]);
+    }
+
+    private static Task ForwardAlongAsync(Guid[] hops, int at = 0) =>
+        at == hops.Length ? Task.CompletedTask : WalForwardChain.ForwardAsync(hops[at], TagA, () => ForwardAlongAsync(hops, at + 1));
+
     [Test]
     public void A_forward_past_the_bound_overflows_the_chain_and_is_never_stamped()
     {

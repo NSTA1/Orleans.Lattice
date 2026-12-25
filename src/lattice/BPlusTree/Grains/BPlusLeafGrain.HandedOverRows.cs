@@ -36,6 +36,63 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// The rows of <paramref name="entries"/>, which a division hands over, at or above this leaf's upper bound (issue
+    /// #7084). The division was interrupted, and this leaf, its new half, has divided since. Kept here, no read by key
+    /// would find them. <see langword="null"/> when there are none.
+    /// </summary>
+    private Dictionary<string, LwwValue<byte[]>>? RowsPastRange(Dictionary<string, LwwValue<byte[]>> entries)
+    {
+        if (state.State.HighKeyExclusive is not { } high || NextOwner is null)
+            return null;
+        Dictionary<string, LwwValue<byte[]>>? past = null;
+        foreach (var (key, row) in entries)
+        {
+            if (string.CompareOrdinal(key, high) >= 0)
+                (past ??= new(StringComparer.Ordinal))[key] = row;
+        }
+
+        return past;
+    }
+
+    /// <summary>A new dictionary, as the caller of a merge keeps its own.</summary>
+    private static Dictionary<string, LwwValue<byte[]>> Without(
+        Dictionary<string, LwwValue<byte[]>> entries, Dictionary<string, LwwValue<byte[]>> past)
+    {
+        var own = new Dictionary<string, LwwValue<byte[]>>(entries.Count - past.Count, StringComparer.Ordinal);
+        foreach (var (key, row) in entries)
+        {
+            if (!past.ContainsKey(key))
+                own[key] = row;
+        }
+
+        return own;
+    }
+
+    /// <summary>
+    /// Hands <paramref name="rows"/> to the next leaf as the division would have, which passes on what is past its own
+    /// range. Not to a leaf that begins below this one's bound: only a damaged chain names one, and in such a chain the
+    /// rows could go round for ever.
+    /// </summary>
+    /// <returns>Whether the next leaf has them.</returns>
+    private async Task<bool> HandOnAsync(Dictionary<string, LwwValue<byte[]>> rows, SplitTransferScope.Notes notes)
+    {
+        var (nextId, bound) = (NextOwner!.Value, state.State.HighKeyExclusive);
+        var next = grainFactory.GetGrain<IBPlusLeafGrain>(nextId);
+        if ((await next.GetKeyRangeAndNextSiblingAsync()).KeyRange.LowKeyInclusive is not { } from || string.CompareOrdinal(from, bound) < 0)
+        {
+            ResolveLogger()?.LogWarning(
+                "Leaf {LeafId} of tree {TreeId} was handed {Rows} rows of an interrupted division above its bound '{Bound}' and cannot pass them on: the next leaf in the chain, {Next}, begins before it. Reads do not find these keys.",
+                context.GrainId, state.State.TreeId, rows.Count, bound, nextId);
+            return false;
+        }
+
+        await TransferShadowMarkersToSiblingAsync(next, rows.Keys);
+        await WalFenceSeamRetry.RunAsync(
+            () => SplitTransferScope.RunAsync(() => next.MergeEntriesAsync(rows), notes), WalFenceSeamRetry.CallerLeaf, state.State.TreeId);
+        return true;
+    }
+
+    /// <summary>
     /// The rows of a tree declared for a CRDT that hold no such value, as one written before the declaration. A row
     /// that a CRDT change was added to is recorded as one, so only the others are read here.
     /// </summary>

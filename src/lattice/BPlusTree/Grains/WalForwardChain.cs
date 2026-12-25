@@ -56,6 +56,33 @@ internal static class WalForwardChain
     }
 
     /// <summary>
+    /// The request-context key of every leaf that has forwarded the write, in order (issue #7084). Apart from the
+    /// chain, which forgets its hops past <see cref="WalAppendStamp.MaxForwardHops"/>.
+    /// </summary>
+    internal const string VisitedKey = "lattice.wal.fwd.visited";
+
+    /// <summary>
+    /// <paramref name="visited"/> with <paramref name="forwarder"/> added. Fails when it has forwarded the write twice
+    /// already: a leaf sends a key above its range to the right and one below it to the left, so a leaf missing from
+    /// the chain between two others would send a write for one of its keys back and forth for ever, and its shard would
+    /// wait for it. One return is right: the leaf on the left can take over an empty neighbour's range meanwhile. A
+    /// long way through many leaves is right too, so the hops are not counted.
+    /// </summary>
+    private static Guid[] Visit(Guid[]? visited, Guid forwarder)
+    {
+        if (visited is null)
+            return [forwarder];
+
+        if (visited.Count(leaf => leaf == forwarder) >= 2)
+        {
+            throw new InvalidOperationException(
+                $"The leaf chain names no leaf that owns a key of this write: it has come back to leaf {forwarder} twice (issue #7084). The write was not carried out for that key.");
+        }
+
+        return [.. visited, forwarder];
+    }
+
+    /// <summary>
     /// Runs <paramref name="call"/>, a forward of a write to the sibling
     /// <paramref name="tag"/>'s narrow moved it to, with this hop added to the chain.
     /// </summary>
@@ -67,6 +94,8 @@ internal static class WalForwardChain
         }
 
         var previous = RequestContext.Get(ContextKey);
+        var visited = RequestContext.Get(VisitedKey);
+        RequestContext.Set(VisitedKey, Visit(visited as Guid[], forwarder));
         RequestContext.Set(ContextKey, Extend(previous as Guid[], forwarder, tag));
         try
         {
@@ -74,14 +103,20 @@ internal static class WalForwardChain
         }
         finally
         {
-            if (previous is null)
-            {
-                RequestContext.Remove(ContextKey);
-            }
-            else
-            {
-                RequestContext.Set(ContextKey, previous);
-            }
+            Restore(ContextKey, previous);
+            Restore(VisitedKey, visited);
+        }
+    }
+
+    private static void Restore(string key, object? previous)
+    {
+        if (previous is null)
+        {
+            RequestContext.Remove(key);
+        }
+        else
+        {
+            RequestContext.Set(key, previous);
         }
     }
 

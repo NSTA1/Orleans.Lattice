@@ -1615,8 +1615,11 @@ internal sealed partial class BPlusLeafGrain
         }
 
         // Reverse traversal must not expose an unborn sibling either. The
-        // fixup is idempotent on recovery and still precedes every transfer.
-        if (oldNextId is { } oldNext)
+        // fixup is idempotent on recovery and still precedes every transfer. A resumed
+        // division can meet a sibling that has divided since: the leaf before the old
+        // successor is then that sibling's own new half, which has set this link (#7084).
+        if (oldNextId is { } oldNext
+            && (walHeadsAtSplit is not null || await newLeaf.GetNextSiblingAsync() is not { } behindSibling || behindSibling == oldNext))
         {
             using (AwaitDiagnostics.Begin("leaf.split.set-prev", context.GrainId, splitDiag))
             {
