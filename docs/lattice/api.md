@@ -1601,7 +1601,7 @@ Three `ILattice` methods provide the operator path.
 |--------|-------------|
 | `InspectOrphanedLeavesAsync(string?, CancellationToken)` | Dry run. Walks the sibling chain of every physical shard, reports each leaf that is not reachable by descent, and evaluates the same safety verification the repair uses - so a leaf reported `Repairable` here is one `RepairOrphanedLeavesAsync` would unsplice. Mutates nothing. Requires `LatticeOperation.Read`. |
 | `SurveyOrphanedLeavesAsync(string?, CancellationToken)` | Opt-in read-only census of all key outcomes per orphan, bounded at 100,000 keys per leaf. Costs O(KeyCount) descents/owner reads rather than O(first miss). Requires `LatticeOperation.Read`. |
-| `RepairOrphanedLeavesAsync(string?, CancellationToken)` | Performs the repair. For each descent-unreachable leaf it verifies every key the leaf holds is also held by the descent-reachable leaf that key routes to; only then does it unsplice the leaf (relinking its neighbours) and retire its projection state, releasing the pin. Requires `LatticeOperation.Admin`. |
+| `RepairOrphanedLeavesAsync(string?, CancellationToken)` | Performs the repair. For each descent-unreachable leaf it verifies that every key the leaf holds is also held by the descent-reachable leaf that owns the key, and that a descent-reachable leaf covers its range; only then does it unsplice the leaf (relinking its neighbours) and retire its projection state, releasing the pin. Requires `LatticeOperation.Admin`. |
 
 The leading `string?` on all three is the **resume token** from the previous
 call's report. Pass `null` (the default) to start a new pass; pass
@@ -1613,18 +1613,34 @@ caller that ignores the token only ever sees the first one.
 The verification in step two **fails closed**. If the orphan holds any
 key that the routed live leaf does not hold, the leaf is left exactly
 as it was and reported `RefusedUnverifiedKeys` with the offending key (a leaf the repair does unsplice is reported `Repaired`, and one the dry run would unsplice `Repairable`);
-unsplicing it would lose data. Key *values* are deliberately not
+unsplicing it would lose data. Only the own rows of a leaf count as
+proof: its range has to cover the key and it must not be dividing. A
+leaf passes a read above its range on to the leaf behind it, and behind
+the predecessor of an orphan that is the orphan itself. Key *values* are deliberately not
 compared, because an orphan and a live leaf replay the same WAL
 records on independent horizons and a benign version difference must
 not produce a spurious refusal. Other refusal dispositions -
 `RefusedKeyCountExceeded`, `RefusedBlockingState`, `RefusedChainRace`,
 `RefusedRoutingContradiction` - are likewise no-ops on the tree.
 
+**A leaf that is still in use is refused, also when it is empty.** After
+a division, the link from the parent to the new leaf can be owed for a
+while. Until it is made, no descent reaches the new leaf, but its
+predecessor passes the reads and writes of its range on to it. Such a
+leaf is reported `RefusedUnverifiedKeys` if it holds rows and
+`RefusedBlockingState` if it is empty, and a warning in the silo log
+names the leaf, its range and its predecessor. A leaf whose predecessor
+has a division that has not ended is reported `RefusedBlockingState`
+too. In all of these cases, write a key of that range again (for an
+empty range, delete a key that does not exist), which finishes the
+division or makes the link, and repeat the audit. If the leaf is still
+reported, leave it in place.
+
 The unsplice deliberately does **not** widen the surviving predecessor
 to absorb the orphan's key range, which is where it diverges from
 empty-leaf reclaim. A reclaimed leaf is routed, so its range must be
-re-homed; an orphan is not routed, so the routed leaves already tile
-the keyspace and widening a neighbour over the orphan's bounds would
+re-homed. An orphan is only unspliced once a routed leaf is shown to
+cover its range, so widening a neighbour over the orphan's bounds would
 create an overlap - and therefore a second materialisation of that
 range.
 
