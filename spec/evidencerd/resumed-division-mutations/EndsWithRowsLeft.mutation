@@ -1,0 +1,13 @@
+# Pairs with ScanFindsEveryKey.
+MODULE: EndsWithRowsLeft
+TARGET: ScanFindsEveryKey
+CLASS: Invariant
+SUMMARY: the leaf ends at the split key while it still holds a row above it
+PERTURBS: EndDivision
+
+--- FIND
+    /\ Unmoved(l) = {}
+
+--- REPLACE
+
+--- END

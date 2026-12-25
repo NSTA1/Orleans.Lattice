@@ -1,0 +1,12 @@
+# Pairs with NoLeafDropsOut.
+MODULE: HalfHasNoNextLeaf
+TARGET: NoLeafDropsOut
+CLASS: Invariant
+SUMMARY: the new half does not name the leaf that was behind the old one
+PERTURBS: BearHalf
+
+--- FIND
+next' = [next EXCEPT ![d.half] = d.behind, ![l] = d.half]
+--- REPLACE
+next' = [next EXCEPT ![l] = d.half]
+--- END

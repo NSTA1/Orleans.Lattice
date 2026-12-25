@@ -1,0 +1,11 @@
+# Pairs with NothingIsReplaced. The rule before #7084.
+MODULE: HalfDividesAndAValueIsReplaced
+TARGET: NothingIsReplaced
+CLASS: Invariant
+SUMMARY: a new half divides before the division that made it has ended, and a create-only write replaces a value
+
+--- FIND
+MayDivide(l) == OldBuild > 0 \/ \A m \in Leaves : open[m].half # l
+--- REPLACE
+MayDivide(l) == TRUE
+--- END

@@ -1,0 +1,13 @@
+# Pairs with AcknowledgedIsFound.
+MODULE: OlderRowWins
+TARGET: AcknowledgedIsFound
+CLASS: Invariant
+SUMMARY: a row that comes late replaces a newer one
+PERTURBS: MoveRow
+BOUNDS: OldBuild = 1
+
+--- FIND
+![t][k] = Max(@, rows[l][k])
+--- REPLACE
+![t][k] = rows[l][k]
+--- END

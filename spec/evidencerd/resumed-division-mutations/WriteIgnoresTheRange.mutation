@@ -1,0 +1,17 @@
+# Pairs with AcknowledgedIsFound.
+MODULE: WriteIgnoresTheRange
+TARGET: AcknowledgedIsFound
+CLASS: Invariant
+SUMMARY: a leaf keeps a write that lies above its range
+PERTURBS: Write
+
+--- FIND
+Write(k) ==
+    LET l == Dest(Route(k), k)
+    IN  /\ ver < MaxVersion
+        /\ Covers(l, k)
+--- REPLACE
+Write(k) ==
+    LET l == Route(k)
+    IN  /\ ver < MaxVersion
+--- END
