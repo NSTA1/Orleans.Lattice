@@ -1,0 +1,17 @@
+# Pairs with TypeOK.
+MODULE: DividesWithoutEnd
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a division counts twice, and there are more than the model allows
+PERTURBS: EndDivision
+
+--- FIND
+    /\ open # NoDivision
+    /\ Ended
+    /\ UNCHANGED <<parent, made, append, acked, crashes>>
+--- REPLACE
+    /\ open # NoDivision
+    /\ Ended
+    /\ made' = made + 1
+    /\ UNCHANGED <<parent, append, acked, crashes>>
+--- END

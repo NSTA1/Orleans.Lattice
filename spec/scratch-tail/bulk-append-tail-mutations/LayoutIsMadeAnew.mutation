@@ -1,0 +1,11 @@
+# Pairs with ChainIsInOrder.
+MODULE: LayoutIsMadeAnew
+TARGET: ChainIsInOrder
+CLASS: Invariant
+SUMMARY: an append that is made again gives its leaf another first key, and the leaf keeps the one it has
+
+--- FIND
+Layouts == IF start[Added] # 0 THEN {start[Added]} ELSE IF
+--- REPLACE
+Layouts == IF
+--- END

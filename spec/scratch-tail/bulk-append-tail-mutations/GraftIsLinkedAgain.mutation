@@ -1,0 +1,15 @@
+# Pairs with NoLeafDropsOut. A division in between is undone.
+MODULE: GraftIsLinkedAgain
+TARGET: NoLeafDropsOut
+CLASS: Invariant
+SUMMARY: the shard root links the new leaf once more after the leaf has done so
+PERTURBS: Enter
+
+--- FIND
+    /\ other' = FALSE
+    /\ UNCHANGED <<chain, owing, open, made, tail, sep, crashes>>
+--- REPLACE
+    /\ other' = FALSE
+    /\ next' = [next EXCEPT ![graft] = Added]
+    /\ UNCHANGED <<start, end, rows, owing, open, made, tail, sep, crashes>>
+--- END

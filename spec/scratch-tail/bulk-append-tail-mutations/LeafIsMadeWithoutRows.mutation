@@ -1,0 +1,12 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: LeafIsMadeWithoutRows
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the new leaf is attached and holds nothing
+PERTURBS: Make
+
+--- FIND
+rows' = [rows EXCEPT ![Added] = @ \cup {k \in Brought : k >= sep}]
+--- REPLACE
+UNCHANGED rows
+--- END

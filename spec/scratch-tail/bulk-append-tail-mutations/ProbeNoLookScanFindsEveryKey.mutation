@@ -1,0 +1,11 @@
+# Pairs with ScanFindsEveryKey.
+MODULE: ProbeNoLookScanFindsEveryKey
+TARGET: ScanFindsEveryKey
+CLASS: Invariant
+SUMMARY: question
+
+--- FIND
+step' = IF next[graft] \in {None, Added} THEN "narrow" ELSE "move"
+--- REPLACE
+step' = "narrow"
+--- END

@@ -1,0 +1,11 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: RowsIgnoreTheRange
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the rows handed over go to the new leaf, although it has divided
+
+--- FIND
+Dest(Added, k) = m
+--- REPLACE
+m = Added
+--- END

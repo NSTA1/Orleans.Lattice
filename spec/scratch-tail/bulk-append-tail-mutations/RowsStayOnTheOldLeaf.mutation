@@ -1,0 +1,15 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: RowsStayOnTheOldLeaf
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the append goes on without handing over the rows
+PERTURBS: Deliver
+
+--- FIND
+    /\ rows' = Given(graft)
+    /\ step' = "enter"
+    /\ UNCHANGED <<start, end, next,
+--- REPLACE
+    /\ step' = "enter"
+    /\ UNCHANGED <<start, end, next, rows,
+--- END

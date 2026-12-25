@@ -1,0 +1,11 @@
+# Pairs with NoLeafDropsOut.
+MODULE: ProbeNoLookNoLeafDropsOut
+TARGET: NoLeafDropsOut
+CLASS: Invariant
+SUMMARY: question
+
+--- FIND
+step' = IF next[graft] \in {None, Added} THEN "narrow" ELSE "move"
+--- REPLACE
+step' = "narrow"
+--- END

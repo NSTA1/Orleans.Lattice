@@ -1,0 +1,11 @@
+# Pairs with AppendEnds.
+MODULE: ProbeNoLookAppendEnds
+TARGET: AppendEnds
+CLASS: Temporal
+SUMMARY: question
+
+--- FIND
+step' = IF next[graft] \in {None, Added} THEN "narrow" ELSE "move"
+--- REPLACE
+step' = "narrow"
+--- END

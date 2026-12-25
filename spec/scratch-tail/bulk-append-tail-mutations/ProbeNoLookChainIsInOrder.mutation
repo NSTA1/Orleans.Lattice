@@ -1,0 +1,11 @@
+# Pairs with ChainIsInOrder.
+MODULE: ProbeNoLookChainIsInOrder
+TARGET: ChainIsInOrder
+CLASS: Invariant
+SUMMARY: question
+
+--- FIND
+step' = IF next[graft] \in {None, Added} THEN "narrow" ELSE "move"
+--- REPLACE
+step' = "narrow"
+--- END

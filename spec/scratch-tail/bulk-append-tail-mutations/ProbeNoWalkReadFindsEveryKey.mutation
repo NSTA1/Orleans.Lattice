@@ -1,0 +1,11 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: ProbeNoWalkReadFindsEveryKey
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: question
+
+--- FIND
+IF n = None THEN step' = "read" /\ UNCHANGED tail ELSE tail' = n /\ UNCHANGED step
+--- REPLACE
+step' = "read" /\ UNCHANGED tail
+--- END
