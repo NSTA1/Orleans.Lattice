@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
+using NSubstitute.Extensions;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
@@ -280,6 +281,12 @@ public partial class TreeShardConsolidationGrainTests
                 LowKeyInclusive = DonorLeafResumeKey(index),
                 HighKeyExclusive = index + 1 < leafIds.Length ? DonorLeafResumeKey(index + 1) : null,
             }));
+            // As in production, the last leaf says where it begins too (issue #7098).
+            leaf.Configure().GetKeyRangeAndNextSiblingAsync().Returns(async _ => new LeafChainLink
+            {
+                KeyRange = await leaf.Separate().GetKeyRangeAsync(),
+                NextSibling = await leaf.GetNextSiblingAsync(),
+            });
             donor.GetLeafIdForKeyAsync(DonorLeafResumeKey(index))
                 .Returns(Task.FromResult<GrainId?>(leafIds[index]));
             leaves[i] = leaf;

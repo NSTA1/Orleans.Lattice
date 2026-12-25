@@ -31,6 +31,9 @@ internal sealed partial class TreeShardConsolidationGrain
     /// </param>
     private readonly record struct SurvivorRow(string Key, HybridLogicalClock Timestamp, bool RefusesImports, bool MayBeReaped);
 
+    /// <summary>A row of the donor, as far as the comparison needs it.</summary>
+    private readonly record struct CopiedRow(HybridLogicalClock Timestamp, bool IsTombstone);
+
     /// <summary>A row of the survivor that may have kept it from taking the donor's row for the key.</summary>
     /// <param name="Timestamp">The row's stamp.</param>
     /// <param name="IsCopy">
@@ -56,6 +59,18 @@ internal sealed partial class TreeShardConsolidationGrain
     /// copied row, or lost to that row by its stamp.
     /// </para>
     /// <para>
+    /// A leaf that is dividing declares its old range, but its answer can lack rows that its new leaf
+    /// has already (issue #7098). So a comparison goes no further than to where the next leaf begins,
+    /// and what was copied stays noted until it is compared. Both leaves can hold the key, and then the
+    /// newer row counts. A leaf of the survivor that is dividing is read together with its new leaf.
+    /// </para>
+    /// <para>
+    /// A prepare stays on the leaf that took it when its key moves to a new leaf, also after the division,
+    /// until its batch ends. So the prepares of every leaf the drain reads are noted. When a key is compared,
+    /// the drain has read its leaf and all leaves before it. A commit stores the value on the key's leaf
+    /// before the prepare goes, so a value whose prepare was not seen is found as a row.
+    /// </para>
+    /// <para>
     /// The comparison only names candidates.
     /// <see cref="TombstoneRowsTheDonorReapedAsync"/> asks the donor about each one again.
     /// </para>
@@ -67,19 +82,28 @@ internal sealed partial class TreeShardConsolidationGrain
     /// </param>
     private sealed class SurvivorComparison(TreeShardConsolidationGrain fold, bool includeUnsealed)
     {
-        private readonly List<LeafDeltaPage> _copied = [];
+        /// <summary>
+        /// The newest row copied for each key that is not compared yet, without its value.
+        /// </summary>
+        private readonly Dictionary<string, CopiedRow> _copied = new(StringComparer.Ordinal);
         private readonly List<SurvivorRow> _candidates = [];
+
+        /// <summary>Per key, the oldest stamp that the value of a batch with a prepare on the donor can have.</summary>
+        private readonly Dictionary<string, HybridLogicalClock> _prepared = new(StringComparer.Ordinal);
         private readonly long _sealedRowCutoffTicks = fold.ReapCutoffTicks(TimeSpan.Zero);
         private readonly long _sealedOwnRowCutoffTicks = fold.TreeMarksCommittedCopies()
             ? fold.ReapCutoffTicks(TimeSpan.Zero, LongestOpenBatch)
             : fold.ReapCutoffTicks(TimeSpan.Zero);
         private readonly long _strayRowCutoffTicks = fold.ReapCutoffTicks(LatticeCrossTreeTxGrain.PrepareDecideByDeadline);
-        private int _copiedRows;
+
+        /// <summary>Where the last copied leaf ends, and the leaf after it.</summary>
+        private string? _lastEnd;
+        private GrainId? _lastNext;
         private bool _started;
         private GrainId? _survivorLeaf;
 
-        /// <summary>Where to go on in <see cref="_survivorLeaf"/>, when part of it is compared.</summary>
-        private string? _resumeFrom;
+        /// <summary>The key up to which the two shards are compared.</summary>
+        private string? _comparedTo;
 
         /// <summary>
         /// Every tombstone the survivor holds for a folding slot that no import brought, and every
@@ -95,12 +119,24 @@ internal sealed partial class TreeShardConsolidationGrain
         public void Restart()
         {
             _copied.Clear();
-            _copiedRows = 0;
+            _prepared.Clear();
+            _lastEnd = null;
+            _lastNext = null;
             _candidates.Clear();
             RefusedImports.Clear();
             _started = false;
             _survivorLeaf = null;
-            _resumeFrom = null;
+            _comparedTo = null;
+        }
+
+        /// <summary>Notes the prepares of a donor leaf. Must be called before its rows are read.</summary>
+        public async Task AddPreparesAsync(IBPlusLeafGrain leaf)
+        {
+            foreach (var prepare in await leaf.GetPendingMutationsForSlotsAsync(fold.DonorSlots, fold.VirtualShardCount))
+            {
+                var stamp = OldestValueOf(prepare);
+                if (!_prepared.TryGetValue(prepare.Key, out var oldest) || stamp < oldest) _prepared[prepare.Key] = stamp;
+            }
         }
 
         /// <summary>
@@ -109,16 +145,34 @@ internal sealed partial class TreeShardConsolidationGrain
         /// </summary>
         public bool Add(LeafDeltaPage page, int limit)
         {
-            _copied.Add(page);
-            _copiedRows += page.Delta.Entries.Count;
-            return _copiedRows >= limit;
+            foreach (var (key, row) in page.Delta.Entries)
+            {
+                if (!_copied.TryGetValue(key, out var noted) || row.Timestamp > noted.Timestamp)
+                    _copied[key] = new(row.Timestamp, row.IsTombstone);
+            }
+
+            _lastEnd = page.KeyRange.HighKeyExclusive;
+            _lastNext = page.NextSibling;
+            return _copied.Count >= limit;
         }
 
-        /// <summary>Compares the range of the donor leaves noted so far. All of it must be copied.</summary>
-        public Task CompareAsync()
+        /// <summary>
+        /// Compares the range that the donor leaves noted so far answer for. All of it must be copied.
+        /// Compares nothing yet if the last one does not say where it ends, nor the next one where it
+        /// begins: leaves of a bulk load before v10.3.0, which can also hold copies of rows from anywhere
+        /// in the shard (issue #5460).
+        /// </summary>
+        public async Task CompareAsync()
         {
-            var end = EndOf(_copied[^1]);
-            return end is null ? Task.CompletedTask : CompareUpToAsync(end);
+            var end = _lastEnd;
+            if (_lastNext is { } next && await fold.BeginOfAsync(next) is { } nextBegins
+                && (end is null || string.CompareOrdinal(nextBegins, end) < 0))
+            {
+                end = nextBegins;
+            }
+
+            if (end is not null && (_comparedTo is null || string.CompareOrdinal(end, _comparedTo) > 0))
+                await CompareUpToAsync(end);
         }
 
         /// <summary>Compares the rest, once the drain has copied the donor's last leaf.</summary>
@@ -138,35 +192,43 @@ internal sealed partial class TreeShardConsolidationGrain
 
             var slots = fold.DonorSlots;
             var vsc = fold.VirtualShardCount;
-            while (_survivorLeaf is { } leafId)
+            GrainId? resumeAt = null;
+            for (var next = _survivorLeaf; next is { } leafId;)
             {
                 var page = await fold.LeafOf(leafId)
                     .GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), slots, vsc);
                 LeavesVisited++;
-                var wholeLeaf = end is null
-                    || (page.NextSibling is not null
-                        && (EndOf(page) is not { } pageEnd || string.CompareOrdinal(pageEnd, end) <= 0));
+                next = page.NextSibling;
                 foreach (var (key, row) in page.Delta.Entries)
                 {
-                    if (_resumeFrom is not null && string.CompareOrdinal(key, _resumeFrom) < 0) continue;
-                    if (!wholeLeaf && string.CompareOrdinal(key, end) >= 0) continue;
+                    if (_comparedTo is not null && string.CompareOrdinal(key, _comparedTo) < 0) continue;
+                    if (end is not null && string.CompareOrdinal(key, end) >= 0) continue;
                     Examine(page.Delta, key, row, vsc);
                 }
 
                 if (_candidates.Count >= fold.DrainBatchSize) await TombstoneCandidatesAsync();
-                if (!wholeLeaf)
+                if (end is null
+                    || (next is not null && (EndOf(page) is not { } pageEnd || string.CompareOrdinal(pageEnd, end) <= 0)))
                 {
-                    // The rest of this leaf is read again once the drain has copied more.
-                    _resumeFrom = end;
-                    break;
+                    continue;
                 }
 
-                _resumeFrom = null;
-                _survivorLeaf = page.NextSibling;
+                // The rest of this leaf is read again once the drain has copied more. If it is
+                // dividing, its new leaf has keys below the end as well.
+                resumeAt ??= leafId;
+                if (next is not { } after
+                    || (await fold.BeginOfAsync(after) is { } begins && string.CompareOrdinal(begins, end) >= 0))
+                {
+                    break;
+                }
             }
 
-            _copied.Clear();
-            _copiedRows = 0;
+            _survivorLeaf = resumeAt;
+            _comparedTo = end;
+            foreach (var key in _copied.Keys)
+            {
+                if (end is null || string.CompareOrdinal(key, end) < 0) _copied.Remove(key);
+            }
         }
 
         private void Examine(StateDelta leaf, string key, in LwwValue<byte[]> row, int vsc)
@@ -195,33 +257,21 @@ internal sealed partial class TreeShardConsolidationGrain
                 RefusesImports: !isSealed && !row.IsMigrated,
                 MayBeReaped: row.Timestamp.WallClockTicks
                     <= (!isSealed ? _strayRowCutoffTicks : row.IsMigrated ? _sealedRowCutoffTicks : _sealedOwnRowCutoffTicks));
-            foreach (var page in _copied)
+            if (!_copied.TryGetValue(key, out var copied)
+                || IsRefusedDelete(candidate, copied.Timestamp, copied.IsTombstone)
+                || IsOutrankedDelete(candidate, copied.Timestamp, copied.IsTombstone))
             {
-                if (page.Delta.Entries.TryGetValue(key, out var held)
-                    && !IsRefusedDelete(candidate, held)
-                    && !IsOutrankedDelete(candidate, held))
-                {
-                    return;
-                }
+                _candidates.Add(candidate);
             }
-
-            _candidates.Add(candidate);
         }
 
-        private bool IsOlderThanCopiedRow(string key, in LwwValue<byte[]> row)
-        {
-            foreach (var page in _copied)
-            {
-                if (page.Delta.Entries.TryGetValue(key, out var copied)) return copied.Timestamp > row.Timestamp;
-            }
-
-            return false;
-        }
+        private bool IsOlderThanCopiedRow(string key, in LwwValue<byte[]> row) =>
+            _copied.TryGetValue(key, out var copied) && copied.Timestamp > row.Timestamp;
 
         private async Task TombstoneCandidatesAsync()
         {
             if (_candidates.Count == 0) return;
-            LeavesVisited += await fold.TombstoneRowsTheDonorReapedAsync(_candidates);
+            LeavesVisited += await fold.TombstoneRowsTheDonorReapedAsync(_candidates, _prepared);
             _candidates.Clear();
         }
 
@@ -299,8 +349,8 @@ internal sealed partial class TreeShardConsolidationGrain
     /// could not bring over. That happens to a CRDT row only: a batch stores one at a stamp of the
     /// shard's own.
     /// </summary>
-    private static bool IsRefusedDelete(SurvivorRow row, in LwwValue<byte[]> held) =>
-        row.RefusesImports && held.IsTombstone && held.Timestamp > row.Timestamp;
+    private static bool IsRefusedDelete(SurvivorRow row, in HybridLogicalClock held, bool isTombstone) =>
+        row.RefusesImports && isTombstone && held > row.Timestamp;
 
     /// <summary>
     /// Whether <paramref name="held"/> is a tombstone no newer than <paramref name="row"/>, although
@@ -308,8 +358,8 @@ internal sealed partial class TreeShardConsolidationGrain
     /// delete had been reaped; the survivor may hold a copy that is newer than that one and older
     /// than the delete.
     /// </summary>
-    private static bool IsOutrankedDelete(SurvivorRow row, in LwwValue<byte[]> held) =>
-        held.IsTombstone && held.Timestamp <= row.Timestamp;
+    private static bool IsOutrankedDelete(SurvivorRow row, in HybridLogicalClock held, bool isTombstone) =>
+        isTombstone && held <= row.Timestamp;
 
     /// <summary>
     /// Whether <paramref name="row"/> may be the value of a batch that the donor still holds a
@@ -340,8 +390,8 @@ internal sealed partial class TreeShardConsolidationGrain
     /// was deleted or expired there and then reaped. So does a tombstone older than the row: see
     /// <see cref="IsOutrankedDelete"/>. A row too young for that is left alone, and so is one that
     /// <see cref="MayBeValueOf"/> an undecided batch. The
-    /// donor is asked by descent, one leaf at a time. The leaf's prepares are read before its
-    /// rows, so a commit that lands in between is seen in one of the two.
+    /// donor is asked by descent, one leaf at a time, and a key of which it cannot be told is left
+    /// alone: see <see cref="DonorLookup"/>.
     /// </para>
     /// <para>
     /// Each tombstone is stamped just above the row it supersedes, so it covers that row and
@@ -350,47 +400,21 @@ internal sealed partial class TreeShardConsolidationGrain
     /// the tombstones and skips them.
     /// </para>
     /// </summary>
-    private async Task<int> TombstoneRowsTheDonorReapedAsync(List<SurvivorRow> candidates)
+    private async Task<int> TombstoneRowsTheDonorReapedAsync(
+        List<SurvivorRow> candidates, Dictionary<string, HybridLogicalClock> prepared)
     {
         candidates.Sort(static (a, b) => string.CompareOrdinal(a.Key, b.Key));
-        var slots = DonorSlots;
-        var vsc = VirtualShardCount;
         var donor = await GetDonorAsync();
         var donorHasLeaves = await donor.GetLeftmostLeafIdAsync() is not null;
+        var lookup = new DonorLookup(this, donor, DonorSlots, VirtualShardCount);
         var imports = new Dictionary<string, LwwValue<byte[]>>(StringComparer.Ordinal);
         var overOwnRows = new Dictionary<string, LwwValue<byte[]>>(StringComparer.Ordinal);
-        var leavesRead = 0;
-        GrainId? readLeaf = null;
-        LeafDeltaPage held = default;
-        // Per key, the oldest stamp that the value of a batch with a prepare for it can have.
-        var prepared = new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal);
         foreach (var candidate in candidates)
         {
-            if (donorHasLeaves
-                && (readLeaf is null
-                    || held.KeyRange.HighKeyExclusive is not { } high
-                    || string.CompareOrdinal(candidate.Key, high) >= 0))
-            {
-                if (await donor.GetLeafIdForKeyAsync(candidate.Key) is not { } leafId) continue;
-                if (leafId != readLeaf)
-                {
-                    var leaf = LeafOf(leafId);
-                    prepared.Clear();
-                    foreach (var prepare in await leaf.GetPendingMutationsForSlotsAsync(slots, vsc))
-                    {
-                        var stamp = OldestValueOf(prepare);
-                        if (!prepared.TryGetValue(prepare.Key, out var oldest) || stamp < oldest) prepared[prepare.Key] = stamp;
-                    }
-                    held = await leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), slots, vsc);
-                    readLeaf = leafId;
-                    leavesRead++;
-                }
-            }
-
+            var (answer, row) = donorHasLeaves ? await lookup.FindAsync(candidate.Key) : (DonorAnswer.Absent, default);
+            if (answer == DonorAnswer.Unknown) continue;
             if (prepared.TryGetValue(candidate.Key, out var preparedAt) && MayBeValueOf(preparedAt, candidate)) continue;
-            if (!donorHasLeaves
-                || !held.Delta.Entries.TryGetValue(candidate.Key, out var row)
-                || IsOutrankedDelete(candidate, row))
+            if (answer == DonorAnswer.Absent || IsOutrankedDelete(candidate, row.Timestamp, row.IsTombstone))
             {
                 if (!candidate.MayBeReaped) continue;
                 var tombstone = LwwValue<byte[]>.Tombstone(JustAbove(candidate.Timestamp));
@@ -399,7 +423,7 @@ internal sealed partial class TreeShardConsolidationGrain
                 else
                     imports[candidate.Key] = tombstone;
             }
-            else if (IsRefusedDelete(candidate, row))
+            else if (IsRefusedDelete(candidate, row.Timestamp, row.IsTombstone))
             {
                 overOwnRows[candidate.Key] = row with { IsMigrated = true };
             }
@@ -422,6 +446,6 @@ internal sealed partial class TreeShardConsolidationGrain
                 state.State.OperationId, TreeId, imports.Count + overOwnRows.Count, state.State.SurvivorShardIndex, state.State.DonorShardIndex);
         }
 
-        return leavesRead;
+        return lookup.LeavesRead;
     }
 }

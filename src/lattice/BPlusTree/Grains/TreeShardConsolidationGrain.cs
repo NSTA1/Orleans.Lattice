@@ -1668,6 +1668,8 @@ internal sealed partial class TreeShardConsolidationGrain(
                 {
                     var leaf = walk.CurrentLeaf;
 
+                    if (comparison is not null) await comparison.AddPreparesAsync(leaf);
+
                     // Slot filtering is pushed into the leaf so only
                     // folding-slot entries are serialised onto the response -
                     // the donor's other keys never cross the wire and never

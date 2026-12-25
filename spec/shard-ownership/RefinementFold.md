@@ -192,7 +192,7 @@ under-approximations are stated so that they are not mistaken for coverage:
 - **Two shards, one split, one fold.** A second fold in a row is covered by the
   starting state after the first of two, not by running both.
 - **The drain imports the whole row.** Production's drains page through slots;
-  for one key a page is the row.
+  for one key a page is the row, as long as the leaf is not dividing (see the gaps).
 - **Stamps follow real time.** Every version's stamp is ordered as its write
   was, so the module cannot show a defect that needs an HLC inversion;
   `ShardOwnership` separates the two for the split's imports (#4564).
@@ -236,6 +236,21 @@ under-approximations are stated so that they are not mistaken for coverage:
   module has the rule.
   Production symbols: `BPlusLeafGrain.MergeIntoStateAsync`,
   `BPlusLeafGrain.CollectBackstopOriginalStamps`.
+- **A leaf that is dividing.** The module's shard has no leaves, so its clean-up knows what the donor
+  holds. Production asks one leaf after the other. A dividing leaf declares its old range, but
+  some of its rows are on its new leaf already, and the parent learns of that one only after the division.
+  Taking the declared range for the answered one deleted acknowledged keys (#7098, never released).
+  Now the comparison goes no further than to where the next leaf begins, and a key counts as absent
+  only if no later leaf can have it. If both halves hold it, the newest row counts. If the chain
+  does not tell, the key stays, also when its delete was forgotten: it can then read as alive again.
+  A next leaf that does not say where it begins is no such doubt. No division made it, so it begins
+  after the key. A prepare does not move with its key: it stays on the leaf that took it until its
+  batch ends, so the last copy notes the prepares of every leaf it reads. The module [`FoldComparison`](RefinementFoldComparison.md)
+  has these leaves. Pinned by
+  `FoldOfADividingLeafIntegrationTests.Merge_of_a_shard_with_a_dividing_leaf_loses_no_key` and
+  `TreeShardConsolidationGrainTests.Swap_keeps_a_key_when_the_donors_chain_does_not_say_where_it_is`.
+  Production symbols: `TreeShardConsolidationGrain.TombstoneRowsTheDonorReapedAsync`,
+  `TreeShardConsolidationGrain.DonorLookup`.
 - **When the clean-up removes a row.** The module has no clock. Its clean-up spares a
   row only if it is the value of a batch that is still open: `OldRows`.
   Production has to ask, because a young row can be a value that a batch has just
