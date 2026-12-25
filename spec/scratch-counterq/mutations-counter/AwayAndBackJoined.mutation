@@ -1,0 +1,29 @@
+MODULE: AwayAndBackJoined
+TARGET: IncreasesCount
+CLASS: Invariant
+SUMMARY: question run
+BOUNDS: MaxCalls = 3, MaxCopies = 4, MaxOpens = 0, MaxMoves = 2, Divides = 1
+
+--- FIND
+CopyInside(l) == IF Live(l.row) /\ l.row.known THEN l.newest ELSE 0
+--- REPLACE
+CopyInside(l) == 0
+--- END
+
+--- FIND
+KnownAs(l) == l.row.known
+--- REPLACE
+KnownAs(l) == FALSE
+--- END
+
+--- FIND
+joins == CanJoin(l, r) /\ ~(SealedRows # "joined" /\ sealed)
+--- REPLACE
+joins == CanJoin(l, r)
+--- END
+
+--- FIND
+(sealed /\ SealedRows = "noted")
+--- REPLACE
+FALSE
+--- END
