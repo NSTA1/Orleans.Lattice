@@ -65,11 +65,11 @@ and its mutations as the record each module took its own from.
 | `WalPinRetirement` | 3 | 3 | 25 | 31 | 30 | 284,019 |
 | `WalAppendEpoch` | 5 | 0 | 17 | 23 | 20 | 150,706 |
 | `WalHandOffFence` | 6 | 1 | 37 | 48 | 42 | 8,826 |
-| `WalRangeDeleteWindow` | 5 | 0 | 25 | 27 | 28 | 53,317 |
+| `WalRangeDeleteWindow` | 5 | 0 | 25 | 29 | 28 | 53,317 |
 | `WalReopenPastGap` | 6 | 2 | 17 | 19 | 23 | 556,109 |
 | `WalDeleteOrder` | 4 | 0 | 16 | 30 | 18 | 221,468 |
 | `WalCarriedPrepares` | 5 | 0 | 12 | 19 | 15 | 2,724,664 |
-| `WalBirthPosition` | 7 | 0 | 20 | 38 | 25 | 6,029,680 |
+| `WalBirthPosition` | 7 | 0 | 20 | 40 | 25 | 6,029,680 |
 | `WalDivisionPosition` | 3 | 1 | 7 | 15 | 9 | 275,345 |
 | `WalEmptyPin` | 3 | 0 | 11 | 12 | 12 | 8,371,479 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |

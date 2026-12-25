@@ -136,6 +136,10 @@ had no snapshot, and so did not show `DeletedChangeIsReadAgain`, which a rig fou
   its own, older stamp it would lose, and the change with it. The model adds a change to the row whatever the
   stamps are. Its properties hold without the raise, so no mutation removes it. Caches need it too.
   Production symbols: `BPlusLeafGrain.ApplyCrdtDeltaCoreAsync`.
+- **The clock after an opening.** `Reopen` raises the clock to the newest stamp it has read. Only `TypeOK` notices when it
+  does not, so no mutation removes it. The model's clock survives a stop, and its next stamp is a multiple of 8, which
+  is above a raised stamp in any case. In production the stored clock can be older than the log.
+  Production symbols: `LeafNodeState.Clock`.
 - **The instance is small.** One counter key, one plain key, one restart, one snapshot and one record
   that is read again. The base configuration has three calls. It was also checked once with four, and
   held in 16,265,318 states.

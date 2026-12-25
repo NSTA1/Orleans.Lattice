@@ -1,0 +1,13 @@
+# Pairs with BirthLeafOpens.
+MODULE: LeafWithAPositionHoldsNothingBack
+TARGET: BirthLeafOpens
+CLASS: Invariant
+SUMMARY: the log is trimmed freely under a leaf that has no records but has stored a position
+PERTURBS: TrimUnderAnEmptyLeaf
+
+--- FIND
+    /\ snap.claim = -1 /\ row.cp = -1 /\ row.b = -1
+
+--- REPLACE
+
+--- END

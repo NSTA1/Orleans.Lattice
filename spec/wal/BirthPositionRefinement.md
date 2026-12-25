@@ -103,6 +103,10 @@ that were tried or shipped before are mutations that fail:
 - **A leaf whose snapshot is gone always refuses.** `SnapshotGone` is more careful than it has to be here. Without it a
   leaf still refuses when the log lacks a record it needs, and opens when the log has them all. So no mutation removes it.
   Production symbols: `BPlusLeafGrain.ThrowIfRecordsAreMissingAsync`.
+- **One activation at a time.** The store keeps the snapshot that claims more. In the model a leaf starts from its
+  snapshot and only reads on, so it never offers one that claims less, and no mutation removes that rule. In production
+  an activation that was replaced can still store its own.
+  Production symbols: `LeafSnapshotStorageGrain.MergeMonotone`.
 - **A question that gets no answer.** Production then logs a warning and goes on, so that a
   storage fault does not close a leaf. The model's question is always answered.
   Production symbols: `BPlusLeafGrain.ThrowIfTrimmedDuringReplayAsync`.

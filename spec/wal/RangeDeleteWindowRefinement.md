@@ -110,6 +110,10 @@ Two variants cover the older build. `OldFence` has one take-over by either build
   `ShardRootRangeDeleteWindowTests.A_bulk_switch_during_a_window_keeps_its_close_heads_apart_from_the_windows`
   and `TreeRangeDeleteFenceGrainTests.A_purge_during_a_window_drops_it_with_the_fences_row`.
   Production symbols: `TreeRangeDeleteWindow.CompactedHeads`.
+- **One close at a time.** A close under the window does not begin while another has no heads yet. No mutation removes
+  that: a delete that a second close leaves out stays recorded, and a later close takes it. This was checked in the base
+  configuration only, since the variants then run out of generations.
+  Production symbols: `TreeRangeDeleteFenceGrain.CloseDueIntentsAsync`.
 - **An older shard root.** It knows no window and holds on any open token, which holds more
   than the refined view.
   Production symbols: `HandOffMarkerCore.IsHeldOpen`.

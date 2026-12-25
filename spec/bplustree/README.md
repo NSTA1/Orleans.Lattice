@@ -37,7 +37,7 @@ refinement note mapping each construct to production and to detector tests.
 | `DivisionTurns` | 6 | 5 | 31 | 37 | 41 | 84450 |
 | `SecondDivision` | 7 | 1 | 15 | 26 | 21 | 90190 |
 | `RebuildDivision` | 3 | 2 | 15 | 15 | 18 | 58369 |
-| `DivisionTransfer` | 5 | 0 | 9 | 20 | 12 | 32487 |
+| `DivisionTransfer` | 5 | 0 | 9 | 21 | 12 | 32487 |
 | `ResumedDivision` | 8 | 1 | 10 | 19 | 17 | 2560 |
 
 `Actions` counts the disjuncts of `Next`, including the non-behavioural `Stutter`.

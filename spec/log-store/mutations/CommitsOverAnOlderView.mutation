@@ -1,0 +1,15 @@
+# Pairs with OffsetsOnce.
+MODULE: CommitsOverAnOlderView
+TARGET: OffsetsOnce
+CLASS: Invariant
+SUMMARY: the store takes a commit whose silo has an older view of TAIL
+PERTURBS: CommitStored
+
+--- FIND
+          /\ MayCommit(w)
+          /\ current[i]
+
+--- REPLACE
+          /\ MayCommit(w)
+
+--- END

@@ -1,0 +1,15 @@
+# Pairs with HandOffBound.
+MODULE: TakeOverKeepsAClaim
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: a new activation of the fence takes a claim for done whose heads are gone
+PERTURBS: TakeOver
+BOUNDS: Grows = FALSE, SameRange = TRUE, MaxTakeovers = 2, WithOldFence = TRUE, WithReader = FALSE
+
+--- FIND
+    /\ int' = [t \in Tokens |-> IF int[t] = "claimed" THEN "closing" ELSE int[t]]
+
+--- REPLACE
+    /\ int' = int
+
+--- END

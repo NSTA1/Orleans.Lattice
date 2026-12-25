@@ -340,7 +340,10 @@ from this specification.**
   A rebuild that discards an unreadable snapshot accepts that loss and is not
   modelled, and neither is the rebuild of a leaf that has latched stale. The variant
   checks no liveness property, because an operator could rebuild a leaf for ever.
-  Production symbols: `BPlusLeafGrain._projectionDiscarded`.
+  A second rebuild does not begin while the first is open. No mutation removes that:
+  it would only empty again what is empty, and every property of the variant holds
+  without the rule. Production runs one after the other, under the leaf's split gate.
+  Production symbols: `BPlusLeafGrain._projectionDiscarded`, `BPlusLeafGrain.EnterRebuildAfterDivisionAsync`.
 - **The re-seed reads the store and the calls in motion in one step.** `Resync` and
   `ShardRecover` take `RecoveredNext` and the orphans' ends atomically. Production
   reads the store's highest offset and the registry's unsettled window ends

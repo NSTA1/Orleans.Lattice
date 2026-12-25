@@ -54,6 +54,6 @@ layout every module follows, how to run TLC and why TLC runs in CI.
 
 | Module | Invariants | Properties | Actions | Mutations | Behaviour rows | Distinct states |
 |--------|------------|------------|---------|-----------|----------------|-----------------|
-| `WalTwoPhaseCommit` | 8 | 4 | 17 | 28 | 27 | 474,155 |
+| `WalTwoPhaseCommit` | 8 | 4 | 17 | 29 | 27 | 474,155 |
 
 The variants have 522,191 (`OldFirst`) and 498,743 (`NewFirst`) distinct states.

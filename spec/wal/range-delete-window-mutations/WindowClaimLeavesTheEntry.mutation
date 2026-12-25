@@ -1,0 +1,14 @@
+# Pairs with HandOffBound.
+MODULE: WindowClaimLeavesTheEntry
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: the claim of a close under the window does not raise the entry of the log shard
+PERTURBS: RecordCloses
+
+--- FIND
+    /\ entry' = Max2(entry, gen)
+    /\ whead'
+--- REPLACE
+    /\ entry' = entry
+    /\ whead'
+--- END

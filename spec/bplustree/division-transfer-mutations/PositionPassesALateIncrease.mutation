@@ -1,0 +1,14 @@
+# Pairs with NothingIsLost.
+MODULE: PositionPassesALateIncrease
+TARGET: NothingIsLost
+CLASS: Invariant
+SUMMARY: the old leaf hands on the end of the log as its position, although it has not read an increase below it
+PERTURBS: Divide
+
+--- FIND
+    /\ proven' = HasRead
+
+--- REPLACE
+    /\ proven' = Len(wal)
+
+--- END

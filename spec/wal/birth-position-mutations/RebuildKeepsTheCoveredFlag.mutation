@@ -1,0 +1,13 @@
+# Pairs with RebuildRepairs.
+MODULE: RebuildKeepsTheCoveredFlag
+TARGET: RebuildRepairs
+CLASS: Invariant
+SUMMARY: a rebuild without a snapshot goes on saying that one once covered the partition
+PERTURBS: Rebuild
+
+--- FIND
+                                  !.covered = FALSE,
+
+--- REPLACE
+
+--- END

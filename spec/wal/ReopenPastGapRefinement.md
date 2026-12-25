@@ -109,6 +109,10 @@ may happen, each a stop of the leaf or an append that is given up.
   same silo only. The `ReadStep` row of [`Refinement.md`](Refinement.md) says what a reader
   gets from such a shard.
   Production symbols: `WalShardGrain.OnActivateAsync`, `WalAbandonedFlushRegistry`.
+- **One activation at a time.** The store keeps the snapshot that claims more. In the model a leaf starts from its
+  snapshot and only reads on, so it never offers one that claims less, and no mutation removes that rule. In production
+  an activation that was replaced can still store its own.
+  Production symbols: `LeafSnapshotStorageGrain.MergeMonotone`.
 - **An empty partition.** A partition counts as empty only if no offset was ever assigned in
   it. A readable end of 0 is no proof, because the first append may be open.
   [`WalDurability.tla`](WalDurability.tla) models the pin of an empty partition.

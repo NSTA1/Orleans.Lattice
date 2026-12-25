@@ -99,7 +99,7 @@ for both copies, as it did before.
 | `CommitOutdated` | A batch of an older view is refused without asking, and alone | The generation check of `WalShardCommitFence.TryGetCondition`. | Yes: `PhaseTwoWorkerTests.A_locally_refused_stale_commit_leaves_the_fence_and_current_commits_intact`. |
 | `Confirm` | The caller is told that the batch is stored | The append returns after its own phase 2. | Yes: `AzureTableWalConfirmedAppendTests.A_commit_that_fails_before_the_next_append_passes_it` and `AzureTableWalConfirmedAppendTests.A_batch_of_a_replaced_silo_that_its_successor_has_passed`. |
 | `Tell` | The caller is told that it failed, and so are those of the later batches | `WalShardGrain.HandleFlushFailureAsync`. | Yes: `WalShardGrainTests.AppendAsync_multi_batch_failure_faults_failed_and_later_windows_and_pending`. |
-| `Resync` | The silo reads what lies above `TAIL`, and writes `TAIL` and the manifest | `AzureTableWalStorageProvider.ReconcileAsync`, once nothing of its own is under way. | Yes: `AzureTableWalTwoWriterCleanupTests.A_batch_whose_rows_the_new_owner_deleted_is_not_committed_on_a_shard_without_a_tail`. |
+| `Resync` | The silo reads what lies above `TAIL`, and writes `TAIL` and the manifest | `AzureTableWalStorageProvider.ReconcileAsync`, once the batches that started after the failed one have ended. The model waits for every batch of the silo; see the gap "Guards that no property needs". | Yes: `AzureTableWalTwoWriterCleanupTests.A_batch_whose_rows_the_new_owner_deleted_is_not_committed_on_a_shard_without_a_tail`. |
 | `Deletes` | The rows that it could not add go, whatever they are by now | `AzureTableWalStorageProvider.RollBackOrphanAsync` and `AzureTableWalStorageProvider.ReclaimFailedBatchesAsync`. | Yes: `AzureTableWalTwoWriterCleanupTests.A_slow_delete_of_a_replaced_silo_does_not_take_the_rows_the_new_owner_stored_since` and `AzureTableWalTwoWriterCleanupTests.A_batch_the_old_silo_commits_while_the_new_owner_deletes_it_is_not_confirmed`. |
 | `SiloStops` | A silo stops and the shard opens again, with a request that is still stored | A crash. **Environment action.** | Yes: `AzureTableWalConfirmedAppendTests.A_batch_above_an_unfinished_one_when_the_silo_stops`. |
 | `SecondSiloOpens` | A second silo opens the shard while the first one runs | An activation on another silo while the old one still answers. **Environment action.** | Yes: `AzureTableWalConfirmedAppendTests.A_batch_of_a_replaced_silo_that_its_successor_has_passed`. |
@@ -187,6 +187,20 @@ from this specification.**
   `AzureTableWalFailedAppendRecoveryTests.A_candidate_row_without_entry_rows_is_deleted_and_commits_nothing`. Nor does it have a committed batch above `TAIL`, which an old version
   could leave: production keeps it and deletes an uncommitted one that overlaps it.
   Production symbols: `AzureTableWalStorageProvider.PlanReconciliation`.
+- **Guards that no property needs.** Each of these was taken out alone, and every property held in all three
+  configurations. So no mutation removes them, and this module does not show what they are for.
+  - A resync waits until nothing of its silo is under way. Production waits only for the batches that started after
+    the failed one, and gives out no offset of an earlier one that is still under way (#6342). The run without the
+    wait covers that: such a batch belongs to an older view, and its own commit is refused.
+  - A silo that has to resync takes no new batch. With new batches it could put the resync off, since that waits for
+    them. No property says that a resync comes.
+  - It takes none either while it still deletes leftovers. A batch that starts at such a place fails, and nothing
+    else happens.
+  - A failure is told to the callers of the later batches too. Without that each of them hears the outcome of its own
+    batch, which is also true.
+  - After a refused commit, a batch of another length does not count as the silo's own. In the model the manifest
+    names at that place only the batch whose rows are there, so the length never decides.
+  Production symbols: `WalShardGrain.HandleFlushFailureAsync`, `WalShardGrain.InFlightPredecessorEndLocked`, `AzureTableWalStorageProvider.ProvePhaseTwoReplayAsync`.
 - **Small bounds.** Three batches of one or two offsets, two silos and two faults. A third silo,
   or a third fault in one history, is outside the model.
   No production symbol: a bound of the model.
