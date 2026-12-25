@@ -1,0 +1,14 @@
+# Pairs with TypeOK. It shows that the read position is checked against its domain.
+MODULE: ReadOnSkipsARecord
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: an open leaf reads past the end of the log
+PERTURBS: ReadOn
+
+--- FIND
+    /\ tail <= rp + 1
+    /\ rp' = rp + 1
+--- REPLACE
+    /\ tail <= rp + 1
+    /\ rp' = MaxOff \* MUTATION
+--- END

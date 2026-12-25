@@ -1,0 +1,12 @@
+# Pairs with RebuildRepairs. However often it is rebuilt, the leaf refuses.
+MODULE: RebuildIgnoresAGap
+TARGET: RebuildRepairs
+CLASS: Invariant
+SUMMARY: a rebuild keeps a readable snapshot and does not look whether the log still reaches down to it
+PERTURBS: Rebuild
+
+--- FIND
+                                  !.b = IF GapAbove THEN tail - 1 ELSE row.b,
+--- REPLACE
+                                  !.b = row.b, \* MUTATION
+--- END

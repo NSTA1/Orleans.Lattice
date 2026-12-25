@@ -1,0 +1,14 @@
+# Pairs with OpenLeafIsWhole. A leaf that has stored nothing does not notice.
+MODULE: TrimPassesThePin
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: the log is trimmed past the leaf's pin
+PERTURBS: Trim
+
+--- FIND
+    /\ tail <= pin
+    /\ tail' = pin + 1
+--- REPLACE
+    /\ tail < head
+    /\ tail' = head \* MUTATION
+--- END

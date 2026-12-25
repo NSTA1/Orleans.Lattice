@@ -1,0 +1,12 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: OtherWriteMovesAnOpening
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: another leaf's write moves the read position of a leaf that is still opening
+PERTURBS: OtherLeafWrites
+
+--- FIND
+    /\ rp' = IF up = "open" /\ rp = head - 1 THEN head ELSE rp
+--- REPLACE
+    /\ rp' = IF up \in {"open", "reading"} THEN head ELSE rp \* MUTATION
+--- END

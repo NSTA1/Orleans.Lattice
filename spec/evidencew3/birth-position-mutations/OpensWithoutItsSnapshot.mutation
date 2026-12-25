@@ -1,0 +1,12 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: OpensWithoutItsSnapshot
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: a leaf whose snapshot is gone opens from the log alone
+
+--- FIND
+    \/ SnapshotGone
+    \/ ByB
+--- REPLACE
+    \/ ByB
+--- END

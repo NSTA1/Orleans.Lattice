@@ -1,0 +1,11 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: LostClaimIsNotAsked
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: reproduces production before #7009 was fixed: a snapshot that claims nothing looks like a leaf that never held anything, although one once covered the partition
+
+--- FIND
+HeldSomething(h) == h >= 0 \/ row.covered \/ row.b = WholeLog
+--- REPLACE
+HeldSomething(h) == h >= 0 \/ row.b = WholeLog \* MUTATION
+--- END
