@@ -1,0 +1,12 @@
+# Pairs with IncreasesCount.
+MODULE: PassedOnWithoutItsAmounts
+TARGET: IncreasesCount
+CLASS: Invariant
+SUMMARY: a row is passed on without its amounts
+PERTURBS: Forward
+
+--- FIND
+!.at = Len(wal) + 1, !.r = r, !.v = a.v,
+--- REPLACE
+!.at = Len(wal) + 1, !.r = r, !.v = [a.v EXCEPT !.shows = {}],
+--- END

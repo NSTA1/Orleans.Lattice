@@ -1,0 +1,13 @@
+# Pairs with DeletedStaysDeleted. What follows from half of the repair of #7088: an old copy of a
+# pass that was given up arrives after the division, and is joined.
+MODULE: DivisionForgetsTheCopy
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a late copy is joined on a new leaf that knows the counter, and not which copy it contains
+BOUNDS: MaxCalls = 4, MaxCopies = 2, MaxOpens = 0, GivenUp = 2, Divides = 2
+
+--- FIND
+CopyInside(l) == IF Live(l.row) /\ l.row.known THEN l.newest ELSE 0
+--- REPLACE
+CopyInside(l) == 0
+--- END
