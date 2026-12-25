@@ -1,0 +1,12 @@
+# Pairs with OpeningBringsNothingBack. Found by a run on a cluster.
+MODULE: JoinedCopyOfTheOldShardIsNotChecked
+TARGET: OpeningBringsNothingBack
+CLASS: Invariant
+SUMMARY: a leaf that has only a plain copy does not check whether what the old shard had joined was deleted since
+BOUNDS: MaxMoves = 2, MaxCopies = 4
+
+--- FIND
+IsCounter(l, c) == c.joined \/ l.row.known
+--- REPLACE
+IsCounter(l, c) == (c.joined /\ c.sh = owner) \/ l.row.known
+--- END

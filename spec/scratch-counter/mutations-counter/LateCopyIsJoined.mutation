@@ -1,0 +1,11 @@
+# Pairs with DeletedStaysDeleted. This is #7038 as it was first fixed.
+MODULE: LateCopyIsJoined
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a copy that lands on a changed row is joined with it, also if a delete under that row is newer
+
+--- FIND
+late == \/ OldCopies \in {"skipped", "lands"} /\ Live(l.row) /\ v.ts < l.below
+--- REPLACE
+late == \/ FALSE
+--- END

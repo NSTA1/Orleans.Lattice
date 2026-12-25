@@ -1,0 +1,12 @@
+# Pairs with DeletedStaysDeleted. This is #7049.
+MODULE: SealedRowIsJoined
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a copy that comes back is joined with the old row the shard still holds sealed
+BOUNDS: MaxMoves = 2
+
+--- FIND
+joins == CanJoin(l, r) /\ ~(SealedRows # "joined" /\ sealed)
+--- REPLACE
+joins == CanJoin(l, r)
+--- END

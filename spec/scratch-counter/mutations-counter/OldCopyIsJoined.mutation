@@ -1,0 +1,11 @@
+# Pairs with DeletedStaysDeleted. This is #7050.
+MODULE: OldCopyIsJoined
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a copy older than the delete under the row is joined with the row
+
+--- FIND
+(\/ OldCopies \in {"skipped", "arrives"} /\ Live(l.row) /\ r.ts < l.below
+--- REPLACE
+(\/ FALSE
+--- END
