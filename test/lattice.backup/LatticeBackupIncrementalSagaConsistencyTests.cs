@@ -413,6 +413,10 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
         private static volatile string? s_failPrepareOn;
         private static volatile Hold? s_decision;
         private static volatile Hold? s_terminals;
+        private static Func<Task>? s_beforeCaptureGate;
+
+        /// <summary>Runs <paramref name="action"/> once, before the next capture takes its decision gate.</summary>
+        internal static void BeforeNextCaptureGate(Func<Task> action) => s_beforeCaptureGate = action;
 
         internal static void FailPrepareOn(string shardKey) => s_failPrepareOn = shardKey;
 
@@ -428,6 +432,7 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
         internal static void Reset()
         {
             s_failPrepareOn = null;
+            s_beforeCaptureGate = null;
             foreach (var hold in s_prepareHolds.Values) hold.Release.TrySetResult();
             s_prepareHolds.Clear();
             s_prepareObserved.Clear();
@@ -441,6 +446,11 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
         {
             var target = context.TargetId.Key.ToString() ?? string.Empty;
             var method = context.MethodName;
+            if (method == nameof(ITxRegistryGrain.AcquireCaptureGateAsync)
+                && Interlocked.Exchange(ref s_beforeCaptureGate, null) is { } beforeCaptureGate)
+            {
+                await beforeCaptureGate();
+            }
 
             // A saga's prepare reaches a shard through either method (issue #6900).
             var prepare = method is nameof(IShardRootGrain.SetManyAsync) or nameof(IShardRootGrain.SetManyPreparedAsync);
