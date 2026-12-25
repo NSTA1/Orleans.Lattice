@@ -1,0 +1,11 @@
+# Pairs with NothingComesBack. The rule before #7084.
+MODULE: HalfDividesBeforeTheEnd
+TARGET: NothingComesBack
+CLASS: Invariant
+SUMMARY: a new half divides before the division that made it has ended, and a deleted key comes back
+
+--- FIND
+MayDivide(l) == OldBuild > 0 \/ \A m \in Leaves : open[m].half # l
+--- REPLACE
+MayDivide(l) == TRUE
+--- END

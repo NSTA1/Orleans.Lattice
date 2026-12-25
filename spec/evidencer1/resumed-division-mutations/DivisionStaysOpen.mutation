@@ -1,0 +1,11 @@
+# Pairs with EveryDivisionEnds.
+MODULE: DivisionStaysOpen
+TARGET: EveryDivisionEnds
+CLASS: Temporal
+SUMMARY: a division that has stopped is never taken up again
+
+--- FIND
+Spec == Init /\ [][Next]_vars /\ WF_vars(GoOn)
+--- REPLACE
+Spec == Init /\ [][Next]_vars
+--- END

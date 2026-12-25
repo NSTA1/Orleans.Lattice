@@ -1,0 +1,12 @@
+# Pairs with ChainIsInOrder.
+MODULE: LeafKeepsItsEnd
+TARGET: ChainIsInOrder
+CLASS: Invariant
+SUMMARY: the leaf still covers the upper keys after the division has ended
+PERTURBS: EndDivision
+
+--- FIND
+end' = [end EXCEPT ![l] = d.key]
+--- REPLACE
+UNCHANGED end
+--- END

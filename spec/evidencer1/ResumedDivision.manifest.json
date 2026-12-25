@@ -1,0 +1,23 @@
+{
+  "mutations": "resumed-division-mutations",
+  "refinement": "ResumedDivisionRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 8,
+    "properties": 1,
+    "actions": 10,
+    "mutations": 19,
+    "behaviourRows": 17,
+    "distinctStates": 2560
+  },
+  "variants": {
+    "OldHalf": {
+      "distinctStates": 5047
+    },
+    "OldGap": {
+      "distinctStates": 15547
+    }
+  }
+}

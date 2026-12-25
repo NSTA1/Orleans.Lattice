@@ -1,0 +1,16 @@
+# Pairs with NothingIsReplaced.
+MODULE: CreateLooksOnlyAtItsOwnRows
+TARGET: NothingIsReplaced
+CLASS: Invariant
+SUMMARY: a dividing leaf decides a create-only write without asking for a row that has moved
+PERTURBS: Create
+
+--- FIND
+        /\ At(l, k) = 0
+        /\ ver' = ver + 1
+
+--- REPLACE
+        /\ Live(rows[l][k]) = 0
+        /\ ver' = ver + 1
+
+--- END
