@@ -3034,11 +3034,25 @@ internal sealed partial class LatticeGrain(
                         // branches had not settled, and reports how each of
                         // them eventually settles, so a stalled shard is
                         // attributable rather than invisible.
-                        var outstanding = DescribeOutstandingFanOutShards(shardBuckets, tasks);
-                        var timedOut = CreateFanOutRefusal(envelope, fanOutWait, shardBuckets.Count, outstanding);
-                        ReportAbandonedFanOutSettlement(all, shardBuckets, tasks, budget);
-                        throw AttributeFanOutRefusal(timedOut, shardBuckets, tasks, entries.Count, boundPhysicalTreeId)
-                            ?? timedOut;
+                        throw RefuseUnsettledFanOut(envelope, fanOutWait, all, shardBuckets, tasks, entries.Count, boundPhysicalTreeId);
+                    }
+                }
+
+                if (settled != all && IsRepeatedAfterRefusal(firstFault.Task.Exception!.InnerException!))
+                {
+                    // Issue #7093. This fault does not reach the caller: the batch is
+                    // sent again and can succeed. A branch of this attempt that is
+                    // still under way would then be stamped on arrival, above writes
+                    // acknowledged since. So wait for the branches, within what is
+                    // left of the same bound, and refuse the batch if that runs out.
+                    try
+                    {
+                        settled = await Task.WhenAny(all).WaitAsync(RemainingFanOutWait(fanOutWait, fanoutStartTicks));
+                    }
+                    catch (TimeoutException)
+                    {
+                        ObserveInBackground(all);
+                        throw RefuseUnsettledFanOut(envelope, fanOutWait, all, shardBuckets, tasks, entries.Count, boundPhysicalTreeId);
                     }
                 }
 
@@ -3076,7 +3090,7 @@ internal sealed partial class LatticeGrain(
                 ObserveInBackground(firstFault.Task);
                 try
                 {
-                    await all;
+                    await (all.IsCompletedSuccessfully ? all : FaultForCaller(all, tasks));
                 }
                 catch (LatticeSaturatedException refused) when (
                     AttributeFanOutRefusal(refused, shardBuckets, tasks, entries.Count, boundPhysicalTreeId) is { } attributed)
@@ -3280,7 +3294,17 @@ internal sealed partial class LatticeGrain(
             var shard = GetShardGrainByIndex(physicalTreeId, shardIdx);
             tasks[t++] = WriteToShardAsync(shard, bucket, predicate);
         }
-        var perShard = await Task.WhenAll(tasks);
+        var all = Task.WhenAll(tasks);
+        IReadOnlyList<string>[] perShard;
+        try
+        {
+            perShard = await all;
+        }
+        catch
+        {
+            await FaultForCaller(all, tasks);
+            throw;
+        }
 
         var total = 0;
         for (int i = 0; i < perShard.Length; i++)
@@ -5732,7 +5756,10 @@ internal sealed partial class LatticeGrain(
     /// </para>
     /// </summary>
     private bool TryInvalidateStaleAlias(Exception fault) =>
-        (fault is not ILatticeDomainFault || fault is LatticeTreePurgedException) && TryInvalidateStaleAlias();
+        IsStaleAliasFault(fault) && TryInvalidateStaleAlias();
+
+    private static bool IsStaleAliasFault(Exception fault) =>
+        fault is not ILatticeDomainFault || fault is LatticeTreePurgedException;
 
     /// <summary>
     /// Invalidates the cached <see cref="ShardMap"/> so the next routing call

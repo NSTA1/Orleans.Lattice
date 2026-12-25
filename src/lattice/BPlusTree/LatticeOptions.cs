@@ -4983,6 +4983,14 @@ public class LatticeOptions
     /// saga resumable on the caller's retry with the same operation id.
     /// </para>
     /// <para>
+    /// <b>It also bounds the wait before a batch is sent again.</b> When a
+    /// shard refuses its part because the shard has moved or is not ready, the
+    /// call sends the whole batch again, but only once every branch of the
+    /// refused attempt has ended (issue #7093). If they do not end within what
+    /// is left of this budget, the call is refused. Each attempt has the full
+    /// budget.
+    /// </para>
+    /// <para>
     /// <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> means every
     /// branch is awaited however long it takes. The registered
     /// options validator rejects zero and any other negative value: zero would

@@ -217,6 +217,10 @@ public interface ILattice : IGrainWithStringKey
     /// the affected keys rather than assume the batch has quiesced. When no branch
     /// faults the call still awaits every one of them, because the per-entry
     /// <c>Set</c> events are published only once all shard writes have committed.
+    /// A fault that the call answers by sending the batch again itself, such as a
+    /// moved shard, is no failure: the call first waits for the other branches, within
+    /// <see cref="LatticeOptions.SetManyFanOutBudget"/>, so that none of them can land
+    /// after the batch was acknowledged.
     /// </para>
     /// <para>
     /// <b>Partial admission.</b> A batch refused with
