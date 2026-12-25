@@ -3959,6 +3959,8 @@ internal sealed partial class BPlusLeafGrain(
         && row.Timestamp == reapAt
         && (wasExpired ? row.IsExpired(DateTimeOffset.UtcNow.Ticks) : row.IsTombstone);
 
+    private static bool IsHandedOver(string key, string? from) => from is not null && string.CompareOrdinal(key, from) >= 0;
+
     private async Task<LeafCompactionResult> CompactTombstonesCoreAsync(TimeSpan gracePeriod, HybridLogicalClock? reapCeiling)
     {
         // Clock starts here, not at the scan loop. The replay barrier below is
@@ -4057,6 +4059,11 @@ internal sealed partial class BPlusLeafGrain(
         // later, so the leaf cannot be marked as done then.
         var scanned = _mutationsInFlight == 0 ? state.State.Version.Clone() : null;
         var anyInGraceRemaining = false;
+
+        // A division that has not ended still hands over every row from its key on. The new leaf may hold an older one
+        // of a key deleted since, and would keep it if the delete were removed here (issue #7109). It removes them itself.
+        var handsOverFrom = HasInterruptedSplit ? state.State.SplitKey : null;
+        var heldBack = false;
         var tombstonesRemoved = 0;
         var expiredRemoved = 0;
 
@@ -4117,7 +4124,10 @@ internal sealed partial class BPlusLeafGrain(
                 {
                     if (lww.Timestamp.WallClockTicks <= cutoff && BelowReapCeiling(lww.Timestamp, reapCeiling))
                     {
-                        toRemove.Add((key, lww.Timestamp, false));
+                        if (IsHandedOver(key, handsOverFrom))
+                            heldBack = true;
+                        else
+                            toRemove.Add((key, lww.Timestamp, false));
                     }
                     else
                     {
@@ -4136,7 +4146,10 @@ internal sealed partial class BPlusLeafGrain(
                 {
                     if (lww.ExpiresAtTicks <= cutoff && BelowReapCeiling(lww.Timestamp, reapCeiling))
                     {
-                        toRemove.Add((key, lww.Timestamp, true));
+                        if (IsHandedOver(key, handsOverFrom))
+                            heldBack = true;
+                        else
+                            toRemove.Add((key, lww.Timestamp, true));
                     }
                     else
                     {
@@ -4268,7 +4281,7 @@ internal sealed partial class BPlusLeafGrain(
         // missed flush before deactivation simply causes the next activation
         // to re-scan once (no data loss).
         // Not the version of now: it covers writes this turn took in after its scan.
-        if (!anyInGraceRemaining && !truncated && scanned is not null)
+        if (!anyInGraceRemaining && !truncated && !heldBack && scanned is not null)
             state.State.LastCompactionVersion = scanned;
 
         var elapsedTotalMs = (Stopwatch.GetTimestamp() - startTicks) * 1000.0 / Stopwatch.Frequency;
@@ -4346,7 +4359,7 @@ internal sealed partial class BPlusLeafGrain(
         // event - bypass the c2-xxviii coalescing window.
         await PublishDigestUpwardInlineAsync();
 
-        return truncated
+        return truncated || heldBack
             ? LeafCompactionResult.Truncated(entriesRemoved)
             : LeafCompactionResult.Complete(entriesRemoved);
     }

@@ -52,7 +52,8 @@ internal readonly record struct LeafCompactionResult
 
     /// <summary>
     /// Whether this turn reached the end of the leaf before its work budget was
-    /// spent. <see langword="false"/> means the pass was truncated and the leaf
+    /// spent. <see langword="false"/> means the pass was truncated, or left out
+    /// entries a division has yet to hand over (issue #7109), and the leaf
     /// still holds condemned entries, so its dirty mark must survive and a
     /// later pass must re-nominate it. See the type remarks.
     /// </summary>

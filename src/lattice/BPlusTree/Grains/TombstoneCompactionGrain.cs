@@ -1312,7 +1312,7 @@ internal sealed class TombstoneCompactionGrain(
                         catch (Exception retainEx)
                         {
                             logger.LogWarning(retainEx,
-                                "Leaf {LeafId} of shard {ShardKey} compacted only partially within its work budget and its dirty mark could not be retained above the pass watermark; failing the batch so the drain cannot discard it.",
+                                "Leaf {LeafId} of shard {ShardKey} compacted only partially, within its work budget or beside an unfinished division, and its dirty mark could not be retained above the pass watermark; failing the batch so the drain cannot discard it.",
                                 dirtyLeafId, shardKey);
                             throw;
                         }
@@ -1325,7 +1325,7 @@ internal sealed class TombstoneCompactionGrain(
                         if (logger.IsEnabled(LogLevel.Debug))
                         {
                             logger.LogDebug(
-                                "Leaf {LeafId} of shard {ShardKey} reaped {EntriesRemoved} entries and stopped on its work budget; its dirty mark is retained above the pass watermark so the next pass re-nominates it.",
+                                "Leaf {LeafId} of shard {ShardKey} reaped {EntriesRemoved} entries and left others, for its work budget or to an unfinished division; its dirty mark is retained above the pass watermark so the next pass re-nominates it.",
                                 dirtyLeafId, shardKey, leafResult.EntriesRemoved);
                         }
                     }

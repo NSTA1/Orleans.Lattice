@@ -51,6 +51,28 @@ public partial class BPlusLeafGrainTests
         Assert.That(await leaf.Grain.CompactTombstonesAsync(TimeSpan.Zero), Is.EqualTo(LeafCompactionResult.Complete(1)));
     }
 
+    /// <summary>
+    /// The new leaf may hold the live row that the delete here is meant for, so the division must still find it
+    /// (issue #7109). The leaf's own part is compacted meanwhile, and nothing waits for the division.
+    /// </summary>
+    [TestCase(Picked.Delete)]
+    [TestCase(Picked.ExpiredRow)]
+    public async Task Compaction_leaves_what_an_interrupted_division_hands_over(Picked picked)
+    {
+        var leaf = await LeafWithTwoRowsToCompactAsync(picked);
+        var row = leaf.State.State;
+        (row.SplitKey, row.OldNextSibling, row.SplitInFlight) = ("b", row.NextSibling, true);
+        row.SplitSiblingId = GrainId.Create("leaf", Guid.NewGuid().ToString("N"));
+
+        Assert.That(await leaf.Grain.CompactTombstonesAsync(TimeSpan.Zero), Is.EqualTo(LeafCompactionResult.Truncated(1)));
+        Assert.That(await leaf.Grain.CompactTombstonesAsync(TimeSpan.Zero), Is.EqualTo(LeafCompactionResult.Truncated(0)));
+        Assert.That(leaf.Grain.CacheForTest.ContainsKey("a"), Is.False);
+        Assert.That(leaf.Grain.CacheForTest.ContainsKey("b"), Is.True);
+
+        row.SplitInFlight = false;
+        Assert.That(await leaf.Grain.CompactTombstonesAsync(TimeSpan.Zero), Is.EqualTo(LeafCompactionResult.Complete(1)));
+    }
+
     private static Task<LeafCompactionResult> CompactUpToItsFirstLogWrite(DeferredWorkLeaf leaf, out TaskCompletionSource firstWrite)
     {
         firstWrite = leaf.Writer!.HoldAppends = new TaskCompletionSource();
