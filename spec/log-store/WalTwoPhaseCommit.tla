@@ -17,6 +17,10 @@ EXTENDS Integers, FiniteSets
 \* Two silos may believe that they own the shard. Each commits only while it has the latest
 \* view of TAIL. That stops a commit. It does not stop a confirmation, which asks nobody.
 \*
+\* A silo that was replaced may not know it. The new one can have left a free place below TAIL, where
+\* a batch failed, and once it has resynced its readers pass that place. So a silo without a view of
+\* TAIL starts nothing at or below it (#7107).
+\*
 \* The other models of the log take a confirmed record for a stored one. ConfirmedIsVisible is
 \* that assumption. See Refinement.md.
 CONSTANTS
@@ -43,6 +47,7 @@ VARIABLES
     mani,     \* the store: the batch the manifest names at an offset
     tail,     \* the store: TAIL
     owns,     \* the silos that believe to own the shard
+    passed,   \* how far readers can have come: TAIL, as the last resync wrote it
     nxt,      \* the next offset each would assign
     last,     \* the batch of each that reached phase 2 last
     known,    \* whether each holds a view of TAIL
@@ -55,7 +60,7 @@ VARIABLES
 batches == <<start, len, silo, ph, before, fresh>>
 answers == <<conf, told>>
 store == <<rows, mani, tail>>
-views == <<owns, nxt, last, known, current, failed, sick, doomed>>
+views == <<owns, passed, nxt, last, known, current, failed, sick, doomed>>
 vars == <<batches, answers, store, views, faults>>
 
 Max(x, y) == IF x > y THEN x ELSE y
@@ -80,6 +85,7 @@ TypeOK ==
     /\ mani \in [Offs -> Writes \cup {None}]
     /\ tail \in NoTail..(MaxOff - 1)
     /\ owns \subseteq Silos
+    /\ passed \in NoTail..(MaxOff - 1)
     /\ nxt \in [Silos -> 0..MaxOff]
     /\ last \in [Silos -> Writes \cup {None}]
     /\ known \in [Silos -> BOOLEAN]
@@ -119,6 +125,11 @@ OneAnswer == conf \cap told = {}
 \* may have been stored and the answer lost. The caller's retry is a batch of its own.
 VisibleStays == [][\A w \in Writes : Visible(w) => Visible(w)']_vars
 
+\* Readers skip a free place once a silo has resynced past it. No batch becomes visible there later. A
+\* silo's own batches may still become visible in any order while it has not resynced.
+NoBatchAppearsBelowReaders ==
+    [][\A w \in Writes : Visible(w)' /\ ~Visible(w) => start[w] > passed]_vars
+
 \* Every caller gets an answer.
 EveryWriteAnswered == \A w \in Writes : (ph[w] # "new") ~> (w \in conf \cup told)
 
@@ -140,6 +151,7 @@ Init ==
     /\ mani = [o \in Offs |-> None]
     /\ tail = NoTail
     /\ owns = {1}
+    /\ passed = NoTail
     /\ nxt = [i \in Silos |-> 0]
     /\ last = [i \in Silos |-> None]
     /\ known = [i \in Silos |-> FALSE]
@@ -170,7 +182,7 @@ Start(i, l) ==
     /\ nxt' = [nxt EXCEPT ![i] = @ + l]
     /\ known' = [known EXCEPT ![i] = TRUE]
     /\ current' = [current EXCEPT ![i] = IF known[i] THEN @ ELSE TRUE]
-    /\ UNCHANGED <<before, answers, store, owns, last, failed, sick, doomed, faults>>
+    /\ UNCHANGED <<before, answers, store, owns, passed, last, failed, sick, doomed, faults>>
 
 \* A silo without a view that finds TAIL at or past its next offset has to resync.
 StartsTooLow(i) ==
@@ -179,7 +191,7 @@ StartsTooLow(i) ==
     /\ ~known[i]
     /\ nxt[i] <= tail
     /\ sick' = [sick EXCEPT ![i] = TRUE]
-    /\ UNCHANGED <<batches, answers, store, owns, nxt, last, known, current, failed, doomed, faults>>
+    /\ UNCHANGED <<batches, answers, store, owns, passed, nxt, last, known, current, failed, doomed, faults>>
 
 RowsStored(w) ==
     /\ ph[w] = "writing"
@@ -188,7 +200,7 @@ RowsStored(w) ==
     /\ ph' = [ph EXCEPT ![w] = "queued"]
     /\ before' = [before EXCEPT ![w] = last[silo[w]]]
     /\ last' = [last EXCEPT ![silo[w]] = w]
-    /\ UNCHANGED <<start, len, silo, fresh, answers, mani, tail, owns, nxt, known, current, failed, sick, doomed, faults>>
+    /\ UNCHANGED <<start, len, silo, fresh, answers, mani, tail, owns, passed, nxt, known, current, failed, sick, doomed, faults>>
 
 \* The place is taken, by this silo's own leftovers or by another silo's batch. The silo cannot
 \* tell them apart, so it deletes nothing here: the batch fails, and the resync decides.
@@ -211,7 +223,7 @@ RowsFail(w, late) ==
     /\ faults' = faults + 1
     /\ ph' = [ph EXCEPT ![w] = IF late THEN "late" ELSE "norows"]
     /\ failed' = [failed EXCEPT ![silo[w]] = @ \cup {start[w]}]
-    /\ UNCHANGED <<start, len, silo, before, fresh, answers, store, owns, nxt, last, known, current, sick, doomed>>
+    /\ UNCHANGED <<start, len, silo, before, fresh, answers, store, owns, passed, nxt, last, known, current, sick, doomed>>
 
 RowsStoredLate(w) ==
     /\ ph[w] = "late"
@@ -242,7 +254,7 @@ CommitStored(i) ==
           /\ AddToManifest(w)
           /\ ph' = [ph EXCEPT ![w] = "committed"]
     /\ current' = [j \in Silos |-> j = i]
-    /\ UNCHANGED <<start, len, silo, before, fresh, answers, rows, owns, nxt, last, known, failed, sick, doomed, faults>>
+    /\ UNCHANGED <<start, len, silo, before, fresh, answers, rows, owns, passed, nxt, last, known, failed, sick, doomed, faults>>
 
 \* A failure takes every batch that waits with it. Its own outcome may be unknown: stored,
 \* and reported as failed.
@@ -261,7 +273,7 @@ CommitFails(i, stored) ==
     /\ ph' = [w \in Writes |-> IF w \in Queued(i) THEN "refused" ELSE ph[w]]
     /\ failed' = [failed EXCEPT ![i] = @ \cup {start[w] : w \in Queued(i)}]
     /\ LosesView(i)
-    /\ UNCHANGED <<start, len, silo, before, answers, rows, owns, nxt, last, sick, doomed>>
+    /\ UNCHANGED <<start, len, silo, before, answers, rows, owns, passed, nxt, last, sick, doomed>>
 
 \* TAIL has moved since the silo read it. The store refuses the commit. The silo then looks
 \* whether its own first try was stored and only the answer was lost: a batch of the same length
@@ -280,7 +292,7 @@ CommitRefused(i) ==
           ELSE /\ ph' = [v \in Writes |-> IF v \in Queued(i) THEN "refused" ELSE ph[v]]
                /\ failed' = [failed EXCEPT ![i] = @ \cup {start[v] : v \in Queued(i)}]
     /\ LosesView(i)
-    /\ UNCHANGED <<start, len, silo, before, answers, store, owns, nxt, last, current, sick, doomed, faults>>
+    /\ UNCHANGED <<start, len, silo, before, answers, store, owns, passed, nxt, last, current, sick, doomed, faults>>
 
 \* A batch claimed under an older view is refused without asking the store, and alone.
 CommitOutdated(i) ==
@@ -289,7 +301,7 @@ CommitOutdated(i) ==
        IN /\ w \notin fresh \/ ~MayCommit(w)
           /\ ph' = [ph EXCEPT ![w] = "refused"]
           /\ failed' = [failed EXCEPT ![i] = @ \cup {start[w]}]
-    /\ UNCHANGED <<start, len, silo, before, fresh, answers, store, owns, nxt, last, known, current, sick, doomed, faults>>
+    /\ UNCHANGED <<start, len, silo, before, fresh, answers, store, owns, passed, nxt, last, known, current, sick, doomed, faults>>
 
 ---------------------------------------------------------------------------
 \* The answer to the caller.
@@ -320,7 +332,7 @@ Tell(w) ==
     /\ told' = told \cup {v \in Of(silo[w]) : Unanswered(v) /\ start[v] >= start[w]}
     /\ failed' = [failed EXCEPT ![silo[w]] = @ \cup {start[w]}]
     /\ sick' = [sick EXCEPT ![silo[w]] = TRUE]
-    /\ UNCHANGED <<batches, conf, store, owns, nxt, last, known, current, doomed, faults>>
+    /\ UNCHANGED <<batches, conf, store, owns, passed, nxt, last, known, current, doomed, faults>>
 
 ---------------------------------------------------------------------------
 \* The resync. It reads TAIL and what lies above it, and writes TAIL and the manifest: one step,
@@ -347,6 +359,7 @@ Reconciles(i, r, m, t, known0) ==
     IN /\ mani' = [o \in Offs |-> IF o \in plan.add THEN r[o] ELSE m[o]]
        /\ rows' = r
        /\ tail' = end
+       /\ passed' = end
        /\ doomed' = [doomed EXCEPT ![i] = @ \cup left]
        /\ nxt' = [nxt EXCEPT ![i] = end + 1]
        /\ failed' = [failed EXCEPT ![i] = {o \in known0 : o > end}]
@@ -359,7 +372,7 @@ Deletes(i) ==
     /\ doomed[i] # {}
     /\ rows' = [o \in Offs |-> IF o \in doomed[i] THEN None ELSE rows[o]]
     /\ doomed' = [doomed EXCEPT ![i] = {}]
-    /\ UNCHANGED <<batches, answers, mani, tail, owns, nxt, last, known, current, failed, sick, faults>>
+    /\ UNCHANGED <<batches, answers, mani, tail, owns, passed, nxt, last, known, current, failed, sick, faults>>
 
 \* A shard resyncs once nothing of its own is under way.
 Resync(i) ==

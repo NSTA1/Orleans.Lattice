@@ -77,6 +77,7 @@ for both copies, as it did before.
 | `rows` | The stored rows, by first offset | The batch partitions (`AzureTableWalStorageProvider.BuildBatchPartitionKey`). |
 | `mani`, `tail` | The manifest, and how far the log is committed | The manifest rows and the `TAIL` row. |
 | `owns` | The silos that believe they own the shard | The activations of one `WalShardGrain`, two while the shard moves. |
+| `passed` | How far readers can have come: `TAIL` as the last resync wrote it | Not a production variable: what the property compares with. |
 | `nxt`, `sick` | The next offset, and that the silo has to resync first | The allocator of `WalShardGrain` and its latched failure. |
 | `failed` | The batches that the silo knows to have failed | `WalShardFailedBatches`. |
 | `doomed` | The rows that a resync is still to delete | The rest of the plan of `AzureTableWalStorageProvider.ReconcileOnceAsync`, and `AzureTableWalStorageProvider.ReclaimFailedBatchesAsync`. |
@@ -117,6 +118,7 @@ for both copies, as it did before.
 | `OneAnswer` | A caller hears one result. | Yes: `WalShardGrainTests.AppendAsync_multi_batch_failure_faults_failed_and_later_windows_and_pending`. |
 | `VisibleStays` | A batch that readers may have seen is not removed, also when its caller was told that it failed. | Yes: `AzureTableWalStorageProviderOverlapIntegrationTests.A_failed_commit_that_reconcile_rolls_forward_is_not_reclaimed`. |
 | `ResyncFreesTheNextPlace` | A leftover costs one failed append and one resync, and does not stop the shard. | Yes: `AzureTableWalFailedAppendRecoveryTests.The_shard_writes_on_after_storage_failed_for_a_while` and `AzureTableWalFailedAppendRecoveryTests.An_abandoned_append_that_stores_its_rows_later_does_not_block_the_shard`. |
+| `NoBatchAppearsBelowReaders` | Once an activation has resynced, no batch becomes visible below what its readers can have passed. | Yes: `AzureTableWalStorageProviderReplacedWriterTests.Replaced_activation_confirms_no_write_in_a_free_place_that_readers_have_passed` and `AzureTableWalStorageProviderReplacedWriterTests.Own_appends_of_one_activation_may_still_finish_out_of_order`. |
 | `EveryWriteAnswered` | No caller waits for ever. | Yes: `PhaseTwoWorkerTests.EnqueueAsync_failure_faults_every_commit_in_the_coalesced_group`. |
 
 ## Excluded properties
@@ -136,7 +138,8 @@ from this specification.**
   take the rows of a newer silo between that silo's two phases. A separate run with such a silo
   showed this in both orders, in a trace of twelve states. No rule of the newer silo prevents
   it. The risk ends when no silo of the older version runs, and it needs a shard that both
-  believe to own.
+  believe to own. An older silo can also start a batch at a free place below `TAIL` (#7107). The variants do not let
+  it, and leave out `NoBatchAppearsBelowReaders`.
   No production symbol: the code that deletes this way is in the older version only.
 - **A resync reads and writes in one step.** It reads `TAIL` first and writes it conditionally, so
   it starts again if another silo has written meanwhile. Its deletions are a step of their own. A
@@ -149,12 +152,13 @@ from this specification.**
   above it blocks nothing: after a resync the next batch is admitted without that query. Pinned by
   `AzureTableWalFailedAppendRecoveryTests.A_leftover_that_starts_below_the_tail_and_reaches_above_it_blocks_nothing`.
   Production symbols: `AzureTableWalStorageProvider.FindOverlappingWrittenBatchAsync`.
-- **A batch at a free place below `TAIL`.** The model keeps a silo without a view of `TAIL` from starting a batch at or below
-  it. Production reads `TAIL` again and refuses the batch only if another one overlaps it. If the place is free, for example because
-  the rows of the batch there were never stored, a replaced silo can store and confirm a batch in it. Readers that have
-  passed the place skip it, a known issue (#7107). No property here notices such a batch, so no mutation removes the
-  model's check.
-  Production symbols: `AzureTableWalStorageProvider.ClaimOverlapFreeAsync`.
+- **Only an append reads `TAIL`.** In the model a silo gets its view of `TAIL` when it starts a batch. In production another
+  call can have filled the view before, and the append then does not read `TAIL` itself. So the view remembers the `TAIL` it
+  was filled with, and the append is compared with that. A repeated append of a batch that is committed at the same
+  start is accepted, and the model has none. Pinned by
+  `AzureTableWalStorageProviderReplacedWriterTests.Replaced_activation_confirms_no_write_in_a_free_place_that_readers_have_passed`
+  and `AzureTableWalStorageProviderReplacedWriterTests.Repeated_append_of_a_committed_batch_below_TAIL_still_succeeds`.
+  Production symbols: `AzureTableWalStorageProvider.ClaimOverlapFreeAsync`, `WalShardCommitFence.StartsAtOrBelowFilledTail`.
 - **Batches wait alone.** Production commits up to 49 batches in one transaction. Here each has a
   commit of its own, lowest first among those that wait, and a failure takes all that wait.
   Production symbols: `PhaseTwoWorker.CommitBatchAsync`.
@@ -167,8 +171,9 @@ from this specification.**
   `WalMoveTargetLeftoverIntegrationTests.A_leftover_above_a_gap_stops_the_move`.
   Production symbols: `LatticeAdminGrain.FirstDivergentOffsetAsync`.
 - **Trims are not modelled.** Nothing here removes a confirmed batch on purpose. The trim sweep
-  deletes rows without a manifest line at or below `TAIL`. That is safe only while no batch is written or committed
-  there, which production does not ensure in one order (#7107).
+  deletes rows without a manifest line at or below `TAIL`. A slow batch of the same silo can still be committed there.
+  What protects it is that a trim goes only as far as every reader has acknowledged. That a batch of a replaced silo
+  does not come below the readers is `NoBatchAppearsBelowReaders`.
   Production symbols: `AzureTableWalStorageProvider.SweepEntryRowsAsync`.
 - **What a failed write does to its caller is not modelled.** A batch that was reported as failed
   can become visible at the next resync. That was already so for one that followed `TAIL` without

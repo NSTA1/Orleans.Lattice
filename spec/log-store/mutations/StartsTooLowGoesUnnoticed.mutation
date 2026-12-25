@@ -7,9 +7,9 @@ PERTURBS: StartsTooLow
 
 --- FIND
     /\ sick' = [sick EXCEPT ![i] = TRUE]
-    /\ UNCHANGED <<batches, answers, store, owns, nxt, last, known, current, failed, doomed, faults>>
+    /\ UNCHANGED <<batches, answers, store, owns, passed, nxt, last, known, current, failed, doomed, faults>>
 --- REPLACE
     /\ sick' = [sick EXCEPT ![i] = TRUE]
     /\ faults' = MaxFaults + 1 \* MUTATION
-    /\ UNCHANGED <<batches, answers, store, owns, nxt, last, known, current, failed, doomed>>
+    /\ UNCHANGED <<batches, answers, store, owns, passed, nxt, last, known, current, failed, doomed>>
 --- END

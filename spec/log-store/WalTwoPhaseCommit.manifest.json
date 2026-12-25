@@ -6,18 +6,18 @@
   ],
   "counts": {
     "invariants": 8,
-    "properties": 3,
+    "properties": 4,
     "actions": 17,
-    "mutations": 27,
-    "behaviourRows": 26,
-    "distinctStates": 474139
+    "mutations": 28,
+    "behaviourRows": 27,
+    "distinctStates": 474155
   },
   "variants": {
     "OldFirst": {
       "distinctStates": 522191
     },
     "NewFirst": {
-      "distinctStates": 498727
+      "distinctStates": 498743
     }
   }
 }

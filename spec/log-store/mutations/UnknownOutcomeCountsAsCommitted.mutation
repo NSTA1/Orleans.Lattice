@@ -20,8 +20,8 @@ PERTURBS: CommitFails
 
 --- FIND
     /\ LosesView(i)
-    /\ UNCHANGED <<start, len, silo, before, answers, rows, owns, nxt, last, sick, doomed>>
+    /\ UNCHANGED <<start, len, silo, before, answers, rows, owns, passed, nxt, last, sick, doomed>>
 --- REPLACE
     /\ LosesView(i)
-    /\ UNCHANGED <<start, len, silo, before, told, rows, owns, nxt, last, sick, doomed>>
+    /\ UNCHANGED <<start, len, silo, before, told, rows, owns, passed, nxt, last, sick, doomed>>
 --- END

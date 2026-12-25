@@ -1,0 +1,14 @@
+# Pairs with NoBatchAppearsBelowReaders. Production before #7107 was fixed. The new silo has left a free
+# place below TAIL, and the one it has replaced confirms a batch there.
+MODULE: StartsBelowTail
+TARGET: NoBatchAppearsBelowReaders
+CLASS: Action
+SUMMARY: reproduces production before #7107 was fixed: a silo without a view of TAIL reads it and starts a batch at a free place below it
+PERTURBS: Start
+
+--- FIND
+    /\ known[i] \/ nxt[i] > tail
+    /\ LET w == Next1
+--- REPLACE
+    /\ LET w == Next1 \* MUTATION
+--- END
