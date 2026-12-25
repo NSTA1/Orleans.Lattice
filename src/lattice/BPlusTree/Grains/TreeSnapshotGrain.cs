@@ -1323,7 +1323,10 @@ internal sealed partial class TreeSnapshotGrain(
                 // the row it replaces to a leaf behind, and a commit stores the value there before the
                 // prepare goes. So a value whose prepare is not seen here is found as a row.
                 var open = await walk.CurrentLeaf.GetPendingMutationsForSlotsAsync(slots, virtualShardCount);
-                if (open.Count > 0) (prepares ??= []).AddRange(open.Where(static prepare => !prepare.SupersededByRow));
+                // One that a newer row replaces brings no value, but a division can take that row away before
+                // the leaf is read below, and the leaf then shows the prepare's value. The newer row can be a
+                // delete, so the leaves behind are asked for this key too.
+                if (open.Count > 0) (prepares ??= []).AddRange(open);
             }
 
             // The entries and the leaf's chain link come back from one leaf
@@ -1447,7 +1450,7 @@ internal sealed partial class TreeSnapshotGrain(
         var values = new List<(LwwEntry Entry, bool IsChange)>();
         foreach (var prepare in prepares)
         {
-            if (decisions.GetValueOrDefault(prepare.TransactionId) != TxStatus.Committed) continue;
+            if (prepare.SupersededByRow || decisions.GetValueOrDefault(prepare.TransactionId) != TxStatus.Committed) continue;
             var value = new LwwValue<byte[]>
             {
                 Value = prepare.Value,

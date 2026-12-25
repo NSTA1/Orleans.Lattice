@@ -68,6 +68,42 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
 
         Assert.That(copy, Is.EqualTo(new[] { "batch", "absent" }));
     }
+
+    /// <summary>
+    /// The key is deleted while its leaf still has it. Between the copy's two calls to that leaf, a division
+    /// takes the delete to the new one, and the leaf then shows the batch's value as live.
+    /// </summary>
+    [Test]
+    public async Task A_key_deleted_after_the_batch_was_prepared_stays_deleted_when_its_leaf_divides_while_it_is_copied()
+    {
+        var (id, tree, all) = await CreateOneShardAsync();
+        var (dividing, held) = await SecondLeafAsync(id);
+        string[] keys = [all[0], held[^1]];
+        var decided = Hold.Arm(nameof(IShardRootGrain.AppendTxTerminalAsync), typeof(AtomicWriteGrain));
+        var batch = StartBatch(tree, keys, deletes: false);
+        await (await Task.WhenAny(decided, batch)).WaitAsync(Limit);
+        await Leaf(dividing).DeleteAsync(keys[1]);
+        Assert.That((await Leaf(dividing).GetPendingMutationsForSlotsAsync([0], 1)).Select(static prepare => prepare.SupersededByRow), Is.EqualTo(new[] { true }), "precondition: the delete is newer");
+        var between = Hold.Arm(nameof(IBPlusLeafGrain.GetLiveRawEntriesAndNextSiblingAsync), typeof(TreeSnapshotGrain), dividing);
+
+        var snapshot = SnapshotAsync(tree, $"{id}-copy");
+        await (await Task.WhenAny(between, snapshot)).WaitAsync(Limit);
+        var range = await DivideAsync(dividing, held[0], ends: false);
+        Assert.Multiple(async () =>
+        {
+            Assert.That((await Leaf(dividing).GetPendingMutationsForSlotsAsync([0], 1)).Select(static prepare => prepare.SupersededByRow), Is.EqualTo(new[] { false }), "precondition: the delete has gone");
+            Assert.That((await Leaf(range.NextSibling!.Value).GetRawEntryAsync(keys[1]))?.IsTombstone, Is.True, "precondition: the new leaf has it");
+            Assert.That(string.CompareOrdinal(keys[1], range.KeyRange.HighKeyExclusive) < 0, Is.True, "precondition: the range is as before");
+        });
+        Hold.Release(nameof(IBPlusLeafGrain.GetLiveRawEntriesAndNextSiblingAsync));
+        await snapshot;
+
+        Assert.That(await ReadAsync($"{id}-copy", keys), Is.EqualTo(new[] { "batch", "absent" }));
+        Assert.That(await ReadAsync($"{id}-copy", all.Except(keys)), Is.All.EqualTo("old"), "the copy has the rest");
+        Hold.ReleaseAll();
+        await batch.WaitAsync(Limit);
+    }
+
     /// <summary>
     /// Issue #7111: the shards are copied one after the other, and the batch commits after the first
     /// one was copied. It was not decided when the shards were locked, so the copy has nothing of it.
@@ -200,19 +236,8 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
     private async Task<(string[] Keys, string[] Copy)> SnapshotBesideABatchAsync(
         bool deletes, bool divisionHasEnded, bool isDecided, bool deletesLater = false)
     {
-        var id = $"open-batch-{Guid.NewGuid():N}";
-        await _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
-            .RegisterAsync(id, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = 4 });
-        var tree = _cluster.GrainFactory.GetGrain<ILattice>(id);
-        var all = Enumerable.Range(0, 24).Select(static i => $"k-{i:D2}").ToArray();
-        foreach (var key in all)
-        {
-            await tree.SetAsync(key, "old"u8.ToArray());
-        }
-
-        var shard = _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{id}/0");
-        var dividing = (await Leaf((await shard.GetLeftmostLeafIdAsync())!.Value).GetNextSiblingAsync())!.Value;
-        var held = await Leaf(dividing).GetKeysAsync();
+        var (id, tree, all) = await CreateOneShardAsync();
+        var (dividing, held) = await SecondLeafAsync(id);
         string[] keys = [all[0], held[^1]];
 
         var decided = Hold.Arm(isDecided ? nameof(IShardRootGrain.AppendTxTerminalAsync) : nameof(ITxRegistryGrain.MarkCommittedAsync), typeof(AtomicWriteGrain));
@@ -220,22 +245,7 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
         await (await Task.WhenAny(decided, batch)).WaitAsync(Limit);
         Assert.That(batch.IsCompleted, Is.False, "precondition: the batch is open");
 
-        // New keys in front of the batch's key, so that its row moves. As when a silo stops, an
-        // interrupted division stays where it is: behind the move of the rows, before its end.
-        Hold.InterruptsDivisions = !divisionHasEnded;
-        var next = (await Leaf(dividing).GetNextSiblingAsync())!.Value;
-        try
-        {
-            for (var i = 0; i < 8 && await Leaf(dividing).GetNextSiblingAsync() == next; i++)
-            {
-                await Leaf(dividing).SetAsync($"{held[0]}-{i}", "old"u8.ToArray());
-            }
-        }
-        catch (TimeoutException) when (!divisionHasEnded)
-        {
-        }
-
-        var range = await Leaf(dividing).GetKeyRangeAndNextSiblingAsync();
+        var range = await DivideAsync(dividing, held[0], divisionHasEnded);
         var prepares = await Leaf(dividing).GetPendingMutationsForSlotsAsync([0], 1);
         Assert.Multiple(async () =>
         {
@@ -260,6 +270,50 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
         return (keys, copy);
     }
 
+    private async Task<(string Id, ILattice Tree, string[] All)> CreateOneShardAsync()
+    {
+        var id = $"open-batch-{Guid.NewGuid():N}";
+        await _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
+            .RegisterAsync(id, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = 4 });
+        var tree = _cluster.GrainFactory.GetGrain<ILattice>(id);
+        var all = Enumerable.Range(0, 24).Select(static i => $"k-{i:D2}").ToArray();
+        foreach (var key in all)
+        {
+            await tree.SetAsync(key, "old"u8.ToArray());
+        }
+
+        return (id, tree, all);
+    }
+
+    private async Task<(GrainId Leaf, List<string> Keys)> SecondLeafAsync(string id)
+    {
+        var first = (await _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{id}/0").GetLeftmostLeafIdAsync())!.Value;
+        var second = (await Leaf(first).GetNextSiblingAsync())!.Value;
+        return (second, await Leaf(second).GetKeysAsync());
+    }
+
+    /// <summary>
+    /// Divides a leaf by new keys behind its first one, so that its last row moves. As when a silo stops, an
+    /// interrupted division stays where it is: behind the move of the rows, before its end.
+    /// </summary>
+    private async Task<LeafChainLink> DivideAsync(GrainId leaf, string firstKey, bool ends)
+    {
+        Hold.InterruptsDivisions = !ends;
+        var next = (await Leaf(leaf).GetNextSiblingAsync())!.Value;
+        try
+        {
+            for (var i = 0; i < 8 && await Leaf(leaf).GetNextSiblingAsync() == next; i++)
+            {
+                await Leaf(leaf).SetAsync($"{firstKey}-{i}", "old"u8.ToArray());
+            }
+        }
+        catch (TimeoutException) when (!ends)
+        {
+        }
+
+        return await Leaf(leaf).GetKeyRangeAndNextSiblingAsync();
+    }
+
     private IBPlusLeafGrain Leaf(GrainId id) => _cluster.GrainFactory.GetGrain<IBPlusLeafGrain>(id);
 
     private sealed class SiloConfigurator : ISiloConfigurator
@@ -276,7 +330,7 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
     private sealed class Hold : IOutgoingGrainCallFilter
     {
         private static readonly Lock Sync = new();
-        private static readonly Dictionary<string, (Type Caller, TaskCompletionSource Reached, TaskCompletionSource Released)> Armed = [];
+        private static readonly Dictionary<string, (Type Caller, GrainId? Target, TaskCompletionSource Reached, TaskCompletionSource Released)> Armed = [];
 
         private static (string Method, Type? Caller, TaskCompletionSource Reached) _answered = ("", null, new());
 
@@ -296,12 +350,12 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
         /// <summary>Whether a division fails once its rows have moved, and again whenever it is resumed.</summary>
         public static bool InterruptsDivisions { get; set; }
 
-        public static Task Arm(string method, Type caller)
+        public static Task Arm(string method, Type caller, GrainId? target = null)
         {
             lock (Sync)
             {
                 var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                Armed[method] = (caller, reached, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+                Armed[method] = (caller, target, reached, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
                 return reached.Task;
             }
         }
@@ -354,7 +408,8 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
             Task? released = null;
             lock (Sync)
             {
-                if (Armed.TryGetValue(context.MethodName, out var hold) && context.SourceContext?.GrainInstance?.GetType() == hold.Caller)
+                if (Armed.TryGetValue(context.MethodName, out var hold) && context.SourceContext?.GrainInstance?.GetType() == hold.Caller
+                    && (hold.Target is not { } target || target == context.TargetId))
                 {
                     hold.Reached.TrySetResult();
                     released = hold.Released.Task;

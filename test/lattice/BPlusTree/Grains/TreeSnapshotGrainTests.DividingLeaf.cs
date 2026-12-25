@@ -72,6 +72,7 @@ public partial class TreeSnapshotGrainTests
     [TestCase(nameof(TxStatus.Aborted), true, 100, ExpectedResult = "a100 p100")]
     [TestCase(nameof(TxStatus.Indeterminate), true, 100, ExpectedResult = "a100 p100")]
     [TestCase(nameof(TxStatus.Committed), true, 100, true, ExpectedResult = "a100 p100")]
+    [TestCase(nameof(TxStatus.Committed), false, 100, true, ExpectedResult = "a100 p100")]
     [TestCase(nameof(TxStatus.Committed), false, 300, false, "deleted", ExpectedResult = "a100")]
     [TestCase(nameof(TxStatus.Committed), false, 300, false, "expired", ExpectedResult = "a100")]
     [TestCase(nameof(TxStatus.Committed), false, 300, false, "deleted", true, ExpectedResult = "a100")]
@@ -91,6 +92,22 @@ public partial class TreeSnapshotGrainTests
         await h.Grain.ProcessNextPhaseAsync();
 
         return string.Join(' ', loaded.Select(row => $"{row.Key}{row.Timestamp.WallClockTicks}"));
+    }
+
+    /// <summary>
+    /// The old leaf holds a prepare of "p" and a later delete when it is asked for its prepares. The division
+    /// then takes the delete to the new leaf, so the old one shows the prepare's value among its live rows.
+    /// </summary>
+    [Test]
+    public async Task Offline_copy_finds_a_later_delete_that_moves_between_the_prepares_and_the_rows([Values] bool hasExpired)
+    {
+        var h = CreateDividingCopy(SnapshotMode.Offline, oldLeaf: LiveRow("p", 200), newLeaf: [DeletedRow("p", 300, hasExpired)]);
+        StubDecisions(h.GrainFactory, SourceTreeId, TxStatus.Committed);
+        h.OldLeaf.GetPendingMutationsForSlotsAsync(Arg.Any<int[]>(), Arg.Any<int>()).Returns([PreparedValue("p", 200) with { SupersededByRow = true }]);
+
+        await h.Grain.ProcessNextPhaseAsync();
+
+        Assert.That(h.Copied, Is.EquivalentTo(new[] { ("a", 100L) }));
     }
 
     /// <summary>
