@@ -41,29 +41,7 @@ public sealed class LostDivisionReportIntegrationTests
         for (var pattern = 1; pattern < 1 << Appends; pattern++)
         {
             var id = $"lost-report-{pattern}";
-            await cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
-                .RegisterAsync(id, new TreeRegistryEntry { ShardCount = 1, WalPartitions = 1, MaxLeafKeys = 8 });
-            var tree = cluster.Client.GetGrain<ILattice>(id);
-            for (var i = 0; i < 8; i++)
-            {
-                await tree.SetAsync($"k{i}", "x"u8.ToArray());
-            }
-
-            (s_pattern, s_next, s_tree) = (pattern, 0, id);
-            for (var (tries, done) = (0, false); !done;)
-            {
-                try
-                {
-                    await tree.SetManyAsync([new("k00", "x"u8.ToArray()), new("k01", "x"u8.ToArray())]);
-                    done = true;
-                }
-                catch (Exception) when (++tries < 40)
-                {
-                    lastFailure = DateTime.UtcNow;
-                }
-            }
-
-            s_tree = null;
+            lastFailure = await DivideAsync(cluster, id, pattern) ?? lastFailure;
             if (await CountUnlinkedAsync(id) > 0)
             {
                 unlinkedAfterItsWrite++;
@@ -80,6 +58,115 @@ public sealed class LostDivisionReportIntegrationTests
 
         Assert.That(unlinked, Is.Zero, "divided leaves whose new half the parent does not list");
         await cluster.StopAllSilosAsync();
+    }
+
+    /// <summary>What has happened to the lost report when the append arrives.</summary>
+    public enum Report
+    {
+        /// <summary>Nobody knows: the old half still owes it.</summary>
+        Owed,
+
+        /// <summary>A snapshot of the old half reported it, and the shard root only recorded the link.</summary>
+        Recorded,
+
+        /// <summary>A single write made up for it.</summary>
+        CarriedOut,
+    }
+
+    /// <summary>Issue #7076: an append behind the old half drops the new one from the leaf chain.</summary>
+    [Test]
+    public async Task A_bulk_append_after_a_lost_division_report_loses_no_key([Values] Report report)
+    {
+        await using var cluster = await DeployAsync();
+        var (met, wrong) = (0, new List<string>());
+        for (var pattern = 1; pattern < 1 << Appends; pattern++)
+        {
+            var id = $"append-{pattern}";
+            await DivideAsync(cluster, id, pattern);
+            var tree = cluster.Client.GetGrain<ILattice>(id);
+            var shard = cluster.Client.GetGrain<IShardRootGrain>($"{id}/0");
+            var lost = await CountUnlinkedAsync(id) > 0;
+            if (report == Report.CarriedOut)
+            {
+                await tree.SetAsync("k00", "x"u8.ToArray());
+            }
+            else if (report == Report.Recorded && lost)
+            {
+                var old = cluster.Client.GetGrain<IBPlusLeafGrain>((await shard.GetLeftmostLeafIdAsync())!.Value);
+                await old.DriveStarvedCheckpointAsync();
+                await old.CaptureSnapshotAsync();
+            }
+
+            var root = new GrainState<ShardRootState>();
+            await s_storage.ReadStateAsync(TopologySeedPersist.ShardRootStateName, shard.GetGrainId(), root);
+            met += lost && report switch
+            {
+                Report.Owed => await CountUnlinkedAsync(id) > 0,
+                Report.Recorded => root.State.PendingChildLinks.Count > 0,
+                _ => true,
+            } ? 1 : 0;
+
+            var appended = Enumerable.Range(0, 24).Select(i => $"z{i:D2}").ToList();
+            await shard.BulkAppendAsync("append", appended.ConvertAll(k => new KeyValuePair<string, byte[]>(k, "x"u8.ToArray())));
+
+            var scanned = new List<string>();
+            await foreach (var key in tree.ScanKeysAsync())
+            {
+                scanned.Add(key);
+            }
+
+            string[] expected = ["k0", "k00", "k01", .. Enumerable.Range(1, 7).Select(i => $"k{i}"), .. appended];
+            var absent = new List<string>();
+            foreach (var key in expected)
+            {
+                if (await tree.GetAsync(key) is null)
+                {
+                    absent.Add(key);
+                }
+            }
+
+            if (absent.Count > 0 || !scanned.SequenceEqual(expected) || await tree.CountAsync() != expected.Length)
+            {
+                wrong.Add($"pattern {pattern}: single reads miss [{string.Join(",", absent)}], the scan misses [{string.Join(",", expected.Except(scanned))}]");
+            }
+        }
+
+        Assert.That(met, Is.GreaterThan(0), $"precondition: some appends found the report {report}");
+        Assert.That(wrong, Is.Empty);
+        await cluster.StopAllSilosAsync();
+    }
+
+    /// <summary>
+    /// Fills a leaf and divides it with a batch write whose appends fail by <paramref name="pattern"/>
+    /// until it succeeds. Returns when it last failed.
+    /// </summary>
+    private static async Task<DateTime?> DivideAsync(TestCluster cluster, string id, int pattern)
+    {
+        await cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
+            .RegisterAsync(id, new TreeRegistryEntry { ShardCount = 1, WalPartitions = 1, MaxLeafKeys = 8 });
+        var tree = cluster.Client.GetGrain<ILattice>(id);
+        for (var i = 0; i < 8; i++)
+        {
+            await tree.SetAsync($"k{i}", "x"u8.ToArray());
+        }
+
+        DateTime? lastFailure = null;
+        (s_pattern, s_next, s_tree) = (pattern, 0, id);
+        for (var (tries, done) = (0, false); !done;)
+        {
+            try
+            {
+                await tree.SetManyAsync([new("k00", "x"u8.ToArray()), new("k01", "x"u8.ToArray())]);
+                done = true;
+            }
+            catch (Exception) when (++tries < 40)
+            {
+                lastFailure = DateTime.UtcNow;
+            }
+        }
+
+        s_tree = null;
+        return lastFailure;
     }
 
     /// <summary>The leaves, of <paramref name="tree"/> or of all, whose stored row still owes the parent a link.</summary>

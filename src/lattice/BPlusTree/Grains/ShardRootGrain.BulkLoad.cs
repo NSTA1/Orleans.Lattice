@@ -1041,14 +1041,12 @@ internal sealed partial class ShardRootGrain
         var maxLeafKeys = options.MaxLeafKeys;
         var clock = HybridLogicalClock.Zero;
 
-        // Decided by node TYPE so a corrupt RootIsLeaf flag over an internal
-        // root (issue 899) descends to the rightmost leaf rather than
-        // blind-casting the internal root to IBPlusLeafGrain.
-        GrainId rightmostLeafId = RootIsLeafTyped
-            ? state.State.RootNodeId!.Value
-            : await TraverseToRightmostLeafAsync();
-
-        var rightmostLeaf = grainFactory.GetGrain<IBPlusLeafGrain>(rightmostLeafId);
+        GrainId rightmostLeafId;
+        IBPlusLeafGrain rightmostLeaf;
+        bool graftSeams;
+        int existingCount;
+        string? rightEdge;
+        LeafChainLink chain;
 
         // GetAppendTailAsync and NarrowHighKeyAsync are new leaf methods, so while an
         // older silo may host the leaf the append takes the 10.2.0 path: fill by count,
@@ -1065,18 +1063,27 @@ internal sealed partial class ShardRootGrain
         // cannot be driven now (saturated, or awaiting a rebuild) leaves the append
         // exactly as it was before this drive, starting at its lagging frontier.
         phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.prepare", phase);
-        await CatchUpRightmostLeafAsync(rightmostLeaf);
-        phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.catch-up", phase);
-
-        var (graftSeams, existingCount, rightEdge) = await ReadAppendTailAsync(rightmostLeaf);
+        do
+        {
+            // Decided by node TYPE so a corrupt RootIsLeaf flag over an internal
+            // root (issue 899) descends to the rightmost leaf rather than
+            // blind-casting the internal root to IBPlusLeafGrain.
+            rightmostLeafId = RootIsLeafTyped
+                ? state.State.RootNodeId!.Value
+                : await TraverseToRightmostLeafAsync();
+            rightmostLeaf = grainFactory.GetGrain<IBPlusLeafGrain>(rightmostLeafId);
+            await CatchUpRightmostLeafAsync(rightmostLeaf);
+            phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.catch-up", phase);
+            (graftSeams, existingCount, rightEdge) = await ReadAppendTailAsync(rightmostLeaf);
+            chain = await rightmostLeaf.GetKeyRangeAndNextSiblingAsync();
+        }
+        while (chain.NextSibling is not null && await LinkLeavesBehindAsync(rightmostLeaf));
 
         // Entries the right edge cannot take: at or below the shard's highest key,
         // or below the rightmost leaf's own low bound. Either they were grafted by
         // an earlier delivery of this batch (issue #5460) or the batch sorts below
         // rows the shard already holds (issue #5610). See ResolveBelowEdgeAsync.
-        var lowBound = RootIsLeafTyped || !graftSeams
-            ? null
-            : (await rightmostLeaf.GetKeyRangeAndNextSiblingAsync()).KeyRange.LowKeyInclusive;
+        var lowBound = RootIsLeafTyped || !graftSeams ? null : chain.KeyRange.LowKeyInclusive;
         var belowEdge = CountBelowEdge(sortedEntries, rightEdge, lowBound);
 
         // #6166: an earlier attempt of this operation that failed after seeding its leaves
@@ -1240,6 +1247,45 @@ internal sealed partial class ShardRootGrain
         phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.graft", phase);
         await MirrorBulkAppendAsync(mirrored, sortedEntries);
         AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.mirror", phase);
+    }
+
+    /// <summary>
+    /// Links the leaves behind <paramref name="leaf"/>, which the parents name last although it
+    /// has a successor, and returns whether there was anything to link (issue #7076). Its
+    /// division's report was lost with the write that divided it, or a snapshot made up for the
+    /// report and the link is only recorded. The new half is the real last leaf, and an append
+    /// behind the old one would drop it from the chain for good. Asked after the catch-up drive,
+    /// which can end in such a snapshot.
+    /// </summary>
+    private async Task<bool> LinkLeavesBehindAsync(IBPlusLeafGrain leaf)
+    {
+        var linked = state.State.PendingChildLinks.Count > 0;
+        await ResumePendingChildLinksAsync();
+        if (state.State.PendingChildLinks.Count != _inFlightChildLinks.Count)
+        {
+            throw new InvalidOperationException(
+                $"Shard {MyShardIndex} of tree '{TreeId}' could not link a divided leaf, so a bulk append would lose keys. Nothing was appended; retry it.");
+        }
+
+        SplitResult? split;
+        try
+        {
+            split = await leaf.CompleteRequestedDivisionAsync();
+        }
+        catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
+        {
+            // A leaf on 10.6.0 hands the division to every merge, an empty one too. Here it
+            // would hold it back while it has asked this shard root to complete it.
+            split = await leaf.MergeManyAsync([]);
+        }
+
+        while (split is not null)
+        {
+            split = await PromoteRootAsync(split);
+            linked = true;
+        }
+
+        return linked;
     }
 
     /// <summary>

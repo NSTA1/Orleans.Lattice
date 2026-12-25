@@ -246,6 +246,12 @@ stamp (issues #5610 and #5642):
 - **Rows a batch write stored during a `BulkLoadAsync`** on the root the load
   replaces are merged into the loaded tree before that root is retired.
 
+**A last leaf that has divided is linked first.** When a batch write fails right after it
+divided a shard's last leaf, the shard may not route to the new half yet. The append then
+makes that link before it adds its leaves. If it cannot, it fails with
+`InvalidOperationException` and appends nothing, so the same call can be retried. Up to
+10.6.0 such an append left keys unreadable for good (issue #7076).
+
 A bulk entry is stamped with the wall-clock time of the append, like any write.
 So for a key both the chunk and an earlier write hold, **the later-stamped
 write wins**: a chunk appended after a point write replaces its value, and a
