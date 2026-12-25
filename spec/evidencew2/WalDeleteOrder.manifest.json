@@ -1,0 +1,29 @@
+{
+  "mutations": "delete-order-mutations",
+  "refinement": "DeleteOrderRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 4,
+    "properties": 0,
+    "actions": 16,
+    "mutations": 32,
+    "behaviourRows": 18,
+    "distinctStates": 221468
+  },
+  "variants": {
+    "Batches": {
+      "distinctStates": 1270068
+    },
+    "Copies": {
+      "distinctStates": 69873
+    },
+    "OldSnapshot": {
+      "distinctStates": 351617
+    },
+    "RouterStamp": {
+      "distinctStates": 2470470
+    }
+  }
+}

@@ -1,0 +1,12 @@
+# Pairs with SomeOrderExplains.
+MODULE: OpeningSkipsTheRangeDeletes
+TARGET: SomeOrderExplains
+CLASS: Invariant
+SUMMARY: a leaf opens without the range deletes
+PERTURBS: Reopen
+
+--- FIND
+    /\ row' = Opened.row
+--- REPLACE
+    /\ row' = Commits(ReadLog(Start, 1), 1).row \* MUTATION
+--- END

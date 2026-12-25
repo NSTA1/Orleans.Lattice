@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees. It reads the commit last.
+MODULE: SettledPrepareComesBack
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: reproduces production before #7006 was fixed: an opening adds a batch's change after a delete that had removed it
+BOUNDS: Batches = TRUE, MaxCalls = 4, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+    LET gone(k) == SettledBefore(s, d, k)
+--- REPLACE
+    LET gone(k) == {} \* MUTATION
+--- END

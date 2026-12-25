@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees.
+MODULE: SnapshotDoesNotSayWhatWasDeleted
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a snapshot is stored without the deletes under its rows
+PERTURBS: Snapshot
+
+--- FIND
+                below |-> IF OldSnapshots THEN 0 ELSE below,
+--- REPLACE
+                below |-> 0, \* MUTATION
+--- END

@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees.
+MODULE: OlderChangeLosesInTheLog
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: an opening drops a change that stands in the log behind a newer one
+
+--- FIND
+                 now == [ts |-> IF Live(base) /\ base.ts >= c.ts /\ i \notin base.shows
+                                THEN base.ts + 1 ELSE c.ts,
+--- REPLACE
+                 now == [ts |-> c.ts, \* MUTATION
+--- END

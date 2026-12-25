@@ -1,0 +1,11 @@
+# Pairs with OpeningAgrees. An opening applies the range delete after it, and the sum has the newer stamp.
+MODULE: ChangeDoesNotNameTheDelete
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: reproduces production before #7021 was fixed: a change made on a deleted row does not say so
+
+--- FIND
+                                   !.on = left, !.read = was.shows])
+--- REPLACE
+                                   !.on = 0, !.read = was.shows]) \* MUTATION
+--- END

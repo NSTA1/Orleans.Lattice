@@ -1,0 +1,13 @@
+# Pairs with OpeningAgrees.
+MODULE: RecordReadAgainCountsTwice
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a running leaf reads a change again and gives the row a stamp that a later delete loses to
+PERTURBS: Reread
+
+--- FIND
+           r == IF call[i].kind = "change" THEN ReplayChange(s, i)
+--- REPLACE
+           r == IF call[i].kind = "change" THEN \* MUTATION
+                    [s EXCEPT !.row["count"] = [ts |-> clock + 1, deleted |-> FALSE, shows |-> {i}]]
+--- END

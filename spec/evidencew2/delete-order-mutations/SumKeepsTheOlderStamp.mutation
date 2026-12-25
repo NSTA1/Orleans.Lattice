@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees.
+MODULE: SumKeepsTheOlderStamp
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a change that is added to a newer row keeps the stamp of that row
+PERTURBS: LandChange
+
+--- FIND
+ELSE IF BeingLogged("count") = {} THEN Next8(Max(clock, was.ts)) ELSE was.ts
+--- REPLACE
+ELSE was.ts
+--- END

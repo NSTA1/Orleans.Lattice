@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees.
+MODULE: CommitKeepsTheOlderStamp
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a batch adds its change and keeps the stamp of the row
+PERTURBS: Commit
+
+--- FIND
+t == Max(clock, was.ts) + 1
+--- REPLACE
+t == Max(was.ts, call[i].ts)
+--- END
