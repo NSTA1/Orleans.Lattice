@@ -1,0 +1,11 @@
+# Pairs with NoLeafDropsOut. The rule before #7084.
+MODULE: EndForgetsWhatIsBehind
+TARGET: NoLeafDropsOut
+CLASS: Invariant
+SUMMARY: the end of a division gives the new half the next leaf from before it
+
+--- FIND
+NextOfHalf(d) == next[d.half]
+--- REPLACE
+NextOfHalf(d) == d.behind
+--- END

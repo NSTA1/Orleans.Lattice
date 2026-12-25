@@ -1,0 +1,25 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: FailedAppendIsAcknowledged
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: an append that fails over a refused link is acknowledged
+PERTURBS: LinkRefused
+
+--- FIND
+    /\ owing # {}
+    /\ crashes < MaxCrashes
+    /\ crashes' = crashes + 1
+    /\ step' = "idle"
+    /\ tail' = Old
+    /\ other' = FALSE
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, graft, acked>>
+--- REPLACE
+    /\ owing # {}
+    /\ crashes < MaxCrashes
+    /\ crashes' = crashes + 1
+    /\ step' = "idle"
+    /\ tail' = Old
+    /\ other' = FALSE
+    /\ acked' = acked \cup Brought
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, graft>>
+--- END

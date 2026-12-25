@@ -1,0 +1,14 @@
+# Pairs with TypeOK.
+MODULE: BreaksOffWithoutEnd
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: an append is broken off once more than the model allows
+PERTURBS: Crash
+
+--- FIND
+    /\ step \notin {"idle", "done"}
+    /\ crashes < MaxCrashes
+--- REPLACE
+    /\ step \notin {"idle", "done"}
+    /\ crashes <= MaxCrashes
+--- END

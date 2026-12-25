@@ -1,0 +1,15 @@
+{
+  "mutations": "bulk-append-tail-mutations",
+  "refinement": "BulkAppendTailRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 6,
+    "properties": 1,
+    "actions": 22,
+    "mutations": 31,
+    "behaviourRows": 27,
+    "distinctStates": 204222
+  }
+}

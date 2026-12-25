@@ -1,0 +1,11 @@
+# Pairs with ScanFindsEveryKey. What the model takes for granted.
+MODULE: DividesBeforeItIsAttached
+TARGET: ScanFindsEveryKey
+CLASS: Invariant
+SUMMARY: the new leaf divides before it is attached, and the parent takes its half
+
+--- FIND
+MayDivide(l) == l = Added => Attached
+--- REPLACE
+MayDivide(l) == TRUE
+--- END

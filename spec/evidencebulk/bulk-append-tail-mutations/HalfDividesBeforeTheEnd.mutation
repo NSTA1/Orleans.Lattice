@@ -1,0 +1,11 @@
+# Pairs with ReadFindsEveryKey. What the property leaves out.
+MODULE: HalfDividesBeforeTheEnd
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: a new half divides before the division that made it has ended, and a late row is not found until then
+
+--- FIND
+Late(k) == \E l \in InUse : Born(l) /\ k \in Moved(l) /\ HalfHasDivided(l)
+--- REPLACE
+Late(k) == FALSE
+--- END

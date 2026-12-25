@@ -1,0 +1,16 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: LinkedAtTheWrongKey
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the parent sends calls below a new half to it
+PERTURBS: Link
+
+--- FIND
+    /\ parent' = Linked(h)
+    /\ owing' = owing \ {h}
+    /\ UNCHANGED <<opened, chain, open, made, append
+--- REPLACE
+    /\ parent' = [parent EXCEPT ![start[h] - 1] = h]
+    /\ owing' = owing \ {h}
+    /\ UNCHANGED <<opened, chain, open, made, append
+--- END

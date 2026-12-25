@@ -1,0 +1,12 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: MoveLeavesRowsBehind
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the graft moves on to the next leaf, and the rows an earlier attempt left are forgotten
+PERTURBS: Move
+
+--- FIND
+rows' = Given(graft) /\ graft' = next[graft]
+--- REPLACE
+graft' = next[graft] /\ UNCHANGED rows
+--- END

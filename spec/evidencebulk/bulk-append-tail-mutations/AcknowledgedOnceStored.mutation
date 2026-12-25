@@ -1,0 +1,17 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: AcknowledgedOnceStored
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the append is acknowledged as soon as its graft is stored
+PERTURBS: Store
+
+--- FIND
+    /\ graft' = tail
+    /\ step' = "look"
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, tail, sep, other, acked, crashes>>
+--- REPLACE
+    /\ graft' = tail
+    /\ step' = "look"
+    /\ acked' = acked \cup Brought
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, tail, sep, other, crashes>>
+--- END

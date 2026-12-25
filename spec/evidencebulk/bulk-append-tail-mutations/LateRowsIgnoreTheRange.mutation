@@ -1,0 +1,11 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: LateRowsIgnoreTheRange
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the rows that came late go to the new half, although it ends earlier by now
+
+--- FIND
+Takes(d, k) == Dest(d.half, k)
+--- REPLACE
+Takes(d, k) == d.half
+--- END

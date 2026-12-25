@@ -1,0 +1,17 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: PendingGraftIsForgotten
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: an append that is made again starts anew, although a graft is stored
+PERTURBS: Begin
+
+--- FIND
+       THEN step' = "look" /\ other' \in BOOLEAN /\ UNCHANGED tail
+       ELSE step' = "walk" /\ tail' = LastByTheParent /\ UNCHANGED other
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, graft, acked, crashes>>
+--- REPLACE
+       THEN step' = "walk" /\ tail' = LastByTheParent /\ UNCHANGED other
+       ELSE step' = "walk" /\ tail' = LastByTheParent /\ UNCHANGED other
+    /\ graft' = None
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, acked, crashes>>
+--- END

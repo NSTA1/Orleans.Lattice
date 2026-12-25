@@ -1,0 +1,12 @@
+# Pairs with NoRowTwice. The rule before #7090.
+MODULE: OpenedLeafKeepsItsOldRows
+TARGET: NoRowTwice
+CLASS: Invariant
+SUMMARY: a leaf that opens again is counted with the rows it has handed over
+PERTURBS: OpenAgain
+
+--- FIND
+    /\ opened' = l
+--- REPLACE
+    /\ opened' = Counted
+--- END

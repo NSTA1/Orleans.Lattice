@@ -1,0 +1,11 @@
+# Pairs with NoLeafDropsOut.
+MODULE: OpenDivisionIsNotNamed
+TARGET: NoLeafDropsOut
+CLASS: Invariant
+SUMMARY: a leaf whose division has begun and not ended does not refuse
+
+--- FIND
+\/ open[l] # NoDivision
+--- REPLACE
+\/ FALSE
+--- END
