@@ -309,6 +309,11 @@ internal sealed class BackupActions
             facts.Add(new("Set aside: over quota", BackupsFormat.Count(result.DeadLetteredOverQuota)));
         }
 
+        if (result.KeysWithMissingChanges > 0)
+        {
+            facts.Add(new("Incomplete: counters, sets and maps without their last changes", BackupsFormat.Count(result.KeysWithMissingChanges)));
+        }
+
         return facts;
     }
 }
