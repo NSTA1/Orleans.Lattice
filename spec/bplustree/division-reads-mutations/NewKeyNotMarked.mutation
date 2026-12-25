@@ -1,0 +1,25 @@
+# Pairs with ConditionalDecidesOnCurrentRow. The new leaf takes the key for absent after the commit, and a conditional write replaces the committed value for good.
+MODULE: NewKeyNotMarked
+TARGET: ConditionalDecidesOnCurrentRow
+CLASS: Invariant
+SUMMARY: reproduces production before the repair: a division marks only the keys that have a row
+PERTURBS: MarkPrepared, Narrow
+
+--- FIND
+    /\ dheld
+    /\ ~marked
+
+--- REPLACE
+    /\ dheld
+    /\ drow # 0 \* MUTATION: a key without a row is passed over
+    /\ ~marked
+
+--- END
+
+--- FIND
+    /\ dheld => marked
+
+--- REPLACE
+    \* MUTATION: nothing is left to mark in its eyes
+
+--- END

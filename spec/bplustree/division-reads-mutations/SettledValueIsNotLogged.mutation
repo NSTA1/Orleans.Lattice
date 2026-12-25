@@ -6,11 +6,11 @@ SUMMARY: a batch value is acknowledged without a record
 PERTURBS: SettleLogs
 
 --- FIND
-    /\ log' = last + 1
-    /\ bver' = last + 1
+            /\ log' = last + 1
+            /\ bver' = last + 1
 
 --- REPLACE
-    /\ log' = log \* MUTATION
-    /\ bver' = last + 1
+            /\ log' = log \* MUTATION
+            /\ bver' = last + 1
 
 --- END

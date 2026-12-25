@@ -1,0 +1,17 @@
+# Pairs with ConditionalDecidesOnCurrentRow. The call would overwrite a value that every read still returns.
+MODULE: HeldKeyCountsAsAbsent
+TARGET: ConditionalDecidesOnCurrentRow
+CLASS: Invariant
+SUMMARY: reproduces production before the repair: a conditional write takes a key for absent while a batch holds a prepared value of it
+PERTURBS: ConditionalAtDonor
+
+--- FIND
+       THEN IF masked \/ dec = "committed"
+            THEN ConditionalEnds
+            ELSE cst' = "asked" /\ cseen' = drow /\ UNCHANGED cfloor
+
+--- REPLACE
+       \* MUTATION: nobody asks how the batch has ended
+       THEN cst' = "commit" /\ cseen' = 0 /\ UNCHANGED cfloor
+
+--- END

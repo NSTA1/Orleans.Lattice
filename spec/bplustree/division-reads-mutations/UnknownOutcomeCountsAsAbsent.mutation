@@ -1,0 +1,21 @@
+# Pairs with ConditionalDecidesOnCurrentRow. Nobody knows whether the key has a value then, so the call must fail.
+MODULE: UnknownOutcomeCountsAsAbsent
+TARGET: ConditionalDecidesOnCurrentRow
+CLASS: Invariant
+SUMMARY: a conditional write takes a key for absent when the outcome of the batch cannot be told
+PERTURBS: ConditionalAtDonor
+
+--- FIND
+       THEN IF masked \/ dec = "committed"
+            THEN ConditionalEnds
+            ELSE cst' = "asked" /\ cseen' = drow /\ UNCHANGED cfloor
+
+--- REPLACE
+       THEN IF masked
+            \* MUTATION: the call does not fail
+            THEN cst' = "commit" /\ cseen' = 0 /\ UNCHANGED cfloor
+            ELSE IF dec = "committed"
+            THEN ConditionalEnds
+            ELSE cst' = "asked" /\ cseen' = drow /\ UNCHANGED cfloor
+
+--- END

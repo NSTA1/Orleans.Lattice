@@ -1,0 +1,35 @@
+# Pairs with ConditionalDecidesOnCurrentRow. The leaf that decides is the one that must ask, whichever it is.
+MODULE: HeldKeyCountsAsAbsentAtSibling
+TARGET: ConditionalDecidesOnCurrentRow
+CLASS: Invariant
+SUMMARY: the sibling takes a key for absent while a batch holds a prepared value of it
+PERTURBS: ConditionalAtSibling
+
+--- FIND
+       ELSE /\ last < MaxVersion
+            /\ ConditionalEnds
+            /\ IF Live(srow)
+
+--- REPLACE
+       ELSE /\ last < MaxVersion
+            /\ ConditionalEnds
+            /\ IF Live(srow) /\ ~HeldAtSibling
+
+--- END
+
+--- FIND
+    /\ IF HeldAtSibling \/ Marked
+
+--- REPLACE
+    \* MUTATION: a prepared value hides the row, and nobody asks how the batch has ended
+    /\ IF Marked
+
+--- END
+
+--- FIND
+                    /\ blind' = (blind \/ Blind(srow) \/ (cst = "sibling" /\ Stale(srow)))
+
+--- REPLACE
+                    /\ blind' = (blind \/ Blind(IF HeldAtSibling THEN 0 ELSE srow))
+
+--- END

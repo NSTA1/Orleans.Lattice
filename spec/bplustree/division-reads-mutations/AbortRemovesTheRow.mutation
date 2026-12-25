@@ -1,0 +1,16 @@
+# Pairs with AcknowledgedKeyNeverAbsent. An abort concerns the prepared value and nothing else.
+MODULE: AbortRemovesTheRow
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: an abort removes the row together with the prepared value
+PERTURBS: AbortSettles
+
+--- FIND
+    /\ UNCHANGED drow
+    /\ UNCHANGED <<log, srow, copied>>
+
+--- REPLACE
+    /\ drow' = 0 \* MUTATION
+    /\ UNCHANGED <<log, srow, copied>>
+
+--- END

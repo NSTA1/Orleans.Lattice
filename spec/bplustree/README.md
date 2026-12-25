@@ -16,7 +16,7 @@ refinement note mapping each construct to production and to detector tests.
 | [`BPlusReclaimRecovery.tla`](BPlusReclaimRecovery.tla) | The durable retirement, unlink, route removal, successor back-link repair, clear, and recovery ordering for a reclaimed leaf. |
 | [`SplitLinkTurns.tla`](SplitLinkTurns.tla) | The grain turns of a split linked from inside the donor's capture turn: the seeding callbacks a parent overflow sends back to the donor, the leaf's persist-write gate, and the clear latch. |
 | [`SplitGateCycles.tla`](SplitGateCycles.tla) | The cross-grain wait-for graph of two adjacent leaves' split gates: foreground, capture and nested-capture splits, the sibling setter, consolidation, the root's link gate with its defer-and-drain path, a parent overflow and cascade, and deactivation. |
-| [`DivisionReads.tla`](DivisionReads.tla) | What reads, writes and conditional writes see while a division moves their key, from the donor's intent to the parent link: the donor, the sibling, the leaf cache in front of the donor, a batch that is settled meanwhile, and a crash of the donor. |
+| [`DivisionReads.tla`](DivisionReads.tla) | What reads, writes and conditional writes see while a division moves their key, from the donor's intent to the parent link: the donor, the sibling, the leaf cache in front of the donor, a batch from its prepared write to its end, and a crash of the donor. |
 | [`DivisionTurns.tla`](DivisionTurns.tla) | Leaf divisions the shard root drives, against its serial turns: offers and their cap, runs that yield, park and resume, the leaf's watchdog, and the batch-write drain of a topology turn. |
 | [`SecondDivision.tla`](SecondDivision.tla) | A leaf that divides twice and opens from a snapshot older than both: which rows a division may move, when rows above the leaf's range go, an unfinished bulk append that still owns one, a leaf that takes over its neighbour, and what the parent makes of the new leaves when two calls or two activations divide the leaf. |
 | [`RebuildDivision.tla`](RebuildDivision.tla) | An operator's projection rebuild beside a division of the same leaf: the lock both take, the activation the rebuild has emptied, a drive that puts rows back, and lost silos. |
@@ -33,7 +33,7 @@ refinement note mapping each construct to production and to detector tests.
 | `BPlusReclaimRecovery` | 6 | 1 | 9 | 9 | 15 | 24 |
 | `SplitLinkTurns` | 7 | 1 | 14 | 15 | 21 | 33 |
 | `SplitGateCycles` | 7 | 1 | 39 | 38 | 46 | 229031 |
-| `DivisionReads` | 5 | 1 | 28 | 36 | 32 | 604398 |
+| `DivisionReads` | 5 | 1 | 36 | 53 | 40 | 3426871 |
 | `DivisionTurns` | 6 | 5 | 31 | 37 | 41 | 84450 |
 | `SecondDivision` | 7 | 1 | 15 | 26 | 21 | 90190 |
 | `RebuildDivision` | 3 | 2 | 15 | 15 | 18 | 58369 |
@@ -188,6 +188,7 @@ for the module's cfg.
 | #7041 | A batch was settled while its leaf divided. The leaf had looked before its log write whether it declares the key, so the value stayed on the old leaf, where no read found it (shown by a cluster test; the model came after the fix). Fixed: the leaf looks again and sends the value on. | `SettledValueStaysAtTheDonor` |
 | #7080 | A new leaf read the last increase of a counter from the log and then the whole row that the division had logged with the same stamp. The larger bytes won, and the other amounts could be lost (found by a search with failing snapshot saves). The model showed that joining equal stamps is not enough. Fixed: the record says that it is a counter and names the delete under it, the two are joined whatever their stamps, and every increase names the delete under its row. | `LargerBytesWin`, `OnlyEqualStampsAreJoined`, `OnlyTheFirstChangeNames` |
 | #7084 | A division stopped while its rows were still moving, and the new leaf divided itself before it went on. A delete for a row that had not moved yet found nothing at the leaf the parent led to, and the row came later: a deleted key was back. A create-only write replaced an acknowledged value in the same way. And when the first division went on, it gave its new leaf once more the next leaf it was born with, so that a leaf dropped out of the chain (the last found by reading and by a search, the others in a review; the model came with the fix). Fixed: a new leaf does not divide until the division that made it has ended, a leaf gets its neighbours only at its birth, and a late row goes along the chain. | `HalfDividesBeforeTheEnd`, `HalfDividesAndAValueIsReplaced`, `EndForgetsWhatIsBehind`, `LateRowsStayOnTheNewHalf` |
+| #7115 | A conditional write beside an open batch took a key for absent because the batch held a prepared value of it, and replaced a value every read still returned (found by reading while another module was changed; the model came with the fix). Fixed: the write decides on what a read returns, and looks again after it has waited for the outcome. | `HeldKeyCountsAsAbsent` |
 
 ## What the assurance covers, and what it does not
 
@@ -204,8 +205,8 @@ checks the wait-for graph of one capture-path link through a parent overflow,
 and that admitting the seeding callbacks into the busy leaf neither overlaps
 two writes on its row nor lets a write land after a clear. `SplitGateCycles` checks the wait-for graph across two leaves, the root's link gate and the parents, with every turn that holds or waits on a split gate, and that every link still lands. `DivisionReads`
 checks that a read beside a division never loses an acknowledged key or returns an
-older version, and that a conditional write is decided by the leaf that commits it,
-with a crash of the donor at any point and a batch that is settled meanwhile (#7041); the defect it reproduces (#6951) was found by
+older version, and that a conditional write is decided by the leaf that commits it and on what a read returns,
+with a crash of the donor at any point and beside a batch that is open, has ended or is settled (#7041); the defect it reproduces (#6951) was found by
 measurement, not by the model. `DivisionTurns`
 checks how long serial turns wait for the divisions the shard root drives, and that
 every division taken off a write completes. `RebuildDivision` checks that a projection

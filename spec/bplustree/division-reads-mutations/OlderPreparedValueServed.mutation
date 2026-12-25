@@ -1,0 +1,14 @@
+# Pairs with ReadNotOlderThanAcknowledged. A plain write came after the prepare, and its row is at the sibling already.
+MODULE: OlderPreparedValueServed
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: reproduces production before the repair: the donor serves a committed prepared value without asking for the row that has moved
+PERTURBS: ReadAtDonor
+
+--- FIND
+       THEN Answer(Max2(bver, srow))
+
+--- REPLACE
+       THEN Answer(bver) \* MUTATION
+
+--- END

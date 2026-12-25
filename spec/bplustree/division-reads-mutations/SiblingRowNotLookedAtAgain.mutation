@@ -1,0 +1,15 @@
+# Pairs with ConditionalDecidesOnCurrentRow. As at the donor: a write that was acknowledged during the wait would be overwritten unseen.
+MODULE: SiblingRowNotLookedAtAgain
+TARGET: ConditionalDecidesOnCurrentRow
+CLASS: Invariant
+SUMMARY: after the wait for the outcome of the batch the sibling decides on the row it saw before
+PERTURBS: ConditionalAnsweredAtSibling
+
+--- FIND
+    /\ IF srow # cseen
+
+--- REPLACE
+    \* MUTATION: the row is not compared
+    /\ IF FALSE
+
+--- END

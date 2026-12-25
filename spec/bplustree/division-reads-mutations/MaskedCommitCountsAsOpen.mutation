@@ -1,0 +1,17 @@
+# Pairs with ReadNotOlderThanAcknowledged. A read would go back to the row after others have returned the value.
+MODULE: MaskedCommitCountsAsOpen
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: a batch whose outcome is no longer reported counts as open
+PERTURBS: DecisionMasked
+
+--- FIND
+    /\ masked' = TRUE
+    /\ UNCHANGED dec
+
+--- REPLACE
+    \* MUTATION: the leaves are told that the batch is still open
+    /\ UNCHANGED masked
+    /\ dec' = "open"
+
+--- END

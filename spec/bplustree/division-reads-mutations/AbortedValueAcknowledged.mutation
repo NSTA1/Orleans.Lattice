@@ -1,0 +1,16 @@
+# Pairs with ReadNotOlderThanAcknowledged. No leaf ever shows that value.
+MODULE: AbortedValueAcknowledged
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: the value of a batch that aborted is acknowledged
+PERTURBS: BatchAborts
+
+--- FIND
+    /\ dec' = "aborted"
+    /\ UNCHANGED acked
+
+--- REPLACE
+    /\ dec' = "aborted"
+    /\ acked' = Max2(acked, bver) \* MUTATION
+
+--- END

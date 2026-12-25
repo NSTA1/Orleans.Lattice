@@ -1,0 +1,22 @@
+# Pairs with ReadNotOlderThanAcknowledged. The key would show the old value until the batch is settled, beside others that show the new one.
+MODULE: PreparedValueNotHeld
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: the leaf logs a prepared value but does not hold it
+PERTURBS: PrepareLands
+
+--- FIND
+    /\ dheld' = ~(linked \/ phase = "narrowed")
+
+--- REPLACE
+    /\ dheld' = FALSE \* MUTATION
+
+--- END
+
+--- FIND
+    /\ sheld' = (linked \/ phase = "narrowed")
+
+--- REPLACE
+    /\ sheld' = FALSE
+
+--- END

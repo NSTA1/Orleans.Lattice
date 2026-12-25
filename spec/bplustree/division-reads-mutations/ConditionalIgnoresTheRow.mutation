@@ -6,13 +6,14 @@ SUMMARY: the sibling runs a forwarded conditional write as a plain set
 PERTURBS: ConditionalAtSibling
 
 --- FIND
-    /\ IF Live(srow)
-       THEN UNCHANGED <<rows, clock, blind>>
-       ELSE StoreAtSibling(FALSE, cst = "sibling") /\ blind' = (blind \/ Blind(srow))
+            /\ IF Live(srow)
+               THEN UNCHANGED <<rows, clock, blind>>
+               ELSE /\ StoreAtSibling(FALSE, cst = "sibling")
+                    /\ blind' = (blind \/ Blind(srow) \/ (cst = "sibling" /\ Stale(srow)))
 
 --- REPLACE
     \* MUTATION: the sibling's row is not looked at
-    /\ StoreAtSibling(FALSE, cst = "sibling")
-    /\ blind' = (blind \/ Blind(0))
+            /\ StoreAtSibling(FALSE, cst = "sibling")
+            /\ blind' = (blind \/ Blind(0))
 
 --- END

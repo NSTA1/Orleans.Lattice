@@ -1,0 +1,21 @@
+# Pairs with ReadNotOlderThanAcknowledged. The batch may have committed, and then the row is the old value.
+MODULE: UnknownOutcomeServesTheRow
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: the donor serves its row when the outcome of the batch cannot be told
+PERTURBS: ReadAtDonor
+
+--- FIND
+       ELSE IF rkey = "moved" /\ HeldAtDonor /\ masked
+       THEN Refused
+       ELSE IF AsksForNewer
+       THEN Answer(Max2(bver, srow))
+       ELSE IF rkey = "moved" /\ HeldAtDonor /\ dec = "committed"
+
+--- REPLACE
+       ELSE IF AsksForNewer
+       THEN Answer(Max2(bver, srow))
+       \* MUTATION: an outcome that is masked counts as open
+       ELSE IF rkey = "moved" /\ HeldAtDonor /\ dec = "committed" /\ ~masked
+
+--- END

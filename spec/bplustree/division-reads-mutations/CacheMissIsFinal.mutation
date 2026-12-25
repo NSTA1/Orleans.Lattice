@@ -6,7 +6,7 @@ SUMMARY: the leaf cache answers a key it dropped itself
 PERTURBS: ReadAtCache
 
 --- FIND
-    /\ IF rkey = "past" \/ (rkey = "moved" /\ phase # "idle")
+    /\ IF rkey = "past" \/ (rkey = "moved" /\ (phase # "idle" \/ dheld))
        THEN rst' = "donor" /\ UNCHANGED <<rkey, rfloor, absent, older, blind>>
 
 --- REPLACE

@@ -1,0 +1,14 @@
+# Pairs with ReadNotOlderThanAcknowledged. The prepared value stayed at the donor, and the committed one is still on its way.
+MODULE: MarkedRowServed
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: the sibling does not look at the mark, although the batch has committed
+PERTURBS: ReadAtSibling
+
+--- FIND
+       ELSE IF rkey = "moved" /\ Marked /\ dec = "committed"
+
+--- REPLACE
+       ELSE IF FALSE \* MUTATION
+
+--- END

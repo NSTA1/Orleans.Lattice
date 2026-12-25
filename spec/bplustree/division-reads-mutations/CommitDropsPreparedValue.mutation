@@ -1,0 +1,19 @@
+# Pairs with ReadNotOlderThanAcknowledged. The value comes only with the message that settles the batch.
+MODULE: CommitDropsPreparedValue
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: a leaf forgets the prepared value as soon as the commit is recorded
+PERTURBS: BatchCommits
+
+--- FIND
+    /\ dec' = "committed"
+    /\ UNCHANGED <<bst, bver, dheld, sheld, marked, masked>>
+
+--- REPLACE
+    /\ dec' = "committed"
+    \* MUTATION: no leaf holds the value any more
+    /\ dheld' = FALSE
+    /\ sheld' = FALSE
+    /\ UNCHANGED <<bst, bver, marked, masked>>
+
+--- END

@@ -1,0 +1,19 @@
+# Pairs with ConditionalDecidesOnCurrentRow. The row moved during the wait. The donor looks again and finds none, and its write is then forwarded as a plain set.
+MODULE: DeciderNotAskedAgain
+TARGET: ConditionalDecidesOnCurrentRow
+CLASS: Invariant
+SUMMARY: after the wait for the outcome of the batch the leaf does not look whether it is still the one to decide
+PERTURBS: ConditionalAnswered
+
+--- FIND
+    /\ IF phase # "idle"
+       THEN cst' = "donor" /\ cseen' = 0 /\ UNCHANGED cfloor
+       ELSE IF drow # cseen
+       THEN cst' = "donor" /\ cseen' = 0 /\ UNCHANGED cfloor
+
+--- REPLACE
+    \* MUTATION: only the row is looked at again, wherever the key belongs by now
+    /\ IF drow # cseen
+       THEN cseen' = drow /\ UNCHANGED <<cst, cfloor>>
+
+--- END

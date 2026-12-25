@@ -1,0 +1,15 @@
+# Pairs with AcknowledgedKeyNeverAbsent. The batch has written the key again, and the value is on its way.
+MODULE: MarkOfADeletedKeyIgnored
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: reproduces production before the repair: a read asks about the mark only if the key has a live row
+PERTURBS: ReadAtSibling
+
+--- FIND
+       ELSE IF rkey = "moved" /\ Marked /\ dec = "committed"
+
+--- REPLACE
+       \* MUTATION: a deleted key is absent, whatever its mark says
+       ELSE IF rkey = "moved" /\ Marked /\ Live(srow) /\ dec = "committed"
+
+--- END

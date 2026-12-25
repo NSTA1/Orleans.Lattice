@@ -1,0 +1,14 @@
+# Pairs with ReadNotOlderThanAcknowledged. The donor would serve the old row of a batch that has committed.
+MODULE: ReplayForgetsPreparedValue
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: a donor that comes back does not find a prepared value in the log
+PERTURBS: Crash
+
+--- FIND
+    /\ dheld' = ((durable # "narrowed" \/ dheld) /\ dec # "none" /\ bst \notin {"logged", "done"})
+
+--- REPLACE
+    /\ dheld' = FALSE \* MUTATION
+
+--- END
