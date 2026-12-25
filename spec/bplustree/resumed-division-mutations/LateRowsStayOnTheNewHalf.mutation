@@ -1,0 +1,12 @@
+# Pairs with AcknowledgedIsFound. The rule before #7084.
+MODULE: LateRowsStayOnTheNewHalf
+TARGET: AcknowledgedIsFound
+CLASS: Invariant
+SUMMARY: a row that comes late stays on the new half, although that one ends below it by now
+BOUNDS: OldBuild = 1
+
+--- FIND
+Takes(h, k) == PassOn(h, k, Cardinality(Leaves))
+--- REPLACE
+Takes(h, k) == h
+--- END

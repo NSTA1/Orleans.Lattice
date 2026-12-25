@@ -68,7 +68,7 @@ once, either here or in the
 | Cross-cluster atomic visibility | 1 | 66 | 43 | 150 | [Verified Atomic-Commit: the replicated half](verified-atomic-commit.md#scope-the-single-cluster-protocol-and-the-replicated-half-checked-separately) |
 | Replication convergence | 5 | 100 | 82 | 218 | [Replication: formal verification](../lattice.replication/architecture.md#formal-verification) |
 | Backup and restore | 7 | 123 | 122 | 229 | [Verified backup and restore](../lattice.backup/verified-backup.md) |
-| B+ tree topology | 11 | 229 | 266 | 151 | [B+ tree topology](../../spec/bplustree/README.md) |
+| B+ tree topology | 12 | 248 | 283 | 155 | [B+ tree topology](../../spec/bplustree/README.md) |
 | Materialised-view tail and lifecycle | 1 | 22 | 27 | 30 | [Materialised views](../../spec/materialised-views/README.md) |
 | Tree lifecycle composition | 2 | 46 | 66 | 48 | [Resize, reshard and shadow cutover](../../spec/tree-lifecycle/README.md) |
 | Anti-entropy remediation | 1 | 32 | 39 | 60 | [Digest-driven repair](../../spec/anti-entropy/README.md) |
@@ -579,7 +579,8 @@ gaps, states its full scope.
     is settled; and a projection
     rebuild beside a division of the same leaf; and a leaf that divides twice and opens
     from a snapshot older than both; and a counter whose whole row a division hands
-    over behind increases the new leaf has read. Range ownership during
+    over behind increases the new leaf has read; and a division that stops while its rows
+    are still moving and goes on later. Range ownership during
     adaptive shard split, online reshard and resize is already covered by the
     `ShardOwnership` models above.
   - **Does not cover:** an unbounded-height proof (the level-indexed model is
@@ -923,7 +924,7 @@ area's list is the authoritative one. The separately listed interrupted-shadow d
 | Cross-cluster atomic visibility | #4480, #4481, #4482, #4508, #4511, #4526, #4533, #4534, #4591, #4627, #4664, #4683, #4684, #4685 | [Verified Atomic-Commit](verified-atomic-commit.md#scope-the-single-cluster-protocol-and-the-replicated-half-checked-separately) |
 | Replication convergence | #4463, #4464, #4465, #4504, #4537, #4549, #4585, #4586, #4587, #4603, #4604, #4614, #4615, #4673, #4707, #5689 | [`spec/replication/`](../../spec/replication/README.md#production-defects-this-module-found) |
 | Backup and restore | #4485, #4490, #4589, #4593, #4686, #5357, #5412, #5418, #5449, #5529, #5531, #5532, #5627, #5628, #5629, #5631, #5632, #5637, #5639 | [`spec/backup/`](../../spec/backup/README.md#defects-the-modules-found) |
-| B+ tree topology | #4795, #4815, #4818, #4914, #6994, #7040, #7041, #7080, #7085 | [`spec/bplustree/`](../../spec/bplustree/README.md#defects-this-specification-found) |
+| B+ tree topology | #4795, #4815, #4818, #4914, #6994, #7040, #7041, #7080, #7084, #7085 | [`spec/bplustree/`](../../spec/bplustree/README.md#defects-this-specification-found) |
 | Materialised-view tail and lifecycle | #4853, #4856, #4857 | [`spec/materialised-views/`](../../spec/materialised-views/README.md#defects-found) |
 | Materialised-view physical rebuild and resolved identity | #4891, #4895, #4905 | [Physical-rebind companion](../../spec/materialised-views/README.md#focused-aggregation-and-physical-rebind-companions) and [resolved identity](../../spec/view-resolved-identity/README.md) |
 | Materialised-view staging, replay and source admission | #4864, #4865, #4866, #4867, #4868, #4869, #4870, #4871, #4872, #4877, #4878, #4879, #4880, #4881, #4882, #4883, #4884, #4885, #4886, #4890, #4900 | [Tail and focused companions](../../spec/materialised-views/README.md), [staging](../../spec/view-staging/README.md) |

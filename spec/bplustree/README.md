@@ -21,6 +21,7 @@ refinement note mapping each construct to production and to detector tests.
 | [`SecondDivision.tla`](SecondDivision.tla) | A leaf that divides twice and opens from a snapshot older than both: which rows a division may move, when rows above the leaf's range go, an unfinished bulk append that still owns one, a leaf that takes over its neighbour, and what the parent makes of the new leaves when two calls or two activations divide the leaf. |
 | [`RebuildDivision.tla`](RebuildDivision.tla) | An operator's projection rebuild beside a division of the same leaf: the lock both take, the activation the rebuild has emptied, a drive that puts rows back, and lost silos. |
 | [`DivisionTransfer.tla`](DivisionTransfer.tla) | A counter that a division hands over: the whole row, logged once more with its old stamp, after the last increases a new leaf may have read already, beside deletes and an increase that is stored late. |
+| [`ResumedDivision.tla`](ResumedDivision.tla) | A leaf division that stops while its rows are still moving and goes on later, beside writes, deletes and create-only writes: when the new leaf may divide itself, what is behind it then, and where a late row goes. |
 
 ## Counts
 
@@ -37,6 +38,7 @@ refinement note mapping each construct to production and to detector tests.
 | `SecondDivision` | 6 | 1 | 14 | 18 | 19 | 66710 |
 | `RebuildDivision` | 3 | 2 | 15 | 15 | 18 | 58369 |
 | `DivisionTransfer` | 5 | 0 | 9 | 19 | 12 | 32487 |
+| `ResumedDivision` | 8 | 1 | 10 | 19 | 17 | 2560 |
 
 `Actions` counts the disjuncts of `Next`, including the non-behavioural `Stutter`.
 `Behaviour rows` counts the action rows of the refinement note, excluding
@@ -82,6 +84,10 @@ for the module's cfg.
 | [`DivisionTransfer.FiveCalls.cfg`](DivisionTransfer.FiveCalls.cfg) | The same with five calls. |
 | [`division-transfer-mutations/`](division-transfer-mutations/) | Controlled defects for every behavior in `DivisionTransfer`. |
 | [`DivisionTransferRefinement.md`](DivisionTransferRefinement.md) | The model of a counter handed over mapped to production and detector tests. |
+| [`ResumedDivision.cfg`](ResumedDivision.cfg) / [`ResumedDivision.manifest.json`](ResumedDivision.manifest.json) | The instance with four keys, two divisions and three calls, and its verified gate counts. |
+| [`ResumedDivision.OldHalf.cfg`](ResumedDivision.OldHalf.cfg) / [`ResumedDivision.OldGap.cfg`](ResumedDivision.OldGap.cfg) | What v10.6.0 can have left: a new leaf that has divided early, and a gap in the chain. |
+| [`resumed-division-mutations/`](resumed-division-mutations/) | Controlled defects for every behavior in `ResumedDivision`. |
+| [`ResumedDivisionRefinement.md`](ResumedDivisionRefinement.md) | The model of a division that goes on later mapped to production and detector tests. |
 
 ## Properties checked
 
@@ -156,6 +162,13 @@ for the module's cfg.
 | `NothingComesBack` | Invariant | It shows nothing that was deleted. |
 | `LateIncreaseCounts` | Invariant | An increase that was still being logged when the old leaf opened again counts once it is read. |
 | `ArrivalIsRight` | Invariant | With the row that arrives, an open new leaf shows what the old one had. |
+| `AcknowledgedIsFound` | Invariant | A single read finds every acknowledged value, but for a row that has not moved yet beside a new leaf that v10.6.0 has divided. |
+| `NothingIsReplaced` | Invariant | A create-only write replaces no acknowledged value. |
+| `ScanFindsEveryKey` | Invariant | A scan along the leaf chain finds every acknowledged value. |
+| `ChainIsInOrder` | Invariant | Each leaf ends where the next one begins. |
+| `NoLeafDropsOut` | Invariant | Every leaf the parent names, and every new leaf it does not know yet, is in the chain. |
+| `NoKeyBelowTheRange` | Invariant | No leaf holds a key below its range. |
+| `EveryDivisionEnds` | Liveness | A division that has begun is finished. |
 
 ## Defects this specification found
 
@@ -172,6 +185,7 @@ for the module's cfg.
 | #7085 | In v10.6.0 a counter write divided a leaf without the leaf's gate. Beside another division it could divide the leaf a second time at the same key. The parent then sent every read of the first new leaf's keys to the second one, which was empty (found by a rig; the model came after the fix). Fixed with #6965: every division takes the gate. | `SecondCallTakesNoGate`, `SecondKeyAboveTheFirst` |
 | #7041 | A batch was settled while its leaf divided. The leaf had looked before its log write whether it declares the key, so the value stayed on the old leaf, where no read found it (shown by a cluster test; the model came after the fix). Fixed: the leaf looks again and sends the value on. | `SettledValueStaysAtTheDonor` |
 | #7080 | A new leaf read the last increase of a counter from the log and then the whole row that the division had logged with the same stamp. The larger bytes won, and the other amounts could be lost (found by a search with failing snapshot saves). The model showed that joining equal stamps is not enough. Fixed: the record says that it is a counter and names the delete under it, the two are joined whatever their stamps, and every increase names the delete under its row. | `LargerBytesWin`, `OnlyEqualStampsAreJoined`, `OnlyTheFirstChangeNames` |
+| #7084 | A division stopped while its rows were still moving, and the new leaf divided itself before it went on. A delete for a row that had not moved yet found nothing at the leaf the parent led to, and the row came later: a deleted key was back. A create-only write replaced an acknowledged value in the same way. And when the first division went on, it gave its new leaf once more the next leaf it was born with, so that a leaf dropped out of the chain (the last found by reading and by a search, the others in a review; the model came with the fix). Fixed: a new leaf does not divide until the division that made it has ended, a leaf gets its neighbours only at its birth, and a late row goes along the chain. | `HalfDividesBeforeTheEnd`, `HalfDividesAndAValueIsReplaced`, `EndForgetsWhatIsBehind`, `LateRowsStayOnTheNewHalf` |
 
 ## What the assurance covers, and what it does not
 
@@ -197,7 +211,8 @@ rebuild beside a division loses no row. `SecondDivision` checks that a leaf whic
 divides twice hands on no row it had given away before (#7040), and that its parent
 still leads to the owner of every key when two calls or two activations divide it. `DivisionTransfer`
 checks that a counter keeps its amounts, and gets back none that was deleted, when a
-division hands it over (#7080). The models do not
+division hands it over (#7080). `ResumedDivision` checks that no leaf drops out, no deleted key
+comes back and no value is replaced when a division stops and goes on later (#7084). The models do not
 cover the orphan audit/repair algorithm itself. The existing `ShardOwnership`
 models cover range ownership through adaptive shard split, online reshard and
 resize. See the refinement notes for bounded claims and abstraction gaps.

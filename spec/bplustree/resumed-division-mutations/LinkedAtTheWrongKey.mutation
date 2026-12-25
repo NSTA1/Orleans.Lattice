@@ -1,0 +1,12 @@
+# Pairs with AcknowledgedIsFound.
+MODULE: LinkedAtTheWrongKey
+TARGET: AcknowledgedIsFound
+CLASS: Invariant
+SUMMARY: the parent sends one key too many to the new half
+PERTURBS: Link
+
+--- FIND
+parent' = [parent EXCEPT ![start[h]] = h]
+--- REPLACE
+parent' = [parent EXCEPT ![start[h] - 1] = h]
+--- END

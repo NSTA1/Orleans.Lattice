@@ -1,0 +1,14 @@
+# Pairs with TypeOK.
+MODULE: CutsWithoutEnd
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: v10.6.0 makes more gaps than the model allows
+PERTURBS: OldBuildCuts
+BOUNDS: OldBuild = 2
+
+--- FIND
+    /\ cuts = 0
+    /\ Born(l)
+--- REPLACE
+    /\ Born(l)
+--- END

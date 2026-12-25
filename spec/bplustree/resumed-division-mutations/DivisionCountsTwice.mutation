@@ -1,0 +1,13 @@
+# Pairs with TypeOK.
+MODULE: DivisionCountsTwice
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: the end of a division counts as two more
+PERTURBS: EndDivision
+
+--- FIND
+    /\ UNCHANGED <<start, rows, parent, made, clients, cuts>>
+--- REPLACE
+    /\ made' = made + 2
+    /\ UNCHANGED <<start, rows, parent, clients, cuts>>
+--- END
