@@ -926,8 +926,8 @@ internal sealed partial class ShardRootGrain
                     // division landed after the probe.
                     logger.LogInformation(
                         "Shard {ShardIndex} of tree '{TreeId}' declined to fold leaf {LeafId}: its predecessor "
-                        + "{PrevLeaf} is mid-division into it, so a split landed underneath the reclaim and that "
-                        + "leaf is about to receive rows.",
+                        + "{PrevLeaf} has a division that has not ended or whose new leaf is not linked yet, and "
+                        + "that division may still need the leaf. A later pass folds it.",
                         MyShardIndex, TreeId, currentId, prevId);
                     break;
 

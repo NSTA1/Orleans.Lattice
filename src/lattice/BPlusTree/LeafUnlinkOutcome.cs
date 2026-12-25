@@ -39,11 +39,11 @@ internal enum LeafUnlinkOutcome
     DeclinedPredecessorMoved = 1,
 
     /// <summary>
-    /// This leaf is mid-division INTO the successor the caller named, so the
-    /// caller built its plan after the division's intent landed. The opposite
-    /// ordering to <see cref="DeclinedPredecessorMoved"/>, and invisible to it:
-    /// the pointer comparison agrees, because the division itself set the
-    /// pointer. See issue #2160.
+    /// This leaf has a division that has not ended, or whose new leaf is not
+    /// linked into its parent yet. The opposite ordering to
+    /// <see cref="DeclinedPredecessorMoved"/>, and invisible to it: the pointer
+    /// comparison agrees. The successor is the division's new leaf (issue #2160),
+    /// or the leaf the division still has to link back to it (issue #7100).
     /// </summary>
     DeclinedSplitInFlight = 2,
 

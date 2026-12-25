@@ -548,7 +548,10 @@ internal sealed partial class BPlusLeafGrain
         // Issue #3265: HasInterruptedSplit, not the dead equality test, or the
         // window this comment describes stops being detected on exactly the
         // leaves that divide most often.
-        if (HasInterruptedSplit)
+        // Issue #7100: nor may the leaf go while it owes the link of its new
+        // leaf. Nothing else records that debt, and without the link no descent
+        // ever reaches the rows that moved there.
+        if (NeedsSplitRecovery)
             return true;
 
         // The moved-away seal is deliberately sticky: it is what stops a
@@ -673,7 +676,7 @@ internal sealed partial class BPlusLeafGrain
     /// <para>
     /// There are TWO declinations here, not one, and they cover opposite
     /// orderings of the same race. The comparison covers a split that landed
-    /// after the reclaim built its plan. The <c>SplitInProgress</c> check
+    /// after the reclaim built its plan. The <c>NeedsSplitRecovery</c> check
     /// covers a reclaim that built its plan after the split intent landed -
     /// in which case the plan names the split's own new sibling, the
     /// comparison agrees, and only this leaf's split state shows that the
@@ -760,8 +763,13 @@ internal sealed partial class BPlusLeafGrain
             // through a predicate that is false on any leaf which has split
             // before would unlink S on precisely the donors most likely to be
             // mid-division.
-            if (HasInterruptedSplit
-                && state.State.SplitSiblingId == expectedNext)
+            //
+            // Issue #7100: any division, and until its new leaf is linked. Before the
+            // chain names S, the successor is the division's old next leaf, and the
+            // division still has to set that leaf's back link. Afterwards the shard root
+            // still has to link S, even when S has become empty. Either call fails for
+            // good on a leaf that was cleared in between.
+            if (NeedsSplitRecovery)
             {
                 return LeafUnlinkOutcome.DeclinedSplitInFlight;
             }
