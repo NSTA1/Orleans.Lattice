@@ -19,7 +19,8 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// batch deferral on the shard root runs the division behind the call, where the operation's
 /// name need not follow.
 /// Timers of other leaves write in that window too and can only add, so there the lowest
-/// repetition is held to the budget.
+/// repetition is held to the budget. The split trees keep those timers rare; what a new leaf's
+/// timer stores is counted on a tree of its own.
 /// </remarks>
 [TestFixture]
 [Category("Integration")]
@@ -30,6 +31,7 @@ public sealed class WriteBudgetTests
     private const string InternalNode = "bplusinternal";
     private const string LeafRow = "bplusleaf";
     private const string LeafBirthRecord = "leafrowrecord";
+    private const string LeafSnapshot = "leafsnapshotstorage";
     private const string PinSlot = "walmaterialiserpin";
     private const string ShardRoot = "shardroot";
     private const string RangeDeleteFence = "treerangedeletefence";
@@ -43,7 +45,7 @@ public sealed class WriteBudgetTests
     public async Task SetUpAsync()
     {
         await _fixture.InitializeAsync();
-        await MeasureSplitsAsync("write-budget-split", _inlineSplits);
+        await MeasureSplitsAsync(WriteBudgetClusterFixture.InlineSplitTreeId, _inlineSplits);
         await MeasureSplitsAsync(WriteBudgetClusterFixture.DeferredSplitTreeId, _splits);
         await MeasureRangeDeletesAsync(shardCount: 2);
         await MeasureRangeDeletesAsync(shardCount: 16);
@@ -73,6 +75,50 @@ public sealed class WriteBudgetTests
             WriteBudgets.WritesPerSplit,
             $"writes per split ({ByRowType(_splits[^1].Batch.All)})",
             lowest: true);
+
+    /// <summary>
+    /// Seven leaves of a tree divide once each, and nothing is written after that: a new leaf that is written to
+    /// again also stores more snapshots.
+    /// </summary>
+    [Test]
+    public async Task A_new_leaf_stores_its_first_snapshots_within_budget()
+    {
+        const int Gap = 10;
+        var tree = await _fixture.CreateTreeAsync(WriteBudgetClusterFixture.NewLeafTreeId, shardCount: 1);
+        for (var b = 0; b <= Repetitions; b++)
+        {
+            await tree.SetManyAsync([.. Enumerable.Range(b * KeysPerBatch, KeysPerBatch).Select(static i => new KeyValuePair<string, byte[]>(Key(i * Gap), [1]))]);
+        }
+
+        await SettleSnapshotsAsync();
+        var from = _fixture.Log.Landed.Count;
+        for (var b = 0; b < Repetitions; b++)
+        {
+            await tree.SetManyAsync(Keys((b * KeysPerBatch * Gap) + 1, KeysPerBatch + 1));
+        }
+
+        await SettleSnapshotsAsync();
+        var landed = _fixture.Log.Landed.Skip(from).ToArray();
+        var born = landed.Where(static w => w.RowType == LeafBirthRecord).Select(static w => Guid.Parse(w.Key)).Distinct().ToArray();
+        Assert.That(born, Has.Length.EqualTo(Repetitions), "precondition: every leaf that is written to divides once");
+        AssertBudget(
+            born.Select(leaf => landed.Count(w => w.RowType == LeafSnapshot && Guid.Parse(w.Key) == leaf)),
+            WriteBudgets.SnapshotsPerNewLeaf,
+            "snapshots per new leaf");
+
+        // Several of the timer's periods, so that every leaf has ticked and had nothing left to store.
+        async Task SettleSnapshotsAsync()
+        {
+            var period = TimeSpan.FromSeconds(4);
+            for (var seen = -1; seen != Count();)
+            {
+                seen = Count();
+                await Task.Delay(period);
+            }
+
+            int Count() => _fixture.Log.Landed.Count(static w => w.RowType == LeafSnapshot);
+        }
+    }
 
     [Test]
     public void A_split_writes_its_parent_node_within_budget() =>

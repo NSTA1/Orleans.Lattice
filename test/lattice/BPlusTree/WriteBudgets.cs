@@ -28,6 +28,12 @@ internal static class WriteBudgets
     public const int WritesPerSplit = 23;
 
     /// <summary>
+    /// Snapshots a newborn leaf stores until it is quiet, if it is not written to: all from its own
+    /// timer, one or two depending on when that first ticks. The division itself stores none.
+    /// </summary>
+    public const int SnapshotsPerNewLeaf = 2;
+
+    /// <summary>
     /// Writes to the parent node per split: the donor's digest publish, the link, which
     /// carries the sibling's digest (S3, #6944), and the batch's own digest publish, which any
     /// plain batch makes and a division that outlasts the coalescing window does not absorb.
