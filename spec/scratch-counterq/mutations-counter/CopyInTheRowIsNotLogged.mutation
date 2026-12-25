@@ -1,0 +1,12 @@
+# Pairs with DeletedStaysDeleted. The open leaf is right, and forgets it when it opens again.
+MODULE: CopyInTheRowIsNotLogged
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: the new leaf does not log which copy the row contains
+BOUNDS: MaxCalls = 4, MaxCopies = 2, MaxOpens = 1, GivenUp = 2, Divides = TRUE
+
+--- FIND
+<<whole, again>>
+--- REPLACE
+<<whole>>
+--- END

@@ -1,0 +1,12 @@
+# Pairs with DeletedStaysDeleted. Half of the repair of #7088.
+MODULE: DivisionForgetsTheCopy
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: the new leaf knows that the row is a counter, and not which copy it contains
+BOUNDS: MaxCalls = 4, MaxCopies = 2, MaxOpens = 0, GivenUp = 2, Divides = TRUE
+
+--- FIND
+CopyInside(l) == IF Live(l.row) /\ l.row.known THEN l.newest ELSE 0
+--- REPLACE
+CopyInside(l) == 0
+--- END

@@ -1,0 +1,18 @@
+# Pairs with IncreasesCount. This is #7088, as it was until its repair.
+MODULE: DivisionKeepsKindAndCopyBack
+TARGET: IncreasesCount
+CLASS: Invariant
+SUMMARY: the new leaf does not know the kind of the row, nor which copy it contains
+BOUNDS: MaxCalls = 4, MaxCopies = 2, MaxOpens = 0, Divides = TRUE, Batches = TRUE
+
+--- FIND
+CopyInside(l) == IF Live(l.row) /\ l.row.known THEN l.newest ELSE 0
+--- REPLACE
+CopyInside(l) == 0
+--- END
+
+--- FIND
+KnownAs(l) == l.row.known
+--- REPLACE
+KnownAs(l) == FALSE
+--- END
