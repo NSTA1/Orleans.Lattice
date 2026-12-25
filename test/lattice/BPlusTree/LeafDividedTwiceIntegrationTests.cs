@@ -345,6 +345,7 @@ public sealed class LeafDividedTwiceIntegrationTests
         foreach (var reverse in new[] { false, true })
         {
             var scanned = new List<string>();
+            // raw-enumeration-ok: the scan itself is judged, and one that recovers could hide a missing key
             await foreach (var key in tree.KeysAsync(reverse: reverse))
                 scanned.Add(key);
             if (reverse)
@@ -353,6 +354,7 @@ public sealed class LeafDividedTwiceIntegrationTests
                 wrong.Add($"{when}: scan{(reverse ? " backwards" : "")} misses [{string.Join(' ', expected.Except(scanned))}], has twice or wrongly [{string.Join(' ', scanned.GroupBy(k => k).Where(g => g.Count() > 1 || !expected.Contains(g.Key)).Select(g => g.Key))}]");
         }
 
+        // raw-enumeration-ok: the scan itself is judged, and one that recovers could hide a wrong value
         await foreach (var (key, value) in tree.EntriesAsync())
             if (plain.TryGetValue(key, out var right) && Encoding.UTF8.GetString(value) != right)
                 wrong.Add($"{when}: scan has {Encoding.UTF8.GetString(value)} for {key}, {right} is right");
