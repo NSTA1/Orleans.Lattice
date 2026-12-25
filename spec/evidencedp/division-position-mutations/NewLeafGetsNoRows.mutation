@@ -1,0 +1,13 @@
+# Pairs with NoRecordIsSkipped.
+MODULE: NewLeafGetsNoRows
+TARGET: NoRecordIsSkipped
+CLASS: Invariant
+SUMMARY: the new leaf is told a position and gets no rows
+PERTURBS: Divide
+
+--- FIND
+    /\ rows' = [rows EXCEPT ![owner + 1] = rows[owner]]
+    /\ UNCHANGED <<head, recs, reads>>
+--- REPLACE
+    /\ UNCHANGED <<head, recs, reads, rows>>
+--- END

@@ -1,0 +1,14 @@
+# Pairs with NoRecordIsSkipped.
+MODULE: PositionPassesAGap
+TARGET: NoRecordIsSkipped
+CLASS: Invariant
+SUMMARY: the position moves to a record of other keys, whatever lies between
+PERTURBS: OtherKeyIsWritten
+
+--- FIND
+    /\ reads' = [reads EXCEPT ![owner] = IF @ = head - 1 THEN head ELSE @]
+    /\ UNCHANGED <<recs, owner, told, rows>>
+--- REPLACE
+    /\ reads' = [reads EXCEPT ![owner] = head]
+    /\ UNCHANGED <<recs, owner, told, rows>>
+--- END

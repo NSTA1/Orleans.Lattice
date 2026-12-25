@@ -1,0 +1,15 @@
+{
+  "mutations": "division-position-mutations",
+  "refinement": "DivisionPositionRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 3,
+    "properties": 1,
+    "actions": 7,
+    "mutations": 12,
+    "behaviourRows": 9,
+    "distinctStates": 46946
+  }
+}

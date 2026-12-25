@@ -1,0 +1,11 @@
+# Pairs with ToldNoMoreThanWasRead. The rule before #5752.
+MODULE: NewLeafStartsAtTheEnd
+TARGET: ToldNoMoreThanWasRead
+CLASS: Invariant
+SUMMARY: every new leaf starts at the end of the log
+
+--- FIND
+Tells(l) == IF Known(l) < 0 THEN head - 1 ELSE Min(head - 1, Known(l))
+--- REPLACE
+Tells(l) == head - 1
+--- END

@@ -1,0 +1,14 @@
+# Pairs with TypeOK.
+MODULE: LogHasNoEnd
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: the log goes on past the bound of the instance
+PERTURBS: OtherKeyIsWritten
+
+--- FIND
+OtherKeyIsWritten ==
+    /\ head < MaxOff
+--- REPLACE
+OtherKeyIsWritten ==
+    /\ head <= MaxOff
+--- END

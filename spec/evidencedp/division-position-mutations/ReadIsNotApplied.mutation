@@ -1,0 +1,13 @@
+# Pairs with NoRecordIsSkipped.
+MODULE: ReadIsNotApplied
+TARGET: NoRecordIsSkipped
+CLASS: Invariant
+SUMMARY: a record is read and not applied
+PERTURBS: ReadOn
+
+--- FIND
+    /\ rows' = [rows EXCEPT ![owner] = @ \cup ({reads[owner] + 1} \cap recs)]
+    /\ UNCHANGED <<head, recs, owner, told>>
+--- REPLACE
+    /\ UNCHANGED <<head, recs, owner, told, rows>>
+--- END

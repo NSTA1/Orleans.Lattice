@@ -1,0 +1,15 @@
+# Pairs with NoRecordIsSkipped.
+MODULE: WriteIsNotApplied
+TARGET: NoRecordIsSkipped
+CLASS: Invariant
+SUMMARY: the owner moves its position over its own record and does not hold it
+PERTURBS: Write
+
+--- FIND
+    /\ rows' = [rows EXCEPT ![owner] = @ \cup {head}]
+    /\ reads' = [reads EXCEPT ![owner] = IF @ = head - 1 THEN head ELSE @]
+    /\ UNCHANGED <<owner, told>>
+--- REPLACE
+    /\ reads' = [reads EXCEPT ![owner] = IF @ = head - 1 THEN head ELSE @]
+    /\ UNCHANGED <<owner, told, rows>>
+--- END

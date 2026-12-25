@@ -1,0 +1,11 @@
+# Pairs with NoRecordIsSkipped. The rule before #7042.
+MODULE: OnlyItsOwnReadingCounts
+TARGET: NoRecordIsSkipped
+CLASS: Invariant
+SUMMARY: a leaf that has read nothing tells its new half to start at the end of the log, although it was told a position itself
+
+--- FIND
+Known(l) == IF reads[l] >= 0 THEN reads[l] ELSE told[l]
+--- REPLACE
+Known(l) == reads[l]
+--- END

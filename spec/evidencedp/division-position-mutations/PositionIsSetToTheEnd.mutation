@@ -1,0 +1,12 @@
+# Pairs with NoRecordIsSkipped.
+MODULE: PositionIsSetToTheEnd
+TARGET: NoRecordIsSkipped
+CLASS: Invariant
+SUMMARY: the new leaf sets the end of the log instead of what it was told
+PERTURBS: SetPosition
+
+--- FIND
+reads' = [reads EXCEPT ![owner] = told[owner]]
+--- REPLACE
+reads' = [reads EXCEPT ![owner] = head - 1]
+--- END

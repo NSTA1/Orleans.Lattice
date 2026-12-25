@@ -1,0 +1,17 @@
+# Pairs with NoRecordIsSkipped. What is left of #7042.
+MODULE: LogIsEmptyAtTheBirth
+TARGET: NoRecordIsSkipped
+CLASS: Invariant
+SUMMARY: the log is empty at a leaf's birth, so the leaf is told -1, and that counts as knowing nothing
+
+--- FIND
+FirstHead == 2
+--- REPLACE
+FirstHead == 0
+--- END
+
+--- FIND
+FirstLeafHasRead == {0, 1}
+--- REPLACE
+FirstLeafHasRead == {-1}
+--- END

@@ -1,0 +1,11 @@
+# Pairs with NoRecordIsSkipped. What is left of #7042.
+MODULE: FirstLeafHasReadNothing
+TARGET: NoRecordIsSkipped
+CLASS: Invariant
+SUMMARY: a leaf that knows no position at all divides
+
+--- FIND
+FirstLeafHasRead == {0, 1}
+--- REPLACE
+FirstLeafHasRead == {-1}
+--- END

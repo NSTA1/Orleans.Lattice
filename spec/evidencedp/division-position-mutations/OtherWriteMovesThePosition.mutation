@@ -1,0 +1,15 @@
+# Pairs with NoRecordIsSkipped.
+MODULE: OtherWriteMovesThePosition
+TARGET: NoRecordIsSkipped
+CLASS: Invariant
+SUMMARY: the position moves over a record of another activation
+PERTURBS: OtherActivationWrites
+
+--- FIND
+    /\ recs' = recs \cup {head}
+    /\ UNCHANGED <<owner, reads, told, rows>>
+--- REPLACE
+    /\ recs' = recs \cup {head}
+    /\ reads' = [reads EXCEPT ![owner] = head]
+    /\ UNCHANGED <<owner, told, rows>>
+--- END
