@@ -221,7 +221,7 @@ internal sealed class LatticeBackupHealthService(
         if (keysWithMissingChanges > 0)
         {
             builder.Append(
-                $"Increment '{backupId}' is incomplete: it does not hold the changes of {keysWithMissingChanges} counters, sets or maps. "
+                $"Increment '{backupId}' is incomplete: it does not hold the changes of at least {keysWithMissingChanges} counters, sets or maps. "
                 + "Increments taken by v10.6.0 or earlier never do. Take a full backup. ");
             if (missing.Count == 0 && mismatches.Count == 0 && !peerFault) return builder.ToString().TrimEnd();
         }

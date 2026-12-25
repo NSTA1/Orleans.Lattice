@@ -904,7 +904,7 @@ internal sealed partial class LatticeBackupRestoreService(
     {
         if (missing.Count == 0) return;
         logger.LogWarning(
-            "The restore of backup {BackupId} into tree {TreeId} is incomplete: {KeyCount} counters, sets or maps lack "
+            "The restore of backup {BackupId} into tree {TreeId} is incomplete: at least {KeyCount} counters, sets or maps lack "
             + "changes, because the increments of this backup do not hold them (issue #7106). Each has the value of the "
             + "last full backup below them, or is absent if that one did not have it.",
             backupId, targetTreeId, missing.Count);

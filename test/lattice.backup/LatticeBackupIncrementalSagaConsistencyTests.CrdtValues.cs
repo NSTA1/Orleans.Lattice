@@ -92,7 +92,7 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
         var report = await health.VerifyAsync(old.Id);
 
         Assert.That(report.Status, Is.EqualTo(BackupHealthStatus.Warning));
-        Assert.That(report.Explanation, Does.Contain("2 counters, sets or maps"));
+        Assert.That(report.Explanation, Does.Contain("at least 2 counters, sets or maps"));
         Assert.That((await health.VerifyAsync(old.BaseBackupId!)).Status, Is.EqualTo(BackupHealthStatus.Healthy));
     }
 

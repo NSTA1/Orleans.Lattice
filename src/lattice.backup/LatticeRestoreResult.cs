@@ -113,7 +113,9 @@ public sealed record LatticeRestoreResult
     /// The number of counters, sets and maps that lack changes, because an increment of the
     /// chain does not hold them: increments taken by v10.6.0 or earlier. Each such key has the
     /// value of the last full backup below them, or is absent if that one did not have it. Zero for a
-    /// complete restore. A coordinated restore whose result another silo looks up afterwards does not
+    /// complete restore. The number is a lower bound: in a tree that declares a merge mode, such an
+    /// increment can also hold an incomplete value from an atomic batch, which cannot be told from a
+    /// complete one. A coordinated restore whose result another silo looks up afterwards does not
     /// report it, nor <see cref="EntriesApplied"/>; the silo that built the copy has logged a warning.
     /// </summary>
     public long KeysWithMissingChanges { get; init; }

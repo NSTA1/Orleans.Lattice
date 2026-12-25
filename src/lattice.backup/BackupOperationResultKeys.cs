@@ -42,7 +42,7 @@ public static class BackupOperationResultKeys
     /// <summary>Records dead-lettered for exceeding the active tenant's quota.</summary>
     public const string DeadLetteredOverQuota = "deadLetteredOverQuota";
 
-    /// <summary>The number of counters, sets and maps whose changes the restored increments do not hold.</summary>
+    /// <summary>The number of counters, sets and maps whose changes the restored increments do not hold. A lower bound.</summary>
     public const string KeysWithMissingChanges = "keysWithMissingChanges";
 
     /// <summary>The verdict of a health check (<see cref="BackupHealthStatus"/> name).</summary>
