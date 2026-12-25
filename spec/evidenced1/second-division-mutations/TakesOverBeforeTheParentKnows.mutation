@@ -2,12 +2,12 @@
 MODULE: TakesOverBeforeTheParentKnows
 TARGET: ParentLeadsToTheOwner
 CLASS: Invariant
-SUMMARY: reproduces production before #7100 is fixed: the leaf takes over a new leaf that the parent does not know yet
+SUMMARY: reproduces production before #7100 was fixed: the leaf takes over a new leaf that the parent does not know yet
 PERTURBS: TakeOver
 
 --- FIND
     /\ GateIsFree
-    /\ owing = {}
+    /\ ~Owes(Leaf)
     /\ retired
 --- REPLACE
     /\ GateIsFree

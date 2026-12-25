@@ -8,10 +8,10 @@ PERTURBS: TakeOver
 --- FIND
     /\ split = 0
     /\ GateIsFree
-    /\ owing = {}
+    /\ ~Owes(Leaf)
     /\ retired
 --- REPLACE
     /\ split = 0
-    /\ owing = {}
+    /\ ~Owes(Leaf)
     /\ retired
 --- END

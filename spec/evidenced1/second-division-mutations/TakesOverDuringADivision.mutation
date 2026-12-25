@@ -2,16 +2,16 @@
 MODULE: TakesOverDuringADivision
 TARGET: NoRowIsLost
 CLASS: Invariant
-SUMMARY: reproduces production before #7100 is fixed: the leaf takes over its next leaf while a division of its own is under way
+SUMMARY: reproduces production before #7100 was fixed: the leaf takes over its next leaf while a division of its own is under way
 PERTURBS: TakeOver
 
 --- FIND
     /\ split = 0
     /\ GateIsFree
-    /\ owing = {}
+    /\ ~Owes(Leaf)
     /\ retired
 --- REPLACE
     /\ GateIsFree
-    /\ owing = {}
+    /\ ~Owes(Leaf)
     /\ retired
 --- END

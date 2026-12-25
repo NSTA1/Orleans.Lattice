@@ -7,9 +7,9 @@ PERTURBS: Choose
 
 --- FIND
     /\ split = 0
-    /\ owing = {}
+    /\ ~Owes(Leaf)
     /\ made
 --- REPLACE
-    /\ owing = {}
+    /\ ~Owes(Leaf)
     /\ made
 --- END

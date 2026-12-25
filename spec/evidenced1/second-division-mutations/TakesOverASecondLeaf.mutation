@@ -6,12 +6,12 @@ SUMMARY: the leaf takes over another leaf before the parent has forgotten the fi
 PERTURBS: TakeOver
 
 --- FIND
-    /\ owing = {}
+    /\ ~Owes(Leaf)
     /\ retired = "none"
     /\ ~owed
 
 --- REPLACE
-    /\ owing = {}
+    /\ ~Owes(Leaf)
     /\ ~owed
 
 --- END

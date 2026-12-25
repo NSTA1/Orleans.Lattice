@@ -1,0 +1,13 @@
+# Pairs with ParentLeadsToTheOwner.
+MODULE: NewLeafDoesNotTell
+TARGET: ParentLeadsToTheOwner
+CLASS: Invariant
+SUMMARY: a new leaf divides and does not note that the parent has to learn of it
+PERTURBS: NewLeafDivides
+
+--- FIND
+    /\ owing' = owing \cup {[key |-> s, leaf |-> Third, by |-> l]}
+    /\ UNCHANGED <<ver, gone, snap, made, chosen, old, split, moved, parent, retired, owed, crashes>>
+--- REPLACE
+    /\ UNCHANGED <<ver, gone, snap, made, chosen, old, split, moved, tree, owed, crashes>>
+--- END
