@@ -7,17 +7,17 @@
   "counts": {
     "invariants": 8,
     "properties": 1,
-    "actions": 10,
-    "mutations": 19,
-    "behaviourRows": 17,
-    "distinctStates": 2560
+    "actions": 11,
+    "mutations": 20,
+    "behaviourRows": 18,
+    "distinctStates": 3696
   },
   "variants": {
     "OldHalf": {
-      "distinctStates": 5047
+      "distinctStates": 6816
     },
     "OldGap": {
-      "distinctStates": 15547
+      "distinctStates": 21085
     }
   }
 }

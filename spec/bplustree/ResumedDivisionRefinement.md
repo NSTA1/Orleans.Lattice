@@ -18,6 +18,11 @@ A new half now waits: it does not divide until the division that made it has end
 has left can have divided already, so two older rules stay: a leaf gets its neighbours only at its birth, and a row
 goes along the chain to the leaf that covers it (`LateRowsStayOnTheNewHalf`), but not past a gap (`RowGoesPastAGap`).
 
+A delete can land on the old leaf after an older row of its key has moved. The division hands it over at its end. If the
+division stops before that for longer than the grace period, compaction removed the delete, and the key was back
+(#7109, `CompactionTakesWhatIsHandedOver`). Compaction now leaves alone what lies from the split key on until
+the division has ended.
+
 The first fault was found by reading and by a search with small leaves. The second was found in a review: the first
 version of this model had no delete and no create-only write, and moved all rows at once. It could show a late
 write only, and its note said that nothing is lost, which was wrong.
@@ -42,6 +47,7 @@ write only, and its note said that nothing is lost, which was wrong.
 | `Write(k)` | A client writes a key. A leaf passes on what lies above its range, and a call that no leaf covers fails. | `BPlusLeafGrain.SetAsync` with `BPlusLeafGrain.HasMovedRight`. | Yes: `DivisionResumedAfterItsNewLeafDividedIntegrationTests.Every_key_is_read_counted_and_scanned_in_both_directions` and `DivisionResumedAfterItsNewLeafDividedIntegrationTests.A_write_for_a_leaf_missing_from_the_chain_fails_and_does_not_block_the_shard`. |
 | `Delete(k)` | A client deletes a key. Where the leaf finds nothing, nothing is stored. | `BPlusLeafGrain.DeleteTrackedAsync`. | Yes: `LeafSplitPointReadWindowIntegrationTests.A_key_deleted_on_a_dividing_leaf_reads_as_absent`. |
 | `Create(k)` | A client writes a key only if it is not there. | `BPlusLeafGrain.GetOrSetCoreAsync` and `BPlusLeafGrain.SetIfVersionCoreAsync`. | Yes: `LeafSplitPointReadWindowIntegrationTests.A_conditional_write_that_reaches_a_dividing_leaf_decides_on_the_moved_value`. |
+| `Compact(l, k)` | Compaction removes a delete or an expired value, but not one that an open division still has to hand over. | `BPlusLeafGrain.CompactTombstonesCoreAsync`, which asks `BPlusLeafGrain.IsHandedOver`. | Yes: `BPlusLeafGrainTests.Compaction_leaves_what_an_interrupted_division_hands_over` and `CompactionDuringInterruptedDivisionIntegrationTests.What_compaction_would_remove_is_handed_over_first`. |
 | `BeginDivision(l, s)` | A leaf stores that it divides, at a key inside its range. A new half waits until the division that made it has ended. | The first part of `BPlusLeafGrain.SplitAsync`, behind `BPlusLeafGrain.IsDonorStillDividingAsync`. | Yes: `SplitLeafBirthPublicationIntegrationTests.Split_birth_failure_keeps_the_chain_readable_and_reactivation_resumes_the_intent` and `DivisionResumedAfterItsNewLeafDividedIntegrationTests.New_leaf_divides_only_after_the_old_one_has_ended_and_a_key_deleted_meanwhile_stays_deleted`. |
 | `BearHalf(l)` | The new half gets its range and its neighbours, and goes behind the leaf. | The first part of `BPlusLeafGrain.CompleteSplitAsync`, with `BPlusLeafGrain.InitializeSiblingAsync`. | Yes: `SplitLeafBirthPublicationIntegrationTests.Split_birth_failure_keeps_the_chain_readable_and_reactivation_resumes_the_intent` and `BPlusLeafGrainSiblingInitTests.InitializeSibling_again_keeps_the_new_half_of_a_leaf_that_has_divided`. |
 | `MoveRow(l, k)` | A row moves to the new half, which passes on what lies above its range. | The transfer in `BPlusLeafGrain.CompleteSplitAsync`, with `BPlusLeafGrain.HandOnAsync` in the new half. | Yes: `BPlusLeafGrainBoundedSplitTransferTests.A_resumed_division_after_an_interruption_loses_and_duplicates_nothing` and `DivisionResumedAfterItsNewLeafDividedIntegrationTests.Every_key_is_read_counted_and_scanned_in_both_directions`. |
@@ -95,6 +101,10 @@ write only, and its note said that nothing is lost, which was wrong.
   dividing leaf asks the new half for a row that has moved; how it does is
   [`DivisionReads`](DivisionReadsRefinement.md)'s subject.
   Production symbols: `BPlusLeafGrain.CompleteSplitAsync`, `BPlusLeafGrain.ResolveConditionalWriteLeafAsync`.
+- **When compaction may remove an entry.** The model removes a delete at any time, which is more than the grace period
+  allows. An expired value is not a state of its own; for this order it is the same as a delete. An older row that comes
+  from the log, a peer or another shard is not in the model.
+  Production symbols: `BPlusLeafGrain.CompactTombstonesCoreAsync`.
 - **The way back.** The links to the leaf before are not in the model. The end of a division leaves the old next
   leaf's link alone if the new half has divided.
   Production symbols: `BPlusLeafGrain.SetPrevSiblingAsync`.

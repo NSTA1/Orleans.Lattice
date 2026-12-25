@@ -15,6 +15,9 @@ EXTENDS Naturals, FiniteSets
 \*
 \* The rule. A new half does not divide until the division that made it has ended.
 \*
+\* Compaction removes a delete that is old enough. A leaf that divides must not: the new half can hold an
+\* older row of the key already, and the delete still has to go there (#7109).
+\*
 \* v10.6.0 has no such rule, and can leave a new half that has divided already (OldBuild = 1). Two more
 \* rules keep every leaf and every row then: a new half gets its neighbours only at its birth, and a row
 \* goes along the chain to the leaf that covers it. v10.6.0 can also have cut a leaf out of the chain
@@ -179,6 +182,16 @@ Create(k) ==
         /\ UNCHANGED <<chain, parent, owing, open, made, tombs, cuts>>
 
 ---------------------------------------------------------------------------
+\* Compaction removes a delete, or a value that has expired. What a division still has to hand over stays.
+Keeps(l, k) == open[l] # NoDivision /\ k >= open[l].key
+Compact(l, k) ==
+    /\ l \in InUse
+    /\ rows[l][k] \in tombs
+    /\ ~Keeps(l, k)
+    /\ rows' = [rows EXCEPT ![l][k] = 0]
+    /\ UNCHANGED <<chain, parent, owing, open, made, clients, cuts>>
+
+---------------------------------------------------------------------------
 \* The division.
 
 \* A leaf stores that it divides, at a key inside its range. A new half waits until the division that
@@ -254,6 +267,7 @@ Next ==
     \/ \E k \in Used : Write(k)
     \/ \E k \in Used : Delete(k)
     \/ \E k \in Used : Create(k)
+    \/ \E l \in Leaves, k \in Used : Compact(l, k)
     \/ \E l \in Leaves, s \in Keys : BeginDivision(l, s)
     \/ \E l \in Leaves : BearHalf(l)
     \/ \E l \in Leaves, k \in Keys : MoveRow(l, k)

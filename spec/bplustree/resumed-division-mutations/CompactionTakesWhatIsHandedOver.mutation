@@ -1,0 +1,14 @@
+# Pairs with NothingComesBack. The new half holds the older row, and nothing removes it there.
+MODULE: CompactionTakesWhatIsHandedOver
+TARGET: NothingComesBack
+CLASS: Invariant
+SUMMARY: reproduces production before #7109 was fixed: compaction removes a delete from a leaf whose division still has to hand it over
+PERTURBS: Compact
+
+--- FIND
+    /\ ~Keeps(l, k)
+
+--- REPLACE
+    \* MUTATION: nobody asks whether the leaf is dividing
+
+--- END

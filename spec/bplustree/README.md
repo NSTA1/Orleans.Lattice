@@ -21,7 +21,7 @@ refinement note mapping each construct to production and to detector tests.
 | [`SecondDivision.tla`](SecondDivision.tla) | A leaf that divides twice and opens from a snapshot older than both: which rows a division may move, when rows above the leaf's range go, an unfinished bulk append that still owns one, a leaf that takes over its neighbour, and what the parent makes of the new leaves when two calls or two activations divide the leaf. |
 | [`RebuildDivision.tla`](RebuildDivision.tla) | An operator's projection rebuild beside a division of the same leaf: the lock both take, the activation the rebuild has emptied, a drive that puts rows back, and lost silos. |
 | [`DivisionTransfer.tla`](DivisionTransfer.tla) | A counter that a division hands over: the whole row, logged once more with its old stamp, after the last increases a new leaf may have read already, beside deletes and an increase that is stored late. |
-| [`ResumedDivision.tla`](ResumedDivision.tla) | A leaf division that stops while its rows are still moving and goes on later, beside writes, deletes and create-only writes: when the new leaf may divide itself, what is behind it then, and where a late row goes. |
+| [`ResumedDivision.tla`](ResumedDivision.tla) | A leaf division that stops while its rows are still moving and goes on later, beside writes, deletes, create-only writes and compaction: when the new leaf may divide itself, what is behind it then, and where a late row goes. |
 
 ## Counts
 
@@ -38,7 +38,7 @@ refinement note mapping each construct to production and to detector tests.
 | `SecondDivision` | 7 | 1 | 15 | 26 | 21 | 90190 |
 | `RebuildDivision` | 3 | 2 | 15 | 15 | 18 | 58369 |
 | `DivisionTransfer` | 5 | 0 | 9 | 21 | 12 | 32487 |
-| `ResumedDivision` | 8 | 1 | 10 | 19 | 17 | 2560 |
+| `ResumedDivision` | 8 | 1 | 11 | 20 | 18 | 3696 |
 
 `Actions` counts the disjuncts of `Next`, including the non-behavioural `Stutter`.
 `Behaviour rows` counts the action rows of the refinement note, excluding
@@ -188,7 +188,9 @@ for the module's cfg.
 | #7041 | A batch was settled while its leaf divided. The leaf had looked before its log write whether it declares the key, so the value stayed on the old leaf, where no read found it (shown by a cluster test; the model came after the fix). Fixed: the leaf looks again and sends the value on. | `SettledValueStaysAtTheDonor` |
 | #7080 | A new leaf read the last increase of a counter from the log and then the whole row that the division had logged with the same stamp. The larger bytes won, and the other amounts could be lost (found by a search with failing snapshot saves). The model showed that joining equal stamps is not enough. Fixed: the record says that it is a counter and names the delete under it, the two are joined whatever their stamps, and every increase names the delete under its row. | `LargerBytesWin`, `OnlyEqualStampsAreJoined`, `OnlyTheFirstChangeNames` |
 | #7084 | A division stopped while its rows were still moving, and the new leaf divided itself before it went on. A delete for a row that had not moved yet found nothing at the leaf the parent led to, and the row came later: a deleted key was back. A create-only write replaced an acknowledged value in the same way. And when the first division went on, it gave its new leaf once more the next leaf it was born with, so that a leaf dropped out of the chain (the last found by reading and by a search, the others in a review; the model came with the fix). Fixed: a new leaf does not divide until the division that made it has ended, a leaf gets its neighbours only at its birth, and a late row goes along the chain. | `HalfDividesBeforeTheEnd`, `HalfDividesAndAValueIsReplaced`, `EndForgetsWhatIsBehind`, `LateRowsStayOnTheNewHalf` |
+| #7109 | A division was interrupted before it had handed over a delete, for longer than the grace period. Compaction removed the delete, and the new leaf kept an older row: a deleted key was back until that leaf opened again (found in a review; the model came after the fix). Fixed: compaction leaves alone what an open division still has to hand over. | `CompactionTakesWhatIsHandedOver` |
 | #7115 | A conditional write beside an open batch took a key for absent because the batch held a prepared value of it, and replaced a value every read still returned (found by reading while another module was changed; the model came with the fix). Fixed: the write decides on what a read returns, and looks again after it has waited for the outcome. | `HeldKeyCountsAsAbsent` |
+| #7117 | A batch created a key and its leaf divided before the commit. The new leaf was told of the batch only for keys that had a row. After the commit, and until the value came, it took the key for absent: a read showed the batch's other keys without it, and a conditional write replaced the value for good (found by this model, then shown by a test). Fixed: a division marks every prepared key that moves, and a deleted key's mark counts for reads too. | `NewKeyNotMarked`, `MarkOfADeletedKeyIgnored` |
 
 ## What the assurance covers, and what it does not
 
@@ -215,7 +217,7 @@ divides twice hands on no row it had given away before (#7040), and that its par
 still leads to the owner of every key when two calls or two activations divide it. `DivisionTransfer`
 checks that a counter keeps its amounts, and gets back none that was deleted, when a
 division hands it over (#7080). `ResumedDivision` checks that no leaf drops out, no deleted key
-comes back and no value is replaced when a division stops and goes on later (#7084). The models do not
+comes back and no value is replaced when a division stops and goes on later (#7084, #7109). The models do not
 cover the orphan audit/repair algorithm itself. The existing `ShardOwnership`
 models cover range ownership through adaptive shard split, online reshard and
 resize. See the refinement notes for bounded claims and abstraction gaps.
