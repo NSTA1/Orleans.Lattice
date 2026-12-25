@@ -49,6 +49,7 @@ internal sealed class WalShardCommitFence
     private bool _known;
     private ETag? _tailETag;
     private long _tail = -1L;
+    private long _filledTail = -1L;
 
     /// <summary>
     /// Returns whether the fence holds an ETag, and the generation a claim made now carries.
@@ -59,6 +60,19 @@ internal sealed class WalShardCommitFence
         {
             generation = _generation;
             return _known;
+        }
+    }
+
+    /// <summary>
+    /// Whether a batch at <paramref name="start"/> starts at or below the <c>TAIL</c> the
+    /// fence was last filled with. Readers may have passed that place (issue #7107). This
+    /// instance's own commits since do not count, so its appends may still finish out of order.
+    /// </summary>
+    internal bool StartsAtOrBelowFilledTail(long start)
+    {
+        lock (_gate)
+        {
+            return start <= _filledTail;
         }
     }
 
@@ -100,6 +114,7 @@ internal sealed class WalShardCommitFence
                 _known = true;
                 _tailETag = tailETag;
                 _tail = tail;
+                _filledTail = tail;
             }
 
             if (writtenUpperBound is { } bound)

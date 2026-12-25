@@ -47,6 +47,11 @@ public sealed partial class AzureTableWalStorageProvider
     /// free offset (issues #6677, #7017). If it committed, the overlap is real
     /// and is thrown.
     /// </para>
+    /// <para>
+    /// A free place at or below the <c>TAIL</c> this instance has read is refused in the same
+    /// retryable way, unless a batch is committed at that start (a repeated append): another
+    /// writer has moved <c>TAIL</c> past the place, and readers with it (issue #7107).
+    /// </para>
     /// </summary>
     private async Task<long> ClaimOverlapFreeAsync(
         TableClient table,
@@ -93,7 +98,17 @@ public sealed partial class AzureTableWalStorageProvider
                 table, treeId, shardIndex, startOffset, endOffsetInclusive, cancellationToken).ConfigureAwait(false);
             if (writtenStart < 0L)
             {
-                return generation;
+                if (!activity.Fence.StartsAtOrBelowFilledTail(startOffset)
+                    || await TryReadEntityAsync(table, manifestPartitionKey, BuildManifestRowKey(startOffset), cancellationToken)
+                        .ConfigureAwait(false) is not null)
+                {
+                    return generation;
+                }
+
+                throw new TimeoutException(
+                    $"Append batch for '{treeId}/{shardIndex}' at offset {startOffset} starts at or below the TAIL another writer has "
+                    + "stored, so nothing was written: readers may have passed that place. The shard resyncs from storage; the write "
+                    + "may be retried (issue #7107).");
             }
 
             var overlap = CreateOverlapException(treeId, shardIndex, startOffset, endOffsetInclusive, writtenStart, inMotion: false);
