@@ -1,0 +1,11 @@
+# Pairs with ForgottenKeysGo.
+MODULE: AsksOnlyTheLeafTheParentNames
+TARGET: ForgottenKeysGo
+CLASS: Invariant
+SUMMARY: the question ends at the leaf that the parent names, which ends before the key
+
+--- FIND
+Follows(k, l) == LinkOf(l) = "B" /\ k >= Split
+--- REPLACE
+Follows(k, l) == FALSE
+--- END

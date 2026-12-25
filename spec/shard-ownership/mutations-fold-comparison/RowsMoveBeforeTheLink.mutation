@@ -1,0 +1,14 @@
+# Pairs with EveryRowArrives.
+MODULE: RowsMoveBeforeTheLink
+TARGET: EveryRowArrives
+CLASS: Invariant
+SUMMARY: the rows go to the new leaf before the old one names it
+PERTURBS: Divide
+
+--- FIND
+    /\ div' = "open"
+    /\ UNCHANGED <<rows, gone,
+--- REPLACE
+    /\ rows' = [rows EXCEPT !["A"][Split] = 0, !["B"][Split] = rows["A"][Split]]
+    /\ UNCHANGED <<div, gone,
+--- END

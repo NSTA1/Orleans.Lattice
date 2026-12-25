@@ -1,0 +1,12 @@
+# Pairs with EveryRowArrives.
+MODULE: MovedRowIsLost
+TARGET: EveryRowArrives
+CLASS: Invariant
+SUMMARY: a row leaves the old leaf and does not reach the new one
+PERTURBS: MoveRow
+
+--- FIND
+!["A"][k] = 0, !["B"][k] = Newest(k)]
+--- REPLACE
+!["A"][k] = 0]
+--- END

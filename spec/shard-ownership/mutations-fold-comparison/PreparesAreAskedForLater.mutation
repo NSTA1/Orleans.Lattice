@@ -1,0 +1,19 @@
+# Pairs with NoLiveKeyIsDeleted. The first repair of #7098.
+MODULE: PreparesAreAskedForLater
+TARGET: NoLiveKeyIsDeleted
+CLASS: Invariant
+SUMMARY: the prepares are looked for on the leaves that are asked, and the parent names the new leaf, which has none
+
+--- FIND
+    /\ held' = prep
+
+--- REPLACE
+    /\ held' = {}
+
+--- END
+
+--- FIND
+LET v == Max(ask.best, rows[l][k])
+--- REPLACE
+LET v == Max(Max(ask.best, rows[l][k]), IF l = "A" /\ k \in prep THEN 2 ELSE 0)
+--- END

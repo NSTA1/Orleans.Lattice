@@ -11,7 +11,7 @@ and the transaction registry retires what it knows. It is the deliverable of
 It is one area indexed in [`spec/README.md`](../README.md), which describes the
 layout every module follows, how to run TLC and why TLC runs in CI. This README
 covers only what is particular to shard ownership. The area is specified by
-eight modules. Its core is **two modules**, and the seam between them is part of
+ten modules. Its core is **two modules**, and the seam between them is part of
 what this README documents. A third, `ShardOwnershipCrdt`, checks the same
 ownership moves for a CRDT-mode key, whose copies must be joined rather than
 overwritten (see
@@ -33,7 +33,9 @@ shard that has the slot sealed, and that a commit still delivers its values when
 slot has moved on (see [`RefinementAdmission.md`](RefinementAdmission.md)). A ninth,
 `ShardOwnershipCounter`, checks a counter that is increased and deleted while it moves:
 no copy and no opening may bring a deleted amount back (see
-[`RefinementCounter.md`](RefinementCounter.md)).
+[`RefinementCounter.md`](RefinementCounter.md)). A tenth, `FoldComparison`,
+checks the clean-up at the end of a fold while a leaf of the retiring shard divides (see
+[`RefinementFoldComparison.md`](RefinementFoldComparison.md)).
 
 ## Files
 
@@ -95,6 +97,12 @@ no copy and no opening may bring a deleted amount back (see
 | [`ShardOwnershipAdmission.manifest.json`](ShardOwnershipAdmission.manifest.json) | Its manifest. |
 | [`mutations-admission/`](mutations-admission/) | Its mutation catalogue. |
 | [`RefinementAdmission.md`](RefinementAdmission.md) | Its refinement note. |
+| [`FoldComparison.tla`](FoldComparison.tla) | The clean-up at the end of a fold while a leaf of the donor divides: how far the two shards are compared, and which leaf is asked before a key is deleted. |
+| [`FoldComparison.cfg`](FoldComparison.cfg) | Its TLC model. |
+| [`FoldComparison.Gap.cfg`](FoldComparison.Gap.cfg) | A variant: the donor's chain does not name the new leaf, as v10.6.0 can have left it. |
+| [`FoldComparison.manifest.json`](FoldComparison.manifest.json) | Its manifest. |
+| [`mutations-fold-comparison/`](mutations-fold-comparison/) | Its mutation catalogue. |
+| [`RefinementFoldComparison.md`](RefinementFoldComparison.md) | Its refinement note. |
 | `README.md` | This file. |
 
 ## Two modules and the seam between them
@@ -352,6 +360,10 @@ them with their issues.
 | `NothingLeftInView` | invariant | admission | A shard that neither owns the slot nor is being given it shows nothing of the key. |
 | `AdmissionEnds` | invariant | admission | No admission outlives its fold, but for one that a coordinator of an older build left. |
 | `MoveEnds`, `BatchEnds` | liveness | admission | A split or a fold ends, and so does a batch, also while a fold moves its key. |
+| `NoLiveKeyIsDeleted` | invariant | comparison | A fold deletes no key that the donor holds a row or a prepare for, also while the donor's leaf divides. |
+| `EveryRowArrives` | invariant | comparison | When the donor retires, the survivor has each of its rows. |
+| `ForgottenKeysGo` | invariant | comparison | The survivor's old copy of a key goes if the donor has deleted the key and forgotten the delete. |
+| `MergeEnds` | liveness | comparison | The fold ends. |
 
 Every liveness property can fail on a protocol defect under the fairness the
 spec asserts, shown by a mutation that leaves that fairness intact. Many of
@@ -455,6 +467,7 @@ standing mutation. The refinement notes record which are fixed.
 | #7079 | A deleted amount came back after a split and a merge back, if the leaf had opened in between and had to read its log again later (found by the counter module; fixed) | `PassedOverIsNotNoted`, `PassingTakesNoStamp` |
 | #7080 | A merge gives the new shard a row back that a range delete had removed there. A leaf that had read the last increase from the log kept the row with the larger bytes of the two, and the other amounts were gone until the merge's last copy (found by the counter module; the fault in a leaf division is in [`spec/bplustree/`](../bplustree/README.md#defects-this-specification-found); fixed) | `GivenBackRowIsNotJoined` |
 | #7088 | A leaf that a division bore did not know that a row was a counter, nor which copy from the other shard it contained, and refused newer copies (found by a leaf test; no order is known in which an amount is lost; fixed) | `DivisionKeepsKindAndCopyBack`, `DivisionKeepsTheCopyBack`, `CopyInTheRowIsNotLogged`, `DivisionForgetsTheCopy` |
+| #7098 | A fold deleted acknowledged keys while a leaf of the donor was dividing: it took the range the leaf declares for the one its answer covers, and asked only the leaf that the parent names. A first repair missed a prepare that stays on the old leaf (found by a test and in a review; the module shows what each rule of the repair is for; never released; fixed) | `DividingLeafIsNotNoticed`, `ComparesToTheDeclaredEnd`, `PreparesAreAskedForLater`, `FirstHalfAnswers` |
 | #7053 | A range delete is undone by a copy that is joined shortly before the delete arrives (found by the counter module; open, the module leaves it out) | `RangeDeleteUnderAJoinedCopy` |
 | #6981 | During a fold, or after one that was given up, a scan showed a deleted key, because the delete had not reached the survivor's copy (found by the range-delete module; fixed) | `DeleteNotMirrored`, `RangeDeleteNotMirrored`, `RepeatedWalkNotMirrored`, `GivenUpCopiesStayOpen` |
 | #6984 | A range delete can count a key on both shards of a fold, on neither shard at the end of a split, and twice if its slot moves twice meanwhile (found by the range-delete module; documented, not fixed) | none: `CountedOnce` does not claim it |
@@ -498,6 +511,8 @@ java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounte
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.Divided.cfg ShardOwnershipCounter.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.DividedOpens.cfg ShardOwnershipCounter.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.DividedBack.cfg ShardOwnershipCounter.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config FoldComparison.cfg FoldComparison.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config FoldComparison.Gap.cfg FoldComparison.tla
 ```
 
 `-lncheck final` defers the liveness check to the end of the search, which is
@@ -545,3 +560,4 @@ TLC's own state counts.
 | `ShardOwnershipRangeDelete` | 6 | 1 | 22 | 33 | 27 | 1,348,031 |
 | `ShardOwnershipCounter` | 7 | 1 | 21 | 42 | 27 | 116,183 |
 | `ShardOwnershipAdmission` | 6 | 2 | 26 | 38 | 32 | 2,000,815 |
+| `FoldComparison` | 4 | 1 | 13 | 26 | 16 | 13,961 |

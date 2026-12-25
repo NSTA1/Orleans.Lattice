@@ -1,0 +1,12 @@
+# Pairs with ForgottenKeysGo.
+MODULE: RestIsNotCompared
+TARGET: ForgottenKeysGo
+CLASS: Invariant
+SUMMARY: the comparison stops where the last one in the walk did
+PERTURBS: CompareRest
+
+--- FIND
+    /\ CompareTo(End)
+--- REPLACE
+    /\ upTo' = End /\ UNCHANGED <<cand, refused>>
+--- END

@@ -85,6 +85,9 @@ reader is most likely to over-read are these.
   clean-up of a fold spares a value that an open batch has just stored (#7001, fixed). It takes
   a batch to be over within an hour; [#7023](https://github.com/NSTA1/Orleans.Lattice/issues/7023)
   has the cases in which that does not hold.
+- **A leaf that divides while its shard is folded has a module of its own.** The shard of
+  `ShardOwnershipFold` has no leaves. `FoldComparison` checks that the clean-up at the end of a
+  fold deletes no key that has just moved to a new leaf (#7098, fixed before any release).
 - **Cross-cluster replication is not modelled.** Unlike the
   [atomic-commit protocol](verified-atomic-commit.md#the-replicated-half), whose
   replicated half has its own module, shard ownership's has no formal artefact.
@@ -120,6 +123,7 @@ reader is most likely to over-read are these.
 | `RunningFoldAccepts`, `AdmissionEnds` | A fold does not refuse the atomic writes on the keys it moves, and the permission for that ends with the fold. | `ShardOwnershipAdmission` |
 | `CommittedBatchSeen`, `AcknowledgedKept`, `NothingLeftInView` | A committed batch is seen whole and is kept, and no other shard shows the key, whatever moves its slot meanwhile. | `ShardOwnershipAdmission` |
 | `MoveEnds`, `BatchEnds` | A split or a fold ends, and so does an atomic write on a key it moves. | `ShardOwnershipAdmission` |
+| `NoLiveKeyIsDeleted`, `EveryRowArrives`, `ForgottenKeysGo`, `MergeEnds` | A fold brings every key over and deletes only what the retiring shard has deleted, also while a leaf of that shard divides, and it ends. | `FoldComparison` |
 
 Every property has a mutation that breaks it: the full-bound clean control
 holds and the targeted mutant fails. If the mutant cfg differs, the clean source

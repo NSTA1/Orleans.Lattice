@@ -1,0 +1,11 @@
+# Pairs with MergeEnds.
+MODULE: MergeStops
+TARGET: MergeEnds
+CLASS: Temporal
+SUMMARY: the merge is never taken up again
+
+--- FIND
+Spec == Init /\ [][Next]_vars /\ WF_vars(Merge)
+--- REPLACE
+Spec == Init /\ [][Next]_vars
+--- END
