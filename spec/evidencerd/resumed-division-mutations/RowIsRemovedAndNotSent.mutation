@@ -1,0 +1,12 @@
+# Pairs with AcknowledgedIsFound.
+MODULE: RowIsRemovedAndNotSent
+TARGET: AcknowledgedIsFound
+CLASS: Invariant
+SUMMARY: a row is removed from the leaf and handed to nobody
+PERTURBS: MoveRow
+
+--- FIND
+rows' = [rows EXCEPT ![t][k] = Max(@, rows[l][k]), ![l][k] = 0]
+--- REPLACE
+rows' = [rows EXCEPT ![l][k] = 0]
+--- END
