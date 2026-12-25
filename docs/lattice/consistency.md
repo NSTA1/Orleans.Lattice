@@ -53,8 +53,8 @@ either the full effect of a saga or none of it, never a partial view.
 | `GetWithVersionAsync` | **Linearizable** | Returns the value along with its authoritative HLC version for use in CAS loops. Bypasses the read cache. |
 | `ExistsAsync` | **Linearizable** under default `CacheTtl = TimeSpan.Zero`; **eventually consistent** when `CacheTtl > 0` | Same dual classification as `GetAsync`. |
 | `SetAsync` (with or without TTL) | **Linearizable** | The write is durably persisted before the call returns. Continues to hold across shard splits, resize, and reshard - topology changes are retried transparently (see below). |
-| `SetIfVersionAsync` | **Linearizable CAS** | Atomic compare-and-set against the HLC version returned by `GetWithVersionAsync`. |
-| `GetOrSetAsync` | **Linearizable** | No read-then-write race. |
+| `SetIfVersionAsync` | **Linearizable CAS**, except beside an undecided atomic batch | Atomic compare-and-set against the HLC version returned by `GetWithVersionAsync`. With `HybridLogicalClock.Zero` it can overwrite a confirmed value while an atomic batch on the same key is undecided; see [the warning below](#create-only-writes-beside-an-atomic-batch). |
+| `GetOrSetAsync` | **Linearizable**, except beside an undecided atomic batch | No read-then-write race with other single-key writes. It can overwrite a confirmed value while an atomic batch on the same key is undecided; see [the warning below](#create-only-writes-beside-an-atomic-batch). |
 | `DeleteAsync` | **Linearizable** | The deletion is visible to subsequent reads under the same guarantee as any other write. |
 
 Single-key operations transparently retry on any topology-change
@@ -65,6 +65,17 @@ times out. A caller sees a topology-change fault only when the topology
 keeps changing for that whole budget, in which case the library's
 internal stale-routing exception surfaces rather than a silently wrong
 result.
+
+### Create-only writes beside an atomic batch
+
+`GetOrSetAsync`, and `SetIfVersionAsync` with `HybridLogicalClock.Zero`, write only
+when a key is absent. While an atomic batch that writes the same key is undecided,
+both take the key for absent, even if it has a confirmed value. They then overwrite
+that value for good. If the batch commits, its value for the key is overwritten too.
+
+> **Warning:** Do not use these two calls on a key that an atomic batch may be
+> writing at that moment. `SetIfVersionAsync` with a version that a read returned
+> does not overwrite anything then: it returns `false`.
 
 ---
 
@@ -219,7 +230,7 @@ across multiple grain calls:
 
 | Read path | Atomic visibility |
 |-----------|-------------------|
-| `GetAsync`, `ExistsAsync`, `GetWithVersionAsync`, `GetOrSetAsync`, `SetIfVersionAsync` | Per-key linearizable; an in-flight saga's writes stay invisible until the saga commits, at which point all of its keys flip atomically. Until then a read sees each key's pre-saga value, while `GetOrSetAsync` and `SetIfVersionAsync` treat a key carrying a pending saga write as absent. When the transaction registry reports a saga's outcome as indeterminate (for example a decision that aged out of `TxDecisionRetention`), `GetAsync`, `ExistsAsync` and `GetWithVersionAsync` read the key as absent rather than at either value; when the registry cannot be reached they throw the retryable `LatticeTransactionOutcomeUnavailableException`. |
+| `GetAsync`, `ExistsAsync`, `GetWithVersionAsync`, `GetOrSetAsync`, `SetIfVersionAsync` | Per-key linearizable; an in-flight saga's writes stay invisible until the saga commits, at which point all of its keys flip atomically. Until then a read sees each key's pre-saga value, while `GetOrSetAsync` and `SetIfVersionAsync` treat a key carrying a pending saga write as absent, and can then overwrite its confirmed value (see [the warning above](#create-only-writes-beside-an-atomic-batch)). When the transaction registry reports a saga's outcome as indeterminate (for example a decision that aged out of `TxDecisionRetention`), `GetAsync`, `ExistsAsync` and `GetWithVersionAsync` read the key as absent rather than at either value; when the registry cannot be reached they throw the retryable `LatticeTransactionOutcomeUnavailableException`. |
 | `GetManyAsync`, `CountAsync`, `CountPerShardAsync` | Tree-wide for the call. |
 | `ScanKeysAsync`, `ScanEntriesAsync` | Tree-wide for each uninterrupted underlying enumeration; a transparent reconnect after an enumeration abort, or a resume after a stalled page fill, resumes under a freshly captured saga-decision view. |
 | Durable key/entry cursor (point-in-time mode) | Tree-wide for the lifetime of the cursor. |
