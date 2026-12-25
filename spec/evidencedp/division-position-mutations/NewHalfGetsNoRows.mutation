@@ -1,0 +1,12 @@
+# Pairs with NewHalfSkipsNothing.
+MODULE: NewHalfGetsNoRows
+TARGET: NewHalfSkipsNothing
+CLASS: Invariant
+SUMMARY: the new half is told its positions and gets no rows
+PERTURBS: Divide
+
+--- FIND
+rows' = [rows EXCEPT ![owner + 1] = {r \in rows[owner] : r.key = "high"}]
+--- REPLACE
+UNCHANGED rows
+--- END

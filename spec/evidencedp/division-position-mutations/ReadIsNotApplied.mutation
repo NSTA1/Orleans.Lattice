@@ -1,0 +1,13 @@
+# Pairs with OldHalfSkipsNothing.
+MODULE: ReadIsNotApplied
+TARGET: OldHalfSkipsNothing
+CLASS: Invariant
+SUMMARY: a record is read and not applied
+PERTURBS: ReadOn
+
+--- FIND
+    /\ rows' = [rows EXCEPT ![l] = @ \cup Kept(l, p, reads[l][p] + 1)]
+    /\ UNCHANGED <<log, owner, unread, told>>
+--- REPLACE
+    /\ UNCHANGED <<log, owner, unread, told, rows>>
+--- END
