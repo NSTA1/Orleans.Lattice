@@ -24,6 +24,56 @@ public partial class TreeSnapshotGrainTests
     public Task Online_copy_keeps_the_rows_of_a_leaf_whose_range_is_empty(SnapshotMode mode, bool keeps) =>
         AssertCopiesAsync(new LeafKeyRange { LowKeyInclusive = "m", HighKeyExclusive = "m" }, mode, bulkAppendPending: false, keeps);
 
+    /// <summary>
+    /// Issue #7104: a write lands on the old leaf of a division after the key's older row has gone to the
+    /// new one. Both rows are copied, and a bulk load gets the newer one only.
+    /// </summary>
+    [Test]
+    public async Task Copy_keeps_the_newer_row_when_both_halves_of_a_dividing_leaf_hold_the_key(
+        [Values(SnapshotMode.Online, SnapshotMode.Offline)] SnapshotMode mode, [Values] bool oldLeafHasTheNewer)
+    {
+        var (grain, state, reminderRegistry, grainFactory, _) = CreateGrain();
+        SetupKeepalive(reminderRegistry);
+        var (old, half) = (GrainId.Create("leaf", Guid.NewGuid().ToString()), GrainId.Create("leaf", Guid.NewGuid().ToString()));
+        SetupShardForSnapshot(grainFactory, SourceTreeId, 0, new Dictionary<string, byte[]> { ["a"] = [1] }, old);
+        SetupShardMocks(grainFactory, DestTreeId);
+        SetPage(old, new LeafKeyRange(), half, ("a", 100), ("p", oldLeafHasTheNewer ? 200 : 100));
+        SetPage(half, new LeafKeyRange { LowKeyInclusive = "m" }, null, ("p", oldLeafHasTheNewer ? 100 : 200), ("t", 100));
+        state.State.InProgress = true;
+        state.State.Phase = SnapshotPhase.Copy;
+        state.State.ShardCount = ShardCount;
+        state.State.DestinationTreeId = DestTreeId;
+        state.State.Mode = mode;
+        state.State.OperationId = "test-op";
+        state.State.SourcePhysicalTreeId = SourceTreeId;
+        List<(string, long)> loaded = [], merged = [];
+        var destination = grainFactory.GetGrain<IShardRootGrain>($"{DestTreeId}/0");
+        destination.BulkLoadRawAsync(Arg.Any<string>(), Arg.Do<List<LwwEntry>>(rows => loaded.AddRange(rows.Select(r => (r.Key, r.ToLwwValue().Timestamp.WallClockTicks)))))
+            .Returns(Task.CompletedTask);
+        destination.MergeManyAsync(Arg.Do<Dictionary<string, LwwValue<byte[]>>>(rows => merged.AddRange(rows.Select(r => (r.Key, r.Value.Timestamp.WallClockTicks)))))
+            .Returns(Task.CompletedTask);
+
+        await grain.ProcessNextPhaseAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(loaded, Is.EqualTo(mode == SnapshotMode.Offline ? [("a", 100L), ("p", 200L), ("t", 100L)] : Array.Empty<(string, long)>()));
+            Assert.That(merged, Is.EquivalentTo(mode == SnapshotMode.Offline ? [("p", 100L)] : new[] { ("a", 100L), ("p", 100L), ("p", 200L), ("t", 100L) }));
+        });
+
+        void SetPage(GrainId id, LeafKeyRange range, GrainId? nextId, params (string Key, long Stamp)[] rows)
+        {
+            var leaf = Substitute.For<IBPlusLeafGrain>();
+            leaf.GetLiveRawEntriesAndNextSiblingAsync().Returns(new LeafLiveRawEntriesPage
+            {
+                KeyRange = range,
+                NextSibling = nextId,
+                Entries = [.. rows.Select(r => new LwwEntry(r.Key, new LwwValue<byte[]> { Value = [1], Timestamp = new HybridLogicalClock { WallClockTicks = r.Stamp } }))],
+            });
+            grainFactory.GetGrain<IBPlusLeafGrain>(id).Returns(leaf);
+        }
+    }
+
     private async Task AssertCopiesAsync(LeafKeyRange range, SnapshotMode mode, bool bulkAppendPending, bool keeps)
     {
         var (grain, state, reminderRegistry, grainFactory, _) = CreateGrain();

@@ -1263,7 +1263,9 @@ internal sealed partial class TreeSnapshotGrain(
             // Offline drain: source is locked, destination is guaranteed empty.
             // Use the bottom-up bulk-load path for minimal storage I/O.
             entries.Sort((a, b) => string.Compare(a.Key, b.Key, StringComparison.Ordinal));
+            var secondRows = TakeOlderRowsOfSameKey(entries);
             await OfflineDestination(shardIndex).BulkLoadRawAsync(OfflineLoadOperationId(shardIndex), entries);
+            if (secondRows is not null) await MergeCopiedRowsAsync(OfflineDestination(shardIndex), secondRows);
             return (true, null);
         }
 
@@ -1278,22 +1280,63 @@ internal sealed partial class TreeSnapshotGrain(
         // permanently, because the next pass resumes beyond them.
         if (entries.Count > 0)
         {
-            var destShard = grainFactory.GetGrain<IShardRootGrain>($"{destinationTreeId}/{shardIndex}");
-            var merge = new Dictionary<string, LwwValue<byte[]>>(entries.Count);
-            foreach (var e in entries)
-                merge[e.Key] = e.ToLwwValue();
-
-            // Issue #4618: the destination may have folded a mirrored saga
-            // terminal of a CRDT key at its own stamp, so a drained source row
-            // below that stamp still carries contributions the fold lacks; join
-            // CRDT rows instead of keeping only the last-writer-wins winner.
-            using (LatticeCrdtJoinMergeContext.BeginScope())
-            {
-                await destShard.MergeManyAsync(merge);
-            }
+            await MergeCopiedRowsAsync(
+                grainFactory.GetGrain<IShardRootGrain>($"{destinationTreeId}/{shardIndex}"), entries);
         }
 
         return (walk.Completed, walk.ResumeFromInclusive);
+    }
+
+    /// <summary>
+    /// Merges <paramref name="entries"/> into <paramref name="destination"/>. Both halves of a dividing
+    /// leaf can hold a key, the old one the newer row. The destination gets each by itself, so it takes
+    /// the newer one, or joins them.
+    /// </summary>
+    private static async Task MergeCopiedRowsAsync(IShardRootGrain destination, List<LwwEntry> entries)
+    {
+        // Issue #4618: the destination may have folded a mirrored saga
+        // terminal of a CRDT key at its own stamp, so a drained source row
+        // below that stamp still carries contributions the fold lacks; join
+        // CRDT rows instead of keeping only the last-writer-wins winner.
+        using var join = LatticeCrdtJoinMergeContext.BeginScope();
+        var merge = new Dictionary<string, LwwValue<byte[]>>(entries.Count);
+        foreach (var entry in entries)
+        {
+            if (merge.ContainsKey(entry.Key))
+            {
+                await destination.MergeManyAsync(merge);
+                merge.Clear();
+            }
+
+            merge[entry.Key] = entry.ToLwwValue();
+        }
+
+        await destination.MergeManyAsync(merge);
+    }
+
+    /// <summary>
+    /// Takes out of <paramref name="sorted"/> every row whose key has a newer one there, and returns
+    /// them, or <see langword="null"/> when each key is there once. A bulk load needs unique keys.
+    /// </summary>
+    private static List<LwwEntry>? TakeOlderRowsOfSameKey(List<LwwEntry> sorted)
+    {
+        List<LwwEntry>? older = null;
+        var kept = 0;
+        for (var i = 1; i < sorted.Count; i++)
+        {
+            if (!string.Equals(sorted[i].Key, sorted[kept].Key, StringComparison.Ordinal))
+            {
+                sorted[++kept] = sorted[i];
+                continue;
+            }
+
+            var isNewer = sorted[i].ToLwwValue().Timestamp > sorted[kept].ToLwwValue().Timestamp;
+            (older ??= []).Add(isNewer ? sorted[kept] : sorted[i]);
+            if (isNewer) sorted[kept] = sorted[i];
+        }
+
+        if (older is not null) sorted.RemoveRange(kept + 1, sorted.Count - kept - 1);
+        return older;
     }
 
     /// <summary>
