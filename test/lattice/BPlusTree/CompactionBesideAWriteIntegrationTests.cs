@@ -16,12 +16,15 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 [NonParallelizable]
 public sealed class CompactionBesideAWriteIntegrationTests
 {
+    private static volatile bool s_holdReplies;
     private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, (TaskCompletionSource Reached, TaskCompletionSource Release)> s_held = new();
 
     [Test]
-    public async Task Key_written_again_while_compaction_removes_its_delete_keeps_the_new_value()
+    public async Task Key_written_again_while_compaction_removes_its_delete_keeps_the_new_value(
+        [Values] bool removalIsLoggedFirst)
     {
         s_held.Clear();
+        s_holdReplies = removalIsLoggedFirst;
         var builder = new TestClusterBuilder(1);
         builder.UseSharedInMemoryWal();
         builder.AddSiloBuilderConfigurator<Silo>();
@@ -43,7 +46,20 @@ public sealed class CompactionBesideAWriteIntegrationTests
         await compaction;
 
         var before = await tree.GetAsync("k");
-        await leaf.CaptureSnapshotAsync();
+
+        // The leaf's timer moves its place in the log past the write without reading it again, and stores a snapshot up
+        // to there. From then on nothing would bring a lost row back.
+        await tree.SetAsync("other", [3]);
+        var end = await cluster.Client.GetGrain<ILeafReplayCoordinatorGrain>("t/0").GetHeadOffsetAsync(CancellationToken.None);
+        var store = cluster.Client.GetGrain<ILeafSnapshotStorageGrain>(leaf.GetPrimaryKey());
+        LeafSnapshotBlob? stored = null;
+        for (var tries = 0; tries < 300 && !(stored?.SnapshotOffsetsByPartition is [var upTo, ..] && upTo >= end - 1); tries++)
+        {
+            await Task.Delay(100);
+            stored = await store.LoadAsync(CancellationToken.None);
+        }
+
+        Assert.That(stored?.SnapshotOffsetsByPartition, Is.EqualTo(new[] { end - 1 }), "precondition: the timer has stored a snapshot up to the end of the log");
         await leaf.ForceDeactivateAsync();
         var after = await tree.GetAsync("k");
         Assert.Multiple(() =>
@@ -53,21 +69,22 @@ public sealed class CompactionBesideAWriteIntegrationTests
         });
     }
 
-    /// <summary>Holds the next log write of a key.</summary>
+    /// <summary>Holds the next log write of a key, or the reply to it.</summary>
     private sealed class Calls : IOutgoingGrainCallFilter
     {
         public async Task Invoke(IOutgoingGrainCallContext context)
         {
-            foreach (var record in Records(context))
-            {
-                if (s_held.TryRemove(record.Key ?? "", out var held))
-                {
-                    held.Reached.TrySetResult();
-                    await held.Release.Task;
-                }
-            }
-
-            await context.Invoke();
+            var held = Records(context)
+                .Select(record => s_held.TryRemove(record.Key ?? "", out var hold) ? hold : default)
+                .FirstOrDefault(hold => hold.Reached is not null);
+            if (held.Reached is null || s_holdReplies)
+                await context.Invoke();
+            if (held.Reached is null)
+                return;
+            held.Reached.TrySetResult();
+            await held.Release.Task;
+            if (!s_holdReplies)
+                await context.Invoke();
         }
 
         private static List<WalRecord> Records(IOutgoingGrainCallContext context)
@@ -103,6 +120,14 @@ public sealed class CompactionBesideAWriteIntegrationTests
         {
             siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
             siloBuilder.AddOutgoingGrainCallFilter<Calls>();
+            siloBuilder.AddWalCursorRegistry();
+            siloBuilder.ConfigureLattice("t", options =>
+            {
+                options.LeafSnapshotMaxCoverageLagSeconds = 1;
+                options.LeafSnapshotReClassifyEveryNCheckpoints = 0;
+                options.MaterialiserCheckpointInterval = TimeSpan.FromHours(1);
+                options.MaterialiserCheckpointEntries = 1_000_000;
+            });
             siloBuilder.UseInMemoryReminderService();
         }
     }
