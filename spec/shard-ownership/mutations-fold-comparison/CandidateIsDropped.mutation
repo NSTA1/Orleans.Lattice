@@ -7,8 +7,8 @@ PERTURBS: AskParent
 
 --- FIND
     /\ ask' = [key |-> k, leaf |-> l, best |-> 0]
-    /\ UNCHANGED <<donor, surv, late, noted, held, copied, cur, page, upTo, cand,
+    /\ UNCHANGED <<donor, surv, late, noted, held, batch, copied, cur, page, upTo, cand,
 --- REPLACE
     /\ cand' = cand \ {k}
-    /\ UNCHANGED <<donor, surv, late, noted, held, copied, cur, page, upTo, ask,
+    /\ UNCHANGED <<donor, surv, late, noted, held, batch, copied, cur, page, upTo, ask,
 --- END

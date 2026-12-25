@@ -1,0 +1,15 @@
+# Pairs with EveryRowArrives.
+MODULE: ComparesBeforeTheBatchIsSent
+TARGET: EveryRowArrives
+CLASS: Invariant
+SUMMARY: the comparison in the middle of the walk does not send the batch first, and a range delete that lands then refuses the row unnoticed
+PERTURBS: CompareEarly
+
+--- FIND
+    /\ page.next = "B" /\ cur = "B"
+    /\ batch = NoRows
+
+--- REPLACE
+    /\ page.next = "B" /\ cur = "B"
+
+--- END

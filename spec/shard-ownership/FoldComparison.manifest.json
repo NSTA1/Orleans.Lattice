@@ -7,14 +7,14 @@
   "counts": {
     "invariants": 4,
     "properties": 1,
-    "actions": 13,
-    "mutations": 26,
-    "behaviourRows": 16,
-    "distinctStates": 13961
+    "actions": 14,
+    "mutations": 29,
+    "behaviourRows": 17,
+    "distinctStates": 19264
   },
   "variants": {
     "Gap": {
-      "distinctStates": 3276
+      "distinctStates": 3518
     }
   }
 }

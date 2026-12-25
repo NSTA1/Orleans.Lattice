@@ -1,0 +1,14 @@
+# Pairs with EveryRowArrives.
+MODULE: BatchIsDropped
+TARGET: EveryRowArrives
+CLASS: Invariant
+SUMMARY: the batch is emptied and does not reach the survivor
+PERTURBS: SendBatch
+
+--- FIND
+    /\ surv' = Sent(batch)
+
+--- REPLACE
+    /\ surv' = surv
+
+--- END

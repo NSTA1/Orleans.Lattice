@@ -468,6 +468,7 @@ standing mutation. The refinement notes record which are fixed.
 | #7080 | A merge gives the new shard a row back that a range delete had removed there. A leaf that had read the last increase from the log kept the row with the larger bytes of the two, and the other amounts were gone until the merge's last copy (found by the counter module; the fault in a leaf division is in [`spec/bplustree/`](../bplustree/README.md#defects-this-specification-found); fixed) | `GivenBackRowIsNotJoined` |
 | #7088 | A leaf that a division bore did not know that a row was a counter, nor which copy from the other shard it contained, and refused newer copies (found by a leaf test; no order is known in which an amount is lost; fixed) | `DivisionKeepsKindAndCopyBack`, `DivisionKeepsTheCopyBack`, `CopyInTheRowIsNotLogged`, `DivisionForgetsTheCopy` |
 | #7098 | A fold deleted acknowledged keys while a leaf of the donor was dividing: it took the range the leaf declares for the one its answer covers, and asked only the leaf that the parent names. A first repair missed a prepare that stays on the old leaf (found by a test and in a review; the module shows what each rule of the repair is for; never released; fixed) | `DividingLeafIsNotNoticed`, `ComparesToTheDeclaredEnd`, `PreparesAreAskedForLater`, `FirstHalfAnswers` |
+| #7104 | The copy of a shard merge, a shard split, a resize or a snapshot sent the older row of a key and left out the newer one, if a leaf was dividing and both halves held the key (found by reading, with unit tests; the module shows it for a merge; fixed) | `LaterRowReplacesTheFirst` |
 | #7053 | A range delete is undone by a copy that is joined shortly before the delete arrives (found by the counter module; open, the module leaves it out) | `RangeDeleteUnderAJoinedCopy` |
 | #6981 | During a fold, or after one that was given up, a scan showed a deleted key, because the delete had not reached the survivor's copy (found by the range-delete module; fixed) | `DeleteNotMirrored`, `RangeDeleteNotMirrored`, `RepeatedWalkNotMirrored`, `GivenUpCopiesStayOpen` |
 | #6984 | A range delete can count a key on both shards of a fold, on neither shard at the end of a split, and twice if its slot moves twice meanwhile (found by the range-delete module; documented, not fixed) | none: `CountedOnce` does not claim it |
@@ -560,4 +561,4 @@ TLC's own state counts.
 | `ShardOwnershipRangeDelete` | 6 | 1 | 22 | 33 | 27 | 1,348,031 |
 | `ShardOwnershipCounter` | 7 | 1 | 21 | 42 | 27 | 116,183 |
 | `ShardOwnershipAdmission` | 6 | 2 | 26 | 38 | 32 | 2,000,815 |
-| `FoldComparison` | 4 | 1 | 13 | 26 | 16 | 13,961 |
+| `FoldComparison` | 4 | 1 | 14 | 29 | 17 | 19,264 |

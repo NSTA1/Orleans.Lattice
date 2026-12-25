@@ -1,7 +1,7 @@
 ---- MODULE FoldComparison ----
 EXTENDS Naturals, FiniteSets
 
-\* A shard merge that removes forgotten keys, while a leaf of the retiring shard divides (#7098).
+\* A shard merge that removes forgotten keys, while a leaf of the retiring shard divides (#7098, #7104).
 \*
 \* The retiring shard, the donor, hands its rows to the survivor. The survivor still holds old copies of
 \* keys that a split had moved to the donor. If the donor has deleted such a key and compaction has
@@ -18,6 +18,8 @@ EXTENDS Naturals, FiniteSets
 \* 2. The last copy notes the prepares of a leaf before it reads its rows. Such a key is not deleted.
 \* 3. Before a key is deleted the donor is asked for it once more. The question goes from leaf to leaf as
 \*    long as the next one begins at the key or before. If no leaf says that it covers the key, it stays.
+\* 4. The rows of several leaves are collected and sent together. Both halves of a dividing leaf can hold a
+\*    key, and the old one the newer row. So what is collected is sent before a key comes a second time.
 \*
 \* See RefinementFoldComparison.md, also for what each of them is needed for.
 CONSTANT Gap      \* the donor's chain does not name the new leaf: v10.6.0 can have left that
@@ -42,6 +44,7 @@ VARIABLES
     late,     \* range deletes that have landed late
     noted,    \* the prepares of leaf A are noted
     held,     \* the keys they are for
+    batch,    \* the rows that are read and not sent yet: a version for each key, or 0
     copied,   \* for a stray row: the newest version read from the donor so far
     cur,      \* the leaf that the last copy reads next, or "end"
     page,     \* the leaf read last: where its range ends, and the next leaf it names
@@ -52,13 +55,14 @@ VARIABLES
     retired
 
 donor == <<rows, gone, prep, truth, div>>
-walk == <<noted, held, copied, cur, page, upTo, cand, ask, refused>>
+walk == <<noted, held, batch, copied, cur, page, upTo, cand, ask, refused>>
 vars == <<donor, surv, late, walk, retired>>
 
 Min(x, y) == IF x < y THEN x ELSE y
 Max(x, y) == IF x > y THEN x ELSE y
 Newest(k) == Max(rows["A"][k], rows["B"][k])
 Upper == {k \in Keys : k >= Split}
+NoRows == [k \in Keys |-> 0]
 NoPage == [end |-> 1, next |-> "none"]
 NoQuestion == [key |-> 0, leaf |-> "none", best |-> 0]
 
@@ -72,6 +76,7 @@ TypeOK ==
     /\ late \in 0..1
     /\ noted \in BOOLEAN
     /\ held \subseteq Keys
+    /\ batch \in [Keys -> Versions]
     /\ copied \in [Keys -> Versions]
     /\ cur \in {"A", "B", "end"}
     /\ page \in [end : 1..End, next : {"B", "none"}]
@@ -113,7 +118,8 @@ Init ==
     /\ late = 0
     /\ noted = FALSE
     /\ held = {}
-    /\ copied = [k \in Keys |-> 0]
+    /\ batch = NoRows
+    /\ copied = NoRows
     /\ cur = "A"
     /\ page = NoPage
     /\ upTo = 1
@@ -172,7 +178,7 @@ NotePrepares ==
     /\ ~noted
     /\ noted' = TRUE
     /\ held' = prep
-    /\ UNCHANGED <<donor, surv, late, copied, cur, page, upTo, cand, ask, refused, retired>>
+    /\ UNCHANGED <<donor, surv, late, batch, copied, cur, page, upTo, cand, ask, refused, retired>>
 
 \* A row from the donor. The survivor's own tombstone refuses it, and the merge's stands just above the
 \* old copy, so it wins over a row that is the same.
@@ -180,14 +186,24 @@ Import(k, v) ==
     CASE v < 2 \/ surv[k] = "stray" -> surv[k]
       [] v = 2 /\ surv[k] # "stray" -> IF surv[k] = "old" THEN "same" ELSE surv[k]
       [] v = 3 /\ surv[k] # "stray" -> IF surv[k] = "own" THEN "own" ELSE IF k \in gone THEN "del" ELSE "new"
+Sent(b) == [k \in Keys |-> Import(k, b[k])]
+ComesAgain == \E k \in Keys : batch[k] # 0 /\ rows[cur][k] # 0
 ReadLeaf ==
     /\ cur # "end"
     /\ noted
-    /\ surv' = [k \in Keys |-> Import(k, rows[cur][k])]
+    /\ surv' = IF ComesAgain THEN Sent(batch) ELSE surv
+    /\ batch' = [k \in Keys |-> IF rows[cur][k] # 0 THEN rows[cur][k] ELSE IF ComesAgain THEN 0 ELSE batch[k]]
     /\ copied' = [k \in Keys |-> IF surv[k] = "stray" THEN Max(copied[k], rows[cur][k]) ELSE 0]
     /\ page' = [end |-> EndOf(cur), next |-> LinkOf(cur)]
     /\ cur' = IF LinkOf(cur) = "B" THEN "B" ELSE "end"
     /\ UNCHANGED <<donor, late, noted, held, upTo, cand, ask, refused, retired>>
+
+\* The batch is sent when it is full, before a comparison and at the end.
+SendBatch ==
+    /\ batch # NoRows
+    /\ surv' = Sent(batch)
+    /\ batch' = NoRows
+    /\ UNCHANGED <<donor, late, noted, held, copied, cur, page, upTo, cand, ask, refused, retired>>
 
 \* What the donor's leaves so far have not brought is to be deleted, and so is a stray row for which the
 \* newest version they brought is a delete.
@@ -200,19 +216,21 @@ CompareTo(e) ==
     /\ refused' = refused \cup {k \in Compared(e) : surv[k] = "own"}
     /\ upTo' = e
 
-\* In the middle of the walk, when enough rows are waiting.
+\* In the middle of the walk, when enough rows are waiting. Only what was sent can be compared.
 Reach == Min(page.end, Split)
 CompareEarly ==
     /\ page.next = "B" /\ cur = "B"
+    /\ batch = NoRows
     /\ Reach > upTo
     /\ CompareTo(Reach)
-    /\ UNCHANGED <<donor, surv, late, noted, held, copied, cur, page, ask, retired>>
+    /\ UNCHANGED <<donor, surv, late, noted, held, batch, copied, cur, page, ask, retired>>
 
 CompareRest ==
     /\ cur = "end" /\ noted
+    /\ batch = NoRows
     /\ upTo < End
     /\ CompareTo(End)
-    /\ UNCHANGED <<donor, surv, late, noted, held, copied, cur, page, ask, retired>>
+    /\ UNCHANGED <<donor, surv, late, noted, held, batch, copied, cur, page, ask, retired>>
 
 ---------------------------------------------------------------------------
 \* Before a key is deleted the donor is asked. The parent names a leaf. Once the division has ended that
@@ -222,7 +240,7 @@ AskParent(k, l) ==
     /\ k \in cand
     /\ l = "B" => k >= Split /\ div = "ended"
     /\ ask' = [key |-> k, leaf |-> l, best |-> 0]
-    /\ UNCHANGED <<donor, surv, late, noted, held, copied, cur, page, upTo, cand, refused, retired>>
+    /\ UNCHANGED <<donor, surv, late, noted, held, batch, copied, cur, page, upTo, cand, refused, retired>>
 
 \* The leaf is read, and the next one if that begins at the key or before. The newest version counts. A
 \* leaf that ends before the key cannot say that it is not there, nor that it is deleted. If the donor has a
@@ -243,12 +261,12 @@ ReadForKey ==
                ELSE /\ ask' = NoQuestion
                     /\ cand' = cand \ {k}
                     /\ surv' = IF Stays(k, l, v) THEN surv ELSE [surv EXCEPT ![k] = Settled(k, v)]
-        /\ UNCHANGED <<donor, late, noted, held, copied, cur, page, upTo, refused, retired>>
+        /\ UNCHANGED <<donor, late, noted, held, batch, copied, cur, page, upTo, refused, retired>>
 
 \* The donor's row is given back where a tombstone was noted, and the donor retires.
 Retire ==
     /\ ~retired
-    /\ cur = "end" /\ upTo = End /\ cand = {}
+    /\ cur = "end" /\ batch = NoRows /\ upTo = End /\ cand = {}
     /\ surv' = [k \in Keys |-> IF k \in refused /\ Newest(k) = 3 THEN "new" ELSE surv[k]]
     /\ retired' = TRUE
     /\ UNCHANGED <<donor, late, walk>>
@@ -256,7 +274,7 @@ Retire ==
 Stutter == UNCHANGED vars
 
 Merge ==
-    \/ NotePrepares \/ ReadLeaf \/ CompareEarly \/ CompareRest
+    \/ NotePrepares \/ ReadLeaf \/ SendBatch \/ CompareEarly \/ CompareRest
     \/ \E k \in Keys, l \in {"A", "B"} : AskParent(k, l)
     \/ ReadForKey \/ Retire
 
@@ -268,6 +286,7 @@ Next ==
     \/ \E k \in Keys : LateRangeDelete(k)
     \/ NotePrepares
     \/ ReadLeaf
+    \/ SendBatch
     \/ CompareEarly
     \/ CompareRest
     \/ \E k \in Keys, l \in {"A", "B"} : AskParent(k, l)

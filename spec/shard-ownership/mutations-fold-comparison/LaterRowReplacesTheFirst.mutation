@@ -1,0 +1,11 @@
+# Pairs with EveryRowArrives.
+MODULE: LaterRowReplacesTheFirst
+TARGET: EveryRowArrives
+CLASS: Invariant
+SUMMARY: reproduces production before #7104 was fixed: the older row of the new leaf replaces the newer one of the old leaf before the batch is sent
+
+--- FIND
+ComesAgain == \E k \in Keys : batch[k] # 0 /\ rows[cur][k] # 0
+--- REPLACE
+ComesAgain == FALSE
+--- END

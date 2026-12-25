@@ -2,13 +2,11 @@
 MODULE: LeafIsReadAndNotCopied
 TARGET: EveryRowArrives
 CLASS: Invariant
-SUMMARY: the last copy reads a leaf and stores nothing
+SUMMARY: the last copy reads a leaf and does not collect its rows
 PERTURBS: ReadLeaf
 
 --- FIND
-    /\ surv' = [k \in Keys |-> Import(k, rows[cur][k])]
-
+IF rows[cur][k] # 0 THEN rows[cur][k] ELSE IF ComesAgain
 --- REPLACE
-    /\ surv' = surv
-
+IF ComesAgain
 --- END

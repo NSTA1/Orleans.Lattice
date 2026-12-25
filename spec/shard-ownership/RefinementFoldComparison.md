@@ -25,6 +25,10 @@ Each rule of the repair has a reason of its own:
 - **The newest row of both halves counts.** While a leaf divides, the new half can have a newer delete than the old one's
   row. If the survivor has a row that it wrote itself, that one refuses the delete, and the question brings it over
   (`FirstHalfAnswers`, `FirstCopyCounts`).
+- **What is collected is sent before a key comes a second time** (#7104). While a leaf divides, a write can land on the old
+  half after the key's older row has gone to the new one. Production collects the rows of several leaves in one
+  batch. Otherwise (`LaterRowReplacesTheFirst`) the older row replaces the newer one there, and the acknowledged write is
+  gone with the donor. v10.6.0 does that as well.
 - **In doubt the key stays** (`DoubtMeansDeleted`, `OldTombstoneCountsInDoubt`). That is for a chain that is damaged.
 
 ## Variable mapping
@@ -38,6 +42,7 @@ Each rule of the repair has a reason of its own:
 | `surv` | The survivor's row. | The survivor leaves' row caches. |
 | `cur`, `page` | Where the last copy is, and the last leaf it has read. | The walk of `TreeShardConsolidationGrain.DrainPassAsync`, and `LeafDeltaPage`. |
 | `noted`, `held` | The prepares that the last copy has noted. | `TreeShardConsolidationGrain.SurvivorComparison.AddPreparesAsync`. |
+| `batch` | The rows that are collected and not sent yet. | The `batch` of `TreeShardConsolidationGrain.DrainPassAsync`. |
 | `copied` | For a row that the survivor wrote itself, the newest version that the copy has read. | The newest stamp per key that `TreeShardConsolidationGrain.SurvivorComparison` keeps. |
 | `upTo`, `cand`, `refused` | How far the shards are compared, the keys to delete, and the tombstones noted. | `TreeShardConsolidationGrain.SurvivorComparison` with its `RefusedImports`. |
 | `ask` | The question to the donor. | `TreeShardConsolidationGrain.DonorLookup`. |
@@ -54,7 +59,8 @@ Each rule of the repair has a reason of its own:
 | `Commit(k)` | A batch commits. Its value is stored on the leaf that has the key now, and then the prepare goes. | `BPlusLeafGrain.ApplyTxTerminalAsync`. **Environment action.** | Yes: `TreeShardConsolidationGrainTests.Swap_sees_a_prepare_that_stayed_on_the_donor_leaf_its_key_has_left`. |
 | `LateRangeDelete(k)` | A range delete that is older than the donor's row lands on the survivor. | `BPlusLeafGrain.DeleteRangeAsync` on a leaf of the survivor. **Environment action.** | Yes: `TreeShardConsolidationGrainTests.Swap_gives_a_newer_row_back_that_a_late_range_delete_refused_beside_a_dividing_donor_leaf` and `TreeShardConsolidationGrainTests.Swap_gives_the_survivor_back_only_rows_newer_than_its_own_tombstones`. |
 | `NotePrepares` | The last copy notes the prepares of the old leaf. | `TreeShardConsolidationGrain.SurvivorComparison.AddPreparesAsync` in `TreeShardConsolidationGrain.DrainPassAsync`. | Yes: `TreeShardConsolidationGrainTests.Swap_sees_a_prepare_that_stayed_on_the_donor_leaf_its_key_has_left`. |
-| `ReadLeaf` | The last copy reads a leaf of the donor and imports its rows. | `TreeShardConsolidationGrain.DrainPassAsync`. | Yes: `TreeShardConsolidationGrainTests.Swap_keeps_every_key_of_a_donor_leaf_that_is_dividing`. |
+| `ReadLeaf` | The last copy reads a leaf of the donor and collects its rows. If a key is collected already, that batch is sent first. | `TreeShardConsolidationGrain.DrainPassAsync`. | Yes: `TreeShardConsolidationGrainTests.Drain_sends_both_rows_when_both_halves_of_a_dividing_donor_leaf_hold_the_key` and `TreeShardConsolidationGrainTests.Swap_keeps_every_key_of_a_donor_leaf_that_is_dividing`. |
+| `SendBatch` | The collected rows are sent to the survivor: when the batch is full, before a comparison and at the end. | The calls of `ShardRootGrain.MergeManyAsync` in `TreeShardConsolidationGrain.DrainPassAsync`. | Yes: `TreeShardConsolidationGrainTests.Drain_sends_both_rows_when_both_halves_of_a_dividing_donor_leaf_hold_the_key`. |
 | `CompareEarly` | With enough rows waiting, the survivor's rows are compared, up to where the next leaf begins. | `TreeShardConsolidationGrain.SurvivorComparison.CompareAsync`. | Yes: `TreeShardConsolidationGrainTests.Swap_gives_a_newer_row_back_that_a_late_range_delete_refused_beside_a_dividing_donor_leaf` and `TreeShardConsolidationGrainTests.Swap_keeps_the_keys_of_a_donor_leaf_that_starts_to_divide_during_the_last_copy`. |
 | `CompareRest` | The rest is compared once the last leaf is copied. | `TreeShardConsolidationGrain.SurvivorComparison.CompleteAsync`. | Yes: `TreeShardConsolidationGrainTests.Swap_still_tombstones_a_reaped_key_in_the_range_of_a_dividing_donor_leaf`. |
 | `AskParent(k, l)` | The donor is asked for a key that is to be deleted. The parent names a leaf: after the division the old one or the new one. | The first part of `TreeShardConsolidationGrain.DonorLookup.FindAsync`. | Yes: `TreeShardConsolidationGrainTests.Swap_keeps_the_keys_of_a_new_leaf_the_parent_does_not_know`. |
@@ -67,7 +73,7 @@ Each rule of the repair has a reason of its own:
 | Spec property | Code-level property it abstracts | Detector |
 |---------------|----------------------------------|----------|
 | `NoLiveKeyIsDeleted` | The fold deletes no key that the donor holds a row or a prepare for. | Yes: `TreeShardConsolidationGrainTests.Swap_keeps_every_key_of_a_donor_leaf_that_is_dividing`, `TreeShardConsolidationGrainTests.Swap_keeps_the_keys_of_a_new_leaf_the_parent_does_not_know`, `TreeShardConsolidationGrainTests.Swap_sees_a_prepare_that_stayed_on_the_donor_leaf_its_key_has_left` and `TreeShardConsolidationGrainTests.Swap_keeps_a_key_when_the_donors_chain_does_not_say_where_it_is`. |
-| `EveryRowArrives` | When the donor retires, the survivor has each of its rows. | Yes: `TreeShardConsolidationGrainTests.Swap_takes_the_newest_row_when_both_halves_of_a_dividing_donor_leaf_hold_the_key`, `TreeShardConsolidationGrainTests.Swap_gives_a_newer_row_back_that_a_late_range_delete_refused_beside_a_dividing_donor_leaf` and `FoldOfADividingLeafIntegrationTests.Merge_of_a_shard_with_a_dividing_leaf_loses_no_key`. |
+| `EveryRowArrives` | When the donor retires, the survivor has each of its rows. | Yes: `TreeShardConsolidationGrainTests.Drain_sends_both_rows_when_both_halves_of_a_dividing_donor_leaf_hold_the_key`, `TreeShardConsolidationGrainTests.Swap_takes_the_newest_row_when_both_halves_of_a_dividing_donor_leaf_hold_the_key`, `TreeShardConsolidationGrainTests.Swap_gives_a_newer_row_back_that_a_late_range_delete_refused_beside_a_dividing_donor_leaf` and `FoldOfADividingLeafIntegrationTests.Merge_of_a_shard_with_a_dividing_leaf_loses_no_key`. |
 | `ForgottenKeysGo` | The survivor's old copy of a key goes if the donor has deleted the key and forgotten the delete. | Yes: `TreeShardConsolidationGrainTests.Swap_still_tombstones_a_reaped_key_in_the_range_of_a_dividing_donor_leaf`. |
 | `MergeEnds` | The fold ends. | Yes: `TreeShardConsolidationGrainTests.Swap_keeps_every_key_of_a_donor_leaf_that_is_dividing`. |
 
@@ -90,11 +96,16 @@ Each rule of the repair has a reason of its own:
   then goes to where that leaf ends, and waits for more rows if it does not say that either. In the model every leaf says where it begins, as one born by a division does. Pinned by
   `TreeShardConsolidationGrainTests.Swap_tombstones_only_a_reaped_key_when_the_donors_leaves_do_not_say_where_they_begin`.
   Production symbols: `TreeShardConsolidationGrain.DonorLookup`, `TreeShardConsolidationGrain.SurvivorComparison`.
-- **Each leaf's rows are sent by themselves.** Production collects the rows of several leaves in one batch. While a leaf
-  divides, both halves can hold one key, and the batch then has to end up with the newer row (#7104). That holds for
-  the copy of a merge, of a shard split, of a resize and of a snapshot. No model has the last three beside a
-  dividing leaf.
-  Production symbols: `TreeShardConsolidationGrain.DrainPassAsync`, `TreeShardSplitGrain`, `TreeSnapshotGrain`.
+- **The other copies.** The copy of a shard split, of a resize and of a snapshot collects rows in the same way, and follows the
+  same rule: what is collected is sent before a key comes a second time. An offline resize loads the newer row and merges
+  the other one afterwards. No model has these copies beside a dividing leaf (#7104). Pinned by
+  `TreeShardSplitGrainTests.Drain_sends_both_rows_when_two_leaves_hold_the_key` and
+  `TreeSnapshotGrainTests.Copy_keeps_the_newer_row_when_both_halves_of_a_dividing_leaf_hold_the_key`.
+  Production symbols: `TreeShardSplitGrain`, `TreeSnapshotGrain`.
+- **A row is given back in one step.** Production reads the donor's leaves again for that, and collects the rows as the copy
+  does. Pinned by
+  `TreeShardConsolidationGrainTests.Swap_gives_back_both_rows_when_both_halves_of_a_dividing_donor_leaf_hold_the_key`.
+  Production symbols: `TreeShardConsolidationGrain.RestoreRowsWrittenAfterARangeDeleteAsync`.
 - **The survivor has no leaves.** Its leaves can divide as well. The comparison then reads a leaf together with its new leaf,
   because an old copy on the new one can have refused the donor's newer row.
   `TreeShardConsolidationGrainTests.Swap_gives_a_newer_row_back_that_the_new_leaf_of_a_dividing_survivor_leaf_refused` checks that.
