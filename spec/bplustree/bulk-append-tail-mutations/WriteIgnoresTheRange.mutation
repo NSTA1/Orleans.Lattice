@@ -1,0 +1,12 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: WriteIgnoresTheRange
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the leaf the parent names stores the key, also above its range
+PERTURBS: Write
+
+--- FIND
+![Dest(Route(5), 5)] = @ \cup {5}
+--- REPLACE
+![Route(5)] = @ \cup {5}
+--- END

@@ -1,0 +1,11 @@
+# Pairs with ScanFindsEveryKey. What is left of #7090 in a rolling upgrade.
+MODULE: OldLeafCannotRefuse
+TARGET: ScanFindsEveryKey
+CLASS: Invariant
+SUMMARY: the shard root looks before it attaches, and a leaf on v10.6.0 cannot refuse
+
+--- FIND
+Refuses(l) == next[l] \notin {None, Added} \/ open.leaf = l
+--- REPLACE
+Refuses(l) == FALSE
+--- END

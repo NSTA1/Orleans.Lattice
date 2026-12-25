@@ -1,0 +1,12 @@
+# Pairs with ChainIsInOrder.
+MODULE: LayoutIsMadeAnew
+TARGET: ChainIsInOrder
+CLASS: Invariant
+SUMMARY: an append that is made again gives its leaf another first key, and the leaf keeps the one it has
+PERTURBS: ReadTail
+
+--- FIND
+sep' \in Layouts
+--- REPLACE
+sep' \in Brought
+--- END

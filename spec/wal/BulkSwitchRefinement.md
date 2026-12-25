@@ -243,6 +243,7 @@ at its properties and re-anchored on its text.
   did. When the new half begins inside the appended range, the graft is given up before anything
   is narrowed and its entries are merged as ordinary writes; N is never part of the tree and is
   cleared once the operation is stored as completed.
+  [`BulkAppendTail`](../bplustree/BulkAppendTailRefinement.md) models these rules.
   Production symbols: `ShardRootGrain.AttachBulkGraftAsync`, `ShardRootGrain.MoveGraftBehindNewHalfAsync`, `ShardRootGrain.GiveUpBulkGraftAsync`, `ShardRootGrain.AppendByMergingAsync`, `BPlusLeafGrain.SuccessorOtherThan`.
 - **The bulk entry is held by every reader.** N and every WAL reader hold the bulk entry,
   whose version is fixed between the records allocated before Begin and those after; the

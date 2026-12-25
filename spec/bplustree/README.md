@@ -22,6 +22,7 @@ refinement note mapping each construct to production and to detector tests.
 | [`RebuildDivision.tla`](RebuildDivision.tla) | An operator's projection rebuild beside a division of the same leaf: the lock both take, the activation the rebuild has emptied, a drive that puts rows back, and lost silos. |
 | [`DivisionTransfer.tla`](DivisionTransfer.tla) | A counter that a division hands over: the whole row, logged once more with its old stamp, after the last increases a new leaf may have read already, beside deletes and an increase that is stored late. |
 | [`ResumedDivision.tla`](ResumedDivision.tla) | A leaf division that stops while its rows are still moving and goes on later, beside writes, deletes, create-only writes and compaction: when the new leaf may divide itself, what is behind it then, and where a late row goes. |
+| [`BulkAppendTail.tla`](BulkAppendTail.tla) | A bulk append whose last leaf divides at any moment: the walk to the real last leaf, the fill, the leaf's refusal, a graft that moves on to the new half or is given up, and an append that breaks off and is made again. |
 
 ## Counts
 
@@ -88,6 +89,9 @@ for the module's cfg.
 | [`ResumedDivision.OldHalf.cfg`](ResumedDivision.OldHalf.cfg) / [`ResumedDivision.OldGap.cfg`](ResumedDivision.OldGap.cfg) | What v10.6.0 can have left: a new leaf that has divided early, and a gap in the chain. |
 | [`resumed-division-mutations/`](resumed-division-mutations/) | Controlled defects for every behavior in `ResumedDivision`. |
 | [`ResumedDivisionRefinement.md`](ResumedDivisionRefinement.md) | The model of a division that goes on later mapped to production and detector tests. |
+| [`BulkAppendTail.cfg`](BulkAppendTail.cfg) / [`BulkAppendTail.manifest.json`](BulkAppendTail.manifest.json) | The instance with one append, two divisions and two attempts that break off, and its verified gate counts. |
+| [`bulk-append-tail-mutations/`](bulk-append-tail-mutations/) | Controlled defects for every behavior in `BulkAppendTail`. |
+| [`BulkAppendTailRefinement.md`](BulkAppendTailRefinement.md) | The model of a bulk append mapped to production and detector tests. |
 
 ## Properties checked
 
@@ -170,6 +174,11 @@ for the module's cfg.
 | `NoLeafDropsOut` | Invariant | Every leaf the parent names, and every new leaf it does not know yet, is in the chain. |
 | `NoKeyBelowTheRange` | Invariant | No leaf holds a key below its range. |
 | `EveryDivisionEnds` | Liveness | A division that has begun is finished. |
+| `ReadFindsEveryKey` | Invariant | A single read finds every acknowledged key, unless a bulk append has still to hand it over. |
+| `ScanFindsEveryKey` | Invariant | So does a scan along the leaf chain. |
+| `ChainIsInOrder` | Invariant | Each leaf ends where the next one begins, so no key belongs to two leaves. |
+| `NoLeafDropsOut` | Invariant | Every leaf the parent names, and every new half it does not know yet, is in the chain. |
+| `AppendEnds` | Liveness | A bulk append that is made again until it succeeds ends. |
 
 ## Defects this specification found
 
@@ -192,6 +201,8 @@ for the module's cfg.
 | #7115 | A conditional write beside an open batch took a key for absent because the batch held a prepared value of it, and replaced a value every read still returned (found by reading while another module was changed; the model came with the fix). Fixed: the write decides on what a read returns, and looks again after it has waited for the outcome. | `HeldKeyCountsAsAbsent` |
 | #7117 | A batch created a key and its leaf divided before the commit. The new leaf was told of the batch only for keys that had a row. After the commit, and until the value came, it took the key for absent: a read showed the batch's other keys without it, and a conditional write replaced the value for good (found by this model, then shown by a test, which also found reads with a version, scans and counts that did not ask about a mark at all). Fixed: a division marks every prepared key that moves, and every read of a marked key asks. | `NewKeyNotMarked`, `MarkOfADeletedKeyIgnored`, `MarkedRowServed` |
 | #7119 | A plain write came after a batch had prepared the key, and its row had moved to a new leaf. Once the batch had committed, a read at the old leaf returned the batch's older value until it was delivered: that leaf compared the prepared value with its own rows only (found by this model, then shown by a test). Fixed: it asks the leaf that has the row, and the newer value counts. | `OlderPreparedValueServed` |
+| #7076, #7090 | A bulk append took the old half of a divided leaf for the shard's last leaf. It stored keys there, where no read looks, and attached its leaves behind it, so that the new half dropped out of the chain (found by tests; the model came with the fix). Fixed: the append follows the chain, and a leaf that has divided refuses the new leaves and names its half. | `AttachesBehindTheOldHalf`, `FillIgnoresTheRange`, `OpenDivisionIsNotNamed` |
+| #7095 | If a bulk append breaks off before it has attached its new leaves, one of them can divide, and the parent takes its half although the leaf is not in the tree (found by the model; that production gets there is by reading; known, not fixed) | `DividesBeforeItIsAttached` |
 
 ## What the assurance covers, and what it does not
 

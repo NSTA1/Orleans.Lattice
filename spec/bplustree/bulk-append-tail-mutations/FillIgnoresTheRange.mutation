@@ -1,0 +1,12 @@
+# Pairs with ReadFindsEveryKey. Most keys of #7090 were lost this way.
+MODULE: FillIgnoresTheRange
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the leaf stores what the fill brings, also above its range
+PERTURBS: Fill
+
+--- FIND
+![Dest(tail, 3)] = @ \cup {3}
+--- REPLACE
+![tail] = @ \cup {3}
+--- END

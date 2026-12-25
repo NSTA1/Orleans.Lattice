@@ -1,0 +1,12 @@
+# Pairs with AppendEnds.
+MODULE: RefusedGraftStaysWhereItIs
+TARGET: AppendEnds
+CLASS: Temporal
+SUMMARY: the graft is not moved to the leaf that was named, and is refused again and again
+PERTURBS: Move
+
+--- FIND
+rows' = Given(graft) /\ graft' = next[graft]
+--- REPLACE
+rows' = Given(graft) /\ UNCHANGED graft
+--- END

@@ -1,0 +1,24 @@
+# Pairs with NoLeafDropsOut. This is #7076 and #7090, as in v10.6.0.
+MODULE: AttachesBehindTheOldHalf
+TARGET: NoLeafDropsOut
+CLASS: Invariant
+SUMMARY: the append takes the leaf the parent names last, and attaches behind it whatever is there
+PERTURBS: Walk, Look
+
+--- FIND
+IF n = None THEN step' = "read" /\ UNCHANGED tail ELSE tail' = n /\ UNCHANGED step
+--- REPLACE
+step' = "read" /\ UNCHANGED tail
+--- END
+
+--- FIND
+step' = IF next[graft] \in {None, Added} THEN "narrow" ELSE "move"
+--- REPLACE
+step' = "narrow"
+--- END
+
+--- FIND
+Refuses(l) == next[l] \notin {None, Added} \/ open.leaf = l
+--- REPLACE
+Refuses(l) == FALSE
+--- END

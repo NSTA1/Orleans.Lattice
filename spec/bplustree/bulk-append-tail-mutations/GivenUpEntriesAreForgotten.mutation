@@ -1,0 +1,12 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: GivenUpEntriesAreForgotten
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the append is acknowledged after its graft was given up, and its entries are not written
+PERTURBS: Merge
+
+--- FIND
+rows' = [l \in Leaves |-> rows[l] \cup {k \in Brought : Dest(Route(k), k) = l}]
+--- REPLACE
+UNCHANGED rows
+--- END
