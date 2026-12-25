@@ -738,6 +738,44 @@ and historical removal evidence; upgrading this maintenance fix is not a repair
 of missing routed data. Do not infer a healthy deployment from a falling
 aggregate counter or from a sampled routing snapshot alone.
 
+## Keys that cannot be read after a shard was merged back
+
+### Symptom
+
+Some keys fail with `StaleShardRoutingException` on every read, after the
+retry time. `GetWithVersionAsync` reports them as absent. A scan still returns
+them, and a write to them succeeds.
+
+### Likely cause
+
+A shard gave slots away in a split and later took them back in a merge. A leaf
+that divided while the merge ran could go on refusing those slots. Releases up
+to 10.6.0 can leave this state behind
+([#7101](https://github.com/NSTA1/Orleans.Lattice/issues/7101)). The rows are
+still stored.
+
+### How to fix
+
+Upgrade every silo. The clean-up that follows each tombstone compaction then
+lifts the leftover refusal, without a restart. It logs "lifted a leftover seal"
+with the shard and the leaf. By default compaction runs once a day. To have it
+at once, call `CompactShardAsync` for each shard of the tree. One pass
+walks a limited number of leaves, so a shard with many leaves can need several.
+
+The clean-up lifts a refusal only if the shard map shows that the slots belong
+to the shard. If it cannot tell, for example on some resized trees, it logs the
+warning "keeps a leftover seal" and changes nothing. The keys then stay
+unreadable: copy them to a new tree with a scan.
+
+With `TombstoneGracePeriod = Timeout.InfiniteTimeSpan` compaction is off and
+the clean-up never runs. Set a finite grace period for the tree, compact its
+shards, and turn compaction off again.
+
+Until then, do not seed a peer region from this tree: the export leaves these
+keys out ([#7103](https://github.com/NSTA1/Orleans.Lattice/issues/7103)).
+
+---
+
 ## Acknowledged deletes reappear after cold replay
 
 ### Symptom
@@ -956,6 +994,7 @@ above. No automatic ownership inference or historical migration is supplied.
 | Repeated lost-leaf-row faults from compaction on the same IDs | [Repeated row-loss exceptions during compaction](#repeated-row-loss-exceptions-during-compaction) - distinguish stale unrouted nominations from missing routed state |
 | High `TombstoneRatio` | [Slow scans](#slow-scans) and [Tombstone compaction](tombstone-compaction.md) |
 | Read returns an overwritten value | [Stale reads and cache behaviour](#stale-reads-and-cache-behaviour) |
+| `StaleShardRoutingException` on every read of some keys, although no split is running | [Keys that cannot be read after a shard was merged back](#keys-that-cannot-be-read-after-a-shard-was-merged-back) |
 | A previously acknowledged delete reappears after cold replay | [Acknowledged deletes reappear after cold replay](#acknowledged-deletes-reappear-after-cold-replay) - preserve pristine storage, snapshots, WAL and acknowledgement evidence before recovery |
 | One shard reports all zeros on a tree that holds data | [Traps when reading a report](#traps-when-reading-a-report) |
 | Report is older than expected | [Traps when reading a report](#traps-when-reading-a-report) |

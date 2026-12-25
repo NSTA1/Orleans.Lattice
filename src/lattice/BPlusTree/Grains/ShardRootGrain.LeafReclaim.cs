@@ -296,6 +296,7 @@ internal sealed partial class ShardRootGrain
         var prevProbe = entry.PrevProbe;
         var pendingReclaimBlocked = false;
         var rowlessSuccessor = false;
+        await LiftLeftoverSealAsync(prevId, prevProbe);
 
         // The head leaf is never a reclaim candidate: it owns the range below
         // the first separator in the tree and has no predecessor to inherit
@@ -373,6 +374,8 @@ internal sealed partial class ShardRootGrain
             // next projection rebuild. Closing the gap is monotonic and
             // harmless when there is nothing to close.
             await RepairRangeGapAsync(prevId, prevProbe, currentProbe);
+
+            await LiftLeftoverSealAsync(currentId, currentProbe);
 
             // A back pointer that does not name the predecessor we walked in
             // from is the fingerprint of a fold that unlinked a leaf and then
@@ -626,6 +629,85 @@ internal sealed partial class ShardRootGrain
                 leafId,
                 MyShardIndex,
                 TreeId);
+        }
+    }
+
+    /// <summary>
+    /// Lifts the moved-away seal from a leaf that refuses more slots than this shard lists as moved
+    /// (issue #7101). A leaf born by a division while a merge lifted the seals could keep its copy,
+    /// and its keys cannot be read until it is gone.
+    /// </summary>
+    /// <remarks>
+    /// Only slots that the shard map sends to this shard and that this shard does not list are
+    /// lifted. A slot is listed, or being moved, whenever a leaf is sealed for it, and the calls that
+    /// change either are serial turns like this pass, which does not run during a move. Without a
+    /// map entry nothing is lifted: the seal could be all that is left of a right one.
+    /// </remarks>
+    private async Task LiftLeftoverSealAsync(GrainId leafId, LeafReclaimProbe probe)
+    {
+        var listed = state.State.MovedAwaySlots;
+        if (probe.SealedSlotCount <= listed.Count
+            || TreeId.StartsWith(LatticeConstants.SystemTreePrefix, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        ShardMap? map;
+        try
+        {
+            map = await grainFactory.GetLatticeRegistry().GetShardMapAsync(TreeId);
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(
+                ex,
+                "Shard {ShardIndex} of tree '{TreeId}' could not read the shard map; leaf {LeafId} keeps its seal until a later pass.",
+                MyShardIndex,
+                TreeId,
+                leafId);
+            return;
+        }
+
+        var owned = new List<int>();
+        var isReadable = map is not null && (listed.Count == 0 || state.State.MovedAwayVirtualShardCount == map.VirtualShardCount);
+        for (var slot = 0; isReadable && slot < map!.Slots.Length; slot++)
+        {
+            if (map.Slots[slot] == MyShardIndex && !listed.ContainsKey(slot))
+            {
+                owned.Add(slot);
+            }
+        }
+
+        var remaining = probe.SealedSlotCount;
+        if (owned.Count > 0)
+        {
+            var leaf = ResolveLeafGrain(leafId);
+            await leaf.UnmarkSlotsMovedAwayAsync([.. owned], map!.VirtualShardCount);
+            remaining = (await leaf.GetReclaimProbeAsync()).SealedSlotCount;
+        }
+
+        if (remaining < probe.SealedSlotCount)
+        {
+            logger.LogInformation(
+                "Shard {ShardIndex} of tree '{TreeId}' lifted a leftover seal from leaf {LeafId}: the keys of {LiftedSlots} slot(s) "
+                + "can be read there again.",
+                MyShardIndex,
+                TreeId,
+                leafId,
+                probe.SealedSlotCount - remaining);
+        }
+
+        if (remaining > listed.Count)
+        {
+            logger.LogWarning(
+                "Leaf {LeafId} of shard {ShardIndex} of tree '{TreeId}' keeps a leftover seal: it refuses {SealedSlots} slot(s), the shard "
+                + "lists {ListedSlots} as moved away, and the shard map does not show that the others belong to this shard. "
+                + "Reads of keys in those slots may fail with StaleShardRoutingException (issue #7101).",
+                leafId,
+                MyShardIndex,
+                TreeId,
+                remaining,
+                listed.Count);
         }
     }
 

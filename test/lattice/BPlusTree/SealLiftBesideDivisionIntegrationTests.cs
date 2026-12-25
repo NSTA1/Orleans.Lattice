@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
@@ -46,21 +48,8 @@ public sealed class SealLiftBesideDivisionIntegrationTests
     [Test]
     public async Task A_leaf_born_while_a_merge_lifts_the_seals_serves_the_slots_that_came_back()
     {
-        var id = $"seal-lift-{Guid.NewGuid():N}";
-        await _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
-            .RegisterAsync(id, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = 4 });
-        var tree = _cluster.GrainFactory.GetGrain<ILattice>(id);
-        var keys = Enumerable.Range(0, 60).Select(static i => $"k-{i:D3}").ToList();
-        foreach (var key in keys)
-        {
-            await tree.SetAsync(key, Value(key));
-        }
-
-        var split = _cluster.GrainFactory.GetGrain<ITreeShardSplitGrain>($"{id}/0");
-        await split.SplitAsync(0).WaitAsync(Limit);
-        await split.RunSplitPassAsync().WaitAsync(Limit);
-        var map = (await tree.GetRoutingAsync(forceRefresh: true)).Map;
-        var donor = keys.Select(key => map.Resolve(key)).Distinct().Single(static shard => shard != 0);
+        var (id, tree, keys) = await CreateTreeAsync();
+        var (map, donor) = await SplitAsync(id, tree, keys);
 
         // A leaf of the shard that takes the slots back, whose last key is one of them.
         var (dividing, low) = await FindLeafAsync(id, keys, last => map.Resolve(last) == donor);
@@ -80,13 +69,7 @@ public sealed class SealLiftBesideDivisionIntegrationTests
             }
         });
 
-        var fold = _cluster.GrainFactory.GetGrain<ITreeShardConsolidationGrain>($"{id}/{donor}");
-        await fold.StartAsync(0);
-        for (var pass = 0; pass < 200 && !await fold.IsIdleAsync(); pass++)
-        {
-            await fold.RunConsolidationPassAsync().WaitAsync(Limit);
-        }
-
+        await MergeBackAsync(id, donor);
         await MergeHook.Division!.WaitAsync(Limit);
         var after = (await tree.GetRoutingAsync(forceRefresh: true)).Map;
         Assert.Multiple(async () =>
@@ -99,6 +82,170 @@ public sealed class SealLiftBesideDivisionIntegrationTests
         // A write to the new leaf's range has its parent link it.
         await tree.SetAsync(division!.PromotedKey, Value(division.PromotedKey));
 
+        Assert.That(await FindWrongAsync(tree, keys), Is.Empty);
+    }
+
+    [Test]
+    public async Task A_clean_up_pass_lifts_a_seal_that_an_earlier_merge_has_left_behind()
+    {
+        var (id, tree, keys) = await CreateTreeAsync();
+        var (map, donor) = await SplitAsync(id, tree, keys);
+        await MergeBackAsync(id, donor);
+
+        // What the merge left before it was repaired: one leaf that still refuses the slots.
+        var (leaf, _) = await FindLeafAsync(id, keys, last => map.Resolve(last) == donor);
+        var refusedSlots = SlotsOf(map, donor);
+        await Leaf(leaf).MarkSlotsMovedAwayAsync(refusedSlots, map.VirtualShardCount);
+        await tree.GetRoutingAsync(forceRefresh: true);
+        var refused = keys.Where(key => map.Resolve(key) == donor).ToList();
+        var absent = await FindAbsentAsync(tree, refused);
+        Assert.That(absent, Is.Not.Empty, "precondition: the leaf refuses keys");
+
+        // As the troubleshooting page says: a scan returns them, and a write succeeds.
+        await tree.SetAsync(absent[0], Value(absent[0]));
+        var scanned = new List<string>();
+        await foreach (var entry in tree.ScanEntriesAsync())
+        {
+            Assert.That(entry.Value, Is.EqualTo(Value(entry.Key)));
+            scanned.Add(entry.Key);
+        }
+
+        Assert.That(scanned, Is.EqualTo(keys));
+
+        await Shard(id).ReclaimEmptyLeavesAsync(16);
+
+        Assert.That((await Leaf(leaf).GetReclaimProbeAsync()).SealedSlotCount, Is.Zero);
+        Assert.That(SealLog.Of(id).Single(), Does.Contain("lifted a leftover seal").And.Contain($"{refusedSlots.Length} slot(s)"));
+        Assert.That(await FindWrongAsync(tree, keys), Is.Empty);
+    }
+
+    [Test]
+    public async Task A_clean_up_pass_keeps_the_seal_for_slots_that_have_moved_away()
+    {
+        var (id, tree, keys) = await CreateTreeAsync();
+        var (map, donor) = await SplitAsync(id, tree, keys);
+        var moved = SlotsOf(map, donor);
+        var leaf = (await Shard(id).GetLeftmostLeafIdAsync())!.Value;
+        await Leaf(leaf).MarkSlotsMovedAwayAsync([.. Enumerable.Range(0, map.VirtualShardCount)], map.VirtualShardCount);
+
+        await Shard(id).ReclaimEmptyLeavesAsync(16);
+
+        Assert.That(await SealedSlotCountsAsync(id), Is.All.EqualTo(moved.Length));
+        Assert.That(await FindWrongAsync(tree, keys), Is.Empty);
+    }
+
+    [Test]
+    public async Task A_clean_up_pass_keeps_the_seals_of_a_split_in_progress()
+    {
+        var (id, tree, keys) = await CreateTreeAsync();
+        var (map, donor) = await SplitAsync(id, tree, keys);
+        await MergeBackAsync(id, donor);
+        var moved = SlotsOf(map, donor);
+
+        // The map still sends the slots to the shard: it changes only after the leaves are sealed.
+        await Shard(id).BeginSplitAsync(donor + 1, moved, map.VirtualShardCount);
+        await Shard(id).SealMovedSlotsAndEnterRejectAsync(moved, map.VirtualShardCount);
+
+        await Shard(id).ReclaimEmptyLeavesAsync(16);
+
+        Assert.That(await SealedSlotCountsAsync(id), Is.All.EqualTo(moved.Length));
+    }
+
+    [Test]
+    public async Task A_clean_up_pass_keeps_the_seal_for_slots_the_shard_lists_before_the_map_moves_them()
+    {
+        var (id, tree, keys) = await CreateTreeAsync();
+        var (map, donor) = await SplitAsync(id, tree, keys);
+        await MergeBackAsync(id, donor);
+        var moved = SlotsOf(map, donor);
+        await Shard(id).FenceMovedSlotsAsync(moved, [.. moved.Select(_ => donor)], map.VirtualShardCount);
+        var leaf = (await Shard(id).GetLeftmostLeafIdAsync())!.Value;
+        await Leaf(leaf).MarkSlotsMovedAwayAsync([SlotsOf(map, 0)[0]], map.VirtualShardCount);
+
+        await Shard(id).ReclaimEmptyLeavesAsync(16);
+
+        Assert.That(await SealedSlotCountsAsync(id), Is.All.EqualTo(moved.Length));
+    }
+
+    [Test]
+    public async Task A_clean_up_pass_keeps_a_seal_when_the_tree_has_no_shard_map()
+    {
+        var (id, _, _) = await CreateTreeAsync();
+        var leaf = (await Shard(id).GetLeftmostLeafIdAsync())!.Value;
+        await Leaf(leaf).MarkSlotsMovedAwayAsync([1, 2], LatticeConstants.DefaultVirtualShardCount);
+
+        await Shard(id).ReclaimEmptyLeavesAsync(16);
+
+        Assert.That((await Leaf(leaf).GetReclaimProbeAsync()).SealedSlotCount, Is.EqualTo(2));
+        Assert.That(SealLog.Of(id).Single(), Does.Contain("keeps a leftover seal"), "an operator must not read that it was lifted");
+    }
+
+    private async Task<(string Id, ILattice Tree, List<string> Keys)> CreateTreeAsync()
+    {
+        var id = $"seal-lift-{Guid.NewGuid():N}";
+        await _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
+            .RegisterAsync(id, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = 4 });
+        var tree = _cluster.GrainFactory.GetGrain<ILattice>(id);
+        var keys = Enumerable.Range(0, 60).Select(static i => $"k-{i:D3}").ToList();
+        foreach (var key in keys)
+        {
+            await tree.SetAsync(key, Value(key));
+        }
+
+        return (id, tree, keys);
+    }
+
+    private async Task<(ShardMap Map, int Donor)> SplitAsync(string id, ILattice tree, List<string> keys)
+    {
+        var split = _cluster.GrainFactory.GetGrain<ITreeShardSplitGrain>($"{id}/0");
+        await split.SplitAsync(0).WaitAsync(Limit);
+        await split.RunSplitPassAsync().WaitAsync(Limit);
+        var map = (await tree.GetRoutingAsync(forceRefresh: true)).Map;
+        return (map, keys.Select(key => map.Resolve(key)).Distinct().Single(static shard => shard != 0));
+    }
+
+    private async Task MergeBackAsync(string id, int donor)
+    {
+        var fold = _cluster.GrainFactory.GetGrain<ITreeShardConsolidationGrain>($"{id}/{donor}");
+        await fold.StartAsync(0);
+        for (var pass = 0; pass < 200 && !await fold.IsIdleAsync(); pass++)
+        {
+            await fold.RunConsolidationPassAsync().WaitAsync(Limit);
+        }
+
+        Assert.That(await fold.IsIdleAsync(), Is.True, "precondition: the merge has ended");
+    }
+
+    private static int[] SlotsOf(ShardMap map, int shard) =>
+        [.. Enumerable.Range(0, map.VirtualShardCount).Where(slot => map.Slots[slot] == shard)];
+
+    private async Task<List<int>> SealedSlotCountsAsync(string id)
+    {
+        var counts = new List<int>();
+        for (var next = await Shard(id).GetLeftmostLeafIdAsync(); next is { } leaf; next = await Leaf(leaf).GetNextSiblingAsync())
+        {
+            counts.Add((await Leaf(leaf).GetReclaimProbeAsync()).SealedSlotCount);
+        }
+
+        return counts;
+    }
+
+    private static async Task<List<string>> FindAbsentAsync(ILattice tree, List<string> keys)
+    {
+        var absent = new List<string>();
+        foreach (var key in keys)
+        {
+            if ((await tree.GetWithVersionAsync(key)).Value is null)
+            {
+                absent.Add(key);
+            }
+        }
+
+        return absent;
+    }
+
+    private static async Task<List<string>> FindWrongAsync(ILattice tree, List<string> keys)
+    {
         var wrong = new List<string>();
         foreach (var key in keys)
         {
@@ -119,13 +266,12 @@ public sealed class SealLiftBesideDivisionIntegrationTests
             }
         }
 
-        Assert.That(wrong, Is.Empty);
+        return wrong;
     }
 
     private async Task<(GrainId Leaf, string Low)> FindLeafAsync(string id, List<string> keys, Func<string, bool> last)
     {
-        var shard = _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{id}/0");
-        for (var next = await shard.GetLeftmostLeafIdAsync(); next is { } leaf; next = await Leaf(leaf).GetNextSiblingAsync())
+        for (var next = await Shard(id).GetLeftmostLeafIdAsync(); next is { } leaf; next = await Leaf(leaf).GetNextSiblingAsync())
         {
             var range = (await Leaf(leaf).GetKeyRangeAndNextSiblingAsync()).KeyRange;
             var held = keys.Where(key => (range.LowKeyInclusive is null || string.CompareOrdinal(key, range.LowKeyInclusive) >= 0)
@@ -139,6 +285,8 @@ public sealed class SealLiftBesideDivisionIntegrationTests
         throw new InvalidOperationException("precondition: no leaf fits");
     }
 
+    private IShardRootGrain Shard(string id) => _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{id}/0");
+
     private IBPlusLeafGrain Leaf(GrainId id) => _cluster.GrainFactory.GetGrain<IBPlusLeafGrain>(id);
 
     private static byte[] Value(string key) => Encoding.UTF8.GetBytes(key);
@@ -150,6 +298,34 @@ public sealed class SealLiftBesideDivisionIntegrationTests
             siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
             siloBuilder.UseInMemoryReminderService();
             siloBuilder.AddOutgoingGrainCallFilter<MergeHook>();
+            siloBuilder.Services.AddSingleton<ILoggerProvider, SealLog>();
+        }
+    }
+
+    /// <summary>What the silo logs about leftover seals.</summary>
+    private sealed class SealLog : ILoggerProvider, ILogger
+    {
+        private static readonly ConcurrentQueue<string> Lines = new();
+
+        public static List<string> Of(string tree) => [.. Lines.Where(line => line.Contains(tree, StringComparison.Ordinal))];
+
+        public ILogger CreateLogger(string categoryName) => this;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => logLevel >= LogLevel.Information;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            var line = formatter(state, exception);
+            if (line.Contains("leftover seal", StringComparison.Ordinal))
+            {
+                Lines.Enqueue(line);
+            }
+        }
+
+        public void Dispose()
+        {
         }
     }
 

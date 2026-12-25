@@ -310,6 +310,7 @@ internal sealed partial class BPlusLeafGrain
             SplitTargetSiblingId = HasInterruptedSplit ? state.State.SplitSiblingId : null,
             PendingReclaimSuccessorId = state.State.PendingReclaimSuccessorId,
             PendingReclaimNextId = state.State.PendingReclaimNextId,
+            SealedSlotCount = state.State.MovedAwaySlots?.Length ?? 0,
         };
     }
 
