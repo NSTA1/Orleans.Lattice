@@ -1115,6 +1115,7 @@ internal sealed partial class TreeShardConsolidationGrain(
                     if (!refused.TryGetValue(key, out var held) || row.Timestamp <= held.Timestamp)
                         continue;
                     var batch = held.IsCopy ? overCopies : overTombstones;
+                    if (batch.ContainsKey(key)) await FlushAsync(batch); // both halves of a dividing leaf hold it
                     batch[key] = row with { IsMigrated = true };
                     if (batch.Count >= batchSize) await FlushAsync(batch);
                 }
@@ -1678,6 +1679,15 @@ internal sealed partial class TreeShardConsolidationGrain(
                     var page = await leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(sinceVersion, slots, vsc);
                     foreach (var (key, lww) in page.Delta.Entries)
                     {
+                        // Both halves of a dividing leaf can hold the key, the old one the newer row.
+                        // The survivor takes the newer one, or joins them, if it gets each by itself.
+                        if (batch.ContainsKey(key))
+                        {
+                            entriesForwarded += batch.Count;
+                            await survivor.MergeManyAsync(batch, isCrossShardMigration: true);
+                            batch.Clear();
+                        }
+
                         batch[key] = lww;
                         if (batch.Count >= batchSize)
                         {

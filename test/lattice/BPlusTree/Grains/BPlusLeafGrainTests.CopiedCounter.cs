@@ -40,6 +40,31 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// Issue #7104: both halves of a dividing leaf hold a part of the counter, and a shard split, a merge or
+    /// a resize copies them one after the other. The parts are joined, whichever comes first. The tree must
+    /// declare the kind of value: a copy does not say it, so elsewhere the newer part replaces the older one.
+    /// </summary>
+    [Test]
+    public async Task Both_parts_of_a_counter_are_joined_when_they_are_copied_one_after_the_other(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool resize,
+        [Values] bool newerFirst, [ValueSource(nameof(WaysToReadItAgain))] string how)
+    {
+        var (older, newer) = (await UndeclaredLeafAsync(mode), await UndeclaredLeafAsync(mode));
+        await older.WriteAsync(older.Key, 2);
+        using (LatticeHlcOverrideContext.With(HybridLogicalClock.Tick(await older.Leaf.Grain.GetClockAsync())))
+            await newer.WriteAsync(newer.Key, 4);
+        Assert.That(newer.Leaf.Grain.EntriesForTest[newer.Key].Timestamp, Is.GreaterThan(older.Leaf.Grain.EntriesForTest[older.Key].Timestamp), "precondition");
+        var it = new DeletedBatchLeaf(mode, range: false, rangeIn: 0, readLast: 1);
+        await it.OpenAsync();
+
+        await CopyRowAsync(newerFirst ? newer : older, it, resize);
+        await CopyRowAsync(newerFirst ? older : newer, it, resize);
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(6), "the open leaf");
+        Assert.That(await ReadInThisWayAsync(it, how), Is.EqualTo(6), how);
+    }
+
+    /// <summary>
     /// The counter moves to a shard that joins a copy, is deleted there and increased, and moves on. The
     /// next shard gets a copy with the new amount only, and reads the joined record of the one before.
     /// </summary>

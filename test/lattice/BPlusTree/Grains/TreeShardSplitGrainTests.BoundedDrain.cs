@@ -174,6 +174,38 @@ public class TreeShardSplitGrainBoundedDrainTests
         }
     }
 
+    /// <summary>
+    /// Issue #7104: a write lands on the old leaf of a division after the key's older row has gone to the
+    /// new one. The copy sends both rows, so the target can take the newer one or join them.
+    /// </summary>
+    [Test]
+    public async Task Drain_sends_both_rows_when_two_leaves_hold_the_key([Values] bool firstLeafHasTheNewer)
+    {
+        var h = CreateDrainingSplit(leafCount: 2, leavesPerPass: 10);
+        for (var i = 0; i < 2; i++)
+        {
+            var stamp = new HybridLogicalClock { WallClockTicks = 1_000 + (firstLeafHasTheNewer ? 1 - i : i) };
+            h.Factory.GetGrain<IBPlusLeafGrain>(h.LeafIds[i]).Separate()
+                .GetDeltaSinceForSlotsAsync(Arg.Any<VersionVector>(), Arg.Any<int[]>(), Arg.Any<int>())
+                .Returns(Task.FromResult(new StateDelta
+                {
+                    Entries = new() { ["both"] = LwwValue<byte[]>.Create([(byte)i], stamp) },
+                    Version = new VersionVector(),
+                }));
+        }
+
+        List<long> sent = [];
+        h.TargetShard.MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), true).Returns(call =>
+        {
+            sent.AddRange(call.Arg<Dictionary<string, LwwValue<byte[]>>>().Values.Select(row => row.Timestamp.WallClockTicks));
+            return Task.CompletedTask;
+        });
+
+        await h.Grain.DrainAsync();
+
+        Assert.That(sent, Is.EquivalentTo(new[] { 1_000L, 1_001L }));
+    }
+
     [Test]
     public async Task Drain_visits_at_most_the_configured_leaves_per_pass()
     {

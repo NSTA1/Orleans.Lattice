@@ -242,6 +242,47 @@ public partial class TreeShardConsolidationGrainTests
         Assert.That(merged.Count(m => m.Key == moved && !m.Row.IsTombstone), Is.EqualTo(2));
     }
 
+    /// <summary>
+    /// Issue #7104: a write lands on the old leaf after the key's older row has gone to the new one. The
+    /// copy sends both rows, whichever is the newer, so the survivor can take the newer one or join them.
+    /// </summary>
+    [Test]
+    public async Task Drain_sends_both_rows_when_both_halves_of_a_dividing_donor_leaf_hold_the_key(
+        [Values] bool oldLeafHasTheNewer, [Values(1, 100)] int batchSize)
+    {
+        var both = SlotKey("n");
+        var h = CreateDividingWithBothRows(both, oldLeafHasTheNewer, batchSize);
+        var merged = CaptureMerges(h);
+
+        await h.Grain.DrainAsync();
+
+        Assert.That(merged.Where(m => m.Key == both).Select(m => m.Row.Timestamp), Is.EquivalentTo(new[] { OrphanStamp, Written }));
+    }
+
+    /// <summary>Issue #7104: the same when a row is given back that a range delete on the survivor refused.</summary>
+    [Test]
+    public async Task Swap_gives_back_both_rows_when_both_halves_of_a_dividing_donor_leaf_hold_the_key([Values] bool oldLeafHasTheNewer)
+    {
+        var both = SlotKey("n");
+        var h = CreateDividingWithBothRows(both, oldLeafHasTheNewer, batchSize: 100);
+        WireSurvivorRows(h, new() { [both] = Tombstone(500) });
+        var restored = CaptureRestored(h);
+
+        await h.Grain.SwapAsync();
+
+        Assert.That(restored.Select(r => r.Value.Timestamp), Is.EquivalentTo(new[] { OrphanStamp, Written }));
+    }
+
+    private static Harness CreateDividingWithBothRows(string both, bool oldLeafHasTheNewer, int batchSize)
+    {
+        var (older, newer) = (LwwValue<byte[]>.Create([1], OrphanStamp), LwwValue<byte[]>.Create([2], Written));
+        var h = CreateDividingDonor(batchSize,
+            new("old", null, RangeEnd, "new", [SlotKey("a")]) { Rows = { [both] = oldLeafHasTheNewer ? newer : older } },
+            new("new", SplitAt, RangeEnd, null, []) { Rows = { [both] = oldLeafHasTheNewer ? older : newer } });
+        RouteDonor(h, _ => "old");
+        return h;
+    }
+
     /// <summary>One leaf of the donor, whose answers can change between two reads.</summary>
     private sealed class DonorLeaf(string name, string? low, string? high, string? next, string[] keys)
     {

@@ -1121,6 +1121,14 @@ internal sealed class TreeShardSplitGrain(
                     var page = await leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(emptyVector, movedSlotsArray, virtualShardCount);
                     foreach (var (key, lww) in page.Delta.Entries)
                     {
+                        // Both halves of a dividing leaf can hold the key, the old one the newer row.
+                        // The target takes the newer one, or joins them, if it gets each by itself.
+                        if (batch.ContainsKey(key))
+                        {
+                            await target.MergeManyAsync(batch, isCrossShardMigration: true);
+                            batch.Clear();
+                        }
+
                         batch[key] = lww;
                         if (batch.Count >= batchSize)
                         {
