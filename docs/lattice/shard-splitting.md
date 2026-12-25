@@ -121,6 +121,8 @@ stateDiagram-v2
    fence until every leaf has durably lifted its seal. A leaf-call timeout or
    shard reactivation therefore leaves the reclaim retryable; the coordinator
    does not publish the survivor in the routing map until that retry succeeds.
+   A leaf that divides meanwhile gives its new leaf a copy of the seal, so the
+   survivor also lifts the seal on every leaf born during the walk.
 
 The keepalive reminder is registered and the coordinator state is persisted before
 any side effect, so a silo crash mid-split, or a fault while the split is starting,

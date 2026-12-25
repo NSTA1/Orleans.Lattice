@@ -394,6 +394,36 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
+    public async Task A_split_that_sends_a_late_witness_does_not_send_the_seal_again()
+    {
+        // Issue #7101: a merge may have lifted the seal on the sibling since its birth.
+        var state = new FakePersistentState<LeafNodeState>();
+        var sibling = CreateSplitSiblingStub();
+        var inits = new List<SiblingInitialization>();
+        sibling.When(s => s.InitializeSiblingAsync(Arg.Any<SiblingInitialization>()))
+            .Do(c => inits.Add(c.Arg<SiblingInitialization>()));
+        var grain = CreateGrain(state, siblingStub: sibling);
+        await grain.SetAsync("m", Encoding.UTF8.GetBytes("1"));
+        state.State.MovedAwaySlots = [ShardMap.GetVirtualSlot("m", 16)];
+        state.State.MovedAwayVirtualShardCount = 16;
+        Task? settled = null;
+        sibling.When(s => s.MergeEntriesAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>()))
+            .Do(_ => settled ??= grain.ApplyTxTerminalAsync(Guid.NewGuid(), committed: true, new Dictionary<string, byte[]> { ["z"] = [2] }));
+
+        ArmInterruptedSplit(state, sibling, splitKey: "m");
+        await grain.SetAsync("b", Encoding.UTF8.GetBytes("3"));
+        await settled!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(inits, Has.Count.EqualTo(2), "precondition: a terminal settled a moved key during the transfer");
+            Assert.That(inits[0].MovedAwaySlots, Is.EqualTo(state.State.MovedAwaySlots), "sealed at its birth");
+            Assert.That(inits[^1].TerminalWitnesses, Is.Not.Empty);
+            Assert.That(inits[^1].MovedAwaySlots, Is.Null);
+        });
+    }
+
+    [Test]
     public async Task A_split_sibling_adopts_its_donors_witnesses_durably_in_its_birth_write()
     {
         var state = new FakePersistentState<LeafNodeState>();

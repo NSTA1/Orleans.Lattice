@@ -1871,14 +1871,22 @@ internal sealed partial class BPlusLeafGrain
         // terminal is re-routed to the sibling, which records the witness itself;
         // what was recorded before is re-sent now, before any write can persist
         // the narrowed span. The sibling adopts it as a union and makes it
-        // durable in its own sidecar before this call returns.
+        // durable in its own sidecar before this call returns. Not the moved-away
+        // seal again: the sibling has it since its birth, this leaf's own cannot
+        // change while the split holds the gate, and a merge may have lifted it on
+        // the sibling since (issue #7101).
         var movedWitnesses = CollectTerminalWitnessesForSibling(splitKey);
         if (HasWitnessNotIn(movedWitnesses, siblingInit.TerminalWitnesses))
         {
             using (LatticeNewLeafIntentContext.BeginScope(siblingId))
             using (AwaitDiagnostics.Begin("leaf.split.reinit-sibling", context.GrainId, splitDiag))
             {
-                await newLeaf.InitializeSiblingAsync(siblingInit with { TerminalWitnesses = movedWitnesses });
+                await newLeaf.InitializeSiblingAsync(siblingInit with
+                {
+                    TerminalWitnesses = movedWitnesses,
+                    MovedAwaySlots = null,
+                    MovedAwayVirtualShardCount = null,
+                });
             }
         }
 

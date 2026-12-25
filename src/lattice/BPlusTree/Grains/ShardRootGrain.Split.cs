@@ -1066,6 +1066,13 @@ internal sealed partial class ShardRootGrain
     /// concurrency, so the turn now costs roughly the chain walk plus the
     /// slowest batch rather than the sum of every write.
     /// </para>
+    /// <para>
+    /// A leaf can divide between the discovery and its apply, and its new leaf is
+    /// born with a copy of the seal the apply then changes (issue #7101). The apply
+    /// waits for a running division, so the leaf names that new leaf afterwards:
+    /// each leaf is asked for its successor again, and one that is not on the list
+    /// is applied to as well. A leaf born later copies the changed seal.
+    /// </para>
     /// </summary>
     private async Task<int> FanOutOverLeafChainAsync(
         GrainId firstLeafId,
@@ -1078,10 +1085,12 @@ internal sealed partial class ShardRootGrain
         // successor is only known once that leaf has been read - but each hop
         // is a cheap sibling-pointer read rather than a persisting write.
         var leafIds = new List<GrainId>();
+        var known = new HashSet<GrainId>();
         var cursor = firstLeafId;
         while (true)
         {
             leafIds.Add(cursor);
+            known.Add(cursor);
             walk.RecordLeafVisited();
             var next = await grainFactory.GetGrain<IBPlusLeafGrain>(cursor).GetNextSiblingAsync();
             if (next is null)
@@ -1091,18 +1100,33 @@ internal sealed partial class ShardRootGrain
 
         // Phase 2: apply to every leaf with bounded concurrency. Still inside
         // this turn, so the whole installation remains unobservable; only its
-        // duration changes.
-        for (var offset = 0; offset < leafIds.Count; offset += LeafFanOutConcurrency)
+        // duration changes. The list grows by the leaves born since phase 1.
+        for (var offset = 0; offset < leafIds.Count;)
         {
             var batch = Math.Min(LeafFanOutConcurrency, leafIds.Count - offset);
-            var pending = new Task[batch];
+            var pending = new Task<GrainId?>[batch];
             for (var i = 0; i < batch; i++)
-                pending[i] = apply(grainFactory.GetGrain<IBPlusLeafGrain>(leafIds[offset + i]));
-            await Task.WhenAll(pending);
+                pending[i] = ApplyAndGetNextSiblingAsync(grainFactory.GetGrain<IBPlusLeafGrain>(leafIds[offset + i]), apply);
+            offset += batch;
+
+            foreach (var next in await Task.WhenAll(pending))
+            {
+                if (next is { } nextId && known.Add(nextId))
+                {
+                    leafIds.Add(nextId);
+                    walk.RecordLeafVisited();
+                }
+            }
         }
 
         walk.ReportIfSlow(logger, context.GrainId);
         return leafIds.Count;
+    }
+
+    private static async Task<GrainId?> ApplyAndGetNextSiblingAsync(IBPlusLeafGrain leaf, Func<IBPlusLeafGrain, Task> apply)
+    {
+        await apply(leaf);
+        return await leaf.GetNextSiblingAsync();
     }
 
     /// <summary>
