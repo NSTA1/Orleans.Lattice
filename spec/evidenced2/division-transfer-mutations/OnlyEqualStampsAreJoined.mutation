@@ -1,0 +1,11 @@
+# Pairs with NothingIsLost.
+MODULE: OnlyEqualStampsAreJoined
+TARGET: NothingIsLost
+CLASS: Invariant
+SUMMARY: the record of the division is joined only with a row of the same stamp
+
+--- FIND
+MayJoin(r, v) == TRUE
+--- REPLACE
+MayJoin(r, v) == r.ts = v.ts
+--- END

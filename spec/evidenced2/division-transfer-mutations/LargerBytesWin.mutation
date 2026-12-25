@@ -1,0 +1,11 @@
+# Pairs with NothingIsLost. The fault of #7080.
+MODULE: LargerBytesWin
+TARGET: NothingIsLost
+CLASS: Invariant
+SUMMARY: the record of the division is weighed as a plain value: by its stamp, and at the same stamp by its bytes
+
+--- FIND
+MayJoin(r, v) == TRUE
+--- REPLACE
+MayJoin(r, v) == FALSE
+--- END

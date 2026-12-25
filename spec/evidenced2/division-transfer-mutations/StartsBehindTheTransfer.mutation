@@ -1,0 +1,11 @@
+# Pairs with NothingIsLost.
+MODULE: StartsBehindTheTransfer
+TARGET: NothingIsLost
+CLASS: Invariant
+SUMMARY: the new leaf starts to read behind the record of the division
+
+--- FIND
+{InPlace(New, p) : p \in 0..proven}
+--- REPLACE
+{InPlace(New, p) : p \in 0..(divided + 1)}
+--- END
