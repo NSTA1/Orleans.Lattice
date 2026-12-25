@@ -1,0 +1,19 @@
+# Pairs with OldHalfSkipsNothing.
+MODULE: WriteIsNotApplied
+TARGET: OldHalfSkipsNothing
+CLASS: Invariant
+SUMMARY: a leaf moves its position over its own record and does not hold it
+PERTURBS: Write
+
+--- FIND
+        /\ rows' = [rows EXCEPT ![l] = @ \cup {r}]
+
+--- REPLACE
+
+--- END
+
+--- FIND
+        /\ UNCHANGED <<owner, unread, told>>
+--- REPLACE
+        /\ UNCHANGED <<owner, unread, told, rows>>
+--- END

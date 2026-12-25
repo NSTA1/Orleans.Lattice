@@ -1,0 +1,12 @@
+# Pairs with NewHalfSkipsNothing.
+MODULE: PositionIsSetToTheEnd
+TARGET: NewHalfSkipsNothing
+CLASS: Invariant
+SUMMARY: the new half sets the end of the log instead of what it was told
+PERTURBS: SetPosition
+
+--- FIND
+reads' = [reads EXCEPT ![l][p] = told[l][p]]
+--- REPLACE
+reads' = [reads EXCEPT ![l][p] = head[p] - 1]
+--- END

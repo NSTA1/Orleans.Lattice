@@ -108,7 +108,8 @@ that were tried or shipped before are mutations that fail:
   birth is repeated or the read fails. A batch whose commit lies below the mark is a known issue
   (#7035).
   Production symbols: `BPlusLeafGrain.NoteLogEndsAtBirthAsync`.
-- **A division that stores no b.** The model's division always knows b. Production stores none
+- **A division that stores no b.** The model's division always knows b, and
+  [`WalDivisionPosition`](DivisionPositionRefinement.md) checks what it tells the new leaf. Production stores none
   for a division that is resumed, or while the donor holds undecided work for a moved key
   (`BPlusLeafGrain.HoldsUndecidedWorkFrom`), and stores -1 where the donor cannot prove the position
   (`BPlusLeafGrain.ProvenReadPositions`). The model has such a leaf as one with a b
