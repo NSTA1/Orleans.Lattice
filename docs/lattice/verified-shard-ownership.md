@@ -93,6 +93,9 @@ reader is most likely to over-read are these.
 - **A leaf that divides while its shard is folded has a module of its own.** The shard of
   `ShardOwnershipFold` has no leaves. `FoldComparison` checks that the clean-up at the end of a
   fold deletes no key that has just moved to a new leaf (#7098, fixed before any release).
+- **An offline snapshot has a module of its own.** It locks its source, but a batch can still commit, and a leaf can
+  divide or be loaded again. `OfflineSnapshot` checks that the copy has an atomic batch whole or not at all
+  (#7108, #7111, fixed). It leaves out a batch that stays open for more than five seconds after the lock.
 - **A counter that is deleted while it moves has a module of its own.** A copy that
   lacks an amount can be too old to have it, or the amount can have been deleted.
   `ShardOwnershipCounter` checks that no copy, no second reading of the log and no
@@ -138,6 +141,7 @@ reader is most likely to over-read are these.
 | `CommittedBatchSeen`, `AcknowledgedKept`, `NothingLeftInView` | A committed batch is seen whole and is kept, and no other shard shows the key, whatever moves its slot meanwhile. | `ShardOwnershipAdmission` |
 | `MoveEnds`, `BatchEnds` | A split or a fold ends, and so does an atomic write on a key it moves. | `ShardOwnershipAdmission` |
 | `NoLiveKeyIsDeleted`, `EveryRowArrives`, `ForgottenKeysGo`, `MergeEnds` | A fold brings every key over and deletes only what the retiring shard has deleted, also while a leaf of that shard divides, and it ends. | `FoldComparison` |
+| `WholeBatch`, `NewestIsCopied`, `OnlyTheCommitted`, `CommittedIsCopied`, `SnapshotEnds` | An offline snapshot has an atomic batch on all its keys or on none, has what was written or deleted before it, and ends. | `OfflineSnapshot` |
 | `SeededInMap` | A call that a re-created tree refuses creates nothing on a shard outside the new tree's map. | `ShardOwnershipReuse`, which also checks `UniqueOwner` and `NoKeyLost` for the re-created tree |
 | `DeletedStaysDeleted`, `OpeningBringsNothingBack`, `LogBringsNothingBack` | A deleted amount of a counter is not shown again, neither on the open leaf nor after it opens from a snapshot or from the whole log. | `ShardOwnershipCounter` |
 | `IncreasesCount`, `OpeningLosesNothing`, `LogLosesNothing` | An acknowledged increase counts in the same three cases, unless a delete may have come after it. | `ShardOwnershipCounter` |

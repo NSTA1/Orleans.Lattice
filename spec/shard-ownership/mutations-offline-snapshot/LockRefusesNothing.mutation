@@ -1,0 +1,14 @@
+# Pairs with CommittedIsCopied. A batch that commits before the first shard is copied can be missing in the answer.
+MODULE: LockRefusesNothing
+TARGET: CommittedIsCopied
+CLASS: Invariant
+SUMMARY: the snapshot goes on although the shards take calls
+PERTURBS: Lock
+
+--- FIND
+    /\ locked' = TRUE
+
+--- REPLACE
+    /\ UNCHANGED locked \* MUTATION
+
+--- END

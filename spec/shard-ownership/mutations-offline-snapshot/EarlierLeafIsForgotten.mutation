@@ -1,0 +1,14 @@
+# Pairs with WholeBatch. Then nobody asks it for its deletes (#7104).
+MODULE: EarlierLeafIsForgotten
+TARGET: WholeBatch
+CLASS: Invariant
+SUMMARY: the copy does not notice that the leaf before is dividing into this one
+PERTURBS: TakePage
+
+--- FIND
+    /\ earlier' = IF pg.next # None /\ ~pg.out THEN at ELSE None
+
+--- REPLACE
+    /\ earlier' = None \* MUTATION
+
+--- END

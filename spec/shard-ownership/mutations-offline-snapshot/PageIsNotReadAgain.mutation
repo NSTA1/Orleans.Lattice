@@ -1,0 +1,16 @@
+# Pairs with WholeBatch. The delete can have moved here before the leaf before was asked (#7104).
+MODULE: PageIsNotReadAgain
+TARGET: WholeBatch
+CLASS: Invariant
+SUMMARY: the copy keeps the page it had before it asked the dividing leaf
+PERTURBS: ReadPageAgain
+
+--- FIND
+    /\ pg' = PageOf(at)
+    /\ stage' = IF stage = "again" THEN AfterPage(pg') ELSE "take"
+
+--- REPLACE
+    /\ UNCHANGED pg \* MUTATION
+    /\ stage' = IF stage = "again" THEN AfterPage(pg) ELSE "take"
+
+--- END

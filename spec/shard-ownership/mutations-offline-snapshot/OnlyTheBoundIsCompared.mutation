@@ -1,0 +1,13 @@
+# Pairs with NewestIsCopied. The deletes move after the leaf has named its new one and before it narrows its range.
+MODULE: OnlyTheBoundIsCompared
+TARGET: NewestIsCopied
+CLASS: Invariant
+SUMMARY: the copy notices that a leaf has begun to divide only when its range is narrower
+
+--- FIND
+Unchanged == pg.out = Excludes(at) /\ pg.next = Names(at)
+
+--- REPLACE
+Unchanged == pg.out = Excludes(at) \* MUTATION
+
+--- END

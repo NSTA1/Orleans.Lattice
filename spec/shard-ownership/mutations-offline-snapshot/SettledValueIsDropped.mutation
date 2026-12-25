@@ -1,0 +1,16 @@
+# Pairs with CommittedIsCopied. The prepare is gone, so nothing shows the value any more.
+MODULE: SettledValueIsDropped
+TARGET: CommittedIsCopied
+CLASS: Invariant
+SUMMARY: the first shard carries the batch out without storing the value
+PERTURBS: SettleFirst
+
+--- FIND
+    /\ plain' = "gone"
+    /\ prow' = 2
+
+--- REPLACE
+    /\ plain' = "gone"
+    /\ UNCHANGED prow \* MUTATION
+
+--- END

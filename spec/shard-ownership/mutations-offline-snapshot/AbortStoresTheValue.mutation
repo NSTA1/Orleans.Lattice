@@ -1,0 +1,16 @@
+# Pairs with OnlyTheCommitted. An abort leaves nothing behind.
+MODULE: AbortStoresTheValue
+TARGET: OnlyTheCommitted
+CLASS: Invariant
+SUMMARY: the abort stores the prepared value
+PERTURBS: DropPrepares
+
+--- FIND
+    /\ holds' = {}
+    /\ UNCHANGED prow
+
+--- REPLACE
+    /\ holds' = {}
+    /\ prow' = 2 \* MUTATION
+
+--- END

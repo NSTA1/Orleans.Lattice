@@ -1,0 +1,14 @@
+# Pairs with WholeBatch. The batch's delete is on the old leaf and the older row on the new one (#7104).
+MODULE: EarlierLeafIsNotAsked
+TARGET: WholeBatch
+CLASS: Invariant
+SUMMARY: the copy does not ask a dividing leaf for its deletes
+PERTURBS: AskEarlierLeaf
+
+--- FIND
+    /\ dels' = Max2(dels, DeleteAt(earlier))
+
+--- REPLACE
+    /\ UNCHANGED dels \* MUTATION
+
+--- END

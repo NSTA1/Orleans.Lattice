@@ -1,0 +1,14 @@
+# Pairs with NewestIsCopied. A prepared value can be older than the delete that was found.
+MODULE: DeletesAreNotApplied
+TARGET: NewestIsCopied
+CLASS: Invariant
+SUMMARY: the copy does not take out what is deleted before it stores the rows
+PERTURBS: EndCopy
+
+--- FIND
+       IN  copyM' = Max({v \in all : v > deleted})
+
+--- REPLACE
+       IN  copyM' = Max(all) \* MUTATION
+
+--- END

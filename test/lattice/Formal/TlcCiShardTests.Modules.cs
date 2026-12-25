@@ -95,6 +95,7 @@ public sealed partial class TlcCiShardTests
         ["DivisionTransfer"] = TlcCiShard.LeafDivision,
         ["DivisionTurns"] = TlcCiShard.LeafDivision,
         ["FoldComparison"] = TlcCiShard.LeafDivision,
+        ["OfflineSnapshot"] = TlcCiShard.LeafDivision,
         ["RebuildDivision"] = TlcCiShard.LeafDivision,
         ["ResumedDivision"] = TlcCiShard.LeafDivision,
         ["SecondDivision"] = TlcCiShard.LeafDivision,

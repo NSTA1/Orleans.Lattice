@@ -1,0 +1,16 @@
+# Pairs with TypeOK. Shows that the state space is bounded by the constant and by nothing else.
+MODULE: LoadsWithoutEnd
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a leaf is loaded again more often than the bound allows
+PERTURBS: LoadSecond
+
+--- FIND
+    /\ loads < MaxLoads
+    /\ Born(l)
+
+--- REPLACE
+    \* MUTATION: the bound is dropped
+    /\ Born(l)
+
+--- END

@@ -1,0 +1,14 @@
+# Pairs with CommittedIsCopied. The prepare is gone, so nothing shows the value any more.
+MODULE: LoadedLeafLosesTheValue
+TARGET: CommittedIsCopied
+CLASS: Invariant
+SUMMARY: a leaf that is loaded again drops the prepare of a committed batch without storing its value
+PERTURBS: LoadFirst
+
+--- FIND
+    /\ prow' = IF dec = "committed" THEN 2 ELSE prow
+
+--- REPLACE
+    /\ UNCHANGED prow \* MUTATION
+
+--- END

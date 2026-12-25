@@ -1,0 +1,16 @@
+# Pairs with NewestIsCopied. The copy cannot have what no leaf has.
+MODULE: LaterWriteIsNotStored
+TARGET: NewestIsCopied
+CLASS: Invariant
+SUMMARY: a later write is acknowledged and not stored
+PERTURBS: WriteLater
+
+--- FIND
+    /\ wrote' = TRUE
+    /\ rows' = [rows EXCEPT ![Owner] = 3]
+
+--- REPLACE
+    /\ wrote' = TRUE
+    /\ UNCHANGED rows \* MUTATION
+
+--- END

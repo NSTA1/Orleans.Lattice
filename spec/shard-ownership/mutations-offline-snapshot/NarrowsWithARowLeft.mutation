@@ -1,0 +1,16 @@
+# Pairs with WholeBatch. The copy leaves out what lies outside a leaf's range.
+MODULE: NarrowsWithARowLeft
+TARGET: WholeBatch
+CLASS: Invariant
+SUMMARY: a leaf narrows its range while it still holds the row
+PERTURBS: Narrow
+
+--- FIND
+    /\ rows[l] = 0
+    /\ phase' = [phase EXCEPT ![l] = "ended"]
+
+--- REPLACE
+    \* MUTATION: the row stays behind
+    /\ phase' = [phase EXCEPT ![l] = "ended"]
+
+--- END

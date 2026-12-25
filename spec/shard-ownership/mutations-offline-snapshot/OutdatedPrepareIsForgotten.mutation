@@ -1,0 +1,14 @@
+# Pairs with NewestIsCopied. The delete that made it outdated moves away, and the next call to the same leaf shows the prepared value as live.
+MODULE: OutdatedPrepareIsForgotten
+TARGET: NewestIsCopied
+CLASS: Invariant
+SUMMARY: a prepare that is outdated when it is read does not make the copy ask the owner of its key for deletes
+PERTURBS: ReadPrepares
+
+--- FIND
+    /\ known' = (at \in holds)
+
+--- REPLACE
+    /\ known' = (at \in holds /\ rows[at] < 2) \* MUTATION
+
+--- END

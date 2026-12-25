@@ -1,0 +1,14 @@
+# Pairs with CommittedIsCopied. The batch has committed, and its value is in no row yet.
+MODULE: OpenPrepareIsSkipped
+TARGET: CommittedIsCopied
+CLASS: Invariant
+SUMMARY: the copy takes the row of a leaf that holds a committed prepare
+PERTURBS: CopyFirst
+
+--- FIND
+    /\ copyP' = IF plain = "held" /\ Said THEN 2 ELSE prow
+
+--- REPLACE
+    /\ copyP' = prow \* MUTATION
+
+--- END

@@ -1,0 +1,16 @@
+# Pairs with WholeBatch. The leaf is the only one that has it.
+MODULE: LoadForgetsThePrepare
+TARGET: WholeBatch
+CLASS: Invariant
+SUMMARY: a leaf that is loaded again does not find the prepare
+PERTURBS: LoadSecond
+
+--- FIND
+           /\ rows' = IF settles THEN [read EXCEPT ![to] = Max2(@, 2)] ELSE read
+           /\ holds' = IF ~has THEN holds ELSE IF dec = "open" THEN holds \cup {l} ELSE holds \ {l}
+
+--- REPLACE
+           /\ rows' = read
+           /\ holds' = holds \ {l} \* MUTATION
+
+--- END

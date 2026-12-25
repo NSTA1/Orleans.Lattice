@@ -168,7 +168,7 @@ internal static class TlcCiShard
     /// <summary>Every base, variant and mutation of <c>DeferredReplayWork</c> (epic #6938).</summary>
     public const string DeferredReplay = "TlcShardDeferredReplay";
 
-    /// <summary>Every base, variant and mutation of the modules of a leaf's division, and of <c>FoldComparison</c> (epic #6938).</summary>
+    /// <summary>Every base, variant and mutation of the modules of a leaf's division, and of <c>FoldComparison</c> and <c>OfflineSnapshot</c> (epic #6938).</summary>
     public const string LeafDivision = "TlcShardLeafDivision";
 
     /// <summary>
@@ -769,7 +769,7 @@ internal static class TlcCiShard
         "ShardOwnershipRangeDelete" => ShardOwnershipRangeDelete,
         "ShardOwnershipCounter" => ShardOwnershipCounter,
         "DeferredReplayWork" => DeferredReplay,
-        "DivisionReads" or "DivisionTransfer" or "DivisionTurns" or "FoldComparison" or "RebuildDivision"
+        "DivisionReads" or "DivisionTransfer" or "DivisionTurns" or "FoldComparison" or "OfflineSnapshot" or "RebuildDivision"
             or "ResumedDivision" or "SecondDivision" => LeafDivision,
         "WalBirthPosition" or "WalDivisionPosition" or "WalEmptyPin" or "WalReopenPastGap" or "WalSnapshotStore" => WalLeafPosition,
         "WalCarriedPrepares" or "WalDeleteOrder" => WalDeleteOrder,

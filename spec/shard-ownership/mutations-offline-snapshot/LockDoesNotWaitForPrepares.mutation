@@ -1,0 +1,16 @@
+# Pairs with WholeBatch. The batch is in no list then, so nothing is waited for. A leaf that is loaded again after the commit shows it, and the other shard does not.
+MODULE: LockDoesNotWaitForPrepares
+TARGET: WholeBatch
+CLASS: Invariant
+SUMMARY: the snapshot asks for open batches while a prepared write that was let in before the lock has not landed
+PERTURBS: CollectOpen
+
+--- FIND
+    /\ plain # "sent" /\ ~sent
+    /\ pc' = "collected"
+
+--- REPLACE
+    \* MUTATION: what is under way is not waited for
+    /\ pc' = "collected"
+
+--- END

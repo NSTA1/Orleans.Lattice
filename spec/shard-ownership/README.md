@@ -35,7 +35,10 @@ slot has moved on (see [`RefinementAdmission.md`](RefinementAdmission.md)). A ni
 no copy and no opening may bring a deleted amount back (see
 [`RefinementCounter.md`](RefinementCounter.md)). A tenth, `FoldComparison`,
 checks the clean-up at the end of a fold while a leaf of the retiring shard divides (see
-[`RefinementFoldComparison.md`](RefinementFoldComparison.md)).
+[`RefinementFoldComparison.md`](RefinementFoldComparison.md)). An eleventh, `OfflineSnapshot`,
+checks that an offline snapshot copies an atomic batch whole or not at all, while the batch
+ends and a leaf divides or is loaded again (see
+[`RefinementOfflineSnapshot.md`](RefinementOfflineSnapshot.md)).
 
 ## Files
 
@@ -103,6 +106,11 @@ checks the clean-up at the end of a fold while a leaf of the retiring shard divi
 | [`FoldComparison.manifest.json`](FoldComparison.manifest.json) | Its manifest. |
 | [`mutations-fold-comparison/`](mutations-fold-comparison/) | Its mutation catalogue. |
 | [`RefinementFoldComparison.md`](RefinementFoldComparison.md) | Its refinement note. |
+| [`OfflineSnapshot.tla`](OfflineSnapshot.tla) | An offline snapshot of two shards beside an atomic batch: what it asks after the lock, and how it reads leaves that divide or are loaded again meanwhile. |
+| [`OfflineSnapshot.cfg`](OfflineSnapshot.cfg) | Its TLC model. |
+| [`OfflineSnapshot.manifest.json`](OfflineSnapshot.manifest.json) | Its manifest. |
+| [`mutations-offline-snapshot/`](mutations-offline-snapshot/) | Its mutation catalogue. |
+| [`RefinementOfflineSnapshot.md`](RefinementOfflineSnapshot.md) | Its refinement note. |
 | `README.md` | This file. |
 
 ## Two modules and the seam between them
@@ -471,6 +479,8 @@ standing mutation. The refinement notes record which are fixed.
 | #7104 | The copy of a shard merge, a shard split, a resize or a snapshot sent the older row of a key and left out the newer one, if a leaf was dividing and both halves held the key (found by reading, with unit tests; the module shows it for a merge; fixed) | `LaterRowReplacesTheFirst` |
 | #7114 | A key could not be read after an atomic batch on it had aborted while the key moved to another shard or leaf: the abort left the marker behind, and the read gate took it for one of a commit as soon as the registry no longer reported the decision (found by an upgrade test; the module left that time out and gave every terminal a witness; fixed) | `ReadableOnceCompleteMaskedAbortStaysGated`, `ReadableOnceCompleteRepeatedAbortClearsTheMarker` |
 | #7118 | A key's leaf divided while an atomic batch on it was open, and the new leaf opened again and read the prepare from its log. The batch aborted, and the abort went to the old leaf only. Once the registry no longer reported the decision, reads took the key for absent although its value was stored (found by the module, then shown by a test with a lost silo; fixed) | `ReadableOnceCompleteMaskedAbortHidesItsPrepare` |
+| #7108 | An offline snapshot copied the old row of a key whose leaf had divided while a batch on it was open, beside the batch's other new values: the prepare stays on the old leaf, and the copy did not look for it (found in a review, shown by a test; the module came after the fix; fixed) | `PreparesAreNotRead`, `OnlyTheBoundIsCompared` |
+| #7111 | An offline snapshot copied each shard by the outcome a batch had at that moment, so one that committed in between was in half of the copy (found in a review, shown by a test; the module came after the fix; fixed) | `EachShardAsksForItself`, `AnswerWithoutWaiting` |
 | #7053 | A range delete is undone by a copy that is joined shortly before the delete arrives (found by the counter module; open, the module leaves it out) | `RangeDeleteUnderAJoinedCopy` |
 | #6981 | During a fold, or after one that was given up, a scan showed a deleted key, because the delete had not reached the survivor's copy (found by the range-delete module; fixed) | `DeleteNotMirrored`, `RangeDeleteNotMirrored`, `RepeatedWalkNotMirrored`, `GivenUpCopiesStayOpen` |
 | #6984 | A range delete can count a key on both shards of a fold, on neither shard at the end of a split, and twice if its slot moves twice meanwhile (found by the range-delete module; documented, not fixed) | none: `CountedOnce` does not claim it |
@@ -516,6 +526,7 @@ java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounte
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.DividedBack.cfg ShardOwnershipCounter.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config FoldComparison.cfg FoldComparison.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config FoldComparison.Gap.cfg FoldComparison.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config OfflineSnapshot.cfg OfflineSnapshot.tla
 ```
 
 `-lncheck final` defers the liveness check to the end of the search, which is
@@ -564,3 +575,4 @@ TLC's own state counts.
 | `ShardOwnershipCounter` | 7 | 1 | 21 | 42 | 27 | 116,183 |
 | `ShardOwnershipAdmission` | 6 | 2 | 26 | 38 | 32 | 2,000,815 |
 | `FoldComparison` | 4 | 1 | 14 | 29 | 17 | 19,264 |
+| `OfflineSnapshot` | 5 | 1 | 27 | 31 | 31 | 210,064 |

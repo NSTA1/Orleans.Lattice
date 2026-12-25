@@ -1,0 +1,22 @@
+# Pairs with WholeBatch. The batch commits between the copies of two shards (#7111).
+MODULE: EachShardAsksForItself
+TARGET: WholeBatch
+CLASS: Invariant
+SUMMARY: reproduces production before #7111 was fixed: every shard is copied by the outcome that the registry has at that moment
+PERTURBS: TakeAnswer
+
+--- FIND
+    /\ seen => dec # "open"
+
+--- REPLACE
+    \* MUTATION: there is no answer for all shards
+
+--- END
+
+--- FIND
+Said == ans
+
+--- REPLACE
+Said == dec = "committed" \* MUTATION
+
+--- END

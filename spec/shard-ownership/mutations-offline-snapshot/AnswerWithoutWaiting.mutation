@@ -1,0 +1,14 @@
+# Pairs with WholeBatch. A leaf that is loaded again asks the registry by itself and does not know the answer.
+MODULE: AnswerWithoutWaiting
+TARGET: WholeBatch
+CLASS: Invariant
+SUMMARY: the snapshot does not wait until the batches it has seen are decided
+PERTURBS: TakeAnswer
+
+--- FIND
+    /\ seen => dec # "open"
+
+--- REPLACE
+    \* MUTATION: an open batch counts as undecided at once
+
+--- END

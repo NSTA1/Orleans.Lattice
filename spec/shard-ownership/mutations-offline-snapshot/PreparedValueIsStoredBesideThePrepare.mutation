@@ -1,0 +1,16 @@
+# Pairs with WholeBatch. The batch can still abort, and the first key does not show it.
+MODULE: PreparedValueIsStoredBesideThePrepare
+TARGET: WholeBatch
+CLASS: Invariant
+SUMMARY: the second prepared value is stored as a row at once
+PERTURBS: PrepareSecond
+
+--- FIND
+    /\ holds' = holds \cup {Owner}
+    /\ UNCHANGED rows
+
+--- REPLACE
+    /\ holds' = holds \cup {Owner}
+    /\ rows' = [rows EXCEPT ![Owner] = 2] \* MUTATION
+
+--- END

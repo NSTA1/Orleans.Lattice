@@ -1,0 +1,16 @@
+# Pairs with WholeBatch. The prepare is gone, so nothing shows the value any more.
+MODULE: SettledValueDoesNotReachTheOwner
+TARGET: WholeBatch
+CLASS: Invariant
+SUMMARY: the second shard carries the batch out without storing the value
+PERTURBS: SettleSecond
+
+--- FIND
+    /\ holds' = {}
+    /\ rows' = [rows EXCEPT ![Owner] = Max2(@, 2)]
+
+--- REPLACE
+    /\ holds' = {}
+    /\ UNCHANGED rows \* MUTATION
+
+--- END

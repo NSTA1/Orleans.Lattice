@@ -1,0 +1,18 @@
+# Pairs with CommittedIsCopied. The outcome is final.
+MODULE: AbortOverturnsTheCommit
+TARGET: CommittedIsCopied
+CLASS: Invariant
+SUMMARY: a batch that has committed can still abort
+PERTURBS: Abort
+
+--- FIND
+    /\ dec = "open"
+    /\ plain = "held" /\ ~sent
+    /\ dec' = "aborted"
+
+--- REPLACE
+    /\ dec \in {"open", "committed"} \* MUTATION
+    /\ plain = "held" /\ ~sent
+    /\ dec' = "aborted"
+
+--- END

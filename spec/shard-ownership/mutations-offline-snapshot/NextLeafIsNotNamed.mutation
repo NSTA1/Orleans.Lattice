@@ -1,0 +1,16 @@
+# Pairs with WholeBatch. A new leaf is in the chain before a row moves, and only the chain leads there.
+MODULE: NextLeafIsNotNamed
+TARGET: WholeBatch
+CLASS: Invariant
+SUMMARY: a page does not say that the leaf has a new one
+PERTURBS: ReadPage
+
+--- FIND
+    /\ pg' = PageOf(at)
+    /\ stage' = IF earlier # None THEN "earlier" ELSE AfterPage(pg')
+
+--- REPLACE
+    /\ pg' = [PageOf(at) EXCEPT !.next = None] \* MUTATION
+    /\ stage' = IF earlier # None THEN "earlier" ELSE AfterPage(pg')
+
+--- END

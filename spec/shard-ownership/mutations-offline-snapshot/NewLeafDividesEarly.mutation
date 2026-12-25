@@ -1,0 +1,14 @@
+# Pairs with WholeBatch. A row that comes late is outside its range, where the copy takes it for an old one (#7084).
+MODULE: NewLeafDividesEarly
+TARGET: WholeBatch
+CLASS: Invariant
+SUMMARY: a new leaf divides before the division that made it has ended
+PERTURBS: NameNext
+
+--- FIND
+    /\ l = "new" => phase["old"] = "ended"
+
+--- REPLACE
+    /\ l = "new" => phase["old"] # "whole" \* MUTATION
+
+--- END

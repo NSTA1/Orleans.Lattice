@@ -1,0 +1,14 @@
+# Pairs with SnapshotEnds. An aborted batch is decided too, and the source stays locked.
+MODULE: WaitsForACommitOnly
+TARGET: SnapshotEnds
+CLASS: Temporal
+SUMMARY: the snapshot waits until every open batch has committed
+PERTURBS: TakeAnswer
+
+--- FIND
+    /\ seen => dec # "open"
+
+--- REPLACE
+    /\ seen => dec = "committed" \* MUTATION
+
+--- END

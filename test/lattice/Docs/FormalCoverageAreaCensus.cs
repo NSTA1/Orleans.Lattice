@@ -79,7 +79,7 @@ internal static class FormalCoverageAreaCensus
             ["WAL durability lifecycle"] = ["WalDurability", "WalMove", "WalPinRetirement", "WalAppendEpoch", "WalHandOffFence", "WalRangeDeleteWindow", "WalRoutingFloor", "WalBulkSwitch", "WalLiveAdvanceCore", "WalLiveAdvanceComposite", "DeferredReplayWork", "WalDeleteOrder", "WalCarriedPrepares", "WalBirthPosition", "WalDivisionPosition", "WalEmptyPin", "WalReopenPastGap", "WalSnapshotStore", "WalTwoPhaseCommit"],
             ["Shard ownership"] =
             [
-                "FoldComparison", "ShardOwnership", "ShardOwnershipAdmission", "ShardOwnershipCounter", "ShardOwnershipCrdt", "ShardOwnershipCutover",
+                "FoldComparison", "OfflineSnapshot", "ShardOwnership", "ShardOwnershipAdmission", "ShardOwnershipCounter", "ShardOwnershipCrdt", "ShardOwnershipCutover",
                 "ShardOwnershipFold", "ShardOwnershipRangeDelete", "ShardOwnershipRetention", "ShardOwnershipReuse",
             ],
             ["Cross-cluster atomic visibility"] = ["AtomicCommitCrossCluster"],

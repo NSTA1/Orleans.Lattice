@@ -1,0 +1,14 @@
+# Pairs with NewestIsCopied. The newer one is on no leaf then.
+MODULE: OlderRowIsHandedOver
+TARGET: NewestIsCopied
+CLASS: Invariant
+SUMMARY: a division hands an older row over and removes the newer one
+PERTURBS: CopyRow
+
+--- FIND
+    /\ rows' = [rows EXCEPT ![Behind(l)] = rows[l]]
+
+--- REPLACE
+    /\ rows' = [rows EXCEPT ![Behind(l)] = 1, ![l] = 0] \* MUTATION
+
+--- END

@@ -1,0 +1,17 @@
+# Pairs with WholeBatch. The prepare stays on the old leaf when a division moves the row, and the new leaf shows the old one (#7108).
+MODULE: PreparesAreNotRead
+TARGET: WholeBatch
+CLASS: Invariant
+SUMMARY: reproduces production before #7108 was fixed: the copy reads the leaves' rows and not their prepares
+PERTURBS: ReadPrepares
+
+--- FIND
+    /\ found' = (found \/ (at \in holds /\ rows[at] < 2))
+    /\ early' = (early \/ known)
+    /\ known' = (at \in holds)
+
+--- REPLACE
+    \* MUTATION: nothing is noted
+    /\ UNCHANGED <<found, early, known>>
+
+--- END

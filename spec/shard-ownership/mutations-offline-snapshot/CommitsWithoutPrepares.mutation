@@ -1,0 +1,16 @@
+# Pairs with CommittedIsCopied. No shard has the values.
+MODULE: CommitsWithoutPrepares
+TARGET: CommittedIsCopied
+CLASS: Invariant
+SUMMARY: a batch commits before it has prepared anything
+PERTURBS: Commit
+
+--- FIND
+    /\ plain = "held" /\ ~sent
+    /\ dec' = "committed"
+
+--- REPLACE
+    /\ plain \in {"none", "held"} /\ ~sent \* MUTATION
+    /\ dec' = "committed"
+
+--- END

@@ -1,0 +1,14 @@
+# Pairs with NewestIsCopied. The key was deleted after the prepare, and only its own leaf knows that.
+MODULE: OwnerIsNotAsked
+TARGET: NewestIsCopied
+CLASS: Invariant
+SUMMARY: the copy does not note what the owner of a prepared key has deleted
+PERTURBS: AskOwner
+
+--- FIND
+    /\ dels' = Max2(dels, DeleteAt(at))
+
+--- REPLACE
+    /\ UNCHANGED dels \* MUTATION
+
+--- END

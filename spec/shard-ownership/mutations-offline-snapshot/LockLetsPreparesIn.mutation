@@ -1,0 +1,18 @@
+# Pairs with WholeBatch. A batch that begins after the snapshot has asked is not in its answer.
+MODULE: LockLetsPreparesIn
+TARGET: WholeBatch
+CLASS: Invariant
+SUMMARY: a locked shard lets prepared writes in
+PERTURBS: SendPrepares
+
+--- FIND
+    /\ dec = "open"
+    /\ ~locked
+    /\ plain' = "sent"
+
+--- REPLACE
+    /\ dec = "open"
+    \* MUTATION: the lock is not asked
+    /\ plain' = "sent"
+
+--- END

@@ -1,0 +1,15 @@
+{
+  "mutations": "mutations-offline-snapshot",
+  "refinement": "RefinementOfflineSnapshot.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 5,
+    "properties": 1,
+    "actions": 27,
+    "mutations": 31,
+    "behaviourRows": 31,
+    "distinctStates": 210064
+  }
+}

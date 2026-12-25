@@ -1,0 +1,14 @@
+# Pairs with WholeBatch. No leaf holds it for good, as nothing copies it afterwards.
+MODULE: RowIsRemovedFirst
+TARGET: WholeBatch
+CLASS: Invariant
+SUMMARY: a division removes a row that the new leaf does not have
+PERTURBS: RemoveRow
+
+--- FIND
+    /\ rows[Behind(l)] >= rows[l]
+
+--- REPLACE
+    \* MUTATION: the new leaf is not asked
+
+--- END
