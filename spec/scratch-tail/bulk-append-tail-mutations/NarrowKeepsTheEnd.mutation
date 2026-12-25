@@ -1,0 +1,12 @@
+# Pairs with ChainIsInOrder.
+MODULE: NarrowKeepsTheEnd
+TARGET: ChainIsInOrder
+CLASS: Invariant
+SUMMARY: the leaf links the new one and keeps its own end
+PERTURBS: Narrow
+
+--- FIND
+end' = [end EXCEPT ![graft] = IF @ > sep THEN sep ELSE @]
+--- REPLACE
+UNCHANGED end
+--- END

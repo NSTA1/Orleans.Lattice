@@ -1,0 +1,12 @@
+# Pairs with ChainIsInOrder.
+MODULE: GraftIsNotGivenUp
+TARGET: ChainIsInOrder
+CLASS: Invariant
+SUMMARY: the new leaf is attached behind one that begins inside its range
+PERTURBS: Look
+
+--- FIND
+IF start[graft] >= sep
+--- REPLACE
+IF FALSE
+--- END

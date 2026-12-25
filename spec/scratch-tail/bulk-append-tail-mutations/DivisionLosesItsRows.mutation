@@ -1,0 +1,11 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: DivisionLosesItsRows
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the old half drops the upper rows, and the new one does not get them
+
+--- FIND
+rows' = [rows EXCEPT ![d.half] = up, ![d.leaf] = @ \ up]
+--- REPLACE
+rows' = [rows EXCEPT ![d.leaf] = @ \ up]
+--- END
