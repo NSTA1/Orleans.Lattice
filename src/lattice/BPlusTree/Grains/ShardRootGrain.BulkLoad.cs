@@ -1020,7 +1020,7 @@ internal sealed partial class ShardRootGrain
             {
                 if (!attached)
                 {
-                    await AppendByMergingAsync(operationId, sortedEntries);
+                    await AppendByMergingAsync(pending, sortedEntries);
                     return;
                 }
 
@@ -1211,6 +1211,8 @@ internal sealed partial class ShardRootGrain
             newLeafIds[i] = grainFactory.GetGrain<IBPlusLeafGrain>(
                 DeterministicGuid($"{shardKey}/append/{operationId}/leaf/{i}")).GetGrainId();
         }
+
+        await ClearLeavesOwedBeforeReuseAsync(newLeafIds);
         int leafIndex = 0;
 
         while (idx < sortedEntries.Count)
@@ -1278,7 +1280,7 @@ internal sealed partial class ShardRootGrain
 
         if (!await CompleteBulkGraftAsync(graft))
         {
-            await AppendByMergingAsync(operationId, sortedEntries);
+            await AppendByMergingAsync(graft, sortedEntries);
             return;
         }
 
@@ -1289,10 +1291,10 @@ internal sealed partial class ShardRootGrain
 
     /// <summary>
     /// Links the leaves behind <paramref name="leaf"/>, which the parents name last although it
-    /// has a successor (issue #7076). Its division's report was lost with the write that divided it, or a snapshot made up for the
-    /// report and the link is only recorded. The new half is the real last leaf, and an append
-    /// behind the old one would drop it from the chain for good. Asked after the catch-up drive,
-    /// which can end in such a snapshot.
+    /// has a successor (issue #7076). Its division's report was lost with the write that divided
+    /// it, or a snapshot made up for the report and the link is only recorded. The new half is the
+    /// real last leaf, and an append behind the old one would drop it from the chain for good.
+    /// Asked after the catch-up drive, which can end in such a snapshot.
     /// </summary>
     /// <param name="leaf">The leaf the parents name last.</param>
     /// <param name="required">
@@ -1668,7 +1670,6 @@ internal sealed partial class ShardRootGrain
         {
             await ApplyBulkBirthHintAsync(graft.OperationId, newLeafIds, readFrontier);
         }
-
 
         // Hoisted out of the per-entry loop: a single Stack<GrainId> is reused
         // across every entry in graft.NewLeaves via Clear() (which preserves

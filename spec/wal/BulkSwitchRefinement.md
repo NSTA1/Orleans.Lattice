@@ -241,9 +241,9 @@ at its properties and re-anchored on its text.
   that has divided refuses the narrow and names its new half, and the graft is stored anew with
   that half as O before it narrows (issue #7090); the half's frontier covers its range as O's
   did. When the new half begins inside the appended range, the graft is given up before anything
-  is narrowed and its entries are merged as ordinary writes; N then stays outside the tree, as
-  the leaves of an append that failed before its graft do.
-  Production symbols: `ShardRootGrain.AttachBulkGraftAsync`, `ShardRootGrain.MoveGraftBehindNewHalfAsync`, `ShardRootGrain.GiveUpBulkGraftAsync`, `BPlusLeafGrain.SuccessorOtherThan`.
+  is narrowed and its entries are merged as ordinary writes; N is never part of the tree and is
+  cleared once the operation is stored as completed.
+  Production symbols: `ShardRootGrain.AttachBulkGraftAsync`, `ShardRootGrain.MoveGraftBehindNewHalfAsync`, `ShardRootGrain.GiveUpBulkGraftAsync`, `ShardRootGrain.AppendByMergingAsync`, `BPlusLeafGrain.SuccessorOtherThan`.
 - **The bulk entry is held by every reader.** N and every WAL reader hold the bulk entry,
   whose version is fixed between the records allocated before Begin and those after; the
   appended leaf's own records, the relocation's re-appends and writes forwarded to it

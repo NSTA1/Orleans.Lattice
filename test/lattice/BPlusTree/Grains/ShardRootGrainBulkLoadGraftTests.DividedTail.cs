@@ -66,6 +66,25 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
     }
 
     [Test]
+    public async Task A_graft_whose_leaf_keeps_an_interrupted_division_stays_pending_and_is_attached_by_a_later_operation()
+    {
+        var h = CreateHarness();
+        var (old, half, appended) = SeedGraftOnDividedLeaf(h, "j");
+        var divided = await h.Leaf(old).GetKeyRangeAndNextSiblingAsync();
+        h.Leaf(old).GetKeyRangeAndNextSiblingAsync().Returns(new LeafChainLink());
+        h.Leaf(old).NarrowHighKeyAsync("s00", appended, Arg.Any<List<GraftEntry>?>()).Returns(new LeafNarrowResult { Successor = half });
+
+        Assert.That(async () => await h.Grain.GetAsync("k0000"), Throws.InvalidOperationException);
+        Assert.That(h.State.State.PendingBulkGraft, Is.Not.Null);
+
+        h.Leaf(old).GetKeyRangeAndNextSiblingAsync().Returns(divided);
+        _ = await h.Grain.GetAsync("k0000");
+
+        await h.Leaf(half).Received(1).NarrowHighKeyAsync("s00", appended, Arg.Any<List<GraftEntry>?>());
+        Assert.That(h.State.State.PendingBulkGraft, Is.Null);
+    }
+
+    [Test]
     public async Task A_graft_that_a_new_leaf_begins_inside_of_is_given_up_and_its_entries_are_merged()
     {
         var h = CreateHarness();
@@ -82,7 +101,70 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
             Assert.That(h.Leaves.Values.SelectMany(MergedKeySets).SelectMany(static keys => keys), Is.EquivalentTo(Pairs(3).Select(p => p.Key)));
             Assert.That(h.State.State.PendingBulkGraft, Is.Null);
             Assert.That(h.State.State.LastCompletedBulkOperationId, Is.EqualTo("op"));
+            Assert.That(h.State.State.PendingLeafClears, Is.Empty);
         });
+        await h.Leaf(appended).Received(1).ClearGrainStateAsync();
+    }
+
+    [Test]
+    public async Task An_unused_leaf_that_cannot_be_cleared_stays_recorded_and_the_append_succeeds()
+    {
+        var h = CreateHarness();
+        var (_, _, appended) = SeedGraftOnDividedLeaf(h, "s05");
+        List<GrainId>? recordedWhenCleared = null;
+        string? completedWhenCleared = null;
+        h.Leaf(appended).ClearGrainStateAsync().Returns(_ =>
+        {
+            (recordedWhenCleared, completedWhenCleared) = ([.. h.State.State.PendingLeafClears], h.State.State.LastCompletedBulkOperationId);
+            return Task.FromException(new IOException("the clear failed"));
+        });
+
+        await h.Grain.BulkAppendAsync("op", Pairs(3));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(completedWhenCleared, Is.EqualTo("op"), "the append is complete before its leaves go");
+            Assert.That(recordedWhenCleared, Is.EqualTo(new[] { appended }));
+            Assert.That(h.State.State.PendingLeafClears, Is.EqualTo(new[] { appended }), "the next pass clears it");
+        });
+    }
+
+    [Test]
+    public async Task A_leaf_that_owes_a_clear_is_cleared_before_an_append_of_the_same_id_creates_it_again([Values] bool clearFails)
+    {
+        // The first append under this id only shows which leaves the id stands for.
+        var h = CreateHarness(maxLeafKeys: 2);
+        var last = h.AddLeaf();
+        (h.State.State.RootNodeId, h.State.State.RootIsLeaf) = (last, true);
+        h.Leaf(last).GetAppendTailAsync().Returns((2, "a"));
+        GrainId? created = null;
+        h.Leaf(last).NarrowHighKeyAsync(Arg.Any<string>(), Arg.Do<GrainId?>(id => created = id), Arg.Any<List<GraftEntry>?>())
+            .Returns(_ => Task.FromResult<LeafNarrowResult?>(new LeafNarrowResult { ReadFrontier = UncappedFrontier }));
+        await h.Grain.BulkAppendAsync("op", Pairs(2));
+
+        var leaf = h.Leaf(created!.Value);
+        leaf.ClearReceivedCalls();
+        (h.State.State.RootNodeId, h.State.State.RootIsLeaf, h.State.State.LastCompletedBulkOperationId) = (last, true, "later");
+        h.State.State.PendingLeafClears.Add(created.Value);
+        if (clearFails)
+            leaf.ClearGrainStateAsync().Returns(Task.FromException(new IOException("the clear failed")));
+
+        var append = h.Grain.BulkAppendAsync("op", Pairs(2));
+
+        if (clearFails)
+        {
+            Assert.That(async () => await append, Throws.InvalidOperationException);
+            await leaf.DidNotReceive().InitializeSiblingAsync(Arg.Any<SiblingInitialization>());
+            return;
+        }
+
+        await append;
+        Received.InOrder(() =>
+        {
+            leaf.ClearGrainStateAsync();
+            leaf.InitializeSiblingAsync(Arg.Any<SiblingInitialization>());
+        });
+        Assert.That(h.State.State.PendingLeafClears, Is.Empty);
     }
 
     [Test]

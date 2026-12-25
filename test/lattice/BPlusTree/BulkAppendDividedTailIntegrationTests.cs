@@ -1,7 +1,9 @@
+using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Tests.Fakes;
+using Orleans.Storage;
 using Orleans.TestingHost;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
@@ -41,9 +43,10 @@ public sealed class BulkAppendDividedTailIntegrationTests
     private static Beside? s_beside;
     private static bool s_leavesCannotRefuse;
     private static List<string> s_written = [];
+    private static EnumerableMemoryGrainStorage s_storage = new();
 
     [SetUp]
-    public void SetUp() => (s_beside, s_leavesCannotRefuse, s_written) = (null, false, []);
+    public void SetUp() => (s_beside, s_leavesCannotRefuse, s_written, s_storage) = (null, false, [], new());
 
     [Test]
     public async Task Appends_of_large_values_that_divide_the_last_leaf_lose_no_key([Values] bool leavesCannotRefuse)
@@ -64,6 +67,52 @@ public sealed class BulkAppendDividedTailIntegrationTests
             }
 
             await AssertHoldsAsync(tree, expected);
+        }
+    }
+
+    /// <summary>How entries reach the shard's append besides one append after the other.</summary>
+    public enum Way
+    {
+        /// <summary>The streaming bulk load, which sends one append per chunk.</summary>
+        Streamed,
+
+        /// <summary>Two appenders at once, one in the range above the other's.</summary>
+        TwoAppenders,
+    }
+
+    [Test]
+    public async Task Large_values_that_divide_the_last_leaf_lose_no_key_by_other_ways_of_appending([Values] Way way)
+    {
+        await using var cluster = await DeployAsync<ByteLimit>();
+        var (tree, shard) = await CreateTreeAsync(cluster, "way", maxLeafKeys: 64);
+        var value = new byte[1024];
+        List<KeyValuePair<string, byte[]>> Entries(string prefix, int from, int count) =>
+            [.. Enumerable.Range(from, count).Select(i => new KeyValuePair<string, byte[]>($"{prefix}{i:D4}", value))];
+        await tree.SetAsync("a", value);
+        if (way == Way.Streamed)
+        {
+            await tree.BulkLoadAsync(StreamAsync(Entries("k", 0, 400)), cluster.Client, chunkSize: 100);
+        }
+        else
+        {
+            await Task.WhenAll(new[] { "k", "m" }.Select(async prefix =>
+            {
+                for (var append = 0; append < 4; append++)
+                {
+                    await shard.BulkAppendAsync($"{prefix}-{append}", Entries(prefix, append * 50, 50));
+                }
+            }));
+        }
+
+        await AssertHoldsAsync(tree, ["a", .. (way == Way.Streamed ? Entries("k", 0, 400) : [.. Entries("k", 0, 200), .. Entries("m", 0, 200)]).Select(static e => e.Key)]);
+    }
+
+    private static async IAsyncEnumerable<KeyValuePair<string, byte[]>> StreamAsync(IEnumerable<KeyValuePair<string, byte[]>> entries)
+    {
+        foreach (var entry in entries)
+        {
+            yield return entry;
+            await Task.Yield();
         }
     }
 
@@ -90,6 +139,25 @@ public sealed class BulkAppendDividedTailIntegrationTests
 
         Assert.That(s_beside, Is.Null, "precondition: the leaf divided");
         await AssertHoldsAsync(tree, [.. before, .. s_written, .. appended]);
+
+        var chain = new List<GrainId>();
+        for (var leaf = await shard.GetLeftmostLeafIdAsync(); leaf is { } id; leaf = await cluster.Client.GetGrain<IBPlusLeafGrain>(id).GetNextSiblingAsync())
+        {
+            chain.Add(id);
+        }
+
+        var stored = new List<GrainId>();
+        foreach (var id in s_storage.GrainIds(TopologySeedPersist.LeafStateName))
+        {
+            var row = new GrainState<LeafNodeState>();
+            await s_storage.ReadStateAsync(TopologySeedPersist.LeafStateName, id, row);
+            if (row.State?.TreeId == "beside")
+            {
+                stored.Add(id);
+            }
+        }
+
+        Assert.That(stored, Is.EquivalentTo(chain), "a stored leaf outside the tree would hold its log back");
     }
 
     private static async Task AssertHoldsAsync(ILattice tree, List<string> expected)
@@ -201,7 +269,7 @@ public sealed class BulkAppendDividedTailIntegrationTests
     {
         public virtual void Configure(ISiloBuilder siloBuilder)
         {
-            siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
+            siloBuilder.AddLattice((silo, name) => silo.Services.AddKeyedSingleton<IGrainStorage>(name, (_, _) => s_storage));
             siloBuilder.AddOutgoingGrainCallFilter<WayToTheLeaf>();
             siloBuilder.UseInMemoryReminderService();
         }

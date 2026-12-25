@@ -339,9 +339,12 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
         LatticeMergeMode mode,
         Grains.WalRoutingStamp routing);
 
-    /// <summary>The stamped counterpart of <see cref="MergeManyAsync"/>.</summary>
+    /// <summary>
+    /// The stamped counterpart of <see cref="MergeManyAsync"/>. The batch is marked
+    /// <see cref="ImmutableAttribute"/> on the terms <see cref="MergeEntriesAsync"/> states.
+    /// </summary>
     Task<SplitResult?> MergeManyStampedAsync(
-        Dictionary<string, LwwValue<byte[]>> entries,
+        [Immutable] Dictionary<string, LwwValue<byte[]>> entries,
         bool isCrossShardMigration,
         Grains.WalRoutingStamp routing);
 
@@ -1392,8 +1395,15 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     /// symmetric LWW-by-HLC contract and the incoming entry's own
     /// <c>IsMigrated</c> flag is preserved verbatim.
     /// </para>
+    /// <para>
+    /// The batch is marked <see cref="ImmutableAttribute"/>, so a same-silo call shares it
+    /// instead of copying every value: a bulk append fills a leaf through this method, up to a
+    /// whole leaf's bytes at once (issue #7090). As for <see cref="MergeEntriesAsync"/>, a caller
+    /// must not change the dictionary or a payload array in it after the call, and the leaf
+    /// changes neither.
+    /// </para>
     /// </summary>
-    Task<SplitResult?> MergeManyAsync(Dictionary<string, LwwValue<byte[]>> entries, bool isCrossShardMigration = false);
+    Task<SplitResult?> MergeManyAsync([Immutable] Dictionary<string, LwwValue<byte[]>> entries, bool isCrossShardMigration = false);
 
     /// <summary>
     /// Applies a batch of typed CRDT deltas in one grain call, collapsing the

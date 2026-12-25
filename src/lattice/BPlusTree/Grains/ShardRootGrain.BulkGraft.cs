@@ -11,8 +11,15 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// </summary>
 internal sealed partial class ShardRootGrain
 {
-    /// <summary>How often a graft asks one leaf again before it fails and stays pending for the next operation.</summary>
-    private const int MaxGraftAttemptsPerLeaf = 3;
+    /// <summary>
+    /// How often a graft asks one leaf again before it fails and stays pending for the next
+    /// operation. A leaf keeps an interrupted division without a fault only while its projection is
+    /// being rebuilt; its next activation resumes the division.
+    /// </summary>
+    private const int MaxGraftAttemptsPerLeaf = 4;
+
+    /// <summary>The pause before a graft asks the same leaf again, doubled each time.</summary>
+    private static readonly TimeSpan GraftAttemptPause = TimeSpan.FromMilliseconds(100);
 
     /// <summary>
     /// Attaches <paramref name="graft"/>'s leaves behind the last leaf, following the chain from
@@ -60,6 +67,10 @@ internal sealed partial class ShardRootGrain
             {
                 throw new InvalidOperationException(
                     $"Shard {MyShardIndex} of tree '{TreeId}' could not complete an interrupted division, so bulk append '{graft.OperationId}' is not attached yet. The next operation on the shard retries it.");
+            }
+            else
+            {
+                await Task.Delay(GraftAttemptPause * (1 << (attempt - 1)));
             }
         }
     }
@@ -128,18 +139,71 @@ internal sealed partial class ShardRootGrain
             state.State.PendingBulkGraft = graft;
             throw;
         }
+
+        await FinishBulkSwitchAsync(graft.OperationId, [], relocated: false, closeNow: false, applyHint: false);
     }
 
     /// <summary>
     /// Completes a bulk append whose leaves could not be attached: every entry is merged into the
     /// leaf the routing names, as entries below the shard's right edge are. The leaves it created
-    /// stay outside the tree, as those of an append that failed before its graft do.
+    /// are then cleared: nothing reads or writes them, and their materialiser pins would hold the
+    /// tree's WAL back.
     /// </summary>
-    private async Task AppendByMergingAsync(string operationId, List<KeyValuePair<string, byte[]>> sortedEntries)
+    /// <remarks>
+    /// They are recorded as owed a clear in the write that completes the append, never earlier. Their
+    /// ids are derived from the operation, so until then a retry can still find and count on them.
+    /// </remarks>
+    private async Task AppendByMergingAsync(PendingBulkGraft graft, List<KeyValuePair<string, byte[]>> sortedEntries)
     {
         await ResolveBelowEdgeAsync(sortedEntries, sortedEntries.Count, HybridLogicalClock.Zero, mirrored: null);
-        state.State.LastCompletedBulkOperationId = operationId;
+        if (HasHandOffStorage())
+        {
+            // The fence that closes the switch would write a marker row for each of the leaves.
+            await UpdateHandOffMarkerAsync(m => m.BulkLeafCounts.Remove(graft.OperationId));
+        }
+
+        state.State.LastCompletedBulkOperationId = graft.OperationId;
+        foreach (var leaf in graft.NewLeaves)
+        {
+            if (!state.State.PendingLeafClears.Contains(leaf.LeafId))
+                state.State.PendingLeafClears.Add(leaf.LeafId);
+        }
+
         await WriteShardStateAsync();
         await MirrorBulkAppendAsync(mirrored: null, sortedEntries);
+        await RetryPendingLeafClearsAsync();
+    }
+
+    /// <summary>
+    /// Carries out the clears owed to <paramref name="leaves"/> before a bulk append creates them.
+    /// An operation id that comes back later derives the same leaf ids again, and a clear still owed
+    /// from its first use would delete the new leaf.
+    /// </summary>
+    private async Task ClearLeavesOwedBeforeReuseAsync(GrainId[] leaves)
+    {
+        if (state.State.PendingLeafClears.Count == 0)
+        {
+            return;
+        }
+
+        var reused = false;
+        foreach (var leaf in leaves)
+        {
+            if (!state.State.PendingLeafClears.Contains(leaf))
+                continue;
+
+            reused = true;
+            if (!await TryClearPendingLeafAsync(leaf, "an unused bulk append"))
+            {
+                throw new InvalidOperationException(
+                    $"Shard {MyShardIndex} of tree '{TreeId}' could not clear a leaf left over from an earlier bulk append of the same id. Nothing was appended; retry it.");
+            }
+        }
+
+        if (reused)
+        {
+            await WriteShardStateAsync();
+            _pendingLeafClearsNeedPersist = false;
+        }
     }
 }
