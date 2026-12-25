@@ -1528,7 +1528,10 @@ internal sealed partial class LatticeBackupRestoreService(
                 perShard.Set(shardIndex, batch);
             }
 
-            batch[entry.Key] = entry.ToLwwValue();
+            // The newest row counts, not the last: an increment holds the values of atomic batches after
+            // the ordinary writes of the same page, although they can be older (issue #7105).
+            var row = entry.ToLwwValue();
+            batch[entry.Key] = batch.TryGetValue(entry.Key, out var other) ? LwwValue<byte[]>.Merge(other, row) : row;
             total++;
 
             if (batch.Count >= applyBatchSize)
