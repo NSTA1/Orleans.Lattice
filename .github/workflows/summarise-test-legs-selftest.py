@@ -73,6 +73,7 @@ REPORT_HEADING = "## Test matrix result"
 COLLISION_HEADING = "Colliding leg results"
 SUPERSEDED_HEADING = "Superseded leg results"
 NOT_RUN_HEADING = "Tiers NOT run on this run"
+STALE_WARNING = "::warning title=Stale test estimates::"
 MEMBER_REASON = "member pull request into integration branch 'feat/epic/x'"
 
 failures = 0
@@ -207,7 +208,7 @@ def main() -> int:
     # would reduce the suite silently and the survivors would still pass.
     # Assert the population before asserting anything about it.
     # -----------------------------------------------------------------------
-    expected_cases = 8
+    expected_cases = 9
     observed_cases = 0
 
     # -----------------------------------------------------------------------
@@ -531,6 +532,45 @@ def main() -> int:
         )
     else:
         passed("the policy exemption is scoped to the shard whose tiers were skipped.")
+
+    # -----------------------------------------------------------------------
+    # J. An estimate that is far off is WARNED about, and the run stays green.
+    # Each item that must stay quiet sits on the other side of one condition:
+    # twice as long but only 3 minutes, 6 minutes more but not twice as long,
+    # and short only because its Coyote and chaos tests were left out.
+    # -----------------------------------------------------------------------
+    observed_cases += 1
+    timed = []
+    for shard, estimate, duration in (
+        ("slower", 11.0, 46.5), ("faster", 20.0, 3.0),
+        ("small", 2.0, 5.0), ("near", 10.0, 16.0), ("narrowed", 6.5, 0.3),
+    ):
+        record = item("pkgA", shard, "all", 1, "passed")
+        record["estimate"], record["duration"] = estimate, duration
+        timed.append(record)
+    timed[-1]["excluded_tiers"] = ["coyote", "chaos"]
+    code, report = run_aggregator([leg("leg-1", timed)])
+    warning = next((line for line in report.splitlines() if line.startswith(STALE_WARNING)), "")
+    print(f"  case J: exit={code} (expected 0)")
+
+    check()
+    if code != 0 or "slower" not in warning or "faster" not in warning:
+        fail(f"two estimates that are far off gave exit {code} and the warning '{warning}'.")
+    else:
+        passed("an estimate that is far too low or too high is warned about, and nothing fails.")
+
+    check()
+    if any(shard in warning for shard in ("small", "near", "narrowed")):
+        fail(f"an estimate that is close enough is reported as stale: '{warning}'.")
+    else:
+        passed("a small, a moderate and an expected difference stay quiet.")
+
+    check()
+    _, report = run_aggregator([leg("leg-1", timed[2:])])
+    if STALE_WARNING in report or "### Stale estimates" in report:
+        fail("a run without a stale estimate carries the warning.")
+    else:
+        passed("a run without a stale estimate says nothing about estimates.")
 
     # -----------------------------------------------------------------------
     # F. SELF-VALIDATION. Can this suite fail at all?

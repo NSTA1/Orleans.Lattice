@@ -24,6 +24,10 @@ produces:
    re-guessed.
 4. The CONCURRENCY RESULT: serial cost against actual makespan, which is the
    number the whole exercise exists to move.
+5. STALE ESTIMATES: a warning for each item whose measured time is more than
+   twice its estimate, or less than half of it, and more than 5 minutes away.
+   The planner packs legs by these estimates, so a stale one costs hours without
+   failing anything. A warning only: it never changes the verdict.
 
 Artifacts are scoped to the run rather than the run attempt, so a re-run leaves
 the earlier attempt's results in place beside the new ones. Before any of the
@@ -44,6 +48,23 @@ import json
 import os
 import sys
 from collections import defaultdict
+
+
+STALE_FACTOR = 2.0
+STALE_MINUTES = 5.0
+
+
+def is_stale(item: dict) -> bool:
+    """Whether an item's estimate no longer describes what it takes."""
+    if item["outcome"] != "passed":
+        return False
+    estimate, duration = item["estimate"], item["duration"]
+    if abs(duration - estimate) <= STALE_MINUTES:
+        return False
+    if duration > estimate:
+        return duration > STALE_FACTOR * estimate
+    # An item that ran without its Coyote and chaos tests is expected to be short.
+    return estimate > STALE_FACTOR * duration and not item.get("excluded_tiers")
 
 
 def parse_args() -> argparse.Namespace:
@@ -283,6 +304,21 @@ def render(handle, payloads: list[dict], expect_legs: int) -> tuple[bool, dict]:
         )
     handle.write("\n")
 
+    # -- Estimates that mislead the planner -----------------------------------
+    stale = sorted(filter(is_stale, items), key=lambda i: -abs(i["duration"] - i["estimate"]))
+    if stale:
+        handle.write("### Stale estimates\n\n")
+        handle.write(
+            "These items took more than twice their estimate, or less than half of it. The planner "
+            "balances the legs by `test-durations.tsv`, so refresh these rows. A TLC shard narrowed by "
+            "receipts ran only a part of its cases: its row is the price of all of them.\n\n"
+        )
+        handle.write("| Item | Estimated | Actual |\n")
+        handle.write("| --- | --- | --- |\n")
+        for item in stale:
+            handle.write(f"| `{item['label']}` | {item['estimate']:.1f} min | {item['duration']:.1f} min |\n")
+        handle.write("\n")
+
     # -- Measured durations, ready to paste back ------------------------------
     measured = [
         item for item in items
@@ -310,6 +346,7 @@ def render(handle, payloads: list[dict], expect_legs: int) -> tuple[bool, dict]:
         "silent": len(silent),
         "policy_skipped": len(policy_skipped),
         "unjudged": len(unjudged),
+        "stale": [f"{i['label']} {i['estimate']:.1f} -> {i['duration']:.1f} min" for i in stale],
     }
     return ok, stats
 
@@ -327,6 +364,14 @@ def main() -> int:
             ok, stats = render(handle, payloads, args.expect_legs)
     else:
         ok, stats = render(sys.stdout, payloads, args.expect_legs)
+
+    if stats["stale"]:
+        more = len(stats["stale"]) - 8
+        print(
+            f"::warning title=Stale test estimates::{len(stats['stale'])} item(s) took far more or less time "
+            "than .github/workflows/test-durations.tsv says, so the legs are badly balanced: "
+            + "; ".join(stats["stale"][:8]) + (f"; and {more} more" if more > 0 else "")
+        )
 
     # The verdict goes to stdout as well as the step summary. The summary is a
     # separate artefact that a reader has to navigate to; the log is what is

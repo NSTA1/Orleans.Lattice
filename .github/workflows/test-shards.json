@@ -238,7 +238,7 @@
         "tlc": true,
         "tiers": ["deterministic"],
         "includeCategories": ["TlcShardReplicationWal"],
-        "note": "The other Replication mutants plus the mutants of every Wal* module without a shard of its own (the live-advance modules of epic #5605 and WalDurability have theirs), with the Replication, WalMove and WalPinRetirement bases co-located so they serve the full-bound controls (#5161). With WalDurability still here it held 100 cases in a 29.0-minute item (the job 39.4 minutes) in ci.yml run 41805410702 (#5809), the run's critical path; 77 cases took 14.12 minutes in run 40909619830 (#5166) before WalPinRetirement and the #5803 allocator re-seed. Without WalDurability's 49 cases it held 51 cases in a 3.73-minute item in run 41820110344 (#5809), where the Replication, WalMove and WalPinRetirement verdicts were served by trusted receipts; its receipt-free planning figure is 10 minutes."
+        "note": "The other Replication mutants plus the mutants of every Wal* module without a shard of its own (the live-advance modules of epic #5605, WalDurability and the modules of epic #6938 have theirs), with the Replication, WalMove and WalPinRetirement bases co-located so they serve the full-bound controls (#5161). With WalDurability still here it held 100 cases in a 29.0-minute item (the job 39.4 minutes) in ci.yml run 41805410702 (#5809), the run's critical path; 77 cases took 14.12 minutes in run 40909619830 (#5166) before WalPinRetirement and the #5803 allocator re-seed. Without WalDurability's 49 cases it held 51 cases in a 3.73-minute item in run 41820110344 (#5809), where the Replication, WalMove and WalPinRetirement verdicts were served by trusted receipts; its receipt-free planning figure is 10 minutes."
       },
       {
         "shard": "formal-tlc-wal-durability",
@@ -357,7 +357,70 @@
         "tlc": true,
         "tiers": ["deterministic"],
         "includeCategories": ["TlcShardShardOwnership"],
-        "note": "The mutants of every ShardOwnership* module, with the ShardOwnershipCrdt, ShardOwnershipCutover, ShardOwnershipFold and ShardOwnershipRetention bases co-located (#5161; the ShardOwnership base stays in the catch-all because it is too long for this shard's critical path). 128 cases, 16.3 case-minutes in a 4.16-minute item in the receipt-free bucket push run 40909619830 (#5166)."
+        "note": "The mutants of every ShardOwnership* module without a shard of its own below, with the ShardOwnershipCrdt, ShardOwnershipCutover, ShardOwnershipFold and ShardOwnershipRetention bases co-located (#5161; the ShardOwnership base stays in the catch-all because it is too long for this shard's critical path). 128 cases, 16.3 case-minutes in a 4.16-minute item in the receipt-free bucket push run 40909619830 (#5166)."
+      },
+      {
+        "shard": "formal-tlc-shard-ownership-admission",
+        "tlc": true,
+        "tiers": ["deterministic"],
+        "includeCategories": ["TlcShardShardOwnershipAdmission"],
+        "note": "Every base, variant and mutation of ShardOwnershipAdmission (epic #6938), 41 cases, co-located so the base serves the mutations' full-bound controls (#5161). Split with the shards below out of formal-tlc-shard-ownership, formal-tlc-replication-wal and the catch-all, an 88-minute item in ci.yml run 51815400958. TlcCiShard.GroupedCategory routes all of them; whole modules only, so no control runs twice. The prices in test-durations.tsv were measured with each base apart from its mutations, so they are upper bounds until a run measures the shards themselves."
+      },
+      {
+        "shard": "formal-tlc-shard-ownership-range-delete",
+        "tlc": true,
+        "tiers": ["deterministic"],
+        "includeCategories": ["TlcShardShardOwnershipRangeDelete"],
+        "note": "Every base, variant and mutation of ShardOwnershipRangeDelete (epic #6938), 35 cases. The Batch variant is the longest single case of the epic: 25.2 minutes beside other cases in ci.yml run 51815400958."
+      },
+      {
+        "shard": "formal-tlc-shard-ownership-counter",
+        "tlc": true,
+        "tiers": ["deterministic"],
+        "includeCategories": ["TlcShardShardOwnershipCounter"],
+        "note": "The base and every mutation of ShardOwnershipCounter (epic #6938), 43 cases."
+      },
+      {
+        "shard": "formal-tlc-shard-ownership-counter-variants",
+        "tlc": true,
+        "tiers": ["deterministic"],
+        "includeCategories": ["TlcShardShardOwnershipCounterVariants"],
+        "note": "The eleven variant configurations of ShardOwnershipCounter (epic #6938), about 80 case-minutes. A variant serves no control, so they run apart from the module's base and mutations."
+      },
+      {
+        "shard": "formal-tlc-deferred-replay",
+        "tlc": true,
+        "tiers": ["deterministic"],
+        "includeCategories": ["TlcShardDeferredReplay"],
+        "note": "Every base, variant and mutation of DeferredReplayWork (epic #6938), 33 cases."
+      },
+      {
+        "shard": "formal-tlc-leaf-division",
+        "tlc": true,
+        "tiers": ["deterministic"],
+        "includeCategories": ["TlcShardLeafDivision"],
+        "note": "Every base, variant and mutation of the modules of a leaf's division (DivisionReads, DivisionTransfer, DivisionTurns, RebuildDivision, ResumedDivision, SecondDivision) and of FoldComparison, which compares two shards while a leaf divides (epic #6938)."
+      },
+      {
+        "shard": "formal-tlc-wal-leaf-position",
+        "tlc": true,
+        "tiers": ["deterministic"],
+        "includeCategories": ["TlcShardWalLeafPosition"],
+        "note": "Every base, variant and mutation of WalBirthPosition, WalDivisionPosition, WalEmptyPin, WalReopenPastGap and WalSnapshotStore (epic #6938): where a leaf reads on in its log, and what its snapshot claims."
+      },
+      {
+        "shard": "formal-tlc-wal-delete-order",
+        "tlc": true,
+        "tiers": ["deterministic"],
+        "includeCategories": ["TlcShardWalDeleteOrder"],
+        "note": "Every base, variant and mutation of WalDeleteOrder and WalCarriedPrepares (epic #6938)."
+      },
+      {
+        "shard": "formal-tlc-wal-two-phase-commit",
+        "tlc": true,
+        "tiers": ["deterministic"],
+        "includeCategories": ["TlcShardWalTwoPhaseCommit"],
+        "note": "Every base, variant and mutation of WalTwoPhaseCommit and WalRangeDeleteWindow (epic #6938)."
       },
       {
         "shard": "formal-tlc-atomic",
@@ -482,7 +545,7 @@
         "shard": "formal-tlc",
         "tlc": true,
         "include": ["Formal.TlcModelCheckTests"],
-        "note": "Every TLC case not already claimed: bases not co-located with their mutations (TlcCiShard.CoLocatedBaseCategory lists the moved ones; ShardOwnership and BackupCapture stay here), ungrouped variants, mutations of ungrouped modules (including BPlusTopology), and synthetic-module gates. The lifecycle, materialised-view and anti-entropy areas route their bases, variants and mutants together above this catch-all. 159 cases, 61.0 case-minutes in a 17.34-minute item in the receipt-free bucket push run 40909619830 (#5166), led by the WalDurability SnapshotLoss variant (9.6 minutes). It selects by name prefix rather than by category, so it keeps every tier: a non-TLC fixture under that prefix must not lose its Chaos or Coyote tier."
+        "note": "Every TLC case not already claimed: bases not co-located with their mutations (TlcCiShard.CoLocatedBaseCategory lists the moved ones; ShardOwnership and BackupCapture stay here), ungrouped variants, mutations of ungrouped modules (including BPlusTopology), and synthetic-module gates. The lifecycle, materialised-view and anti-entropy areas and the larger modules of epic #6938 route their bases, variants and mutants together above this catch-all. 159 cases, 61.0 case-minutes in a 17.34-minute item in the receipt-free bucket push run 40909619830 (#5166), led by the WalDurability SnapshotLoss variant (9.6 minutes). It selects by name prefix rather than by category, so it keeps every tier: a non-TLC fixture under that prefix must not lose its Chaos or Coyote tier."
       },
       {
         "shard": "rest",

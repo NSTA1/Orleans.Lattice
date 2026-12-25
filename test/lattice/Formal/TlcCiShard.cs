@@ -37,8 +37,8 @@ internal static class TlcCiShard
 
     /// <summary>
     /// The other Replication mutants, plus the mutants of every Wal* module
-    /// without a shard of its own (<see cref="LiveAdvanceCategory"/> and
-    /// <see cref="WalDurability"/>), and the Replication, WalMove and
+    /// without a shard of its own (<see cref="LiveAdvanceCategory"/>,
+    /// <see cref="GroupedCategory"/> and <see cref="WalDurability"/>), and the Replication, WalMove and
     /// WalPinRetirement bases.
     /// </summary>
     public const string ReplicationWal = "TlcShardReplicationWal";
@@ -144,8 +144,44 @@ internal static class TlcCiShard
     /// <summary>The base and every mutation of <c>WalLiveAdvanceComposite</c>, the live-advance modules' interface check (epic #5605, member 6c).</summary>
     public const string WalLiveAdvanceComposite = "TlcShardWalLiveAdvanceComposite";
 
-    /// <summary>The mutants of every ShardOwnership* module, and the bases of all but ShardOwnership itself.</summary>
+    /// <summary>
+    /// The mutants of every ShardOwnership* module without a shard of its own
+    /// (<see cref="GroupedCategory"/>), and the bases <see cref="CoLocatedBaseCategory"/> names.
+    /// </summary>
     public const string ShardOwnership = "TlcShardShardOwnership";
+
+    /// <summary>Every base, variant and mutation of <c>ShardOwnershipAdmission</c> (epic #6938).</summary>
+    public const string ShardOwnershipAdmission = "TlcShardShardOwnershipAdmission";
+
+    /// <summary>Every base, variant and mutation of <c>ShardOwnershipRangeDelete</c> (epic #6938).</summary>
+    public const string ShardOwnershipRangeDelete = "TlcShardShardOwnershipRangeDelete";
+
+    /// <summary>The base and every mutation of <c>ShardOwnershipCounter</c> (epic #6938).</summary>
+    public const string ShardOwnershipCounter = "TlcShardShardOwnershipCounter";
+
+    /// <summary>
+    /// The variant configurations of <c>ShardOwnershipCounter</c>, about 80 case-minutes. A
+    /// variant serves no control, so they run apart from <see cref="ShardOwnershipCounter"/>.
+    /// </summary>
+    public const string ShardOwnershipCounterVariants = "TlcShardShardOwnershipCounterVariants";
+
+    /// <summary>Every base, variant and mutation of <c>DeferredReplayWork</c> (epic #6938).</summary>
+    public const string DeferredReplay = "TlcShardDeferredReplay";
+
+    /// <summary>Every base, variant and mutation of the modules of a leaf's division, and of <c>FoldComparison</c> (epic #6938).</summary>
+    public const string LeafDivision = "TlcShardLeafDivision";
+
+    /// <summary>
+    /// Every base, variant and mutation of the modules of a leaf's position in the log: where a
+    /// new, a divided, an empty and a reopened leaf reads on, and what its snapshot claims (epic #6938).
+    /// </summary>
+    public const string WalLeafPosition = "TlcShardWalLeafPosition";
+
+    /// <summary>Every base, variant and mutation of <c>WalDeleteOrder</c> and <c>WalCarriedPrepares</c> (epic #6938).</summary>
+    public const string WalDeleteOrder = "TlcShardWalDeleteOrder";
+
+    /// <summary>Every base, variant and mutation of <c>WalTwoPhaseCommit</c> and <c>WalRangeDeleteWindow</c> (epic #6938).</summary>
+    public const string WalTwoPhaseCommit = "TlcShardWalTwoPhaseCommit";
 
     /// <summary>
     /// The mutants of the replication companion modules (every Replication*
@@ -330,7 +366,9 @@ internal static class TlcCiShard
          WalAppendEpoch, WalHandOffFence, WalRoutingFloor, WalBulkSwitch, WalLiveAdvanceCore,
          WalLiveAdvanceCoreEagerVariants, WalLiveAdvanceCoreLazyVariants, WalLiveAdvanceCoreFree,
          WalLiveAdvanceCoreFreeSnapshot, WalLiveAdvanceCoreFreeLink, WalLiveAdvanceCoreFreeReadPosition, WalLiveAdvanceCoreFreeVariants,
-         WalLiveAdvanceCoreFreeSplitVariants, WalLiveAdvanceComposite];
+         WalLiveAdvanceCoreFreeSplitVariants, WalLiveAdvanceComposite,
+         ShardOwnershipAdmission, ShardOwnershipRangeDelete, ShardOwnershipCounter, ShardOwnershipCounterVariants,
+         DeferredReplay, LeafDivision, WalLeafPosition, WalDeleteOrder, WalTwoPhaseCommit];
 
     private static readonly Lazy<IReadOnlyDictionary<(string Module, string Variant), string>> AtomicVariantCategories =
         new(CreateAtomicVariantCategories, LazyThreadSafetyMode.ExecutionAndPublication);
@@ -369,6 +407,10 @@ internal static class TlcCiShard
         if (LiveAdvanceCategory(name) is { } liveAdvanceCategory)
         {
             return liveAdvanceCategory;
+        }
+        if (GroupedCategory(name) is { } groupedCategory)
+        {
+            return groupedCategory;
         }
         if (string.Equals(name, "AntiEntropy", StringComparison.Ordinal))
         {
@@ -437,7 +479,7 @@ internal static class TlcCiShard
     {
         ArgumentNullException.ThrowIfNull(module);
         return SchedulingCategory(module) ?? SchemaCategory(module.Name) ?? SecurityCategory(module) ?? LiveAdvanceCategory(module.Name)
-            ?? LifecycleCategory(module.Name) ?? CoLocatedBaseCategory(module);
+            ?? GroupedCategory(module.Name) ?? LifecycleCategory(module.Name) ?? CoLocatedBaseCategory(module);
     }
 
     /// <summary>
@@ -534,6 +576,16 @@ internal static class TlcCiShard
         if (LiveAdvanceCategory(module.Name) is { } liveAdvanceCategory)
         {
             return liveAdvanceCategory;
+        }
+
+        if (string.Equals(module.Name, "ShardOwnershipCounter", StringComparison.Ordinal))
+        {
+            return ShardOwnershipCounterVariants;
+        }
+
+        if (GroupedCategory(module.Name) is { } groupedCategory)
+        {
+            return groupedCategory;
         }
 
         if (string.Equals(module.Name, "AntiEntropy", StringComparison.Ordinal)
@@ -699,6 +751,29 @@ internal static class TlcCiShard
         "WalBulkSwitch" => WalBulkSwitch,
         "WalLiveAdvanceCore" => WalLiveAdvanceCore,
         "WalLiveAdvanceComposite" => WalLiveAdvanceComposite,
+        _ => null,
+    };
+
+    /// <summary>
+    /// The shard of a module of epic #6938 that is large enough to need one, or
+    /// <see langword="null"/>. Left to the prefix rules and the catch-all, these modules made the
+    /// catch-all an 88-minute item of ci.yml run 51815400958, and most of their bases ran apart
+    /// from their mutations, each of which then launched its full-bound control itself. A group
+    /// holds whole modules, so every base serves its mutations' controls; only
+    /// <c>ShardOwnershipCounter</c>'s variants are routed apart before this is consulted.
+    /// Listed by exact name, because each group is a measured decision.
+    /// </summary>
+    private static string? GroupedCategory(string name) => name switch
+    {
+        "ShardOwnershipAdmission" => ShardOwnershipAdmission,
+        "ShardOwnershipRangeDelete" => ShardOwnershipRangeDelete,
+        "ShardOwnershipCounter" => ShardOwnershipCounter,
+        "DeferredReplayWork" => DeferredReplay,
+        "DivisionReads" or "DivisionTransfer" or "DivisionTurns" or "FoldComparison" or "RebuildDivision"
+            or "ResumedDivision" or "SecondDivision" => LeafDivision,
+        "WalBirthPosition" or "WalDivisionPosition" or "WalEmptyPin" or "WalReopenPastGap" or "WalSnapshotStore" => WalLeafPosition,
+        "WalCarriedPrepares" or "WalDeleteOrder" => WalDeleteOrder,
+        "WalRangeDeleteWindow" or "WalTwoPhaseCommit" => WalTwoPhaseCommit,
         _ => null,
     };
 
