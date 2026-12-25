@@ -94,9 +94,11 @@ before, so it assumed the gate.
 - **The tree is sound at the start.** Every leaf ends where the next one begins. v10.6.0 can have divided a leaf twice so that
   it claims keys the next leaf owns. Scans can miss keys there, a known issue (#7087).
   Production symbols: `BPlusLeafGrain.IsAdmissibleSplitPivot`.
-- **Two conditions that nothing here needs.** `TakeOver` waits for the gate and for a bulk append that is not finished. Without
-  the first the leaf only takes over before the other call's division instead of after it. The second is
-  covered by the rule that every key there is deleted. So no mutation removes them.
+- **Two conditions that nothing here needs.** `TakeOver` waits for the gate and for a bulk append that is not finished. No
+  mutation removes them. A take-over is one step here, so without the gate it only comes before the other call's
+  division instead of after it. In production it has several steps with waits between them, and needs the gate. An
+  unfinished bulk append is covered by other conditions: if the next leaf is the append's own, by the rule that every key
+  there is deleted, and otherwise by the rule that no row lies above the leaf's range.
   Production symbols: `BPlusLeafGrain.TryUnlinkSuccessorAsync`.
 - **One parent.** It has one level and does not divide. `BPlusCascade` has the levels, and `SplitLink`
   a report that is lost on its way.

@@ -129,9 +129,13 @@ had no snapshot, and so did not show `DeletedChangeIsReadAgain`, which a rig fou
   append may take.
   Production symbols: `BPlusLeafGrain.RememberDelete`, `BPlusLeafGrain.HoldClaimBelowDeletesOverWrites`.
 - **Caches, expiry and the digest are left out.** A caller that reads through a cache needs every
-  change of a row to raise its stamp. That is what the raised stamp in `LandChange` and `Commit` is for. The
-  properties here hold without it too, so no mutation removes it.
+  change of a row to raise its stamp.
   No production symbol: the gap bounds what the model observes.
+- **The raised stamp.** `LandChange` and `Commit` give a row they add a change to a newer stamp. In production the row with
+  the change in it must win over the row it was added to, on the open leaf and when the record is read again. At
+  its own, older stamp it would lose, and the change with it. The model adds a change to the row whatever the
+  stamps are. Its properties hold without the raise, so no mutation removes it. Caches need it too.
+  Production symbols: `BPlusLeafGrain.ApplyCrdtDeltaCoreAsync`.
 - **The instance is small.** One counter key, one plain key, one restart, one snapshot and one record
   that is read again. The base configuration has three calls. It was also checked once with four, and
   held in 16,265,318 states.

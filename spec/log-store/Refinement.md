@@ -87,7 +87,7 @@ for both copies, as it did before.
 | Spec action | Protocol step | Code counterpart | Detector |
 |-------------|---------------|------------------|----------|
 | `Start` | A silo gives out offsets and starts a batch under its view of `TAIL` | `WalShardGrain.FlushAsync` into `AzureTableWalStorageProvider.ClaimOverlapFreeAsync`. | Yes: `PhaseTwoWorkerTests.A_commit_claimed_under_an_older_generation_is_refused_without_a_submit`. |
-| `StartsTooLow` | A silo without a view finds `TAIL` at or past its next offset | The overlap check refuses the batch, and the shard resyncs. | Yes: `AzureTableWalStorageProviderOverlapIntegrationTests.A_second_writer_reissuing_an_acknowledged_batchs_offsets_is_refused_and_changes_no_row`. |
+| `StartsTooLow` | A silo without a view finds `TAIL` at or past its next offset | The overlap check refuses the batch if its place is taken, and the shard resyncs. The test has such a place. If the place is free, production lets the batch start (#7107; see the gaps). | Yes: `AzureTableWalStorageProviderOverlapIntegrationTests.A_second_writer_reissuing_an_acknowledged_batchs_offsets_is_refused_and_changes_no_row`. |
 | `RowsStored` | Phase 1 is stored, all rows or none | One transaction on the batch's own partition, of at most `AzureTableWalStorageProvider.MaxEntriesPerBatch` rows. | Yes: `AzureTableWalStorageProviderAppendPipelineTests.AppendBatchAsync_places_each_batch_in_its_own_partition`. |
 | `RowsCollide` | The place is taken. The batch fails and nothing is deleted | The insert is refused, and the append fails. | Yes: `AzureTableWalTwoWriterCleanupTests.A_replaced_silo_that_collides_with_the_new_owners_rows_does_not_delete_them`. |
 | `RowsFail` | Phase 1 fails, for certain or as far as the silo knows | A fault of the transaction. **Environment action.** | Yes: `AzureTableWalStorageProviderAppendPipelineTests.AppendBatchAsync_surfaces_a_phase_one_transaction_failure`. |
@@ -149,8 +149,11 @@ from this specification.**
   above it blocks nothing: after a resync the next batch is admitted without that query. Pinned by
   `AzureTableWalFailedAppendRecoveryTests.A_leftover_that_starts_below_the_tail_and_reaches_above_it_blocks_nothing`.
   Production symbols: `AzureTableWalStorageProvider.FindOverlappingWrittenBatchAsync`.
-- **A batch below `TAIL` costs one failed write.** The model keeps a silo without a view from starting one. No property
-  needs that here: the store would find the place taken, and the resync would decide. So no mutation removes the check. Production needs it for a batch that starts inside another one, as said above.
+- **A batch at a free place below `TAIL`.** The model keeps a silo without a view of `TAIL` from starting a batch at or below
+  it. Production reads `TAIL` again and refuses the batch only if another one overlaps it. If the place is free, for example because
+  the rows of the batch there were never stored, a replaced silo can store and confirm a batch in it. Readers that have
+  passed the place skip it, a known issue (#7107). No property here notices such a batch, so no mutation removes the
+  model's check.
   Production symbols: `AzureTableWalStorageProvider.ClaimOverlapFreeAsync`.
 - **Batches wait alone.** Production commits up to 49 batches in one transaction. Here each has a
   commit of its own, lowest first among those that wait, and a failure takes all that wait.
@@ -164,7 +167,8 @@ from this specification.**
   `WalMoveTargetLeftoverIntegrationTests.A_leftover_above_a_gap_stops_the_move`.
   Production symbols: `LatticeAdminGrain.FirstDivergentOffsetAsync`.
 - **Trims are not modelled.** Nothing here removes a confirmed batch on purpose. The trim sweep
-  deletes rows without a manifest line at or below `TAIL`, where no batch is written or committed.
+  deletes rows without a manifest line at or below `TAIL`. That is safe only while no batch is written or committed
+  there, which production does not ensure in one order (#7107).
   Production symbols: `AzureTableWalStorageProvider.SweepEntryRowsAsync`.
 - **What a failed write does to its caller is not modelled.** A batch that was reported as failed
   can become visible at the next resync. That was already so for one that followed `TAIL` without
