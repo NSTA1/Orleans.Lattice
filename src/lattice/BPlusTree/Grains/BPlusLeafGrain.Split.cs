@@ -1638,6 +1638,11 @@ internal sealed partial class BPlusLeafGrain
         // any donor rows, so a crash cannot strand a transferred batch.
         if (state.State.NextSibling != siblingId)
         {
+            if (walHeadsAtSplit is null)
+            {
+                await LiftSealsLiftedSinceBirthAsync(newLeaf);
+            }
+
             var previousNext = state.State.NextSibling;
             state.State.NextSibling = siblingId;
             try
@@ -1960,6 +1965,24 @@ internal sealed partial class BPlusLeafGrain
             ChildIsLeaf = true,
             Donor = context.GrainId,
         };
+    }
+
+    /// <summary>
+    /// Lifts on the new sibling of a resumed split every moved-away slot this leaf no longer has. A
+    /// merge can have lifted it here while the split was interrupted (issue #7101). It cannot reach
+    /// the sibling, which the chain does not name yet, so this leaf's own seal is the right one.
+    /// </summary>
+    private Task LiftSealsLiftedSinceBirthAsync(IBPlusLeafGrain newLeaf)
+    {
+        // Kept when the last slot is lifted, so a leaf without it has never had a seal to pass on.
+        if (state.State.MovedAwayVirtualShardCount is not { } virtualShardCount)
+        {
+            return Task.CompletedTask;
+        }
+
+        var current = state.State.MovedAwaySlots ?? [];
+        return newLeaf.UnmarkSlotsMovedAwayAsync(
+            [.. Enumerable.Range(0, virtualShardCount).Where(slot => Array.BinarySearch(current, slot) < 0)], virtualShardCount);
     }
 
     /// <summary>

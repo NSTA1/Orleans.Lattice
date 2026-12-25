@@ -394,6 +394,26 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
+    public async Task A_resumed_split_lifts_on_its_sibling_only_what_this_leaf_no_longer_has([Values] bool wasSealed)
+    {
+        // Issue #7101: a merge lifted some slots here while the split was interrupted.
+        var state = new FakePersistentState<LeafNodeState>();
+        var sibling = CreateSplitSiblingStub();
+        int[]? lifted = null;
+        sibling.UnmarkSlotsMovedAwayAsync(Arg.Do<int[]>(slots => lifted = slots), 16).Returns(Task.CompletedTask);
+        var grain = CreateGrain(state, siblingStub: sibling);
+        await grain.SetAsync("m", Encoding.UTF8.GetBytes("1"));
+        state.State.MovedAwaySlots = wasSealed ? [3, 9] : null;
+        state.State.MovedAwayVirtualShardCount = wasSealed ? 16 : null;
+        ArmInterruptedSplit(state, sibling, splitKey: "m");
+        state.State.NextSibling = null;
+
+        await grain.SetAsync("b", Encoding.UTF8.GetBytes("3"));
+
+        Assert.That(lifted, Is.EqualTo(wasSealed ? Enumerable.Range(0, 16).Except([3, 9]) : null));
+    }
+
+    [Test]
     public async Task A_split_that_sends_a_late_witness_does_not_send_the_seal_again()
     {
         // Issue #7101: a merge may have lifted the seal on the sibling since its birth.

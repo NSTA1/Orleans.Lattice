@@ -86,6 +86,67 @@ public sealed class SealLiftBesideDivisionIntegrationTests
     }
 
     [Test]
+    public async Task A_leaf_whose_division_was_interrupted_before_a_merge_serves_the_slots_that_came_back()
+    {
+        var (id, tree, keys) = await CreateTreeAsync();
+        var (map, donor) = await SplitAsync(id, tree, keys);
+        var (dividing, low) = await FindLeafAsync(id, keys, last => map.Resolve(last) == donor);
+        var own = Enumerable.Range(0, 200).Select(i => $"{low}-{i:D3}").Where(key => map.Resolve(key) == 0).ToArray();
+        var written = 0;
+        MergeHook.Arm(async () =>
+        {
+            try
+            {
+                while (true)
+                {
+                    var key = own[written++];
+                    keys.Add(key);
+                    await Leaf(dividing).SetAsync(key, Value(key));
+                }
+            }
+            catch (TimeoutException)
+            {
+                // The division stops here. The row itself is stored.
+            }
+        }, interrupts: true);
+
+        await MergeBackAsync(id, donor);
+
+        // The next write to the leaf ends the division.
+        keys.Add(own[written]);
+        await tree.SetAsync(own[written], Value(own[written]));
+        await tree.GetRoutingAsync(forceRefresh: true);
+
+        Assert.That(MergeHook.Interruptions, Is.Positive, "precondition: the division stopped after the birth of the new leaf");
+        Assert.That(await SealedSlotCountsAsync(id), Is.All.Zero);
+        Assert.That(await FindWrongAsync(tree, keys), Is.Empty);
+    }
+
+    [Test]
+    public async Task A_clean_up_pass_reads_the_shard_map_once_and_warns_once()
+    {
+        var (id, _, _) = await CreateTreeAsync();
+        var leaves = 0;
+        string? first = null;
+        for (var next = await Shard(id).GetLeftmostLeafIdAsync(); next is { } leaf; next = await Leaf(leaf).GetNextSiblingAsync())
+        {
+            first ??= leaf.ToString();
+            leaves++;
+            await Leaf(leaf).MarkSlotsMovedAwayAsync([1, 2], LatticeConstants.DefaultVirtualShardCount);
+        }
+
+        var before = MergeHook.MapReads;
+        await Shard(id).ReclaimEmptyLeavesAsync(16);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(leaves, Is.GreaterThan(5), "precondition");
+            Assert.That(MergeHook.MapReads - before, Is.EqualTo(1));
+            Assert.That(SealLog.Of(id).Single(), Does.Contain(first!).And.Contain($"{leaves} leaf/leaves"));
+        });
+    }
+
+    [Test]
     public async Task A_clean_up_pass_lifts_a_seal_that_an_earlier_merge_has_left_behind()
     {
         var (id, tree, keys) = await CreateTreeAsync();
@@ -339,10 +400,22 @@ public sealed class SealLiftBesideDivisionIntegrationTests
         private static TaskCompletionSource _born = new();
         private static TaskCompletionSource _listed = new();
 
+        private static bool _interrupts;
+        private static int _interruptions;
+        private static int _mapReads;
+
         public static Task? Division { get; private set; }
 
-        public static void Arm(Func<Task> divide)
+        public static int Interruptions => Volatile.Read(ref _interruptions);
+
+        /// <summary>How often a shard has read the shard map.</summary>
+        public static int MapReads => Volatile.Read(ref _mapReads);
+
+        /// <summary>With <paramref name="interrupts"/> the division stops after the birth, and stays so until the merge has lifted the seals.</summary>
+        public static void Arm(Func<Task> divide, bool interrupts = false)
         {
+            _interrupts = interrupts;
+            _interruptions = 0;
             _born = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _listed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             Division = null;
@@ -352,6 +425,7 @@ public sealed class SealLiftBesideDivisionIntegrationTests
         public static void Disarm()
         {
             _divide = null;
+            _interrupts = false;
             _listed.TrySetResult();
         }
 
@@ -365,9 +439,20 @@ public sealed class SealLiftBesideDivisionIntegrationTests
                         Division = Task.Run(divide);
                     }
 
-                    await _born.Task.WaitAsync(Limit);
+                    await (_interrupts ? Division : _born.Task).WaitAsync(Limit);
+                    await context.Invoke();
+                    _interrupts = false;
+                    break;
+
+                case nameof(ILatticeRegistry.GetShardMapAsync) when context.SourceContext?.GrainInstance is ShardRootGrain:
+                    Interlocked.Increment(ref _mapReads);
                     await context.Invoke();
                     break;
+
+                case nameof(IBPlusLeafGrain.InitializeSiblingAsync) when _interrupts:
+                    await context.Invoke();
+                    Interlocked.Increment(ref _interruptions);
+                    throw new TimeoutException("The test stops the division behind the birth of the new leaf.");
 
                 case nameof(IBPlusLeafGrain.InitializeSiblingAsync) when Division is not null:
                     await context.Invoke();

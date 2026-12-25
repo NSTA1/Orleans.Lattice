@@ -764,7 +764,8 @@ walks a limited number of leaves, so a shard with many leaves can need several.
 
 The clean-up lifts a refusal only if the shard map shows that the slots belong
 to the shard. If it cannot tell, for example on some resized trees, it logs the
-warning "keeps a leftover seal" and changes nothing. The keys then stay
+warning "keeps a leftover seal" once per pass and shard, with the number of
+leaves and the first of them, and leaves those slots as they are. Their keys stay
 unreadable: copy them to a new tree with a scan.
 
 With `TombstoneGracePeriod = Timeout.InfiniteTimeSpan` compaction is off and
