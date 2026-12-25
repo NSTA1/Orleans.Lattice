@@ -1,0 +1,13 @@
+# Pairs with VisibleStays. Its commit had been stored and only the answer was lost, so
+# readers have seen it.
+MODULE: ResyncForgetsAVisibleBatch
+TARGET: VisibleStays
+CLASS: Action
+SUMMARY: a silo that opens the shard again deletes a batch whose caller was told that it had failed
+PERTURBS: SiloStops
+
+--- FIND
+           m == IF second THEN [mani EXCEPT ![start[c]] = c] ELSE mani
+--- REPLACE
+           m == [o \in Offs |-> IF mani[o] \in told THEN None ELSE mani[o]] \* MUTATION
+--- END

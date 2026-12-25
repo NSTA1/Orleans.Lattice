@@ -1,0 +1,16 @@
+# Pairs with ResyncFreesTheNextPlace. The next batch finds its place taken, and so does each one after it.
+MODULE: ResyncMissesALeftover
+TARGET: ResyncFreesTheNextPlace
+CLASS: Action
+SUMMARY: the resync does not see rows whose write was reported as failed, as one that looks only for candidate rows
+
+--- FIND
+    LET plan == Walk(t + 1, t, {}, r, m)
+        end == plan.end
+        left == {o \in Offs : /\ r[o] # None /\
+--- REPLACE
+    LET seen == [o \in Offs |-> IF r[o] = None THEN None ELSE IF ph[r[o]] = "norows" THEN None ELSE r[o]] \* MUTATION
+        plan == Walk(t + 1, t, {}, seen, m)
+        end == plan.end
+        left == {o \in Offs : /\ seen[o] # None /\
+--- END

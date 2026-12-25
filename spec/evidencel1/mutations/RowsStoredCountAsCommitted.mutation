@@ -1,0 +1,12 @@
+# Pairs with ConfirmedIsVisible.
+MODULE: RowsStoredCountAsCommitted
+TARGET: ConfirmedIsVisible
+CLASS: Invariant
+SUMMARY: a batch whose rows are stored counts as committed
+PERTURBS: RowsStored
+
+--- FIND
+    /\ ph' = [ph EXCEPT ![w] = "queued"]
+--- REPLACE
+    /\ ph' = [ph EXCEPT ![w] = "committed"] \* MUTATION
+--- END

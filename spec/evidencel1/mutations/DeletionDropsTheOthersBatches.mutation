@@ -1,0 +1,15 @@
+# Pairs with EveryWriteAnswered.
+MODULE: DeletionDropsTheOthersBatches
+TARGET: EveryWriteAnswered
+CLASS: Temporal
+SUMMARY: a silo that deletes leftovers also drops the batches that the other one has under way, and tells nobody
+PERTURBS: Deletes
+
+--- FIND
+    /\ doomed' = [doomed EXCEPT ![i] = {}]
+    /\ UNCHANGED <<batches, answers, mani,
+--- REPLACE
+    /\ doomed' = [doomed EXCEPT ![i] = {}]
+    /\ ph' = [w \in Writes |-> IF w \in Moving(3 - i) THEN "clearing" ELSE ph[w]] \* MUTATION
+    /\ UNCHANGED <<start, len, silo, before, fresh, answers, mani,
+--- END

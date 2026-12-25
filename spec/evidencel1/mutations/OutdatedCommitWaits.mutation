@@ -1,0 +1,12 @@
+# Pairs with EveryWriteAnswered.
+MODULE: OutdatedCommitWaits
+TARGET: EveryWriteAnswered
+CLASS: Temporal
+SUMMARY: a batch claimed under an older view is neither committed nor refused
+PERTURBS: CommitOutdated
+
+--- FIND
+       IN /\ w \notin fresh \/ ~MayCommit(w)
+--- REPLACE
+       IN /\ ~MayCommit(w) \* MUTATION
+--- END

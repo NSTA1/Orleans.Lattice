@@ -1,0 +1,15 @@
+# Pairs with TypeOK. It shows that the bound on faults is checked.
+MODULE: StartsTooLowGoesUnnoticed
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a silo that finds TAIL past its next offset counts another fault than there is
+PERTURBS: StartsTooLow
+
+--- FIND
+    /\ sick' = [sick EXCEPT ![i] = TRUE]
+    /\ UNCHANGED <<batches, answers, store, owns, nxt, last, known, current, failed, doomed, faults>>
+--- REPLACE
+    /\ sick' = [sick EXCEPT ![i] = TRUE]
+    /\ faults' = MaxFaults + 1 \* MUTATION
+    /\ UNCHANGED <<batches, answers, store, owns, nxt, last, known, current, failed, doomed>>
+--- END

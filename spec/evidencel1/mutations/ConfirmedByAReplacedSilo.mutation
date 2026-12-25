@@ -1,0 +1,17 @@
+# Pairs with ConfirmedVisibleAtRest. The view of TAIL stops the commit, not the confirmation.
+MODULE: ConfirmedByAReplacedSilo
+TARGET: ConfirmedVisibleAtRest
+CLASS: Invariant
+SUMMARY: the same rule, as a caller of a replaced silo meets it: the store refuses the commit, and the caller has been told that the batch is stored
+
+--- FIND
+SaysStored(w) == IF silo[w] \in OldSilos THEN OldSaysStored(w) ELSE ph[w] = "committed"
+--- REPLACE
+SaysStored(w) == OldSaysStored(w) \* MUTATION: every silo
+--- END
+
+--- FIND
+SaysFailed(w) == IF silo[w] \in OldSilos THEN OldSaysFailed(w) ELSE ph[w] \in {"refused", "norows", "late"}
+--- REPLACE
+SaysFailed(w) == OldSaysFailed(w)
+--- END

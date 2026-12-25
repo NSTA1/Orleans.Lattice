@@ -1,0 +1,14 @@
+# Pairs with ConfirmedIsListed. It got there because it had deleted the rows of the other silo.
+MODULE: ProofTakesAnothersBatchForItsOwn
+TARGET: ConfirmedIsListed
+CLASS: Invariant
+SUMMARY: reproduces production before #7017 was fixed: after a refused commit a silo finds the batch of another one in the manifest, of the same length and at the same place, and confirms its own
+
+--- FIND
+MayClear(w) == FALSE
+--- REPLACE
+MayClear(w) ==  \* MUTATION
+    /\ start[w] \in failed[silo[w]]
+    /\ mani[start[w]] = None
+    /\ \A v \in Queued(silo[w]) : start[v] # start[w]
+--- END

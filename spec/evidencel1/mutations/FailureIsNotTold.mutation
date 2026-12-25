@@ -1,0 +1,14 @@
+# Pairs with EveryWriteAnswered.
+MODULE: FailureIsNotTold
+TARGET: EveryWriteAnswered
+CLASS: Temporal
+SUMMARY: the caller of a batch whose phase 2 was refused hears nothing
+PERTURBS: Tell
+
+--- FIND
+    /\ ~SaysStored(w)
+    /\ SaysFailed(w)
+--- REPLACE
+    /\ ~SaysStored(w)
+    /\ ph[w] = "norows" \* MUTATION
+--- END

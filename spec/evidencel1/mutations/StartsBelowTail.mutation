@@ -1,0 +1,13 @@
+# Pairs with ConfirmedKept.
+MODULE: StartsBelowTail
+TARGET: ConfirmedKept
+CLASS: Invariant
+SUMMARY: a silo that finds TAIL past its next offset stores its batch there all the same
+PERTURBS: Start
+
+--- FIND
+    /\ known[i] \/ nxt[i] > tail
+    /\ LET w == Next1
+--- REPLACE
+    /\ LET w == Next1
+--- END
