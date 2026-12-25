@@ -104,7 +104,7 @@ Every row is mapped to its production seam and detector test in [WalGcStarvation
 
 Measured on the local two-silo rig ([#6917](https://github.com/NSTA1/Orleans.Lattice/issues/6917)): four WAL storage accounts and one grain-state account on Azurite, with 20 ms of injected network latency. The host was shared, so every comparison is between arms interleaved in one run - off, on, on, off - never across runs.
 
-These figures and those under [Motivation](#motivation) were measured with `PipelinePhaseTwoCommits` on in every arm. It was the default up to 10.6.0 and [can lose acknowledged writes](../lattice.storage.azuretable/architecture.md#acknowledged-writes-lost-under-pipelining-issue-7016). With the present default, off, a single append to the log takes longer; with 16 appends under way no difference was measured on a local emulator.
+These figures and those under [Motivation](#motivation) were measured with `PipelinePhaseTwoCommits` on in every arm. It was the default up to 10.6.0 and [can lose acknowledged writes](../lattice.storage.azuretable/architecture.md#acknowledged-writes-lost-under-pipelining-issue-7016). With the present default, off, a single append to the log takes longer, and so do the calls that wait for it. On local storage emulators, beside heavy batches and range deletes, point writes, atomic batches and scans took 1.3 to 1.7 times as long ([#7016](https://github.com/NSTA1/Orleans.Lattice/issues/7016)). Not measured on Azure.
 
 ### Saturated grain storage, default collection age
 
