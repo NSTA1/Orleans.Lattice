@@ -1,0 +1,14 @@
+# Pairs with CommittedIsCopied. The write has not landed, so no leaf shows the value yet.
+MODULE: HungCallCountsAsConfirmed
+TARGET: CommittedIsCopied
+CLASS: Invariant
+SUMMARY: a call that runs into its time limit counts as confirmed
+PERTURBS: CallTimesOut
+
+--- FIND
+    /\ calls' = [calls EXCEPT ![s] = "failed"]
+
+--- REPLACE
+    /\ calls' = [calls EXCEPT ![s] = "ended"] \* MUTATION
+
+--- END

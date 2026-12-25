@@ -12,7 +12,9 @@ EXTENDS Naturals
 \*   One answer. Once all shards are locked, the snapshot asks which open batches have committed, and
 \*          copies every shard by that answer. It waits until all are decided, so that a leaf that is
 \*          loaded later comes to the same result. And before it asks, every prepared write that a
-\*          shard has let in must have landed: a batch that nobody saw is not waited for.
+\*          shard has let in must have landed: a batch that nobody saw is not waited for. A call can
+\*          also fail while its leaf still works. Such a write can land later and is no harm: the batch
+\*          commits only when every shard has confirmed, and a locked shard refuses the repeat.
 \*   Prepares first. A division leaves a prepared value on the old leaf when its row moves. So the copy
 \*          reads the prepares of each leaf before its rows, and counts a committed one as a row.
 \*   Deletes too. A page of rows does not show deletes. So the copy asks for them where one can be newer
@@ -30,6 +32,7 @@ CONSTANTS MaxLoads
 
 Leaves == {"old", "new", "newest"}   \* of the second key, in the order of the chain
 Donors == {"old", "new"}
+Shards == {"first", "second"}
 Behind(l) == IF l = "old" THEN "new" ELSE "newest"
 None == "none"
 
@@ -42,6 +45,7 @@ VARIABLES
     must,     \* it committed before the lock
     sent,     \* the prepared write of the second key is let in and has not landed
     plain,    \* the first key's prepare: "none", "sent", "held" or "gone"
+    calls,    \* the call to each shard: "none", "running", "failed" or "ended"
     prow,     \* the first key's row: 1 before the batch, 2 its value
     holds,    \* the leaves that hold the second key's prepare
     rows,     \* the version that each leaf has as a row, or 0
@@ -49,7 +53,7 @@ VARIABLES
     phase,    \* a division: "whole", "naming" from when the leaf names its new one, "ended"
     loads,    \* how often a leaf was loaded again
     \* the snapshot
-    locked,   \* the shards refuse calls
+    locked,   \* the snapshot has locked the shards
     pc,       \* "start", "locked", "collected" or "copying"
     seen,     \* it has seen the batch open
     ans,      \* its one answer: the batch has committed
@@ -67,7 +71,7 @@ VARIABLES
     pg        \* the page it was given: the row it shows, the next leaf, and whether the range excludes the key
 
 world == <<delB, delL>>
-batch == <<dec, must, sent, plain, prow, holds, wrote>>
+batch == <<dec, must, sent, plain, calls, prow, holds, wrote>>
 walk == <<at, stage, earlier, early, known, found, dels, ents, pg>>
 answer == <<pc, seen, ans>>
 copy == <<todo, copyP, copyM>>
@@ -88,6 +92,10 @@ Owner == IF phase["old"] # "ended" THEN "old" ELSE IF phase["new"] # "ended" THE
 Names(l) == IF Phase(l) = "whole" THEN None ELSE Behind(l)
 Excludes(l) == Phase(l) = "ended"
 
+\* A shard is unlocked as soon as it is copied.
+FirstLocked == locked /\ copyP = 0
+SecondLocked == locked /\ stage # "done"
+
 NoPage == [row |-> 0, next |-> None, out |-> FALSE]
 
 TypeOK ==
@@ -95,6 +103,7 @@ TypeOK ==
     /\ dec \in {"open", "committed", "aborted"}
     /\ must \in BOOLEAN /\ sent \in BOOLEAN /\ wrote \in BOOLEAN
     /\ plain \in {"none", "sent", "held", "gone"}
+    /\ calls \in [Shards -> {"none", "running", "failed", "ended"}]
     /\ prow \in {1, 2}
     /\ holds \subseteq Leaves
     /\ rows \in [Leaves -> 0..3]
@@ -130,6 +139,7 @@ Init ==
     /\ delB \in BOOLEAN /\ delL \in BOOLEAN
     /\ dec = "open" /\ must = FALSE /\ sent = FALSE
     /\ plain = "none" /\ prow = 1
+    /\ calls = [s \in Shards |-> "none"]
     /\ holds = {}
     /\ rows = [l \in Leaves |-> IF l = "old" THEN 1 ELSE 0]
     /\ wrote = FALSE
@@ -153,13 +163,18 @@ SendPrepares ==
     /\ ~locked
     /\ plain' = "sent"
     /\ sent' = TRUE
+    /\ calls' = [s \in Shards |-> "running"]
     /\ UNCHANGED <<dec, must, prow, holds, wrote>>
     /\ UNCHANGED <<world, rows, phase, loads, locked, answer, copy, walk>>
+
+\* The shard confirms a write that has landed, unless its call has failed before.
+Ended(s) == IF calls[s] = "running" THEN [calls EXCEPT ![s] = "ended"] ELSE calls
 
 \* They land when their log records are written, whatever the lock says by then.
 PrepareFirst ==
     /\ plain = "sent"
     /\ plain' = "held"
+    /\ calls' = Ended("first")
     /\ UNCHANGED prow
     /\ UNCHANGED <<dec, must, sent, holds, wrote>>
     /\ UNCHANGED <<world, rows, phase, loads, locked, answer, copy, walk>>
@@ -170,24 +185,56 @@ PrepareSecond ==
     /\ Quiet
     /\ sent' = FALSE
     /\ holds' = holds \cup {Owner}
+    /\ calls' = Ended("second")
     /\ UNCHANGED rows
     /\ UNCHANGED <<dec, must, plain, prow, wrote>>
     /\ UNCHANGED <<world, phase, loads, locked, answer, copy, walk>>
 
-\* The registry records the outcome. No lock holds that up.
+\* A call fails while the leaf still works on the write.
+CallTimesOut(s) ==
+    /\ dec = "open"
+    /\ calls[s] = "running"
+    /\ calls' = [calls EXCEPT ![s] = "failed"]
+    /\ UNCHANGED <<dec, must, sent, plain, prow, holds, wrote>>
+    /\ UNCHANGED <<world, rows, phase, loads, locked, answer, copy, walk>>
+
+\* The batch repeats it, and a shard that is not locked confirms. In production it repeats all its
+\* writes in one call, so this allows more.
+RepeatFirst ==
+    /\ dec = "open"
+    /\ calls["first"] = "failed"
+    /\ ~FirstLocked
+    /\ plain' = "held"
+    /\ calls' = [calls EXCEPT !["first"] = "ended"]
+    /\ UNCHANGED <<dec, must, sent, prow, holds, wrote>>
+    /\ UNCHANGED <<world, rows, phase, loads, locked, answer, copy, walk>>
+
+RepeatSecond ==
+    /\ dec = "open"
+    /\ calls["second"] = "failed"
+    /\ ~SecondLocked
+    /\ Quiet
+    /\ sent' = FALSE
+    /\ holds' = holds \cup {Owner}
+    /\ calls' = [calls EXCEPT !["second"] = "ended"]
+    /\ UNCHANGED <<dec, must, plain, prow, wrote>>
+    /\ UNCHANGED <<world, rows, phase, loads, locked, answer, copy, walk>>
+
+\* The registry records the outcome. No lock holds that up. A batch commits once every shard has
+\* confirmed, and aborts when it chooses to while no call is running.
 Commit ==
     /\ dec = "open"
-    /\ plain = "held" /\ ~sent
+    /\ \A s \in Shards : calls[s] = "ended"
     /\ dec' = "committed"
     /\ must' = ~locked
-    /\ UNCHANGED <<sent, plain, prow, holds, wrote>>
+    /\ UNCHANGED <<sent, plain, calls, prow, holds, wrote>>
     /\ UNCHANGED <<world, rows, phase, loads, locked, answer, copy, walk>>
 
 Abort ==
     /\ dec = "open"
-    /\ plain = "held" /\ ~sent
+    /\ \A s \in Shards : calls[s] \in {"failed", "ended"}
     /\ dec' = "aborted"
-    /\ UNCHANGED <<must, sent, plain, prow, holds, wrote>>
+    /\ UNCHANGED <<must, sent, plain, calls, prow, holds, wrote>>
     /\ UNCHANGED <<world, rows, phase, loads, locked, answer, copy, walk>>
 
 \* The second key is written again, or deleted, after its prepare.
@@ -199,17 +246,17 @@ WriteLater ==
     /\ Quiet
     /\ wrote' = TRUE
     /\ rows' = [rows EXCEPT ![Owner] = 3]
-    /\ UNCHANGED <<dec, must, sent, plain, prow, holds>>
+    /\ UNCHANGED <<dec, must, sent, plain, calls, prow, holds>>
     /\ UNCHANGED <<world, phase, loads, locked, answer, copy, walk>>
 
-\* The committed batch is carried out on a shard. The lock waits for that, and refuses it afterwards.
+\* The committed batch is carried out on a shard. The lock waits for that, and a locked shard refuses it.
 SettleFirst ==
-    /\ ~locked
+    /\ ~FirstLocked
     /\ dec = "committed"
     /\ plain = "held"
     /\ plain' = "gone"
     /\ prow' = 2
-    /\ UNCHANGED <<dec, must, sent, holds, wrote>>
+    /\ UNCHANGED <<dec, must, sent, calls, holds, wrote>>
     /\ UNCHANGED <<world, rows, phase, loads, locked, answer, copy, walk>>
 
 \* A value that is older than the row that has just moved away is left out: it could be read there until
@@ -218,24 +265,24 @@ Lands(r, l) == r[l] # 0 \/ \A m \in Leaves : r[m] <= 2
 
 \* The value goes to the leaf that declares the key, and then the prepare goes.
 SettleSecond ==
-    /\ ~locked
+    /\ ~SecondLocked
     /\ dec = "committed"
     /\ holds # {}
     /\ Lands(rows, Owner)
     /\ holds' = {}
     /\ rows' = [rows EXCEPT ![Owner] = Max2(@, 2)]
-    /\ UNCHANGED <<dec, must, sent, plain, prow, wrote>>
+    /\ UNCHANGED <<dec, must, sent, plain, calls, prow, wrote>>
     /\ UNCHANGED <<world, phase, loads, locked, answer, copy, walk>>
 
 \* The abort is carried out.
 DropPrepares ==
-    /\ ~locked
+    /\ ~FirstLocked /\ ~SecondLocked
     /\ dec = "aborted"
     /\ plain = "held" \/ holds # {}
     /\ plain' = "gone"
     /\ holds' = {}
     /\ UNCHANGED prow
-    /\ UNCHANGED <<dec, must, sent, wrote>>
+    /\ UNCHANGED <<dec, must, sent, calls, wrote>>
     /\ UNCHANGED <<world, rows, phase, loads, locked, answer, copy, walk>>
 
 ---------------------------------------------------------------------------
@@ -279,7 +326,7 @@ LoadFirst ==
     /\ plain' = "gone"
     /\ prow' = IF dec = "committed" THEN 2 ELSE prow
     /\ loads' = loads + 1
-    /\ UNCHANGED <<dec, must, sent, holds, wrote>>
+    /\ UNCHANGED <<dec, must, sent, calls, holds, wrote>>
     /\ UNCHANGED <<world, rows, phase, locked, answer, copy, walk>>
 
 \* It reads the log for the range it declares, so it finds the newest row and the prepare there, whichever
@@ -296,7 +343,7 @@ LoadSecond(l) ==
            /\ holds' = IF ~has THEN holds ELSE IF dec = "open" THEN holds \cup {l} ELSE holds \ {l}
     /\ <<rows', holds'>> # <<rows, holds>>
     /\ loads' = loads + 1
-    /\ UNCHANGED <<dec, must, sent, plain, prow, wrote>>
+    /\ UNCHANGED <<dec, must, sent, plain, calls, prow, wrote>>
     /\ UNCHANGED <<world, phase, locked, answer, copy, walk>>
 
 ---------------------------------------------------------------------------
@@ -309,10 +356,10 @@ Lock ==
     /\ UNCHANGED <<seen, ans>>
     /\ UNCHANGED <<world, batch, rows, phase, loads, copy, walk>>
 
-\* It reads the prepares of all shards, once every write that was let in has landed.
+\* It reads the prepares of all shards, once every call that was let in has come to an end.
 CollectOpen ==
     /\ pc = "locked"
-    /\ plain # "sent" /\ ~sent
+    /\ \A s \in Shards : calls[s] # "running"
     /\ pc' = "collected"
     /\ seen' = (plain = "held" \/ holds # {})
     /\ UNCHANGED ans
@@ -442,6 +489,9 @@ Next ==
     \/ SendPrepares
     \/ PrepareFirst
     \/ PrepareSecond
+    \/ \E s \in Shards : CallTimesOut(s)
+    \/ RepeatFirst
+    \/ RepeatSecond
     \/ Commit
     \/ Abort
     \/ WriteLater

@@ -6,7 +6,7 @@ SUMMARY: the snapshot asks for open batches while a prepared write that was let 
 PERTURBS: CollectOpen
 
 --- FIND
-    /\ plain # "sent" /\ ~sent
+    /\ \A s \in Shards : calls[s] # "running"
     /\ pc' = "collected"
 
 --- REPLACE

@@ -6,11 +6,9 @@ SUMMARY: a batch commits before it has prepared anything
 PERTURBS: Commit
 
 --- FIND
-    /\ plain = "held" /\ ~sent
-    /\ dec' = "committed"
+    /\ \A s \in Shards : calls[s] = "ended"
 
 --- REPLACE
-    /\ plain \in {"none", "held"} /\ ~sent \* MUTATION
-    /\ dec' = "committed"
+    /\ (\A s \in Shards : calls[s] = "ended") \/ plain = "none" \* MUTATION
 
 --- END

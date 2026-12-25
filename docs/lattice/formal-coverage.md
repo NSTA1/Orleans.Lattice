@@ -64,7 +64,7 @@ once, either here or in the
 |------|---------|-----------|----------------|----------------|------|
 | Single-cluster atomic commit | 1 | 21 | 17 | 42 | [Verified Atomic-Commit](verified-atomic-commit.md) |
 | WAL durability lifecycle | 19 | 646 | 505 | 682 | [Verified WAL](verified-wal.md#the-tla-specification-and-the-scope-of-the-assurance) |
-| Shard ownership | 11 | 325 | 271 | 342 | [Verified Shard Ownership](verified-shard-ownership.md) |
+| Shard ownership | 11 | 328 | 274 | 348 | [Verified Shard Ownership](verified-shard-ownership.md) |
 | Cross-cluster atomic visibility | 1 | 66 | 43 | 150 | [Verified Atomic-Commit: the replicated half](verified-atomic-commit.md#scope-the-single-cluster-protocol-and-the-replicated-half-checked-separately) |
 | Replication convergence | 5 | 100 | 82 | 218 | [Replication: formal verification](../lattice.replication/architecture.md#formal-verification) |
 | Backup and restore | 7 | 123 | 122 | 229 | [Verified backup and restore](../lattice.backup/verified-backup.md) |

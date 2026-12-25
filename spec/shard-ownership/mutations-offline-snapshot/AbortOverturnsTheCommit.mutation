@@ -7,12 +7,10 @@ PERTURBS: Abort
 
 --- FIND
     /\ dec = "open"
-    /\ plain = "held" /\ ~sent
-    /\ dec' = "aborted"
+    /\ \A s \in Shards : calls[s] \in {"failed", "ended"}
 
 --- REPLACE
     /\ dec \in {"open", "committed"} \* MUTATION
-    /\ plain = "held" /\ ~sent
-    /\ dec' = "aborted"
+    /\ \A s \in Shards : calls[s] \in {"failed", "ended"}
 
 --- END

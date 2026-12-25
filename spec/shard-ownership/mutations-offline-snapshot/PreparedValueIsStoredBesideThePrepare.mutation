@@ -6,11 +6,11 @@ SUMMARY: the second prepared value is stored as a row at once
 PERTURBS: PrepareSecond
 
 --- FIND
-    /\ holds' = holds \cup {Owner}
+    /\ calls' = Ended("second")
     /\ UNCHANGED rows
 
 --- REPLACE
-    /\ holds' = holds \cup {Owner}
+    /\ calls' = Ended("second")
     /\ rows' = [rows EXCEPT ![Owner] = 2] \* MUTATION
 
 --- END

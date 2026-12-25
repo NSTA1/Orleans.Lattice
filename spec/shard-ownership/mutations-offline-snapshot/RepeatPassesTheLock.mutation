@@ -1,0 +1,26 @@
+# Pairs with WholeBatch. The snapshot has asked for open batches already, and this one can commit now.
+MODULE: RepeatPassesTheLock
+TARGET: WholeBatch
+CLASS: Invariant
+SUMMARY: a locked shard confirms a repeated write
+PERTURBS: RepeatFirst, RepeatSecond
+
+--- FIND
+    /\ calls["first"] = "failed"
+    /\ ~FirstLocked
+
+--- REPLACE
+    /\ calls["first"] = "failed"
+    \* MUTATION: the lock is not asked
+
+--- END
+
+--- FIND
+    /\ calls["second"] = "failed"
+    /\ ~SecondLocked
+
+--- REPLACE
+    /\ calls["second"] = "failed"
+    \* MUTATION: the lock is not asked
+
+--- END

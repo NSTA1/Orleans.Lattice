@@ -6,11 +6,11 @@ SUMMARY: the first prepared value is stored as a row at once
 PERTURBS: PrepareFirst
 
 --- FIND
-    /\ plain' = "held"
+    /\ calls' = Ended("first")
     /\ UNCHANGED prow
 
 --- REPLACE
-    /\ plain' = "held"
+    /\ calls' = Ended("first")
     /\ prow' = 2 \* MUTATION
 
 --- END

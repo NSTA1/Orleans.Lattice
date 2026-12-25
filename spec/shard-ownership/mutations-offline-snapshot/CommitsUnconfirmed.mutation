@@ -1,0 +1,14 @@
+# Pairs with WholeBatch. The snapshot has not seen a write that lands after its call has failed.
+MODULE: CommitsUnconfirmed
+TARGET: WholeBatch
+CLASS: Invariant
+SUMMARY: a batch commits although a shard has not confirmed its write
+PERTURBS: Commit
+
+--- FIND
+    /\ \A s \in Shards : calls[s] = "ended"
+
+--- REPLACE
+    /\ plain = "held" /\ ~sent \* MUTATION: that they have landed is enough
+
+--- END
