@@ -1195,12 +1195,24 @@ internal sealed partial class TreeSnapshotGrain(
         // second load behind the first: a completed load completes the copy, and a
         // running one is waited for without spending the retry budget. The first
         // attempt (no retry spent) skips the read, so the healthy path costs nothing.
+        var isLoaded = false;
         if (offline && state.State.ShardRetries > 0)
         {
             switch (await ReadOfflineLoadStatusAsync(shardIndex))
             {
                 case BulkOperationStatus.Completed:
                     _offlineLoadWaitStarted = 0;
+
+                    // The rows behind the load may not have arrived (issue #7104). An activation
+                    // that did not issue the load does not know them, and reads the source again.
+                    if (_offlineSecondRows is not { } known || known.Shard != shardIndex)
+                    {
+                        isLoaded = true;
+                        break;
+                    }
+
+                    if (known.Rows is not null) await MergeCopiedRowsAsync(OfflineDestination(shardIndex), known.Rows);
+                    _offlineSecondRows = null;
                     return (true, null);
                 case BulkOperationStatus.Running:
                     ThrowIfOfflineLoadWaitExpired(shardIndex);
@@ -1233,12 +1245,33 @@ internal sealed partial class TreeSnapshotGrain(
         // no such copies, so it skips the per-entry hash.
         var sourceMap = state.State.SourceShardMap;
         var entries = new List<LwwEntry>();
+        Dictionary<string, HybridLogicalClock>? deleted = null;
+        IBPlusLeafGrain? previousLeaf = null;
+        LeafKeyRange previousRange = default;
         while (walk.HasLeaf)
         {
             // The entries and the leaf's chain link come back from one leaf
             // turn, so advancing past the leaf costs no further grain call.
             var page = await walk.CurrentLeaf.GetLiveRawEntriesAndNextSiblingAsync();
+            if (previousLeaf is not null && page.KeyRange.LowKeyInclusive is { } low
+                && (previousRange.HighKeyExclusive is not { } previousHigh || string.CompareOrdinal(low, previousHigh) < 0))
+            {
+                // The leaf before this one is dividing into it (issue #7104). It can hold a delete whose
+                // older row is live here, and its page above does not show deletes. This leaf is read
+                // again afterwards: the division may have handed the delete over before it was asked.
+                deleted ??= new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal);
+                await NoteDeletedRowsAsync(deleted, previousLeaf, low, sourceMap?.VirtualShardCount ?? LatticeConstants.DefaultVirtualShardCount);
+                page = await walk.CurrentLeaf.GetLiveRawEntriesAndNextSiblingAsync();
+            }
+
+            previousLeaf = walk.CurrentLeaf;
+            previousRange = page.KeyRange;
             var liveRaw = await KeepRowsInRangeAsync(page, sourceShard, offline);
+            if (deleted is { Count: > 0 })
+            {
+                liveRaw = liveRaw.FindAll(entry => !deleted.TryGetValue(entry.Key, out var stamp) || entry.ToLwwValue().Timestamp > stamp);
+            }
+
             if (sourceMap is null)
             {
                 entries.AddRange(liveRaw);
@@ -1264,8 +1297,10 @@ internal sealed partial class TreeSnapshotGrain(
             // Use the bottom-up bulk-load path for minimal storage I/O.
             entries.Sort((a, b) => string.Compare(a.Key, b.Key, StringComparison.Ordinal));
             var secondRows = TakeOlderRowsOfSameKey(entries);
-            await OfflineDestination(shardIndex).BulkLoadRawAsync(OfflineLoadOperationId(shardIndex), entries);
+            _offlineSecondRows = (shardIndex, secondRows);
+            if (!isLoaded) await OfflineDestination(shardIndex).BulkLoadRawAsync(OfflineLoadOperationId(shardIndex), entries);
             if (secondRows is not null) await MergeCopiedRowsAsync(OfflineDestination(shardIndex), secondRows);
+            _offlineSecondRows = null;
             return (true, null);
         }
 
@@ -1285,6 +1320,26 @@ internal sealed partial class TreeSnapshotGrain(
         }
 
         return (walk.Completed, walk.ResumeFromInclusive);
+    }
+
+    /// <summary>
+    /// Adds to <paramref name="deleted"/> every key from <paramref name="low"/> on that the dividing
+    /// <paramref name="leaf"/> holds as deleted or expired, with its stamp.
+    /// </summary>
+    private static async Task NoteDeletedRowsAsync(
+        Dictionary<string, HybridLogicalClock> deleted, IBPlusLeafGrain leaf, string low, int virtualShardCount)
+    {
+        var page = await leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(
+            new VersionVector(), [.. Enumerable.Range(0, virtualShardCount)], virtualShardCount);
+        var now = DateTimeOffset.UtcNow.UtcTicks;
+        foreach (var (key, row) in page.Delta.Entries)
+        {
+            if ((row.IsTombstone || row.IsExpired(now)) && string.CompareOrdinal(key, low) >= 0
+                && row.Timestamp > deleted.GetValueOrDefault(key))
+            {
+                deleted[key] = row.Timestamp;
+            }
+        }
     }
 
     /// <summary>
@@ -1404,6 +1459,12 @@ internal sealed partial class TreeSnapshotGrain(
     /// only: a reactivated snapshot starts the guard again.
     /// </summary>
     private long _offlineLoadWaitStarted;
+
+    /// <summary>
+    /// The older rows to merge behind the offline load this activation has issued for a shard, or
+    /// <see langword="null"/> rows when each key was there once (issue #7104).
+    /// </summary>
+    private (int Shard, List<LwwEntry>? Rows)? _offlineSecondRows;
 
     /// <summary>The shard <see cref="_offlineLoadWaitStarted"/> belongs to.</summary>
     private int _offlineLoadWaitShard = -1;

@@ -1,6 +1,8 @@
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Tests.Fakes;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -37,6 +39,32 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(7), "precondition: joined");
         Assert.That((await LogOfAsync(it, 1)).Count(record => record.JoinedAs == mode), Is.EqualTo(1), "precondition: logged as joined");
         return it;
+    }
+
+    /// <summary>
+    /// Issue #7104: what the copy of a resize relies on. A dividing leaf still names its old upper
+    /// bound, its live rows do not show a delete, and the slot delta does.
+    /// </summary>
+    [Test]
+    public async Task A_dividing_leaf_shows_its_old_bound_and_reports_its_deletes_only_in_the_slot_delta()
+    {
+        var state = new FakePersistentState<LeafNodeState>();
+        var grain = CreateGrain(state);
+        await grain.SetAsync("a", [1]);
+        await grain.SetAsync("z", [1]);
+        await grain.DeleteAsync("z");
+        state.State.HighKeyExclusive = "zz";
+        ArmInterruptedSplit(state, CreateSplitSiblingStub(), splitKey: "m");
+
+        var live = await grain.GetLiveRawEntriesAndNextSiblingAsync();
+        var delta = await grain.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), [.. Enumerable.Range(0, 16)], 16);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(live.KeyRange.HighKeyExclusive, Is.EqualTo("zz"));
+            Assert.That(live.Entries.Select(row => row.Key), Is.EqualTo(new[] { "a" }));
+            Assert.That(delta.Delta.Entries["z"].IsTombstone, Is.True);
+        });
     }
 
     /// <summary>
