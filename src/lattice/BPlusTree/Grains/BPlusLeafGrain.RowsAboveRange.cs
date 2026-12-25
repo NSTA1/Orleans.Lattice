@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Orleans.Lattice.Primitives;
 using Orleans.Runtime;
 
 namespace Orleans.Lattice.BPlusTree.Grains;
@@ -15,6 +16,12 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// An unfinished bulk append leaves such rows here on purpose until it has handed them over, and
 /// only the shard root knows of it. So the leaf asks it, and only when it holds such a row. A
 /// row stored here because the chain named no next leaf is the only copy of a write, and stays.
+/// </para>
+/// <para>
+/// A leaf whose range is empty is the exception. v10.6.0 could divide a leaf twice at one key: the second
+/// new leaf got no range, but the parent sent the moved keys there, and v10.6.0 stored counter increases on it
+/// without checking the range. No division left an old copy on such a leaf, so its rows are the only ones, and
+/// it hands them to the leaf that owns their keys.
 /// </para>
 /// </summary>
 internal sealed partial class BPlusLeafGrain
@@ -38,6 +45,14 @@ internal sealed partial class BPlusLeafGrain
         && Cache.HasKeyAtOrAboveWithoutHydrating(high);
 
     /// <summary>
+    /// Whether the leaf's range covers no key. Never for a leaf that divides now, or whose range is not set yet.
+    /// </summary>
+    private bool RangeIsEmpty =>
+        state.State is { LowKeyInclusive: { } low, HighKeyExclusive: { } high }
+        && string.CompareOrdinal(low, high) >= 0
+        && !HasInterruptedSplit;
+
+    /// <summary>
     /// Drops the rows at or above the upper bound. The caller holds <c>_splitGate</c>, so the
     /// bound cannot change meanwhile. Never throws: a leaf that cannot ask keeps the rows.
     /// </summary>
@@ -46,7 +61,7 @@ internal sealed partial class BPlusLeafGrain
     {
         if (!HoldsRowsAboveRange)
             return true;
-        if (state.State.TreeId is null)
+        if (state.State.TreeId is null || RangeIsEmpty)
             return false;
 
         try
@@ -73,7 +88,15 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>As <see cref="DropRowsAboveRangeAsync"/>, unless something else holds the gate.</summary>
     private async Task TryDropRowsAboveRangeAsync()
     {
-        if (!HoldsRowsAboveRange || !_splitGate.Wait(0))
+        if (!HoldsRowsAboveRange)
+            return;
+        if (RangeIsEmpty)
+        {
+            await HandOnRowsOfAnEmptyRangeAsync();
+            return;
+        }
+
+        if (!_splitGate.Wait(0))
             return;
 
         try
@@ -86,7 +109,100 @@ internal sealed partial class BPlusLeafGrain
         }
     }
 
-    private void LogRowsAboveRange(LogLevel level, Exception? ex, string what) =>
-        ResolveLogger()?.Log(level, ex, "Leaf {LeafId} of tree {TreeId} " + what + " (issue #7040). Its upper bound is '{High}'.",
-            context.GrainId, state.State.TreeId, state.State.HighKeyExclusive);
+    /// <summary>
+    /// Hands every row of a leaf with an empty range to the leaf that owns its key, and drops it here once that leaf
+    /// has it. A counter is joined there with what the owner holds. Never throws: the rows stay until it succeeds.
+    /// </summary>
+    /// <remarks>
+    /// Without <c>_splitGate</c>: the owner can divide and publish to a parent that waits for this leaf's gate.
+    /// The rows cannot change meanwhile, because this leaf passes on every write of a key above its range.
+    /// </remarks>
+    private async Task HandOnRowsOfAnEmptyRangeAsync()
+    {
+        if (state.State.TreeId is null)
+            return;
+
+        try
+        {
+            var root = DivisionShardRoot();
+            if ((await root.GetSamplingStatusAsync()).HasPendingBulkOperation)
+                return;
+
+            var rows = new Dictionary<string, LwwValue<byte[]>>();
+            foreach (var (key, row) in Cache.EnumerateRange(state.State.HighKeyExclusive!, null))
+                rows[key] = row;
+            var toSend = await JoinedWithTheirOwnersAsync(rows);
+            Dictionary<string, LwwValue<byte[]>> notSent;
+            SplitResult? division;
+            using (LatticeMaintenanceContext.BeginScope())
+            using (LatticeCrdtJoinMergeContext.BeginScope())
+                (notSent, division) = await ForwardOutOfSpanMergeAsync(toSend, isCrossShardMigration: false, IsHandOffGateOpen() ? WalRoutingStamp.None : WalRoutingStamp.Unstamped);
+
+            foreach (var (key, row) in rows)
+            {
+                if (!notSent.ContainsKey(key) && Cache.TryPeekRow(key, out var held, out _) && held.Timestamp == row.Timestamp)
+                    RemoveEntry(key);
+            }
+
+            BumpLocalRevision();
+            LogRowsAboveRange(LogLevel.Information, null, "handed the rows of its empty range to the leaf that owns them", issue: 7085);
+
+            // Stored at once. Opened again from its older snapshot, the leaf would hand the same rows on again, perhaps
+            // when the owner has deleted a key and compaction has removed that delete: the key would come back.
+            await TryCaptureSnapshotForAdvisoryAsync();
+            if (division is not null)
+                await root.LinkLeafSplitFromCaptureAsync(division);
+        }
+        catch (Exception ex)
+        {
+            LogRowsAboveRange(LogLevel.Warning, ex, "holds rows above its empty range and could not hand all of them to the leaf that owns them. It tries again", issue: 7085);
+        }
+    }
+
+    /// <summary>
+    /// The rows to hand on, each counter joined with what its owner holds. The owner joins as well, but only if it knows
+    /// that its row is a counter. One that got the row by a division may not, and would keep the newer row alone.
+    /// </summary>
+    private async Task<Dictionary<string, LwwValue<byte[]>>> JoinedWithTheirOwnersAsync(Dictionary<string, LwwValue<byte[]>> rows)
+    {
+        var joined = new Dictionary<string, LwwValue<byte[]>>(rows.Count);
+        IBPlusLeafGrain? owner = null;
+        string? ownedBelow = null;
+        foreach (var (key, row) in rows.OrderBy(row => row.Key, StringComparer.Ordinal))
+        {
+            while (owner is null || (ownedBelow is not null && string.CompareOrdinal(key, ownedBelow) >= 0))
+            {
+                var next = owner is null ? NextOwner : await owner.GetNextSiblingAsync();
+                if (next is not { } id)
+                    throw new InvalidOperationException($"The chain names no leaf that owns '{key}'.");
+                owner = grainFactory.GetGrain<IBPlusLeafGrain>(id);
+                ownedBelow = (await owner.GetKeyRangeAndNextSiblingAsync()).KeyRange.HighKeyExclusive;
+            }
+
+            // An owner that knows the kind joins better: it also knows which deletes lie under its row.
+            joined[key] = await owner.GetRawEntryAsync(key) is { MergeMode: null } held ? JoinedWith(key, row, held.ToLwwValue()) : row;
+        }
+
+        return joined;
+    }
+
+    private LwwValue<byte[]> JoinedWith(string key, in LwwValue<byte[]> row, in LwwValue<byte[]> held)
+    {
+        try
+        {
+            // Just above both, so that a delete or a write the owner takes meanwhile is still the newer one.
+            return TryJoinMigratedCrdtRow(key, row, held, out var both, out _)
+                ? both with { Timestamp = TreeShardConsolidationGrain.JustAbove(row.Timestamp > held.Timestamp ? row.Timestamp : held.Timestamp) }
+                : row;
+        }
+        catch (Exception ex) when (ex is not LatticeCrdtShapeNotRegisteredException)
+        {
+            // The owner holds a plain value: the newer of the two counts.
+            return row;
+        }
+    }
+
+    private void LogRowsAboveRange(LogLevel level, Exception? ex, string what, int issue = 7040) =>
+        ResolveLogger()?.Log(level, ex, "Leaf {LeafId} of tree {TreeId} " + what + " (issue #{Issue}). Its upper bound is '{High}'.",
+            context.GrainId, state.State.TreeId, issue, state.State.HighKeyExclusive);
 }

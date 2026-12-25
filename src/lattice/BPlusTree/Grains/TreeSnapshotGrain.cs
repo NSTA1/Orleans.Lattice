@@ -1238,7 +1238,7 @@ internal sealed partial class TreeSnapshotGrain(
             // The entries and the leaf's chain link come back from one leaf
             // turn, so advancing past the leaf costs no further grain call.
             var page = await walk.CurrentLeaf.GetLiveRawEntriesAndNextSiblingAsync();
-            var liveRaw = await KeepRowsInRangeAsync(page, sourceShard);
+            var liveRaw = await KeepRowsInRangeAsync(page, sourceShard, offline);
             if (sourceMap is null)
             {
                 entries.AddRange(liveRaw);
@@ -1303,9 +1303,14 @@ internal sealed partial class TreeSnapshotGrain(
     /// leaves rows there on purpose, so the shard is asked before any is left out. A current
     /// leaf drops them itself before it answers; one on an older silo does not.
     /// </summary>
-    private async Task<List<LwwEntry>> KeepRowsInRangeAsync(LeafLiveRawEntriesPage page, IShardRootGrain sourceShard)
+    private async Task<List<LwwEntry>> KeepRowsInRangeAsync(LeafLiveRawEntriesPage page, IShardRootGrain sourceShard, bool offline)
     {
         if (page.KeyRange.HighKeyExclusive is not { } high || page.NextSibling is null)
+            return page.Entries;
+
+        // No division left an old copy on a leaf whose range is empty: what it holds is the only one. Such a leaf
+        // hands these rows on itself, one on an older silo does not. An offline copy could not join them.
+        if (!offline && page.KeyRange.LowKeyInclusive is { } low && string.CompareOrdinal(low, high) >= 0)
             return page.Entries;
 
         var above = 0;

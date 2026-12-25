@@ -35,6 +35,7 @@ public partial class BPlusLeafGrainTests
         private static readonly ServiceProvider Serialization = new ServiceCollection().AddSerializer().BuildServiceProvider();
 
         private readonly Guid _key;
+        internal GrainId Id => GrainId.Create("leaf", _key.ToString("N"));
         private LeafNodeState _row = new() { TreeId = MaterialiserTreeId };
         private int _activation;
 

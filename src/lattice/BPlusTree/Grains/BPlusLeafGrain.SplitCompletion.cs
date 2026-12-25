@@ -235,7 +235,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void RequestDivisionOnActivation()
     {
-        if ((NeedsSplitRecovery || HoldsRowsAboveRange) && _divisionWatchdog is null)
+        if ((NeedsSplitRecovery || RangeIsEmpty || HoldsRowsAboveRange) && _divisionWatchdog is null)
         {
             TryArmDivisionWatchdog(TimeSpan.Zero);
         }
@@ -288,6 +288,14 @@ internal sealed partial class BPlusLeafGrain
         {
             await AwaitReplayBarrierAsync();
             await TryDropRowsAboveRangeAsync();
+            if (RangeIsEmpty && HoldsRowsAboveRange && _divisionWatchdogRequests < MaxDivisionWatchdogRequests)
+            {
+                // The leaf that owns these rows did not take them. Later again, each time after a longer wait.
+                _divisionWatchdogRequests++;
+                rearm = true;
+                return;
+            }
+
             var options = await GetOptionsAsync();
             if (!options.AsyncLeafSplitCompletion
                 || !HasDivisionWork(options)

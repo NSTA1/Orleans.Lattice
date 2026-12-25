@@ -109,4 +109,172 @@ public partial class BPlusLeafGrainTests
         Assert.That(leaf.State.State.HighKeyExclusive, Is.EqualTo(bulkAppendPending ? "m" : null));
         Assert.That(await leaf.Grain.CountAsync("m", null), Is.EqualTo(bulkAppendPending ? 2 : 0));
     }
+
+    /// <summary>
+    /// v10.6.0 could divide a leaf twice at one key. The second new leaf has an empty range, and what it holds is the
+    /// only copy: it hands those rows on, and drops them only once the next leaf has them.
+    /// </summary>
+    [Test]
+    public async Task Leaf_with_an_empty_range_hands_its_rows_on_before_it_drops_them([Values("m", "n")] string low)
+    {
+        var leaf = await LeafWithRowsAboveItsRangeAsync();
+        leaf.State.State.LowKeyInclusive = low;
+        var heldWhenSent = false;
+        var sent = new List<string>();
+        leaf.Sibling.MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>()).Returns(call =>
+        {
+            sent.AddRange(call.Arg<Dictionary<string, LwwValue<byte[]>>>().Keys);
+            heldWhenSent = leaf.Grain.CacheForTest.ContainsKey("p") && leaf.Grain.CacheForTest.ContainsKey("t");
+            return (SplitResult?)null;
+        });
+
+        await leaf.Grain.GetLiveRawEntriesAndNextSiblingAsync();
+
+        Assert.That(sent, Is.EquivalentTo(new[] { "p", "t" }));
+        Assert.That(heldWhenSent, Is.True, "still held here while the next leaf logs them");
+        Assert.That(leaf.Grain.CacheForTest.ContainsKey("p") || leaf.Grain.CacheForTest.ContainsKey("t"), Is.False);
+    }
+
+    [Test]
+    public async Task Leaf_with_an_empty_range_keeps_its_rows_while_the_next_leaf_does_not_take_them([Values] bool bulkAppendPending)
+    {
+        var leaf = await LeafWithRowsAboveItsRangeAsync(bulkAppendPending);
+        leaf.State.State.LowKeyInclusive = "m";
+        leaf.Sibling.MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>())
+            .Returns<SplitResult?>(_ => throw new TimeoutException("no answer"));
+
+        var page = await leaf.Grain.GetLiveRawEntriesAndNextSiblingAsync();
+        var outcome = await leaf.Grain.TryUnlinkSuccessorAsync(leaf.State.State.NextSibling!.Value, newNext: null, absorbHighKeyExclusive: null);
+
+        Assert.That(page.Entries.Select(e => e.Key), Is.SupersetOf(new[] { "p", "t" }));
+        Assert.That(outcome, Is.EqualTo(LeafUnlinkOutcome.DeclinedReclaimPending), "it takes over no range while it holds them");
+        Assert.That(leaf.Grain.CacheForTest.ContainsKey("p"), Is.True);
+    }
+
+    /// <summary>Only a range that is empty by both of its bounds, and not while a division is under way.</summary>
+    [TestCase("c", "m", false)]
+    [TestCase(null, "m", false)]
+    [TestCase("m", null, false)]
+    [TestCase(null, null, false)]
+    [TestCase("m", "m", true)]
+    public async Task Leaf_whose_range_is_not_empty_hands_nothing_on(string? low, string? high, bool divides)
+    {
+        var leaf = await LeafWithRowsAboveItsRangeAsync();
+        var row = leaf.State.State;
+        (row.LowKeyInclusive, row.HighKeyExclusive) = (low, high);
+        row.PrevSibling = GrainId.Create("leaf", Guid.NewGuid().ToString("N"));
+        if (divides)
+        {
+            (row.SplitKey, row.OldNextSibling, row.SplitInFlight) = ("e", row.NextSibling, true);
+            row.SplitSiblingId = GrainId.Create("leaf", Guid.NewGuid().ToString("N"));
+        }
+
+        await leaf.Grain.GetLiveRawEntriesAndNextSiblingAsync();
+
+        await leaf.Sibling.DidNotReceiveWithAnyArgs().MergeManyAsync(default!, default);
+    }
+
+    [Test]
+    public async Task Leaf_with_an_empty_range_starts_on_its_own_and_tries_again_after_longer_and_longer_waits()
+    {
+        var leaf = new DeferredWorkLeaf { WritesLog = true, Timers = [] };
+        (leaf.Row.LowKeyInclusive, leaf.Row.HighKeyExclusive) = ("m", "m");
+        leaf.Row.NextSibling = GrainId.Create("leaf", Guid.NewGuid().ToString("N"));
+        await leaf.ActivateAsync();
+        leaf.Grain.CacheForTest.StoreRow("p", new LwwValue<byte[]> { Value = [1], Timestamp = new HybridLogicalClock { WallClockTicks = 100 } });
+        leaf.Sibling.MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>())
+            .Returns<SplitResult?>(_ => throw new TimeoutException("no answer"));
+
+        var waits = new List<TimeSpan>();
+        for (var i = 0; i < 3; i++)
+        {
+            var armed = ArmedDivisionWatchdog(leaf);
+            Assert.That(armed, Is.Not.Null, $"attempt {i}");
+            waits.Add(armed!.Options.DueTime);
+            await armed.Turn(CancellationToken.None);
+        }
+
+        Assert.That(waits[0], Is.EqualTo(TimeSpan.Zero), "soon after the leaf has opened");
+        Assert.That(waits[1], Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(1)));
+        Assert.That(waits[2], Is.GreaterThan(waits[1]));
+        Assert.That(leaf.Grain.CacheForTest.ContainsKey("p"), Is.True);
+
+        leaf.Sibling.MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>()).Returns((SplitResult?)null);
+        await ArmedDivisionWatchdog(leaf)!.Turn(CancellationToken.None);
+        Assert.That(leaf.Grain.CacheForTest.ContainsKey("p"), Is.False);
+        Assert.That(ArmedDivisionWatchdog(leaf), Is.Null, "nothing left to do");
+    }
+
+    /// <summary>A leaf that opens again from a snapshot with these rows would hand them on again, whatever became of them since.</summary>
+    [Test]
+    public async Task Leaf_with_an_empty_range_stores_a_snapshot_without_the_rows_it_has_handed_on()
+    {
+        var leaf = await LeafWithRowsAboveItsRangeAsync();
+        await leaf.Grain.DriveStarvedCheckpointAsync();
+        await leaf.Grain.CaptureSnapshotAsync();
+        Assert.That(StoredKeys(), Does.Contain("p"), "precondition: the rows are stored");
+        leaf.State.State.LowKeyInclusive = "m";
+
+        await leaf.Grain.GetLiveRawEntriesAndNextSiblingAsync();
+
+        Assert.That(StoredKeys(), Has.No.Member("p").And.No.Member("t"));
+
+        List<string> StoredKeys()
+        {
+            var keys = new List<string>();
+            foreach (var row in leaf.Stored!.EnumerateRows())
+                keys.Add(row.Key);
+            return keys;
+        }
+    }
+
+    /// <summary>
+    /// An owner that does not know its row is a counter would keep only the newer row, so the leaf joins them before it
+    /// sends. One that knows joins itself, because it also knows which deletes lie under its row.
+    /// </summary>
+    [TestCase(null, 6)]
+    [TestCase(LatticeMergeMode.GCounter, 1)]
+    public async Task Counter_of_a_leaf_with_an_empty_range_is_joined_for_an_owner_that_does_not_know_it(LatticeMergeMode? ownerKnows, int amount)
+    {
+        var leaf = await LeafWithACounterAboveItsEmptyRangeAsync();
+        leaf.Sibling.GetRawEntryAsync("p").Returns(new LwwEntry("p", LwwValue<byte[]>.Create(GCounterState(("a", 5)), At(200)), ownerKnows));
+
+        var sent = await SentRowAsync(leaf);
+
+        Assert.That(JsonLatticeSerializer<GCounter>.Default.Deserialize(sent.Value!).Value, Is.EqualTo(amount));
+        Assert.That(sent.Timestamp, Is.EqualTo(ownerKnows is null ? At(200) with { Counter = 1 } : At(100)), "a later delete at the owner stays the newer one");
+    }
+
+    [Test]
+    public async Task Counter_of_a_leaf_with_an_empty_range_goes_as_it_is_to_an_owner_that_holds_a_plain_value()
+    {
+        var leaf = await LeafWithACounterAboveItsEmptyRangeAsync();
+        leaf.Sibling.GetRawEntryAsync("p").Returns(new LwwEntry("p", LwwValue<byte[]>.Create([1, 2, 3], At(200))));
+
+        Assert.That((await SentRowAsync(leaf)).Timestamp, Is.EqualTo(At(100)));
+    }
+
+    private static HybridLogicalClock At(long ticks) => new() { WallClockTicks = ticks };
+
+    private static async Task<DeferredWorkLeaf> LeafWithACounterAboveItsEmptyRangeAsync()
+    {
+        var shapes = new CrdtShapeRegistry();
+        shapes.Register(MaterialiserTreeId, CrdtShape.ForGCounter());
+        var leaf = new DeferredWorkLeaf { WritesLog = true, Shapes = shapes };
+        await leaf.ActivateAsync();
+        leaf.Grain.CacheForTest.StoreRow("p", LwwValue<byte[]>.Create(GCounterState(("b", 1)), At(100)));
+        leaf.Grain.CacheForTest.SetMergeMode("p", LatticeMergeMode.GCounter);
+        (leaf.State.State.LowKeyInclusive, leaf.State.State.HighKeyExclusive) = ("m", "m");
+        leaf.State.State.NextSibling = GrainId.Create("leaf", Guid.NewGuid().ToString("N"));
+        return leaf;
+    }
+
+    private static async Task<LwwValue<byte[]>> SentRowAsync(DeferredWorkLeaf leaf)
+    {
+        LwwValue<byte[]>? sent = null;
+        leaf.Sibling.MergeManyAsync(Arg.Do<Dictionary<string, LwwValue<byte[]>>>(rows => sent = rows["p"]), Arg.Any<bool>()).Returns((SplitResult?)null);
+        await leaf.Grain.GetLiveRawEntriesAndNextSiblingAsync();
+        Assert.That(leaf.Grain.CacheForTest.ContainsKey("p"), Is.False);
+        return sent!.Value;
+    }
 }

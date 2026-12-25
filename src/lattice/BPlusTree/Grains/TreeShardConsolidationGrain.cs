@@ -1196,7 +1196,7 @@ internal sealed partial class TreeShardConsolidationGrain(
     /// The stamp just above <paramref name="stamp"/>: the next counter value in
     /// the same wall-clock tick, or the next tick once the counter is spent.
     /// </summary>
-    private static HybridLogicalClock JustAbove(HybridLogicalClock stamp) =>
+    internal static HybridLogicalClock JustAbove(HybridLogicalClock stamp) =>
         stamp.Counter == int.MaxValue
             ? new HybridLogicalClock { WallClockTicks = stamp.WallClockTicks + 1, Counter = 0 }
             : stamp with { Counter = stamp.Counter + 1 };
