@@ -1,0 +1,15 @@
+# Pairs with ParentLeadsToTheOwner.
+MODULE: DividesBeforeTheParentKnows
+TARGET: ParentLeadsToTheOwner
+CLASS: Invariant
+SUMMARY: a call chooses a split key before the parent knows the last division
+PERTURBS: Choose
+
+--- FIND
+    /\ split = 0
+    /\ owing = {}
+    /\ made
+--- REPLACE
+    /\ split = 0
+    /\ made
+--- END

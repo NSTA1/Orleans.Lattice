@@ -1,0 +1,15 @@
+{
+  "mutations": "second-division-mutations",
+  "refinement": "SecondDivisionRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 6,
+    "properties": 1,
+    "actions": 14,
+    "mutations": 26,
+    "behaviourRows": 19,
+    "distinctStates": 66710
+  }
+}

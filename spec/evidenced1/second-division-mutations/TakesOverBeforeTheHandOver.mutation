@@ -1,0 +1,17 @@
+# Pairs with NoRowIsLost.
+MODULE: TakesOverBeforeTheHandOver
+TARGET: NoRowIsLost
+CLASS: Invariant
+SUMMARY: the leaf takes over the new leaf of a bulk append before it has handed over the row
+PERTURBS: TakeOver
+
+--- FIND
+    /\ retired = "none"
+    /\ ~owed
+    /\ Mine # Keys
+
+--- REPLACE
+    /\ retired = "none"
+    /\ Mine # Keys
+
+--- END

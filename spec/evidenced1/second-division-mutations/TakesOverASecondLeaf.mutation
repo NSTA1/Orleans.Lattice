@@ -1,0 +1,17 @@
+# Pairs with ParentLeadsToTheOwner.
+MODULE: TakesOverASecondLeaf
+TARGET: ParentLeadsToTheOwner
+CLASS: Invariant
+SUMMARY: the leaf takes over another leaf before the parent has forgotten the first
+PERTURBS: TakeOver
+
+--- FIND
+    /\ owing = {}
+    /\ retired = "none"
+    /\ ~owed
+
+--- REPLACE
+    /\ owing = {}
+    /\ ~owed
+
+--- END
