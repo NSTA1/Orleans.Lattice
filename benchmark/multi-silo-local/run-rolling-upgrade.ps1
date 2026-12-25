@@ -84,6 +84,9 @@ param(
 	# After the first replacement, kill a silo right after a leaf was born on it by a division from the other
 	# version: so many times per version while first snapshots are refused, and as often while they are not (#7080).
 	[ValidateRange(0, 5)] [int] $DivisionKills = 0,
+	# After the first replacement, append in bulk to eight small trees whose shard root and last leaf are on silos
+	# of either version, with values that take the last leaf over its byte limit and with small ones (#7090).
+	[switch] $BulkAppends,
 	# Only the tree whose leaves divide: no other load, no shard moves, no checks but its own. -DivisionKills then
 	# applies after every replacement that leaves two versions up.
 	[switch] $DivideOnly,
@@ -277,6 +280,13 @@ function Wait-Oracle([string] $since, [string] $pattern, [int] $seconds) {
 	} while ((Get-Date) -lt $until)
 }
 
+function Invoke-BulkAppends {
+	$since = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffZ')
+	Invoke-Docker exec "$run-oracle" touch /tmp/bulk-appends | Out-Null
+	$done = Wait-Oracle $since '^\[oracle\] bulk appends done' 300
+	Write-Step $(if ($done) { $done -replace '^\[oracle\] ', '' } else { 'NOT TESTED: the bulk appends did not end within 300s' })
+}
+
 function Invoke-KillAfterDivision {
 	foreach ($refuse in $true, $false) {
 		foreach ($side in @('newer', 'oldest') * $DivisionKills) {
@@ -399,7 +409,7 @@ $rollsBack = @($steps | Select-Object -Skip 1 | Where-Object Tag -eq $oldest).Co
 
 [ordered]@{
 	run = $run; sequence = $Sequence; siloCount = $SiloCount; kill = [bool]$Kill; strictReads = [bool]$StrictReads
-	warmUpSec = $WarmUpSec; soakSec = $SoakSec; holdSec = $HoldSec; structuralDelaySec = $StructuralDelaySec; trimWaitSec = $TrimWaitSec; structuralAfterUpgrade = [bool]$StructuralAfterUpgrade; paceUntilTrimmed = [bool]$PaceUntilTrimmed; splitWhileMixed = [bool]$SplitWhileMixed; killFromStep = $KillFromStep; divisionKills = $DivisionKills; divideOnly = [bool]$DivideOnly; openParallel = $OpenParallel; settleSec = $SettleSec; minRefills = $MinRefills; minLog = $MinLog; readPatienceSec = $ReadPatienceSec; firstPace = $FirstPace; writers = $Writers; batchWriters = $BatchWriters; refillWriters = $RefillWriters; sagaWriters = $SagaWriters; valueBytes = $ValueBytes; restarts = $Restarts; storageLatencyMs = $StorageLatencyMs; walAccounts = $WalAccounts
+	warmUpSec = $WarmUpSec; soakSec = $SoakSec; holdSec = $HoldSec; structuralDelaySec = $StructuralDelaySec; trimWaitSec = $TrimWaitSec; structuralAfterUpgrade = [bool]$StructuralAfterUpgrade; paceUntilTrimmed = [bool]$PaceUntilTrimmed; splitWhileMixed = [bool]$SplitWhileMixed; killFromStep = $KillFromStep; divisionKills = $DivisionKills; bulkAppends = [bool]$BulkAppends; divideOnly = [bool]$DivideOnly; openParallel = $OpenParallel; settleSec = $SettleSec; minRefills = $MinRefills; minLog = $MinLog; readPatienceSec = $ReadPatienceSec; firstPace = $FirstPace; writers = $Writers; batchWriters = $BatchWriters; refillWriters = $RefillWriters; sagaWriters = $SagaWriters; valueBytes = $ValueBytes; restarts = $Restarts; storageLatencyMs = $StorageLatencyMs; walAccounts = $WalAccounts
 	revisions = [ordered]@{ oracle = (docker image inspect lattice-upgrade-oracle:local --format '{{ index .Config.Labels "lattice.msl.revision" }}') }
 	silos = @($steps.Tag | Select-Object -Unique | ForEach-Object { "$_=$(docker image inspect "lattice-upgrade-silo:$_" --format '{{ index .Config.Labels "lattice.msl.revision" }}')" })
 } | ConvertTo-Json | Set-Content (Join-Path $outDir 'meta.json')
@@ -480,7 +490,10 @@ try {
 			Start-Silo $slot $step.Tag ($isLast -or -not $StructuralAfterUpgrade)
 			Invoke-Docker exec "$run-oracle" touch "/tmp/silo-started-$($silos[$slot].Name)" | Out-Null
 			if ($DivideOnly) {
-				if (@($silos.Values.Tag | Select-Object -Unique).Count -gt 1) { Invoke-KillAfterDivision }
+				if (@($silos.Values.Tag | Select-Object -Unique).Count -gt 1) {
+					if ($BulkAppends -and $structural -eq 'waiting') { Invoke-BulkAppends; $structural = 'none' }
+					Invoke-KillAfterDivision
+				}
 			}
 			elseif ($structural -eq 'waiting') {
 				if ($FirstPace -gt 0 -and -not $PaceUntilTrimmed) {
@@ -506,6 +519,10 @@ try {
 						Start-Sleep -Seconds 1
 					}
 					Write-Step 'the shard split is over'
+					$waitUntil = (Get-Date).AddSeconds($TrimWaitSec)
+				}
+				if ($BulkAppends) {
+					Invoke-BulkAppends
 					$waitUntil = (Get-Date).AddSeconds($TrimWaitSec)
 				}
 				if ($DivisionKills -gt 0) {

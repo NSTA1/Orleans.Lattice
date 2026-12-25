@@ -11,6 +11,7 @@
 //   /tmp/resize      resize the first tree once more, to the leaf keys the file names
 //   /tmp/kill-after-division  "newer" or "oldest": after the next division onto that version from the other
 //                    one, say which silo holds the new leaf, and wait for /tmp/division-killed (#7080)
+//   /tmp/bulk-appends  append in bulk to trees of their own, whose grains are on silos of either version (#7090)
 //   /tmp/races       start the writes that meet a range delete, where they were held back
 //   /tmp/stop        stop the workload and run the checks
 //   /tmp/continue-<n>  every silo has been restarted for the n-th time, of UPGRADE_RESTARTS
@@ -99,6 +100,8 @@ var observing = observer.RunAsync(stop.Token);
 var overlap = new OracleOverlap();
 var divisions = new OracleDivisionProbe(grains, "upgrade-divide", Require("UPGRADE_OLDEST_TAG"));
 var dividing = divisions.RunAsync(stop.Token);
+var bulk = new OracleBulkProbe(grains, Require("UPGRADE_OLDEST_TAG"), (tree, entry) => grains.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).RegisterAsync(tree, entry));
+var appending = Task.CompletedTask;
 var writes = new OracleWriteRate();
 var measuring = MeasureWritesAsync(stop.Token);
 using var stopRecording = new CancellationTokenSource();
@@ -133,6 +136,12 @@ for (var tick = 1; !File.Exists("/tmp/stop"); tick++)
         structural = SplitOnceAsync();
     }
 
+    if (File.Exists("/tmp/bulk-appends"))
+    {
+        File.Delete("/tmp/bulk-appends");
+        appending = bulk.AppendAsync();
+    }
+
     if (structural.IsCompleted && File.Exists("/tmp/resize"))
     {
         var leafKeys = int.Parse(File.ReadAllText("/tmp/resize"));
@@ -162,7 +171,7 @@ for (var tick = 1; !File.Exists("/tmp/stop"); tick++)
 }
 
 stop.Cancel();
-await Task.WhenAll(running, observing, dividing, measuring, watching);
+await Task.WhenAll(running, observing, dividing, measuring, watching, appending);
 OracleRecord.Save("/tmp/oracle-model.json", trees, workload.Groups);
 
 // A leaf that does not open holds up a reshard for good, and the checks are what shows it (#7011).
@@ -197,11 +206,11 @@ Console.WriteLine($"[oracle] divisions seen={divisions.Divisions} toNewer={divis
 if (ReadInt("UPGRADE_DIVIDE_ONLY", 0) == 1)
 {
     var right = OracleChecks.Report("divided-both-ways", divisions.ToNewer == 0 || divisions.ToOldest == 0 ? ["not shown: no division was seen in one of the two directions"] : [], $"toNewer={divisions.ToNewer} toOldest={divisions.ToOldest}");
-    right &= await divisions.CheckAsync("");
+    right &= await divisions.CheckAsync("") & await bulk.CheckAsync("");
     for (var number = 1; number <= ReadInt("UPGRADE_RESTARTS", 0); number++)
     {
         await ContinueAsync(number);
-        right &= await divisions.CheckAsync($"-after-restart-{number}");
+        right &= await divisions.CheckAsync($"-after-restart-{number}") & await bulk.CheckAsync($"-after-restart-{number}");
     }
 
     return await EndAsync(right);
@@ -243,9 +252,9 @@ passed &= await new OracleChecks(grains, trees, Require("UPGRADE_CLUSTER_ID")).R
         var patience = TimeSpan.FromSeconds(ReadInt("UPGRADE_READ_PATIENCE_SEC", 240));
         await OpenAsync(trees.First, trees.FirstModel, patience);
         await OpenAsync(trees.Second, trees.SecondModel, patience);
-        dividedStays &= await divisions.CheckAsync($"-after-restart-{number}");
+        dividedStays &= await divisions.CheckAsync($"-after-restart-{number}") & await bulk.CheckAsync($"-after-restart-{number}");
     });
-passed &= dividedStays & await divisions.CheckAsync("");
+passed &= dividedStays & await divisions.CheckAsync("") & await bulk.CheckAsync("");
 return await EndAsync(passed);
 
 async Task<int> EndAsync(bool allPassed)

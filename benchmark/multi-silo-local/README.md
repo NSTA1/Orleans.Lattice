@@ -316,6 +316,10 @@ the new leaf has nothing but the log to open from. The same follows once more wi
 usual. The runner prints what the leaf's counters held once it was open again. The refusal is in the host, not
 in the library, and only while the runner asks for it.
 
+`-BulkAppends` appends in bulk to eight small trees while two versions are up (#7090): one for each pairing of
+the versions that hold the shard root and the last leaf, with values of 1 KB, and one with small values. The
+host gives these trees a limit of 8 KB per leaf, so the large values take the last leaf over it.
+
 `-DivideOnly` leaves out all other load and all other checks, for a run of a few minutes on `upgrade-divide`.
 
 `-KillDuringSwitch` resizes the first tree once more after the last step, and kills the silo that
@@ -336,6 +340,8 @@ After the last step the workload stops, and each of these prints
 | `contents-divided` | An acknowledged key of `upgrade-divide` is missing, after everything below and after each restart. |
 | `divided-counters` | A counter there that was never deleted misses an acknowledged amount or holds one it was never given. `movedAcross` counts those that a division moved to a leaf on the other version. |
 | `divided-counters-deleted` | The same for counters that were deleted and increased again. v10.6.0 has known faults there, so it does not fail the run; explain each by hand. |
+| `bulk-appends` | With `-BulkAppends`: an appended key is wrong when read alone, or a scan or the count differs. Not for large values with the shard root on the oldest version, which loses keys there itself (#7090); that is printed as `expected=#7090`. |
+| `bulk-pairings` | A shard root or a last leaf was not on the wanted version, or an append failed. |
 | `divided-both-ways` | Only with `-DivideOnly`: no division was seen from the oldest version to a newer one, or none the other way. |
 | `fence-takeover` | The sequence rolls back, and the oldest version never took over the range-delete fence from a newer silo that had a range open. |
 | `wrong-answers` | A call returned a wrong value, count or scan while the workload ran. v10.6.0 is known to answer some wrongly for a while: an acknowledged key as absent (#6951, #6975), a count or scan beside a leaf division (#6966), what a leaf answers after its silo stopped (#6979), and what a write that met a range delete left behind (not with `-RacesAfterUpgrade`). Those are counted beside it as `tolerated`, and fail it only with `-StrictReads`, which is for sequences whose every build has the fixes. |

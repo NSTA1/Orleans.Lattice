@@ -90,6 +90,12 @@ builder.UseOrleans(silo =>
     });
     silo.AddAzureTableWalStorage(o => { o.ConnectionString = walConnection; o.ConfigureClientOptions = walOptions; });
 
+    // Bulk appends that take a leaf over its byte limit (#7090); the oracle appends to these trees only when it is asked to.
+    foreach (var tree in from root in new[] { "newer", "oldest" } from leaf in new[] { "newer", "oldest" } from values in new[] { "large", "small" } select $"upgrade-bulk-{root}-{leaf}-{values}")
+    {
+        silo.ConfigureLattice(tree, static o => o.MaxLeafBytes = 8 * 1024);
+    }
+
     // The only options that differ from their defaults; the README gives the reason for each.
     var segmentBytes = long.TryParse(Environment.GetEnvironmentVariable("UPGRADE_SNAPSHOT_SEGMENT_BYTES"), out var bytes) ? bytes : 0;
     var tombstoneGraceSec = int.TryParse(Environment.GetEnvironmentVariable("UPGRADE_TOMBSTONE_GRACE_SEC"), out var sec) ? sec : 0;
