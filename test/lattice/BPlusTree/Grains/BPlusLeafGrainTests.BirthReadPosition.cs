@@ -215,6 +215,9 @@ public partial class BPlusLeafGrainTests
         var second = new List<SiblingInitialization>();
         born.Sibling.InitializeSiblingAsync(Arg.Do<SiblingInitialization>(second.Add)).Returns(Task.CompletedTask);
 
+        // It is told that the donor has ended, or it would wait for that (issue #7084).
+        born.Sibling.GetKeyRangeAndPrevSiblingAsync().Returns(new LeafPrevChainLink { KeyRange = new LeafKeyRange { HighKeyExclusive = "" } });
+
         await pair.DivideAsync();
 
         Assert.That(pair.BirthPins[last], Is.LessThanOrEqualTo(from), "precondition: the donor has not read them");
@@ -226,6 +229,71 @@ public partial class BPlusLeafGrainTests
         Assert.That(own, Is.Not.Empty, "precondition: it keeps keys of these records");
         foreach (var key in own)
             Assert.That(await born.Grain.GetAsync(key), Is.EqualTo(DeferredWorkValue("unread")), key);
+    }
+
+    /// <summary>
+    /// Issue #7042. A leaf many times over its limit opens with records left to read in every partition, and stores
+    /// snapshots on the way. None of them may divide it before everything is read, or both halves skip records. Then
+    /// it divides until it is within its limit, with nobody writing.
+    /// </summary>
+    [Test]
+    public async Task Leaf_far_over_its_limit_reads_everything_before_it_divides_and_neither_half_skips_a_record([Values] bool openingCutOff)
+    {
+        var leaf = new DeferredWorkLeaf { WritesLog = true, DetectsTrim = true };
+        await leaf.ActivateAsync();
+        var keys = Enumerable.Range(0, 60).Select(i => $"m{i:D2}").ToList();
+        foreach (var key in keys.Take(10))
+            await leaf.Grain.SetAsync(key, new byte[400]);
+        await leaf.Grain.CaptureSnapshotAsync();
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        foreach (var key in keys.Skip(10))
+            await leaf.Grain.SetAsync(key, new byte[400]);
+
+        var births = new List<SiblingInitialization>();
+        var handedOver = new HashSet<string>();
+        leaf.Sibling.InitializeSiblingAsync(Arg.Do<SiblingInitialization>(births.Add)).Returns(Task.CompletedTask);
+        leaf.Sibling.MergeEntriesAsync(Arg.Do<Dictionary<string, Orleans.Lattice.Primitives.LwwValue<byte[]>>>(rows => handedOver.UnionWith(rows.Keys))).Returns(Task.CompletedTask);
+        var undivided = 0;
+        leaf.OnSave = _ =>
+        {
+            undivided += births.Count == 0 ? 1 : 0;
+            return LeafSnapshotSaveOutcome.Kept;
+        };
+        leaf.Crash();
+        leaf.MaxLeafBytes = 2048;
+        foreach (var wal in leaf.Wal)
+            wal.MaxRecordsPerSlice = 1;
+        if (openingCutOff)
+        {
+            var reads = 0;
+            leaf.Wal[1].OnRead = () => ++reads == 3 ? throw new IOException("the log did not answer") : Task.CompletedTask;
+            await Assert.ThatAsync(
+                async () =>
+                {
+                    await leaf.ActivateAsync();
+                    await leaf.Grain.GetAsync("m00");
+                },
+                Throws.Exception);
+            Assert.That(births, Is.Empty, "it does not divide on the way");
+            leaf.Wal[1].OnRead = null;
+            leaf.Crash();
+        }
+
+        await leaf.ActivateAsync();
+        await leaf.Grain.GetAsync("m00");
+
+        Assert.That(undivided, Is.GreaterThan(1), "precondition: it stored snapshots on the way");
+        Assert.That(births, Has.Count.GreaterThanOrEqualTo(3), "it goes on dividing");
+        Assert.That(leaf.Grain.CacheForTest.StateBytes, Is.LessThanOrEqualTo(2048));
+        for (var opening = 0; opening < 2; opening++)
+        {
+            var own = keys.Where(k => string.CompareOrdinal(k, leaf.Row.HighKeyExclusive) < 0).ToList();
+            Assert.That(handedOver.Union(own), Is.EquivalentTo(keys), "each key is on one of the halves");
+            foreach (var key in own)
+                Assert.That(await leaf.Grain.GetAsync(key), Is.Not.Null, key);
+            leaf.Crash();
+            await leaf.ActivateAsync();
+        }
     }
 
     [Test]

@@ -1093,6 +1093,8 @@ Maximum live state size, in bytes, a single leaf may hold before it splits (defa
 
 A key-count bound alone cannot keep a leaf snapshottable. A tree with large values can grow a multi-hundred-megabyte leaf while still holding fewer keys than `MaxLeafKeys`, so it never splits on count. Capturing that leaf's snapshot has to materialise its payload in one contiguous buffer, which fails under heap pressure, and a leaf that cannot capture holds its tree's WAL trim floor down, because the floor is a minimum across every leaf - so one oversized leaf is enough to stop the whole tree reclaiming WAL. The bound is therefore checked on the write path and again on the snapshot-capture path, which divides an over-bound leaf before its payload is materialised (splitting repeatedly, up to eight times per pass), so an already-oversized leaf is repaired even on a tree that has stopped taking writes.
 
+A leaf can be over the bound for a while: **while it opens.** It divides only once it has read all of the write-ahead log it needs, before it answers its first call ([#7042](https://github.com/NSTA1/Orleans.Lattice/issues/7042)). Until then it holds every row of its range in memory, and the snapshots it stores on the way are undivided, in segments. A leaf far over the bound therefore needs memory for all of its rows when it opens.
+
 A leaf holding a single entry larger than the bound is irreducible - a split pivots on a median key and cannot divide one entry - so it is left intact and reported on `orleans.lattice.leaf.byte.overflow` with `outcome=irreducible` rather than split into an empty donor forever. See [Metrics](metrics.md).
 
 **When off:** `0` disables the byte bound and restores pure key-count splitting. The options validator rejects a negative value.

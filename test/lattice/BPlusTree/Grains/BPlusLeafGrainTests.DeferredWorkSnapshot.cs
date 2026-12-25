@@ -71,7 +71,7 @@ public partial class BPlusLeafGrainTests
 
         /// <summary>When set, an opening reads the records of every key this names the leaf's shard for, whichever shard logged them.</summary>
         internal ShardMap? Map { get; set; }
-        internal long MaxLeafBytes { get; init; }
+        internal long MaxLeafBytes { get; set; }
         internal int MaxLeafKeys { get; init; } = 128;
         internal TimeSpan WaitBudget { get; init; } = LatticeOptions.DefaultLeafReplayBarrierWaitBudget;
         internal int Cap { get; init; } = LatticeOptions.DefaultMaxDurableUnresolvedReplayWork;

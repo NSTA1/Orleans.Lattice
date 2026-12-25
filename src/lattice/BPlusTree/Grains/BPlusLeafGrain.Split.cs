@@ -251,6 +251,35 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private const int MaxByteOverflowSplitsPerPass = 8;
 
+    /// <summary>Whether this attempt at the opening has read every partition of the log to the head it found (issue #7042).</summary>
+    private bool _openingHasRead;
+
+    /// <summary>Whether a capture left this leaf over its byte limit because it could not divide yet.</summary>
+    private bool _divisionPutOff;
+
+    private bool IsReadingToOpen => _replayBarrierArmed && !_replayBarrierSatisfied && !_openingHasRead;
+
+    /// <summary>
+    /// Divides a leaf that a capture found over its byte limit while the opening was still reading (issue #7042). It
+    /// takes one more capture, as that is the seam which divides, up to <see cref="MaxByteOverflowSplitsPerPass"/>
+    /// times. Called before the leaf answers anything, so no write and no timer is needed. Best effort: if it fails,
+    /// the next capture divides the leaf.
+    /// </summary>
+    private async Task DividePutOffLeafAsync()
+    {
+        if (!_divisionPutOff)
+        {
+            return;
+        }
+
+        _divisionPutOff = false;
+        var options = await GetOptionsAsync();
+        if (IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
+        {
+            await TryCaptureSnapshotForAdvisoryAsync();
+        }
+    }
+
     /// <summary>
     /// Divides a leaf that is over the <see cref="LatticeOptions.MaxLeafBytes"/>
     /// bound back under it, splitting repeatedly because one split only halves
@@ -391,8 +420,14 @@ internal sealed partial class BPlusLeafGrain
         // applied. The sibling would start reading past it, so the rows it covers would
         // stay live there (issue #6964). The replay applies it before it ends, and the
         // next capture divides the leaf.
-        if (HasUnappliedRangeDelete())
+        // Nor may a leaf divide before its opening has read every partition (issue #7042).
+        // It has no position in one it has not begun, and both halves would take the head
+        // of the log there: a record below it would be read by neither. The capture goes
+        // on undivided, in segments, so an opening that is cut off keeps what it has read,
+        // and DividePutOffLeafAsync divides the leaf once everything is read.
+        if (HasUnappliedRangeDelete() || IsReadingToOpen)
         {
+            _divisionPutOff = true;
             return false;
         }
 

@@ -4441,6 +4441,9 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private async Task ExecuteActivationReplayAsync(CancellationToken cancellationToken)
     {
+        // An attempt that failed after its reading is repeated, and reads anew (issue #7042).
+        _openingHasRead = false;
+
         // Sampled BEFORE the first await and used for the Step 1.5b guard far
         // below, INSTEAD of re-reading state.State.TreeId there.
         //
@@ -5041,6 +5044,7 @@ internal sealed partial class BPlusLeafGrain
         // re-registering at the grown footprint replaces that entry.
         ReleaseResidentFootprint();
         RegisterResidentFootprint(rehydratedFromSnapshot);
+        _openingHasRead = true;
 
         // Step 1.4 - publish this activation's same-silo revision cookie
         // now that the in-memory projection has been rebuilt (issue #2151).
@@ -5091,6 +5095,8 @@ internal sealed partial class BPlusLeafGrain
             _activationSnapshotPending = false;
             await TryCaptureSnapshotForAdvisoryAsync();
         }
+
+        await DividePutOffLeafAsync();
 
         // Step 1.5b - zero-coverage repair (issue #2692). The advisory above
         // fires only when the fall-off-log detector raised it, which is a
