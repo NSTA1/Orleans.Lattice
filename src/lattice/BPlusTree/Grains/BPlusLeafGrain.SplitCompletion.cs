@@ -363,6 +363,8 @@ internal sealed partial class BPlusLeafGrain
         _divisionRefused = false;
         _divisionWatchdogRequests = 0;
         System.Threading.Interlocked.Exchange(ref _divisionWatchdog, null)?.Dispose();
+        if (HasHandOnToStore)
+            TryArmDivisionWatchdog(DivisionWatchdogInitialDelay);
     }
 
     private void LogDivisionRequestFault(Exception ex)

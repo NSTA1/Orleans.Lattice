@@ -352,6 +352,24 @@ public partial class BPlusLeafGrainTests
         Assert.That(StoredKeys(leaf), Has.No.Member("p").And.No.Member("t"));
     }
 
+    /// <summary>The timer serves both, so the end of a division must not stop the attempts to store the hand-over.</summary>
+    [Test]
+    public async Task Leaf_with_a_hand_over_to_store_keeps_trying_when_a_division_request_ends()
+    {
+        var leaf = await LeafWithRowsAboveItsRangeAsync();
+        await leaf.Grain.DriveStarvedCheckpointAsync();
+        await leaf.Grain.CaptureSnapshotAsync();
+        leaf.State.State.LowKeyInclusive = "m";
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        await leaf.Grain.GetLiveRawEntriesAndNextSiblingAsync();
+        leaf.OnSave = null;
+
+        await leaf.Grain.CompleteRequestedDivisionAsync();
+        await ArmedDivisionWatchdog(leaf)!.Turn(CancellationToken.None);
+
+        Assert.That(StoredKeys(leaf), Has.No.Member("p"));
+    }
+
     [Test]
     public async Task Leaf_with_an_empty_range_hands_its_rows_on_once_for_two_callers()
     {
