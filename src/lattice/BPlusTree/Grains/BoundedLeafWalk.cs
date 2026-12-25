@@ -169,7 +169,7 @@ internal sealed class BoundedLeafWalk
     /// <summary>
     /// The key a pass abandoned <em>right now</em> could resume from, or
     /// <see langword="null"/> when the leaf just processed declares no usable
-    /// boundary (issue 2807).
+    /// boundary (issue 2807), or says that it is dividing (#7102).
     /// <para>
     /// <see cref="ResumeFromInclusive"/> answers "where does the next pass
     /// start", and is set only when this pass chose to stop. This answers the
@@ -263,9 +263,10 @@ internal sealed class BoundedLeafWalk
         // leaf begins, so re-descending onto it lands on the leaf that owns
         // the rest of the chain - even if either leaf has split in the
         // meantime, because a split only narrows a leaf's range and the
-        // descent follows whichever leaf now covers the key.
+        // descent follows whichever leaf now covers the key. A leaf that is
+        // dividing still declares its old bound, behind its new sibling (#7102).
         BankableResumeKey =
-            bounds.HighKeyExclusive is { } bound && IsAheadOfStart(bound) ? bound : null;
+            !link.NextBeginsBelowHigh && bounds.HighKeyExclusive is { } bound && IsAheadOfStart(bound) ? bound : null;
 
         // resultsCollected is 1 because the unit of progress here is a leaf
         // processed and a cursor advanced, not a row returned. These walks emit

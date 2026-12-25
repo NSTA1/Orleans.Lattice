@@ -3594,11 +3594,7 @@ internal sealed partial class BPlusLeafGrain(
     }
     /// <inheritdoc />
     public Task<LeafChainLink> GetKeyRangeAndNextSiblingAsync() =>
-        Task.FromResult(new LeafChainLink
-        {
-            KeyRange = CurrentKeyRange(),
-            NextSibling = state.State.NextSibling,
-        });
+        Task.FromResult(CurrentOwnRowsLink());
 
     /// <inheritdoc />
     public Task<LeafPrevChainLink> GetKeyRangeAndPrevSiblingAsync() =>

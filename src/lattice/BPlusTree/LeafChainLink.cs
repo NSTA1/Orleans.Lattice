@@ -28,6 +28,14 @@ internal readonly record struct LeafChainLink
     /// </summary>
     [Id(2)] public bool Dividing { get; init; }
 
+    /// <summary>
+    /// Whether the leaf was dividing and answered only for the rows it still held (#7102).
+    /// <see cref="NextSibling"/> then names the new sibling, which begins below the upper bound this
+    /// leaf declares, so a walk must not go on from that bound. <see langword="false"/> from an older
+    /// build, and from the reads that set <see cref="Dividing"/>.
+    /// </summary>
+    [Id(3)] public bool NextBeginsBelowHigh { get; init; }
+
     /// <summary>Whether that answer already reached the end of the chain.</summary>
     public bool AnsweredToTheEnd => Dividing && KeyRange.HighKeyExclusive is null;
 }

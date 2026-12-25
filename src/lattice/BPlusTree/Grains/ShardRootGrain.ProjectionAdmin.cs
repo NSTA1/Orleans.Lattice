@@ -100,10 +100,10 @@ internal sealed partial class ShardRootGrain
 
             // The duration budget now includes this leaf's reset. The captured
             // bounds still bank a key cursor without reactivating that leaf.
-            var boundary = next is null
+            // A dividing leaf still declares its old bound, behind its new sibling (#7102).
+            var boundary = next is null || link.NextBeginsBelowHigh
                 ? null
                 : ResumeKeyFrom(bounds, resumeFromInclusive, null);
-            var resumeFrom = boundary is not null && scan.Budget.ShouldYield() ? boundary : null;
 
             if (next is null)
             {
@@ -112,13 +112,20 @@ internal sealed partial class ShardRootGrain
                 return new ShardProjectionRebuildPage { LeavesRebuilt = rebuilt };
             }
 
-            if (resumeFrom is not null)
+            if (boundary is not null && scan.Budget.ShouldYield())
             {
-                return new ShardProjectionRebuildPage
+                // An older leaf does not say that it is dividing. This asks the next leaf, which is
+                // not rebuilt yet, never the one that has just been deactivated.
+                if (await BoundedLeafWalk.CanStopBeforeAsync(grainFactory, next.Value, boundary))
                 {
-                    LeavesRebuilt = rebuilt,
-                    ResumeFromInclusive = resumeFrom,
-                };
+                    return new ShardProjectionRebuildPage
+                    {
+                        LeavesRebuilt = rebuilt,
+                        ResumeFromInclusive = boundary,
+                    };
+                }
+
+                boundary = null;
             }
 
             // Bankable checkpoint (issue 2807). Safe to resume from precisely

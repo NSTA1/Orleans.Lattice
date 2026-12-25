@@ -35,7 +35,7 @@ internal sealed partial class BPlusLeafGrain
         Task.FromResult(new LeafCheckpointPage
         {
             CheckpointOffset = state.State.ProjectionCheckpointOffset,
-            Link = new LeafChainLink { KeyRange = CurrentKeyRange(), NextSibling = state.State.NextSibling },
+            Link = CurrentOwnRowsLink(),
         });
 
     /// <summary>
@@ -63,7 +63,7 @@ internal sealed partial class BPlusLeafGrain
         {
             // Read under the gate: a division that has just ended gave the leaf a new
             // successor and a narrower range, and the shard's walk goes on from this link.
-            var link = new LeafChainLink { KeyRange = CurrentKeyRange(), NextSibling = state.State.NextSibling };
+            var link = CurrentOwnRowsLink();
             await ResetProjectionHoldingGateAsync();
             return link;
         }

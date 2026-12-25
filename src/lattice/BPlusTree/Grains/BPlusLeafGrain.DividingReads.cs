@@ -62,6 +62,14 @@ internal sealed partial class BPlusLeafGrain
         Dividing = TryGetMovingHalf(null, out _, out _),
     };
 
+    /// <summary>The link that goes with an answer for this leaf's own rows only.</summary>
+    private LeafChainLink CurrentOwnRowsLink() => new()
+    {
+        KeyRange = CurrentKeyRange(),
+        NextSibling = state.State.NextSibling,
+        NextBeginsBelowHigh = HasInterruptedSplit && LastDivisionSibling is not null,
+    };
+
     /// <summary>
     /// The keys in [<paramref name="from"/>, <paramref name="to"/>) that this leaf's own rows
     /// decide, live or not. Read in the same turn as the rows themselves.

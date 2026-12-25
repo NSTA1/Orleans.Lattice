@@ -24,7 +24,7 @@ internal sealed partial class BPlusLeafGrain
         return new LeafStatsPage
         {
             Stats = stats,
-            Link = new LeafChainLink { KeyRange = CurrentKeyRange(), NextSibling = state.State.NextSibling },
+            Link = CurrentOwnRowsLink(),
         };
     }
 }
