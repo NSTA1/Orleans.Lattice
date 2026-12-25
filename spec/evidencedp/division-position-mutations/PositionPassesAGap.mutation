@@ -1,0 +1,12 @@
+# Pairs with NewHalfSkipsNothing.
+MODULE: PositionPassesAGap
+TARGET: NewHalfSkipsNothing
+CLASS: Invariant
+SUMMARY: the position moves to a record of the leaf, whatever lies between
+PERTURBS: Write
+
+--- FIND
+reads' = [reads EXCEPT ![l][p] = IF @ = head[p] - 1 THEN head[p] ELSE @]
+--- REPLACE
+reads' = [reads EXCEPT ![l][p] = head[p]]
+--- END
