@@ -1,0 +1,12 @@
+# Pairs with OwnRowsAreCurrent.
+MODULE: OldDivisionOpensWithoutTheLog
+TARGET: OwnRowsAreCurrent
+CLASS: Invariant
+SUMMARY: the leaf that finds the division of an older activation opens from its snapshot alone
+PERTURBS: OldBegins
+
+--- FIND
+[k \in Keys |-> Opened(k, TRUE)]]
+--- REPLACE
+[k \in Keys |-> snap[k]]] \* MUTATION
+--- END

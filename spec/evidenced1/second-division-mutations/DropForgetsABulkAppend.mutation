@@ -1,0 +1,13 @@
+# Pairs with NoRowIsLost. It is the only copy.
+MODULE: DropForgetsABulkAppend
+TARGET: NoRowIsLost
+CLASS: Invariant
+SUMMARY: the leaf drops a row that a bulk append still has to hand over
+PERTURBS: Drop
+
+--- FIND
+    /\ Above # {}
+    /\ ~owed
+--- REPLACE
+    /\ Above # {} \* MUTATION
+--- END
