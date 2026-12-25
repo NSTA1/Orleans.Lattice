@@ -1,0 +1,12 @@
+# Pairs with ChainIsInOrder.
+MODULE: DividesAtItsFirstKey
+TARGET: ChainIsInOrder
+CLASS: Invariant
+SUMMARY: a leaf divides at its own first key
+PERTURBS: BeginDivision
+
+--- FIND
+start[l] < s /\ s < end[l]
+--- REPLACE
+start[l] <= s /\ s < end[l]
+--- END

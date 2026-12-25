@@ -1,0 +1,12 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: WriteIgnoresTheRange
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: a leaf keeps a write that lies above its range
+PERTURBS: Write
+
+--- FIND
+![Dest(Route(k), k)] = @ \cup {k}
+--- REPLACE
+![Route(k)] = @ \cup {k}
+--- END

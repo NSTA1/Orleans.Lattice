@@ -1,0 +1,13 @@
+# Pairs with TypeOK.
+MODULE: DivisionCountsTwice
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: the end of a division counts as another one
+PERTURBS: EndDivision
+
+--- FIND
+    /\ UNCHANGED <<start, parent, made, acked>>
+--- REPLACE
+    /\ made' = made + 1
+    /\ UNCHANGED <<start, parent, acked>>
+--- END

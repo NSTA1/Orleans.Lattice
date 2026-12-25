@@ -1,0 +1,12 @@
+# Pairs with ScanFindsEveryKey.
+MODULE: LateRowsAreDropped
+TARGET: ScanFindsEveryKey
+CLASS: Invariant
+SUMMARY: the rows that came late are removed and handed to nobody
+PERTURBS: EndDivision
+
+--- FIND
+ELSE rows[m] \cup {k \in Upper(l) : Takes(d, k) = m}]
+--- REPLACE
+ELSE rows[m]]
+--- END

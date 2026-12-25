@@ -1,0 +1,12 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: HalfIsBornWithoutRows
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the leaf gives up the upper rows, and the new half does not get them
+PERTURBS: BearHalf
+
+--- FIND
+rows' = [rows EXCEPT ![d.half] = Upper(l), ![l] = @ \ Upper(l)]
+--- REPLACE
+rows' = [rows EXCEPT ![l] = @ \ Upper(l)]
+--- END
