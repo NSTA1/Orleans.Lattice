@@ -131,6 +131,7 @@ one step, and nothing in it waits on anything.
   another one. The capture read the log by the tree's logical name, so every increment after such a
   move was empty (#7110). Now the cut names the copy its offsets belong to, and the capture
   falls back to a full backup if the tree is on another one, or moves to one during the drain.
+  A full backup whose snapshot was taken from another copy than its offsets names none.
   Pinned by `LatticeBackupIncrementalSagaConsistencyTests.An_increment_holds_what_was_written_after_the_tree_moved_to_another_copy`.
   Production symbols: `BackupConsistencyCut.WalTreeId`, `BackupConsistencyCut.WalTreeLineage`.
 - **A change of a counter, set or map.** The module's records hold whole values. In production

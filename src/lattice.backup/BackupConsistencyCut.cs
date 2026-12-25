@@ -90,7 +90,8 @@ public sealed record BackupConsistencyCut
     /// The physical copy of the tree whose write-ahead log <see cref="WalPartitionOffsets"/>
     /// belong to (issue #7110). An online resize, or a restore by a switch to a copy, gives the
     /// tree another copy with a log of its own. An incremental backup resumes from the offsets
-    /// only if the tree still is on this copy. <c>null</c> for a manifest captured before this field existed.
+    /// only if the tree still is on this copy. <c>null</c> for a manifest captured before this field existed,
+    /// and for a full backup whose tree moved between the read of the offsets and the snapshot.
     /// </summary>
     [Id(5)]
     public string? WalTreeId { get; init; }

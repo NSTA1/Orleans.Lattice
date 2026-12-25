@@ -132,6 +132,54 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
         Assert.That(await _cluster.GrainFactory.GetGrain<ILattice>($"{treeId}-restored").GetAsync("k"), Is.EqualTo(Bytes("new")));
     }
 
+    /// <summary>
+    /// A full backup reads the heads of the log, and only then is its tree resized: its rows are those of the
+    /// new copy. The resize is undone. The backup must not pass for one of the old copy.
+    /// </summary>
+    [Test]
+    public async Task A_full_backup_whose_tree_moved_before_the_scan_carries_no_increment([Values] bool set)
+    {
+        var treeId = TreeName("between");
+        var tree = _cluster.GrainFactory.GetGrain<ILattice>(treeId);
+        await tree.SetAsync("a", Bytes("old"));
+        await tree.SetAsync("b", Bytes("old"));
+        var other = TreeName("between-other");
+        await _cluster.GrainFactory.GetGrain<ILattice>(other).SetAsync("k", Bytes("old"));
+        var moved = false;
+        async Task MoveAsync()
+        {
+            await ResizeAsync(tree, treeId);
+            await tree.SetAsync("a", Bytes("resized"));
+            await tree.DeleteAsync("b");
+            moved = true;
+        }
+
+        // A set reads the heads of every member before its fence. A single tree takes its gate only in the open.
+        if (set) SagaCallGate.BeforeNextCaptureGate(MoveAsync);
+        else SagaCallGate.BeforeNextSnapshotOpen(MoveAsync);
+        var scope = BackupScopeSelector.WholeTree(treeId);
+        var baseBackup = set
+            ? (await Capture.CaptureSetAsync(new LatticeBackupSetCaptureRequest("set", [scope, BackupScopeSelector.WholeTree(other)], crossTreeConsistent: true)))
+                .Members.Single(m => m.Manifest.Scope.TreeId == treeId)
+            : await Capture.CaptureAsync(new LatticeBackupCaptureRequest("base", scope));
+        Assert.That(moved, Is.True, "precondition: the tree has moved during the capture");
+        Assert.That((await RestoreAsync(baseBackup, "a", "b")).Values, Is.EqualTo(new[] { "resized", null }), "precondition: the rows of the new copy");
+        await _cluster.GrainFactory.GetGrain<ITreeResizeGrain>(treeId).UndoResizeAsync();
+        await tree.SetAsync("c", Bytes("new"));
+
+        var next = await IncrementAsync(treeId, baseBackup.BackupId);
+        await Restore.RestoreAsync(new LatticeRestoreRequest(next.BackupId, targetTreeId: $"{treeId}-next"));
+
+        var restored = _cluster.GrainFactory.GetGrain<ILattice>($"{treeId}-next");
+        Assert.Multiple(async () =>
+        {
+            Assert.That(next.Manifest.Kind, Is.EqualTo(BackupKind.Full));
+            Assert.That(await restored.GetAsync("a"), Is.EqualTo(Bytes("old")), "a");
+            Assert.That(await restored.GetAsync("b"), Is.EqualTo(Bytes("old")), "b");
+            Assert.That(await restored.GetAsync("c"), Is.EqualTo(Bytes("new")), "c");
+        });
+    }
+
     /// <summary>A manifest of v10.6.0 or earlier does not say from which copy it was taken.</summary>
     [TestCase(false, false)]
     [TestCase(true, false)]

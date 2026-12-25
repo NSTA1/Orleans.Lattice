@@ -413,10 +413,13 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
         private static volatile string? s_failPrepareOn;
         private static volatile Hold? s_decision;
         private static volatile Hold? s_terminals;
-        private static Func<Task>? s_beforeCaptureGate;
+        private static (string Method, Func<Task> Action)? s_before;
 
         /// <summary>Runs <paramref name="action"/> once, before the next capture takes its decision gate.</summary>
-        internal static void BeforeNextCaptureGate(Func<Task> action) => s_beforeCaptureGate = action;
+        internal static void BeforeNextCaptureGate(Func<Task> action) => s_before = (nameof(ITxRegistryGrain.AcquireCaptureGateAsync), action);
+
+        /// <summary>Runs <paramref name="action"/> once, before the next capture opens its snapshot.</summary>
+        internal static void BeforeNextSnapshotOpen(Func<Task> action) => s_before = (nameof(ILattice.OpenSnapshotEntryCursorAsync), action);
 
         internal static void FailPrepareOn(string shardKey) => s_failPrepareOn = shardKey;
 
@@ -432,7 +435,7 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
         internal static void Reset()
         {
             s_failPrepareOn = null;
-            s_beforeCaptureGate = null;
+            s_before = null;
             foreach (var hold in s_prepareHolds.Values) hold.Release.TrySetResult();
             s_prepareHolds.Clear();
             s_prepareObserved.Clear();
@@ -446,10 +449,10 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
         {
             var target = context.TargetId.Key.ToString() ?? string.Empty;
             var method = context.MethodName;
-            if (method == nameof(ITxRegistryGrain.AcquireCaptureGateAsync)
-                && Interlocked.Exchange(ref s_beforeCaptureGate, null) is { } beforeCaptureGate)
+            if (s_before is { } before && before.Method == method)
             {
-                await beforeCaptureGate();
+                s_before = null;
+                await before.Action();
             }
 
             // A saga's prepare reaches a shard through either method (issue #6900).

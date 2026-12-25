@@ -1116,8 +1116,8 @@ internal sealed class LatticeBackupCaptureService(
             // this cut. Any entry that lands between this read and the snapshot freeze
             // is re-read forward by the increment (a benign last-writer-wins overlap)
             // rather than lost.
-            // The copy is read before them. If the tree moves in between, the next increment
-            // finds it on another copy and becomes a full backup (issue #7110).
+            // The copy is read before them. The tree can move before the snapshot opens, so the
+            // manifest names this copy only if the snapshot was taken from it (issue #7110).
             var log = await ResolveLogAsync(treeId).ConfigureAwait(false);
             var walPartitionOffsets = await CaptureWalHeadsAsync(log.TreeId, cancellationToken).ConfigureAwait(false);
             return new PreparedTree(scope, lattice, log, walPartitionOffsets, inScopeCount, stopwatch.Elapsed);
@@ -1302,8 +1302,15 @@ internal sealed class LatticeBackupCaptureService(
                 var topology = await BuildTopologyAsync(lattice, startInclusive, endExclusive, cancellationToken, logger)
                     .ConfigureAwait(false);
                 var consistencyCut = BuildConsistencyCut(
-                    coordinate, collector.HighestHlc, collector.PerOriginHighWater, pinned.WalPartitionOffsets)
-                    with { WalTreeId = pinned.Log.TreeId, WalTreeLineage = pinned.Log.Lineage };
+                    coordinate, collector.HighestHlc, collector.PerOriginHighWater, pinned.WalPartitionOffsets);
+
+                // Offsets of one copy and rows of another carry no increment, not even once the tree is
+                // back on the first copy. Without a name the next increment becomes a full backup.
+                if (string.Equals(coordinate.PhysicalTreeId, pinned.Log.TreeId, StringComparison.Ordinal))
+                {
+                    consistencyCut = consistencyCut with { WalTreeId = pinned.Log.TreeId, WalTreeLineage = pinned.Log.Lineage };
+                }
+
                 var provenance = BuildProvenance(collector.PerOriginHighWater);
 
                 // An empty provenance is expected on a local-only tree and alarming on a
