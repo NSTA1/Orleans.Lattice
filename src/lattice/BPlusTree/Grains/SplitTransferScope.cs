@@ -17,21 +17,27 @@ internal static class SplitTransferScope
     private const string DeletesUnknownUpToKey = "lattice.split.transfer.deletes-unknown-up-to";
     private const string KindsKey = "lattice.split.transfer.kinds";
     private const string TreeKindKey = "lattice.split.transfer.tree-kind";
+    private const string CopiesKey = "lattice.split.transfer.copies";
 
     /// <summary>What a donor says about the rows it transfers (issue #7080). One of an earlier build says nothing.</summary>
     /// <param name="DeletesUnderRows">The newest delete it knows under each row that stands on one.</param>
     /// <param name="DeletesUnknownUpTo">Rows stamped up to here may stand on a delete it does not know.</param>
     /// <param name="Kinds">The kind of each row it knows one of, where that is not the whole tree's.</param>
     /// <param name="TreeKind">The kind the whole tree is declared for, if it is.</param>
+    /// <param name="CopiesUnderRows">The newest copy from another shard in each CRDT row that holds one, by the stamp it was sent with (issue #7088).</param>
     internal readonly record struct Notes(
         Dictionary<string, HybridLogicalClock>? DeletesUnderRows,
         HybridLogicalClock? DeletesUnknownUpTo,
         Dictionary<string, LatticeMergeMode>? Kinds,
-        LatticeMergeMode? TreeKind = null)
+        LatticeMergeMode? TreeKind = null,
+        Dictionary<string, HybridLogicalClock>? CopiesUnderRows = null)
     {
         /// <summary>The kind of CRDT value <paramref name="key"/> holds; <see langword="null"/> for a plain value and when the donor did not say.</summary>
         internal LatticeMergeMode? KindOf(string key) =>
             (Kinds?.TryGetValue(key, out var own) == true ? own : TreeKind) is { } kind and not LatticeMergeMode.LwwRegister ? kind : null;
+
+        /// <summary>The newest copy <paramref name="key"/>'s row holds, if the donor named one.</summary>
+        internal HybridLogicalClock? CopyUnder(string key) => CopiesUnderRows?.TryGetValue(key, out var copy) == true ? copy : null;
 
         internal HybridLogicalClock? DeleteUnder(string key) => DeletesUnderRows?.TryGetValue(key, out var delete) == true ? delete : null;
     }
@@ -46,7 +52,8 @@ internal static class SplitTransferScope
             RequestContext.Get(DeletesKey) as Dictionary<string, HybridLogicalClock>,
             RequestContext.Get(DeletesUnknownUpToKey) as HybridLogicalClock?,
             RequestContext.Get(KindsKey) as Dictionary<string, LatticeMergeMode>,
-            RequestContext.Get(TreeKindKey) as LatticeMergeMode?);
+            RequestContext.Get(TreeKindKey) as LatticeMergeMode?,
+            RequestContext.Get(CopiesKey) as Dictionary<string, HybridLogicalClock>);
         RemoveNotes();
         return notes;
     }
@@ -57,6 +64,7 @@ internal static class SplitTransferScope
         RequestContext.Remove(DeletesUnknownUpToKey);
         RequestContext.Remove(KindsKey);
         RequestContext.Remove(TreeKindKey);
+        RequestContext.Remove(CopiesKey);
     }
 
     /// <summary>Whether the call in flight is a split donor's transfer.</summary>
@@ -70,6 +78,7 @@ internal static class SplitTransferScope
         if (notes.DeletesUnderRows is { } deletes) RequestContext.Set(DeletesKey, deletes);
         if (notes.DeletesUnknownUpTo is { } unknownUpTo) RequestContext.Set(DeletesUnknownUpToKey, unknownUpTo);
         if (notes.Kinds is { } kinds) RequestContext.Set(KindsKey, kinds);
+        if (notes.CopiesUnderRows is { } copies) RequestContext.Set(CopiesKey, copies);
         if (notes.TreeKind is { } treeKind) RequestContext.Set(TreeKindKey, treeKind);
         try
         {

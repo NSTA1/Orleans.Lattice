@@ -4539,8 +4539,8 @@ internal sealed partial class BPlusLeafGrain(
         {
             walRented = entries.Count >= CommitSetManyPoolThreshold;
             walEntries = walRented
-                ? ArrayPool<WalRecord>.Shared.Rent(entries.Count)
-                : new WalRecord[entries.Count];
+                ? ArrayPool<WalRecord>.Shared.Rent(entries.Count + (notes.CopiesUnderRows?.Count ?? 0))
+                : new WalRecord[entries.Count + (notes.CopiesUnderRows?.Count ?? 0)];
         }
 
         try
@@ -4575,6 +4575,14 @@ internal sealed partial class BPlusLeafGrain(
                     JoinedAs = incoming.IsTombstone ? null : notes.KindOf(key),
                     BuildsOnDelete = notes.DeleteUnder(key),
                 };
+                if (notes.CopyUnder(key) is { } copy)
+                {
+                    // So that an opening knows it too: read as a copy that the row already holds. With the row's value, as
+                    // an older build that reads it beside the copy itself keeps one of the two. Views and replication
+                    // skip maintenance records.
+                    walEntries[walCount] = walEntries[walCount - 1] with { Timestamp = copy, JoinedAs = LatticeMergeMode.LwwRegister, Category = MutationCategory.Maintenance };
+                    walCount++;
+                }
             }
         }
 
@@ -4669,6 +4677,10 @@ internal sealed partial class BPlusLeafGrain(
         foreach (var (key, incoming) in entries)
         {
             StoreHandedOver(key, incoming with { IsMigrated = true }, notes.KindOf(key), notes.DeleteUnder(key));
+            if (notes.CopyUnder(key) is { } copy)
+                NoteCopyUnder(key, copy);
+            if (notes.DeletesUnknownUpTo is null && SplitTransferScope.IsTransfer && !IsCrdtTree && !incoming.IsTombstone)
+                (_rowsWithoutNotes ??= new(StringComparer.Ordinal))[key] = incoming.Timestamp;
         }
 
         // The old leaf may not know every delete under these rows.

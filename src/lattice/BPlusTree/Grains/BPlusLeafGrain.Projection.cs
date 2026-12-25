@@ -1612,7 +1612,7 @@ internal sealed partial class BPlusLeafGrain
         MergeIntoProjection(mutation.Key, mutation.IsMerge ? incoming : SettledAgainstDeletes(mutation.Key, incoming));
         if (!meetsValue && mutation is { IsMerge: true, JoinedAs: { } told and not LatticeMergeMode.LwwRegister }
             && Cache.TryPeekRow(mutation.Key, out var stored, out _) && !stored.IsTombstone)
-            Cache.SetHandedOverMode(mutation.Key, told);
+            Cache.SetMergeMode(mutation.Key, told);
         AdvanceProjectionClock(mutation.Timestamp);
         // A replayed terminal backstop settled its key here (issue #4545). The
         // record does not say whether it carried a prepare stamp, so it is

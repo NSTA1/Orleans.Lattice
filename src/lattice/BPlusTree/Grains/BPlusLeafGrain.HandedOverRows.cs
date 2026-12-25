@@ -48,7 +48,7 @@ internal sealed partial class BPlusLeafGrain
         var shape = ResolveCrdtShapeRegistry().TryGet(LogicalTreeId(state.State.TreeId!), mode);
         foreach (var (key, row) in rows)
         {
-            if (!row.IsTombstone && (Cache.GetMergeMode(key) ?? Cache.GetHandedOverMode(key)) is null && !IsStateOf(shape, row.Value))
+            if (!row.IsTombstone && Cache.GetMergeMode(key) is null && !IsStateOf(shape, row.Value))
                 (plain ??= new(StringComparer.Ordinal)).Add(key);
         }
 
@@ -94,6 +94,7 @@ internal sealed partial class BPlusLeafGrain
     {
         Dictionary<string, HybridLogicalClock>? deletes = null;
         Dictionary<string, LatticeMergeMode>? kinds = null;
+        Dictionary<string, HybridLogicalClock>? copies = null;
         foreach (var (key, row) in rows)
         {
             if (row.IsTombstone)
@@ -102,9 +103,11 @@ internal sealed partial class BPlusLeafGrain
                 (deletes ??= new(StringComparer.Ordinal))[key] = delete;
             if (KindOfItsOwn(key, plain) is { } kind)
                 (kinds ??= new(StringComparer.Ordinal))[key] = kind;
+            if (CopyToName(key) is { } copy)
+                (copies ??= new(StringComparer.Ordinal))[key] = copy;
         }
 
-        return new(deletes, _deletesUnknownUpTo, kinds, IsCrdtTree ? ResolveMergeMode() : null);
+        return new(deletes, _deletesUnknownUpTo, kinds, IsCrdtTree ? ResolveMergeMode() : null, copies);
     }
 
     /// <summary>
@@ -119,7 +122,7 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>The kind of a row, unless it is the whole tree's: also that of a plain value in a tree declared for a CRDT.</summary>
     private LatticeMergeMode? KindOfItsOwn(string key, HashSet<string>? plain) =>
         plain?.Contains(key) == true ? LatticeMergeMode.LwwRegister
-        : (Cache.GetMergeMode(key) ?? Cache.GetHandedOverMode(key)) is { } kind && kind != ResolveMergeMode() ? kind : null;
+        : Cache.GetMergeMode(key) is { } kind && kind != ResolveMergeMode() ? kind : null;
 
     private IEnumerable<Dictionary<string, LwwValue<byte[]>>> CutWithNotes(Dictionary<string, LwwValue<byte[]>> rows, HashSet<string>? plain, long budgetBytes)
     {
@@ -164,10 +167,11 @@ internal sealed partial class BPlusLeafGrain
             return 0;
         var named = DeleteToName(key, row) is not null;
         var kind = KindOfItsOwn(key, plain) is not null;
-        if (!named && !kind)
+        var copy = CopyToName(key) is not null;
+        if (!named && !kind && !copy)
             return 0;
         var keyBytes = LeafEntryCache.EntryBytes(key, null);
-        return (named ? keyBytes + DeleteNoteBytes : 0) + (kind ? keyBytes + KindNoteBytes : 0);
+        return (named ? keyBytes + DeleteNoteBytes : 0) + (copy ? keyBytes + DeleteNoteBytes : 0) + (kind ? keyBytes + KindNoteBytes : 0);
     }
 
     /// <summary>
@@ -188,7 +192,7 @@ internal sealed partial class BPlusLeafGrain
         {
             StoreEntry(key, row);
             if (kind is { } told)
-                Cache.SetHandedOverMode(key, told);
+                Cache.SetMergeMode(key, told);
             if (delete is { } known)
             {
                 NoteDeleteUnder(key, known);

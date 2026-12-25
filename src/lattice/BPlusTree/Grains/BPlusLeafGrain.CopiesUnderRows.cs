@@ -30,9 +30,21 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void NoteCopyUnder(string key)
     {
-        if (Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && !IsCrdtRow(key))
+        if (Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && !IsCrdtRow(key)
+            && !(_rowsWithoutNotes?.TryGetValue(key, out var sent) == true && sent == row.Timestamp))
             (_copiesUnderRows ??= [])[key] = row.Timestamp;
     }
+
+    /// <summary>
+    /// Rows a division of an older build handed over, with the stamps they came with (issue #7088). That build does not
+    /// say whether such a row holds changes of its own beside a copy, so the row's stamp may be above the copy's. Later
+    /// copies are then joined, as that build does. Only for this activation: the log does not tell these rows apart.
+    /// </summary>
+    private Dictionary<string, HybridLogicalClock>? _rowsWithoutNotes;
+
+    /// <summary>The newest copy in the row of <paramref name="key"/>, for the leaf a division hands the row to.</summary>
+    private HybridLogicalClock? CopyToName(string key) =>
+        _copiesUnderRows?.TryGetValue(key, out var copy) == true && IsCrdtRow(key) ? copy : null;
 
     /// <summary>The copy sent with <paramref name="stamp"/> is in the CRDT row of <paramref name="key"/> now.</summary>
     private void NoteCopyUnder(string key, HybridLogicalClock stamp)

@@ -427,26 +427,42 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>
     /// What a division says about its rows repeats their keys, so it counts against the bytes of a slice: with long keys,
-    /// small counters and a delete under each, it is larger than the rows. Rows it says nothing about go as they were cut.
+    /// small counters and a delete or a shard move's copy under each, it is larger than the rows. Rows it says nothing about
+    /// go as they were cut.
     /// </summary>
     [Test]
-    public async Task Notes_of_a_division_count_against_the_slice([Values] bool counters, [Values] bool declared)
+    public async Task Notes_of_a_division_count_against_the_slice([Values("plain", "deleted before", "copied")] string rowsAre, [Values] bool declared)
     {
         const long Budget = 16 * 1024;
         var oldLeaf = CreateGrain(new FakePersistentState<LeafNodeState> { State = { TreeId = "test-tree" } },
             mergeModeResolver: new FixedMergeModeResolver(declared ? LatticeMergeMode.GCounter : LatticeMergeMode.LwwRegister));
+        var otherShard = CreateGrain(new FakePersistentState<LeafNodeState> { State = { TreeId = "test-tree" } },
+            mergeModeResolver: new FixedMergeModeResolver(declared ? LatticeMergeMode.GCounter : LatticeMergeMode.LwwRegister));
         for (var i = 0; i < 40; i++)
         {
             var key = $"{i:D2}{new string('k', 500)}";
-            if (!counters)
+            if (rowsAre == "plain")
             {
                 await oldLeaf.SetAsync(key, [1]);
                 continue;
             }
 
             await oldLeaf.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes("a", 5));
+            if (rowsAre == "copied")
+            {
+                await otherShard.MergeManyAsync(new() { [key] = oldLeaf.EntriesForTest[key] }, isCrossShardMigration: true);
+                continue;
+            }
+
             await oldLeaf.DeleteAsync(key);
             await oldLeaf.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes("a", 7));
+        }
+
+        if (rowsAre == "copied")
+        {
+            foreach (var key in oldLeaf.EntriesForTest.Keys.ToArray())
+                await otherShard.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes("b", 7));
+            oldLeaf = otherShard;
         }
 
         using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
@@ -458,21 +474,22 @@ public partial class BPlusLeafGrainTests
         await oldLeaf.HandOverAsync(newLeaf, sent, Budget);
 
         Assert.That(calls.SelectMany(c => c.Rows.Keys), Is.EquivalentTo(sent.Keys), "every row once");
-        if (!counters)
+        if (rowsAre == "plain" || (rowsAre == "copied" && declared))
         {
             // In a declared tree a plain value is the exception, and says so.
-            Assert.That(calls, declared ? Has.Count.GreaterThan(1) : Has.Count.EqualTo(1));
-            Assert.That(calls.SelectMany(c => c.Rows.Keys.Select(c.Notes.KindOf)), Is.All.Null);
+            Assert.That(calls, declared && rowsAre == "plain" ? Has.Count.GreaterThan(1) : Has.Count.EqualTo(1));
+            Assert.That(calls.SelectMany(c => c.Rows.Keys.Select(c.Notes.KindOf)), Is.All.EqualTo(rowsAre == "plain" ? null : (LatticeMergeMode?)LatticeMergeMode.GCounter));
             return;
         }
 
         Assert.That(calls, Has.Count.GreaterThan(1));
         foreach (var (rows, notes) in calls)
         {
-            Assert.That(notes.DeletesUnderRows?.Keys, Is.EquivalentTo(rows.Keys));
+            var stamps = rowsAre == "copied" ? notes.CopiesUnderRows : notes.DeletesUnderRows;
+            Assert.That(stamps?.Keys, Is.EquivalentTo(rows.Keys));
             Assert.That(rows.Keys.Select(notes.KindOf), Is.All.EqualTo(LatticeMergeMode.GCounter));
             Assert.That(notes.Kinds, declared ? Is.Null : Is.Not.Null, "a declared tree says it once");
-            var context = new Dictionary<string, object> { ["deletes"] = notes.DeletesUnderRows! };
+            var context = new Dictionary<string, object> { ["stamps"] = stamps! };
             if (notes.Kinds is not null) context["kinds"] = notes.Kinds;
             var bytes = rows.Sum(r => LeafEntryCache.EntryBytes(r.Key, r.Value.Value)) + serializer.SerializeToArray(context).Length;
             Assert.That(bytes, Is.LessThanOrEqualTo(Budget));
