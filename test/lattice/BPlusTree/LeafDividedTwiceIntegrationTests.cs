@@ -222,7 +222,10 @@ public sealed class LeafDividedTwiceIntegrationTests
                 more[$"k37x{i:D2}"] = LwwValue<byte[]>.Create(Encoding.UTF8.GetBytes("more"), new HybridLogicalClock { WallClockTicks = DateTime.UtcNow.Ticks });
             }
 
+            // The full leaf asks the one before it first (issue #7084). That would open the empty leaf, which then hands its row on too early for this case.
+            HoldFilter.AnswersForTheEmptyLeaf = true;
             var split = await Leaf(fullId).MergeManyAsync(more);
+            HoldFilter.AnswersForTheEmptyLeaf = false;
             Assert.That(split?.PromotedKey, Is.Not.Null, "precondition: the full leaf divided again");
             await shard.LinkLeafSplitFromCaptureAsync(split!);
             Assert.That(string.CompareOrdinal(split!.PromotedKey, "k38c"), Is.LessThanOrEqualTo(0), "precondition: the counter moved on");
@@ -527,9 +530,17 @@ public sealed class LeafDividedTwiceIntegrationTests
 
     private sealed class HoldFilter : IOutgoingGrainCallFilter
     {
+        internal static volatile bool AnswersForTheEmptyLeaf;
+
         public async Task Invoke(IOutgoingGrainCallContext context)
         {
             await Hold.PassAsync(context);
+            if (AnswersForTheEmptyLeaf && context.MethodName == nameof(IBPlusLeafGrain.GetKeyRangeAndPrevSiblingAsync))
+            {
+                context.Result = new LeafPrevChainLink { DividedInto = context.SourceId };
+                return;
+            }
+
             await context.Invoke();
         }
     }

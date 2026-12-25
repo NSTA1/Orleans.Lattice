@@ -11,7 +11,7 @@ public partial class BPlusLeafGrainTests
     /// Issue #7040: a leaf [, m) that opened with the live rows "p" and "t", which an earlier
     /// division moved to its next leaf.
     /// </summary>
-    private static async Task<DeferredWorkLeaf> LeafWithRowsAboveItsRangeAsync(bool bulkAppendPending = false, bool hasNext = true)
+    private static async Task<DeferredWorkLeaf> LeafWithRowsAboveItsRangeAsync(bool bulkAppendPending = false, bool hasNext = true, string? nextFrom = "m")
     {
         var leaf = new DeferredWorkLeaf { WritesLog = true, Timers = [] };
         leaf.ShardRoot.GetSamplingStatusAsync().Returns(new ShardSamplingStatus { HasPendingBulkOperation = bulkAppendPending });
@@ -28,6 +28,7 @@ public partial class BPlusLeafGrainTests
         }
 
         leaf.State.State.HighKeyExclusive = "m";
+        leaf.Sibling.GetKeyRangeAndNextSiblingAsync().Returns(new LeafChainLink { KeyRange = new LeafKeyRange { LowKeyInclusive = nextFrom } });
         leaf.State.State.NextSibling = hasNext ? GrainId.Create("leaf", Guid.NewGuid().ToString("N")) : null;
         return leaf;
     }
@@ -74,6 +75,38 @@ public partial class BPlusLeafGrainTests
         await leaf.Grain.GetLiveRawEntriesAndNextSiblingAsync();
 
         Assert.That(leaf.Grain.CacheForTest.ContainsKey("p"), Is.True);
+    }
+
+    /// <summary>A damaged chain names a leaf that does not begin at the bound: these rows may be the only copy (issue #7084).</summary>
+    [TestCase("p")]
+    [TestCase("c")]
+    [TestCase(null)]
+    public async Task Rows_above_the_range_stay_and_are_not_handed_on_when_the_next_leaf_does_not_begin_at_the_bound(string? nextFrom)
+    {
+        var leaf = await LeafWithRowsAboveItsRangeAsync(nextFrom: nextFrom);
+
+        await leaf.Grain.GetLiveRawEntriesAndNextSiblingAsync();
+        await SplitTransferScope.RunAsync(() => leaf.Grain.MergeEntriesAsync(new() { ["q"] = new LwwValue<byte[]> { Value = DeferredWorkValue("late"), Timestamp = new HybridLogicalClock { WallClockTicks = 100 } } }));
+
+        await leaf.Sibling.DidNotReceive().MergeEntriesAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>());
+        Assert.That(new[] { "p", "q", "t" }.Where(leaf.Grain.CacheForTest.ContainsKey), Is.EquivalentTo(new[] { "p", "q", "t" }));
+    }
+
+    [Test]
+    public async Task Late_rows_of_a_division_go_to_the_leaf_that_begins_at_the_bound()
+    {
+        var leaf = await LeafWithRowsAboveItsRangeAsync();
+        var sent = new List<string>();
+        leaf.Sibling.MergeEntriesAsync(Arg.Do<Dictionary<string, LwwValue<byte[]>>>(rows => sent.AddRange(rows.Keys))).Returns(Task.CompletedTask);
+
+        await SplitTransferScope.RunAsync(() => leaf.Grain.MergeEntriesAsync(new()
+        {
+            ["b"] = new LwwValue<byte[]> { Value = DeferredWorkValue("late"), Timestamp = new HybridLogicalClock { WallClockTicks = 100 } },
+            ["q"] = new LwwValue<byte[]> { Value = DeferredWorkValue("late"), Timestamp = new HybridLogicalClock { WallClockTicks = 100 } },
+        }));
+
+        Assert.That(sent, Is.EqualTo(new[] { "q" }));
+        Assert.That((leaf.Grain.CacheForTest.ContainsKey("b"), leaf.Grain.CacheForTest.ContainsKey("q")), Is.EqualTo((true, false)));
     }
 
     /// <summary>The division that was open when the leaf's silo stopped moves [c, m) and nothing above it.</summary>

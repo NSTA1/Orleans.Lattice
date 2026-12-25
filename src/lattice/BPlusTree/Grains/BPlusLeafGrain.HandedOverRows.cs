@@ -70,18 +70,18 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Hands <paramref name="rows"/> to the next leaf as the division would have, which passes on what is past its own
-    /// range. Not to a leaf that begins below this one's bound: only a damaged chain names one, and in such a chain the
-    /// rows could go round for ever.
+    /// range. Only to a leaf that begins exactly at this one's bound: a damaged chain can name another, and there no
+    /// read would find the rows, or they could go round for ever.
     /// </summary>
     /// <returns>Whether the next leaf has them.</returns>
     private async Task<bool> HandOnAsync(Dictionary<string, LwwValue<byte[]>> rows, SplitTransferScope.Notes notes)
     {
         var (nextId, bound) = (NextOwner!.Value, state.State.HighKeyExclusive);
         var next = grainFactory.GetGrain<IBPlusLeafGrain>(nextId);
-        if ((await next.GetKeyRangeAndNextSiblingAsync()).KeyRange.LowKeyInclusive is not { } from || string.CompareOrdinal(from, bound) < 0)
+        if ((await next.GetKeyRangeAndNextSiblingAsync()).KeyRange.LowKeyInclusive != bound)
         {
             ResolveLogger()?.LogWarning(
-                "Leaf {LeafId} of tree {TreeId} was handed {Rows} rows of an interrupted division above its bound '{Bound}' and cannot pass them on: the next leaf in the chain, {Next}, begins before it. Reads do not find these keys.",
+                "Leaf {LeafId} of tree {TreeId} was handed {Rows} rows of an interrupted division above its bound '{Bound}' and cannot pass them on: the next leaf in the chain, {Next}, does not begin there. Reads do not find these keys.",
                 context.GrainId, state.State.TreeId, rows.Count, bound, nextId);
             return false;
         }

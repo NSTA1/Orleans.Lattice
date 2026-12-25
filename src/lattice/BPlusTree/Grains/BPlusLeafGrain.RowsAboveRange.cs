@@ -68,6 +68,12 @@ internal sealed partial class BPlusLeafGrain
         {
             if ((await DivisionShardRoot().GetSamplingStatusAsync()).HasPendingBulkOperation)
                 return false;
+
+            // Without the leaf that begins at the bound the chain is damaged, and a resumed division may have left
+            // the only copy here (issue #7084).
+            var next = grainFactory.GetGrain<IBPlusLeafGrain>(NextOwner!.Value);
+            if ((await next.GetKeyRangeAndNextSiblingAsync()).KeyRange.LowKeyInclusive != state.State.HighKeyExclusive)
+                return false;
         }
         catch (Exception ex)
         {

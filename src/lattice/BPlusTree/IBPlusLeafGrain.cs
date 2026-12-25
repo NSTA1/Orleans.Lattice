@@ -923,6 +923,11 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     /// Like <see cref="GetKeyRangeAndNextSiblingAsync"/>, it answers from
     /// persisted topology state and does not wait for a WAL replay.
     /// </summary>
+    /// <remarks>
+    /// Interleaves (issue #7084): a leaf that a division has made asks the leaf before it, which
+    /// may be waiting for the new one in the turn that divides it.
+    /// </remarks>
+    [AlwaysInterleave]
     Task<LeafPrevChainLink> GetKeyRangeAndPrevSiblingAsync();
 
     /// <summary>

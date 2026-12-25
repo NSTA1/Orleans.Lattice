@@ -1079,6 +1079,11 @@ internal sealed partial class BPlusLeafGrain
             return await CompleteSplitAsync(null);
         }
 
+        if (await IsDonorStillDividingAsync())
+        {
+            return null;
+        }
+
         // Only the median key is needed to pivot the split. Asking the cache's
         // ordered key view for it looks free - it reads as a projection over an
         // in-memory dictionary - but Keys calls HydrateAll() first, so placing

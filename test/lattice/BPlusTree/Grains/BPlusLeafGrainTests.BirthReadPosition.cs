@@ -216,7 +216,7 @@ public partial class BPlusLeafGrainTests
         born.Sibling.InitializeSiblingAsync(Arg.Do<SiblingInitialization>(second.Add)).Returns(Task.CompletedTask);
 
         // It is told that the donor has ended, or it would wait for that (issue #7084).
-        born.Sibling.GetKeyRangeAndPrevSiblingAsync().Returns(new LeafPrevChainLink { KeyRange = new LeafKeyRange { HighKeyExclusive = "" } });
+        born.Sibling.GetKeyRangeAndPrevSiblingAsync().Returns(new LeafPrevChainLink { DividedInto = born.Id });
 
         await pair.DivideAsync();
 
