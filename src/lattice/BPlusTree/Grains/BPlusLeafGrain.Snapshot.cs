@@ -1993,6 +1993,7 @@ internal sealed partial class BPlusLeafGrain
             var batchesOpenElsewhere = CaptureBatchesOpenElsewhere();
             var deletesUnknownUpTo = _deletesUnknownUpTo;
             var replayWorkHeld = _replayWorkAwaitingSnapshot?.ToArray();
+            var handOnsHeld = _handOns;
             var offeredBefore = OfferSnapshotCoverage(perPartitionOffsets);
             var cacheRows = Cache.EnumerateRows();
             var rowCount = Cache.Count;
@@ -2237,6 +2238,7 @@ internal sealed partial class BPlusLeafGrain
             // cursor report ran before this capture (issue #3599).
             RecordDurableSnapshotCoverage(blob);
             ReleaseReplayWorkHeldBySnapshot(replayWorkHeld);
+            _handOnsStored = Math.Max(_handOnsStored, handOnsHeld);
             _snapshotKeptRevision++;
             captureSucceeded = true;
             if (_storeKeepsUnappliedReplayRecords != true
@@ -2769,7 +2771,7 @@ internal sealed partial class BPlusLeafGrain
         // byte-identical blob write. Applied replay work the stored snapshot
         // lacks needs one too (issue #6964).
         var recheckPartitionCount = Math.Max(1, resolved.WalPartitions);
-        var anyPartitionNeedsCapture = HasReplayWorkAwaitingSnapshot;
+        var anyPartitionNeedsCapture = HasReplayWorkAwaitingSnapshot || HasHandOnToStore;
         for (var p = 0; p < recheckPartitionCount; p++)
         {
             if (GetCurrentCheckpointForPartition(p) > DurableSnapshotCoverageForPartition(p))
@@ -2952,7 +2954,9 @@ internal sealed partial class BPlusLeafGrain
         // held. The one shape that could make a -1 rebuild unfaithful - a trimmed
         // WAL prefix with no covering snapshot - throws at activation (the #945
         // fall-off guard) before signal (b) is ever latched.
-        if (!_checkpointAdvancedThisActivation && !_cacheRebuiltFromWalStartThisActivation)
+        // Rows handed on need a new snapshot although neither has happened (issue #7085). The leaf had read its
+        // log when it handed them on, and stores the coverage it opened with.
+        if (!_checkpointAdvancedThisActivation && !_cacheRebuiltFromWalStartThisActivation && !HasHandOnToStore)
         {
             // Instrument the decline (issue #3185). This gate is the minting site
             // of the frozen floor-holder population: a leaf declining here while
@@ -2975,7 +2979,7 @@ internal sealed partial class BPlusLeafGrain
         // not hit this gap) short-circuits here with no allocation.
         var resolved = await GetOptionsAsync();
         var partitionCount = Math.Max(1, resolved.WalPartitions);
-        var anyPartitionNeedsCapture = HasReplayWorkAwaitingSnapshot;
+        var anyPartitionNeedsCapture = HasReplayWorkAwaitingSnapshot || HasHandOnToStore;
         for (var p = 0; p < partitionCount; p++)
         {
             if (GetCurrentCheckpointForPartition(p) > DurableSnapshotCoverageForPartition(p))

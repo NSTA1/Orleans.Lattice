@@ -123,7 +123,23 @@ internal sealed partial class BPlusLeafGrain
     /// Without <c>_splitGate</c>: the owner can divide and publish to a parent that waits for this leaf's gate.
     /// The rows cannot change meanwhile, because this leaf passes on every write of a key above its range.
     /// </remarks>
-    private async Task HandOnRowsOfAnEmptyRangeAsync()
+    private Task HandOnRowsOfAnEmptyRangeAsync() =>
+        _handOn is { IsCompleted: false } running ? running : _handOn = HandOnRowsOnceAsync();
+
+    /// <summary>The hand-over under way, if any. A second caller waits for it: two at once could send a counter twice, one of them after a delete.</summary>
+    private Task? _handOn;
+
+    /// <summary>How often this activation has dropped rows it had handed on, and how many of these the stored snapshot reflects.</summary>
+    private int _handOns;
+    private int _handOnsStored;
+
+    /// <summary>
+    /// Whether the stored snapshot may still have rows that were handed on. No position in the log has moved, so this
+    /// is a reason of its own to store one.
+    /// </summary>
+    private bool HasHandOnToStore => _handOns != _handOnsStored;
+
+    private async Task HandOnRowsOnceAsync()
     {
         if (state.State.TreeId is null)
             return;
@@ -138,24 +154,33 @@ internal sealed partial class BPlusLeafGrain
             foreach (var (key, row) in Cache.EnumerateRange(state.State.HighKeyExclusive!, null))
                 rows[key] = row;
             var toSend = await JoinedWithTheirOwnersAsync(rows);
+            var partitionCount = (await GetOptionsAsync()).WalPartitions;
             Dictionary<string, LwwValue<byte[]>> notSent;
             SplitResult? division;
             using (LatticeMaintenanceContext.BeginScope())
             using (LatticeCrdtJoinMergeContext.BeginScope())
                 (notSent, division) = await ForwardOutOfSpanMergeAsync(toSend, isCrossShardMigration: false, IsHandOffGateOpen() ? WalRoutingStamp.None : WalRoutingStamp.Unstamped);
 
+            // A leaf that has read nothing of its log has no snapshot to open from and cannot store one.
+            var canStoreSnapshot = Enumerable.Range(0, ResolveCoveragePartitionCount(partitionCount))
+                .Any(p => IsPartitionProvenCheckpointed(p) || DurableSnapshotCoverageForPartition(p) >= 0);
             foreach (var (key, row) in rows)
             {
                 if (!notSent.ContainsKey(key) && Cache.TryPeekRow(key, out var held, out _) && held.Timestamp == row.Timestamp)
                     RemoveEntry(key);
             }
 
+            if (canStoreSnapshot)
+                _handOns++;
             BumpLocalRevision();
             LogRowsAboveRange(LogLevel.Information, null, "handed the rows of its empty range to the leaf that owns them", issue: 7085);
 
             // Stored at once. Opened again from its older snapshot, the leaf would hand the same rows on again, perhaps
             // when the owner has deleted a key and compaction has removed that delete: the key would come back.
+            // If the store does not keep it, the watchdog tries again.
             await TryCaptureSnapshotForAdvisoryAsync();
+            if (HasHandOnToStore && _divisionWatchdog is null)
+                TryArmDivisionWatchdog(DivisionWatchdogInitialDelay);
             if (division is not null)
                 await root.LinkLeafSplitFromCaptureAsync(division);
         }

@@ -287,20 +287,88 @@ public partial class BPlusLeafGrainTests
         var leaf = await LeafWithRowsAboveItsRangeAsync();
         await leaf.Grain.DriveStarvedCheckpointAsync();
         await leaf.Grain.CaptureSnapshotAsync();
-        Assert.That(StoredKeys(), Does.Contain("p"), "precondition: the rows are stored");
+        Assert.That(StoredKeys(leaf), Does.Contain("p"), "precondition: the rows are stored");
         leaf.State.State.LowKeyInclusive = "m";
 
         await leaf.Grain.GetLiveRawEntriesAndNextSiblingAsync();
 
-        Assert.That(StoredKeys(), Has.No.Member("p").And.No.Member("t"));
+        Assert.That(StoredKeys(leaf), Has.No.Member("p").And.No.Member("t"));
+    }
 
-        List<string> StoredKeys()
+    private static List<string> StoredKeys(DeferredWorkLeaf leaf)
+    {
+        var keys = new List<string>();
+        foreach (var row in leaf.Stored!.EnumerateRows())
+            keys.Add(row.Key);
+        return keys;
+    }
+
+    /// <summary>No position in the log moves with the hand-over, so nothing else would store another snapshot.</summary>
+    [Test]
+    public async Task Leaf_with_an_empty_range_stores_that_snapshot_later_if_the_store_did_not_keep_it(
+        [Values("declined", "failed", "one from before was under way")] string first, [Values("timer", "closing")] string then)
+    {
+        var leaf = await LeafWithRowsAboveItsRangeAsync();
+        await leaf.Grain.DriveStarvedCheckpointAsync();
+        await leaf.Grain.CaptureSnapshotAsync();
+        leaf.State.State.LowKeyInclusive = "m";
+        await leaf.Grain.SetPrevSiblingAsync(GrainId.Create("leaf", Guid.NewGuid().ToString("N")));
+        if (first == "one from before was under way")
         {
-            var keys = new List<string>();
-            foreach (var row in leaf.Stored!.EnumerateRows())
-                keys.Add(row.Key);
-            return keys;
+            var held = new TaskCompletionSource();
+            leaf.HoldSave = () => held.Task;
+            var earlier = leaf.Grain.CaptureSnapshotAsync();
+            await leaf.Grain.GetLiveRawEntriesAndNextSiblingAsync();
+            leaf.HoldSave = null;
+            held.SetResult();
+            await earlier;
         }
+        else
+        {
+            leaf.OnSave = _ => first == "failed" ? throw new IOException("not saved") : LeafSnapshotSaveOutcome.Declined;
+            await leaf.Grain.GetLiveRawEntriesAndNextSiblingAsync();
+        }
+
+        Assert.That(leaf.Grain.CacheForTest.ContainsKey("p"), Is.False, "precondition: handed on");
+        Assert.That(StoredKeys(leaf), Does.Contain("p"), "precondition: the stored snapshot still has the row");
+        if (then == "timer")
+        {
+            if (first != "one from before was under way")
+            {
+                await ArmedDivisionWatchdog(leaf)!.Turn(CancellationToken.None);
+                Assert.That(StoredKeys(leaf), Does.Contain("p"), "precondition: the store still keeps none");
+            }
+
+            leaf.OnSave = null;
+            await ArmedDivisionWatchdog(leaf)!.Turn(CancellationToken.None);
+            Assert.That(ArmedDivisionWatchdog(leaf), Is.Null, "nothing left to do");
+        }
+        else
+        {
+            leaf.OnSave = null;
+            await leaf.RestartAsync(cleanly: true);
+        }
+
+        Assert.That(StoredKeys(leaf), Has.No.Member("p").And.No.Member("t"));
+    }
+
+    [Test]
+    public async Task Leaf_with_an_empty_range_hands_its_rows_on_once_for_two_callers()
+    {
+        var leaf = await LeafWithRowsAboveItsRangeAsync();
+        leaf.State.State.LowKeyInclusive = "m";
+        var taken = new TaskCompletionSource<SplitResult?>();
+        leaf.Sibling.MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>()).Returns(taken.Task);
+        leaf.Sibling.DeleteTrackedAsync("p").Returns(new LeafDeleteResult { Deleted = true });
+
+        var read = leaf.Grain.GetLiveRawEntriesAndNextSiblingAsync();
+        var delete = leaf.Grain.DeleteTrackedAsync("p");
+        await Task.Delay(50);
+        Assert.That(delete.IsCompleted, Is.False, "it waits for the hand-over under way");
+        taken.SetResult(null);
+        await Task.WhenAll(read, delete);
+
+        await leaf.Sibling.Received(1).MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>());
     }
 
     /// <summary>

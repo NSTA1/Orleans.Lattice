@@ -287,7 +287,20 @@ internal sealed partial class BPlusLeafGrain
         try
         {
             await AwaitReplayBarrierAsync();
+            if (HasHandOnToStore)
+            {
+                await TryCaptureSnapshotForAdvisoryAsync();
+            }
+
             await TryDropRowsAboveRangeAsync();
+            if (HasHandOnToStore)
+            {
+                // Without an end: opened from its old snapshot, the leaf would hand the rows on again (issue #7085).
+                _divisionWatchdogRequests = Math.Min(_divisionWatchdogRequests + 1, WatchdogRequestsWhileWaiting);
+                rearm = true;
+                return;
+            }
+
             if (RangeIsEmpty && HoldsRowsAboveRange && _divisionWatchdogRequests < MaxDivisionWatchdogRequests)
             {
                 // The leaf that owns these rows did not take them. Later again, each time after a longer wait.
