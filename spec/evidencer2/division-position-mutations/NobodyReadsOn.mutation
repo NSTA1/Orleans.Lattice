@@ -1,0 +1,11 @@
+# Pairs with EveryRecordArrives.
+MODULE: NobodyReadsOn
+TARGET: EveryRecordArrives
+CLASS: Temporal
+SUMMARY: the leaves never read the rest of the log
+
+--- FIND
+Spec == Init /\ [][Next]_vars /\ WF_vars(Reads)
+--- REPLACE
+Spec == Init /\ [][Next]_vars
+--- END
