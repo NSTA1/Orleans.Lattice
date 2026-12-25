@@ -394,6 +394,8 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
             siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
             siloBuilder.UseInMemoryReminderService();
             siloBuilder.AddLatticeBackup();
+            siloBuilder.AddOrMapShape<string, PnCounter>(MapTree);
+            siloBuilder.AddOrMapShape<string, PnCounter>(MapTree + "-restored");
             siloBuilder.AddOutgoingGrainCallFilter<SagaCallGate>();
         }
     }

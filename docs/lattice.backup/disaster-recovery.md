@@ -166,7 +166,9 @@ rather than at restore time.
 Every catalogued backup is **auto-enrolled** in a periodic health check. Each check
 resolves the backup's manifest, confirms every referenced artifact is present and
 committed, and **re-hashes each artifact against the digest the manifest recorded at
-capture time**, so silent corruption is caught, not just deletion. The result is a
+capture time**, so silent corruption is caught, not just deletion. An increment taken by
+v10.6.0 or earlier that lacks changes of counters, sets or maps is reported `Warning`,
+too (see [Architecture](architecture.md)). The result is a
 `BackupHealthReport` (status `Healthy` / `Warning` / `Missing` / `Unknown`, the
 missing artifact ids, the hash-mismatched artifact ids, when it was last checked,
 and a human-readable explanation) persisted in the reserved `sys-backup-health`

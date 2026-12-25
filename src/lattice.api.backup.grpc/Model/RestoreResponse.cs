@@ -37,4 +37,10 @@ public sealed record RestoreResponse
 
     /// <summary>The physical tree id retained for revert (shadow-cutover only).</summary>
     [Id(7)] public string? PreviousPhysicalTreeId { get; init; }
+
+    /// <summary>
+    /// The number of counters, sets and maps whose changes the restored increments do not hold. From a
+    /// server of v10.6.0 or earlier, which does not report it, zero does not mean that none is missing.
+    /// </summary>
+    [Id(8)] public long KeysWithMissingChanges { get; init; }
 }

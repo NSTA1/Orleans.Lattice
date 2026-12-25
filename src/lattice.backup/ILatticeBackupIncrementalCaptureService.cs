@@ -16,7 +16,8 @@ namespace Orleans.Lattice.Backup;
 /// instead captures a fresh full backup of the base's scope - a new chain with
 /// no base, not an increment - when the base chain is owned by another
 /// capturing cluster, when retention has trimmed the log past the base resume
-/// point, when a range delete surfaces in the delta window, or when a backup
+/// point, when a range delete or a change of a counter, set or map surfaces in the
+/// delta window, when an increment below the base may lack such changes, or when a backup
 /// retention pass began pruning the base while the increment drained (the
 /// increment re-reads its base's catalog row after writing its manifest, and
 /// withdraws that manifest rather than publish an increment with no base).

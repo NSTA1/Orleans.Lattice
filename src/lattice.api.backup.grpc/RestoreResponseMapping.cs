@@ -25,6 +25,7 @@ internal static class RestoreResponseMapping
             EntriesApplied = result.EntriesApplied,
             ShadowPhysicalTreeId = result.ShadowPhysicalTreeId,
             PreviousPhysicalTreeId = result.PreviousPhysicalTreeId,
+            KeysWithMissingChanges = result.KeysWithMissingChanges,
         };
 
     /// <summary>Reconstructs the facade restore result from its wire mirror.</summary>
@@ -39,5 +40,8 @@ internal static class RestoreResponseMapping
             response.ManifestChain,
             response.EntriesApplied,
             response.ShadowPhysicalTreeId,
-            response.PreviousPhysicalTreeId);
+            response.PreviousPhysicalTreeId)
+        {
+            KeysWithMissingChanges = response.KeysWithMissingChanges,
+        };
 }

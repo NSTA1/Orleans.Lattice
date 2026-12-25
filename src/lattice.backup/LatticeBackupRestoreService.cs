@@ -116,9 +116,10 @@ internal sealed partial class LatticeBackupRestoreService(
             }
 
             var validated = 0;
+            var missing = new MissingChanges(rangeStart, rangeEnd);
             foreach (var manifest in chain)
             {
-                await ValidateManifestAsync(manifest, cancellationToken).ConfigureAwait(false);
+                await ValidateManifestAsync(manifest, missing, cancellationToken).ConfigureAwait(false);
                 validated++;
                 if (progress is not null)
                 {
@@ -151,12 +152,16 @@ internal sealed partial class LatticeBackupRestoreService(
                     + "({EntryCount} entries); previous physical tree {PreviousTreeId} retained for revert.",
                     request.BackupId, targetTreeId, shadowTreeId, applied, previousPhysical);
 
+                WarnOfMissingChanges(request.BackupId, targetTreeId, missing);
                 LatticeBackupMetrics.RecordRestoreSuccess(stopwatch.Elapsed.TotalMilliseconds, applied);
                 return new LatticeRestoreResult(
                     request.BackupId, targetTreeId, request.Mode, operationId, chainIds, applied,
                     shadowPhysicalTreeId: shadowTreeId, previousPhysicalTreeId: previousPhysical,
                     deadLetteredCrossTenant: admission?.DeadLetteredCrossTenant ?? 0,
-                    deadLetteredOverQuota: admission?.DeadLetteredOverQuota ?? 0);
+                    deadLetteredOverQuota: admission?.DeadLetteredOverQuota ?? 0)
+                {
+                    KeysWithMissingChanges = missing.Count,
+                };
             }
 
             entriesApplied = await RestoreInPlaceAsync(
@@ -167,11 +172,15 @@ internal sealed partial class LatticeBackupRestoreService(
                 "Restored backup {BackupId} into tree {TreeId} in place ({EntryCount} entries, chain length {ChainLength}).",
                 request.BackupId, targetTreeId, entriesApplied, chain.Count);
 
+            WarnOfMissingChanges(request.BackupId, targetTreeId, missing);
             LatticeBackupMetrics.RecordRestoreSuccess(stopwatch.Elapsed.TotalMilliseconds, entriesApplied);
             return new LatticeRestoreResult(
                 request.BackupId, targetTreeId, request.Mode, operationId, chainIds, entriesApplied,
                 deadLetteredCrossTenant: admission?.DeadLetteredCrossTenant ?? 0,
-                deadLetteredOverQuota: admission?.DeadLetteredOverQuota ?? 0);
+                deadLetteredOverQuota: admission?.DeadLetteredOverQuota ?? 0)
+            {
+                KeysWithMissingChanges = missing.Count,
+            };
         }
         catch (Exception ex) when (LatticeBackupMetrics.EmitRestoreFailure(phase, ex))
         {
@@ -859,9 +868,10 @@ internal sealed partial class LatticeBackupRestoreService(
         await AuthorizeCapturedSourcesConcealedAsync(
             request.BackupId, chain, effectiveScope, targetTreeId, cancellationToken).ConfigureAwait(false);
 
+        var missing = new MissingChanges(rangeStart, rangeEnd);
         foreach (var manifest in chain)
         {
-            await ValidateManifestAsync(manifest, cancellationToken).ConfigureAwait(false);
+            await ValidateManifestAsync(manifest, missing, cancellationToken).ConfigureAwait(false);
         }
 
         var operationId = request.OperationId ?? DeriveOperationId(request, targetTreeId, effectiveScope);
@@ -878,12 +888,26 @@ internal sealed partial class LatticeBackupRestoreService(
             "Built restore shadow for backup {BackupId} into tree {TreeId} ({EntryCount} entries) at shadow "
             + "physical tree {ShadowTreeId}; alias not yet swapped (previous physical {PreviousTreeId}).",
             request.BackupId, targetTreeId, applied, shadowPhysical, previousPhysical);
+        WarnOfMissingChanges(request.BackupId, targetTreeId, missing);
 
         return new LatticeRestoreResult(
             request.BackupId, targetTreeId, LatticeRestoreMode.ShadowCutover, operationId, chainIds, applied,
             shadowPhysicalTreeId: shadowPhysical, previousPhysicalTreeId: previousPhysical,
             deadLetteredCrossTenant: admission?.DeadLetteredCrossTenant ?? 0,
-            deadLetteredOverQuota: admission?.DeadLetteredOverQuota ?? 0);
+            deadLetteredOverQuota: admission?.DeadLetteredOverQuota ?? 0)
+        {
+            KeysWithMissingChanges = missing.Count,
+        };
+    }
+
+    private void WarnOfMissingChanges(string backupId, string targetTreeId, MissingChanges missing)
+    {
+        if (missing.Count == 0) return;
+        logger.LogWarning(
+            "The restore of backup {BackupId} into tree {TreeId} is incomplete: {KeyCount} counters, sets or maps lack "
+            + "changes, because the increments of this backup do not hold them (issue #7106). Each has the value of the "
+            + "last full backup below them, or is absent if that one did not have it.",
+            backupId, targetTreeId, missing.Count);
     }
 
     /// <inheritdoc />
@@ -1528,6 +1552,8 @@ internal sealed partial class LatticeBackupRestoreService(
                 perShard.Set(shardIndex, batch);
             }
 
+            if (MissingChanges.IsMissing(entry)) continue;
+
             // The newest row counts, not the last: an increment holds the values of atomic batches after
             // the ordinary writes of the same page, although they can be older (issue #7105).
             var row = entry.ToLwwValue();
@@ -1641,7 +1667,7 @@ internal sealed partial class LatticeBackupRestoreService(
     /// its streamed bytes must re-hash to the content digest recorded on the
     /// manifest. The sink does not sign or encrypt, so this is the integrity gate.
     /// </summary>
-    private async Task ValidateManifestAsync(BackupManifest manifest, CancellationToken cancellationToken)
+    private async Task ValidateManifestAsync(BackupManifest manifest, MissingChanges missing, CancellationToken cancellationToken)
     {
         foreach (var descriptor in manifest.ContentDescriptors)
         {
@@ -1652,6 +1678,7 @@ internal sealed partial class LatticeBackupRestoreService(
             {
                 seenAny = true;
                 hasher.AppendData(chunk.Span);
+                if (manifest.Kind == BackupKind.Incremental) missing.Observe(serializer, chunk);
             }
 
             // A descriptor with ChunkCount == 0 is a legitimately empty artifact

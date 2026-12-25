@@ -35,7 +35,7 @@ The full-capture engine.
 
 The incremental-capture engine.
 
-- `Task<LatticeBackupCaptureResult> CaptureIncrementalAsync(LatticeBackupIncrementalCaptureRequest request, CancellationToken cancellationToken = default)` - captures an incremental backup layered on a base backup and records the base id as the manifest's `BaseBackupId`. The base manifest is read from the sink, and the increment inherits the base's scope (the request scope is advisory). When a sound delta cannot be produced - the base resume point was trimmed off the WAL, a range delete surfaced in the delta window, the base chain was captured on a different cluster, the base predates the recording of the atomic batches it held back as undecided, a committed atomic write's prepared writes precede the delta window, the saga decision gate was not held for the whole drain, or a retention pass began pruning the base while the delta drained (the increment's manifest is then withdrawn rather than published with no base) - it falls back to a fresh full capture and returns that result instead. Throws `ArgumentNullException` when `request` is null, `KeyNotFoundException` when the sink holds no manifest for `BaseBackupId`, and `LatticeAuthorizationDeniedException` when the caller is not authorized over the base's scope, plus the tenancy exceptions `CaptureAsync` documents. A fallback full capture can also throw the replay-budget, saturation, and snapshot-expiry exceptions `CaptureAsync` documents.
+- `Task<LatticeBackupCaptureResult> CaptureIncrementalAsync(LatticeBackupIncrementalCaptureRequest request, CancellationToken cancellationToken = default)` - captures an incremental backup layered on a base backup and records the base id as the manifest's `BaseBackupId`. The base manifest is read from the sink, and the increment inherits the base's scope (the request scope is advisory). When a sound delta cannot be produced - the base resume point was trimmed off the WAL, a range delete or a change of a counter, set or map surfaced in the delta window, the base's chain has an increment that may lack such changes, the base chain was captured on a different cluster, the base predates the recording of the atomic batches it held back as undecided, a committed atomic write's prepared writes precede the delta window, the saga decision gate was not held for the whole drain, or a retention pass began pruning the base while the delta drained (the increment's manifest is then withdrawn rather than published with no base) - it falls back to a fresh full capture and returns that result instead. Throws `ArgumentNullException` when `request` is null, `KeyNotFoundException` when the sink holds no manifest for `BaseBackupId`, and `LatticeAuthorizationDeniedException` when the caller is not authorized over the base's scope, plus the tenancy exceptions `CaptureAsync` documents. A fallback full capture can also throw the replay-budget, saturation, and snapshot-expiry exceptions `CaptureAsync` documents.
 
 ### `ILatticeBackupRestoreService`
 
@@ -252,7 +252,7 @@ Public constants for progress unit names: `Entries` (`entries`), `Shards` (`shar
 
 ### `BackupOperationResultKeys`
 
-Public constants for the string result map carried by a succeeded tracked operation: `backupId`, `setId`, `memberBackupIds`, `targetTreeId`, `mode`, `restoreOperationId`, `manifestChain`, `entriesApplied`, `shadowPhysicalTreeId`, `previousPhysicalTreeId`, `deadLetteredCrossTenant`, `deadLetteredOverQuota`, `healthStatus`, `missingArtifactCount`, `hashMismatchArtifactCount`, `scannedCount`, `registeredCount`, `reconciledCount`, `skippedCount`, `orphanCount`, `removedCount`, `pruned`, and `orphanBackupIds`.
+Public constants for the string result map carried by a succeeded tracked operation: `backupId`, `setId`, `memberBackupIds`, `targetTreeId`, `mode`, `restoreOperationId`, `manifestChain`, `entriesApplied`, `shadowPhysicalTreeId`, `previousPhysicalTreeId`, `deadLetteredCrossTenant`, `deadLetteredOverQuota`, `keysWithMissingChanges` (only when above zero), `healthStatus`, `missingArtifactCount`, `hashMismatchArtifactCount`, `scannedCount`, `registeredCount`, `reconciledCount`, `skippedCount`, `orphanCount`, `removedCount`, `pruned`, and `orphanBackupIds`.
 
 ### `BackupOperationResults`
 
@@ -325,7 +325,7 @@ Restore request.
 ### `LatticeRestoreResult`
 
 - Constructor: `LatticeRestoreResult(string backupId, string targetTreeId, LatticeRestoreMode mode, string operationId, IReadOnlyList<string> manifestChain, long entriesApplied, string? shadowPhysicalTreeId = null, string? previousPhysicalTreeId = null, long deadLetteredCrossTenant = 0, long deadLetteredOverQuota = 0)`. Throws `ArgumentException` (`backupId`, `targetTreeId`, or `operationId` null/empty), `ArgumentNullException` (`manifestChain` null), `ArgumentOutOfRangeException` (`entriesApplied`, `deadLetteredCrossTenant`, or `deadLetteredOverQuota` negative).
-- Properties: `string BackupId`, `string TargetTreeId`, `LatticeRestoreMode Mode`, `string OperationId`, `IReadOnlyList<string> ManifestChain`, `long EntriesApplied`, `string? ShadowPhysicalTreeId`, `string? PreviousPhysicalTreeId`, `long DeadLetteredCrossTenant` (records dead-lettered because they were addressed outside the active tenant's namespace), and `long DeadLetteredOverQuota` (records dead-lettered because admitting them would exceed the active tenant's key quota); both are zero when no tenancy add-on is active.
+- Properties: `string BackupId`, `string TargetTreeId`, `LatticeRestoreMode Mode`, `string OperationId`, `IReadOnlyList<string> ManifestChain`, `long EntriesApplied`, `string? ShadowPhysicalTreeId`, `string? PreviousPhysicalTreeId`, `long DeadLetteredCrossTenant` (records dead-lettered because they were addressed outside the active tenant's namespace), and `long DeadLetteredOverQuota` (records dead-lettered because admitting them would exceed the active tenant's key quota); both are zero when no tenancy add-on is active. `long KeysWithMissingChanges` is the number of counters, sets and maps that lack changes because an increment of the chain, taken by v10.6.0 or earlier, does not hold them; zero for a complete restore.
 
 ### `LatticeRestoreCopyAudit`
 
@@ -529,7 +529,7 @@ Why restore-copy retirement retires nothing of a tree: `None`, `UnknownRevertTar
 
 ### `BackupHealthStatus`
 
-`Unknown = 0` (never verified), `Healthy = 1` (manifest and every artifact present, committed, and hash-matched), `Warning = 2` (manifest present but at least one artifact missing, uncommitted, or hash-mismatched - or, for a replicated tree, the sink is not readable from a peer cluster), `Missing = 3` (manifest itself absent - the catalog row is an orphan).
+`Unknown = 0` (never verified), `Healthy = 1` (manifest and every artifact present, committed, and hash-matched), `Warning = 2` (manifest present but at least one artifact missing, uncommitted, or hash-mismatched, or an increment of v10.6.0 or earlier that lacks changes of counters, sets or maps - or, for a replicated tree, the sink is not readable from a peer cluster), `Missing = 3` (manifest itself absent - the catalog row is an orphan).
 
 ### `BackupSinkSharingEnforcement`
 
@@ -845,6 +845,7 @@ The following inventory includes directly declared public members and overloads,
 - `public const string PreviousPhysicalTreeId`
 - `public const string DeadLetteredCrossTenant`
 - `public const string DeadLetteredOverQuota`
+- `public const string KeysWithMissingChanges`
 - `public const string HealthStatus`
 - `public const string MissingArtifactCount`
 - `public const string HashMismatchArtifactCount`
@@ -1627,6 +1628,7 @@ The following inventory includes directly declared public members and overloads,
 - `public string? PreviousPhysicalTreeId { get; init; }`
 - `public long DeadLetteredCrossTenant { get; init; }`
 - `public long DeadLetteredOverQuota { get; init; }`
+- `public long KeysWithMissingChanges { get; init; }`
 
 ### `Orleans.Lattice.Backup.LatticeRestoreValidationException`
 

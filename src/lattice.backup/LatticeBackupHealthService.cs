@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Orleans.Lattice.Operations;
+using Orleans.Serialization;
 
 namespace Orleans.Lattice.Backup;
 
@@ -26,11 +27,16 @@ namespace Orleans.Lattice.Backup;
 /// healthy replicated-tree backup to <see cref="BackupHealthStatus.Warning"/> with
 /// a reason naming the peers.
 /// </para>
+/// <para>
+/// An increment that lacks changes of counters, sets or maps (issue #7106) is a
+/// <see cref="BackupHealthStatus.Warning"/>, too. Only the backup itself is read, not the ones below it.
+/// </para>
 /// </summary>
 internal sealed class LatticeBackupHealthService(
     ILatticeBackupSink sink,
     IBackupSinkSharingProbe? sharingProbe = null,
-    IReplicatedTreeMembership? membership = null) : ILatticeBackupHealthService
+    IReplicatedTreeMembership? membership = null,
+    Serializer? serializer = null) : ILatticeBackupHealthService
 {
     private readonly ILatticeBackupSink _sink = sink ?? throw new ArgumentNullException(nameof(sink));
 
@@ -88,6 +94,7 @@ internal sealed class LatticeBackupHealthService(
         // Hash-verify only the artifacts the probe reported as present; a missing
         // artifact is already classified and downloading it would be pointless.
         var mismatches = new List<string>();
+        var lacking = new MissingChanges();
         var verifiedHashes = new Dictionary<string, string>(StringComparer.Ordinal);
         HashSet<string>? counted = progress is null ? null : new HashSet<string>(StringComparer.Ordinal);
         foreach (var descriptor in manifest.ContentDescriptors)
@@ -99,7 +106,8 @@ internal sealed class LatticeBackupHealthService(
 
             if (!missingSet.Contains(descriptor.ArtifactId) && !verifiedHashes.ContainsKey(descriptor.ArtifactId))
             {
-                var actualHash = await ComputeArtifactHashAsync(descriptor.ArtifactId, cancellationToken).ConfigureAwait(false);
+                var actualHash = await ComputeArtifactHashAsync(
+                    descriptor.ArtifactId, manifest.Kind == BackupKind.Incremental ? lacking : null, cancellationToken).ConfigureAwait(false);
                 verifiedHashes[descriptor.ArtifactId] = actualHash;
                 if (!string.Equals(actualHash, descriptor.ContentHash, StringComparison.Ordinal))
                 {
@@ -115,7 +123,7 @@ internal sealed class LatticeBackupHealthService(
             }
         }
 
-        var status = missing.Count == 0 && mismatches.Count == 0
+        var status = missing.Count == 0 && mismatches.Count == 0 && lacking.Count == 0
             ? BackupHealthStatus.Healthy
             : BackupHealthStatus.Warning;
 
@@ -130,7 +138,7 @@ internal sealed class LatticeBackupHealthService(
             status = BackupHealthStatus.Warning;
         }
 
-        var explanation = BuildExplanation(backupId, status, missing, mismatches, sharing);
+        var explanation = BuildExplanation(backupId, status, missing, mismatches, sharing, lacking.Count);
         return new BackupHealthReport(
             backupId,
             status,
@@ -176,7 +184,7 @@ internal sealed class LatticeBackupHealthService(
         return ids.Count;
     }
 
-    private async Task<string> ComputeArtifactHashAsync(string artifactId, CancellationToken cancellationToken)
+    private async Task<string> ComputeArtifactHashAsync(string artifactId, MissingChanges? lacking, CancellationToken cancellationToken)
     {
         // Hash the artifact's streamed chunks incrementally so a large artifact is
         // never buffered whole; the digest matches BackupContentHash.Compute, which
@@ -185,6 +193,7 @@ internal sealed class LatticeBackupHealthService(
         await foreach (var chunk in _sink.ReadArtifactAsync(artifactId, cancellationToken).ConfigureAwait(false))
         {
             hasher.AppendData(chunk.Span);
+            if (serializer is not null) lacking?.Observe(serializer, chunk);
         }
 
         return BackupContentHash.ToHexLowerAndReset(hasher);
@@ -195,7 +204,8 @@ internal sealed class LatticeBackupHealthService(
         BackupHealthStatus status,
         IReadOnlyList<string> missing,
         IReadOnlyList<string> mismatches,
-        BackupSinkSharingReport? sharing)
+        BackupSinkSharingReport? sharing,
+        int keysWithMissingChanges)
     {
         var peerFault = sharing is { Status: BackupSinkSharingStatus.NotShared };
         if (status == BackupHealthStatus.Healthy)
@@ -208,6 +218,14 @@ internal sealed class LatticeBackupHealthService(
         }
 
         var builder = new StringBuilder();
+        if (keysWithMissingChanges > 0)
+        {
+            builder.Append(
+                $"Increment '{backupId}' is incomplete: it does not hold the changes of {keysWithMissingChanges} counters, sets or maps. "
+                + "Increments taken by v10.6.0 or earlier never do. Take a full backup. ");
+            if (missing.Count == 0 && mismatches.Count == 0 && !peerFault) return builder.ToString().TrimEnd();
+        }
+
         builder.Append(
             missing.Count == 0 && mismatches.Count == 0
                 ? $"Backup '{backupId}' is intact locally but is not a usable restore point for the replication set. "

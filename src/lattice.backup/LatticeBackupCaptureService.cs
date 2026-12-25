@@ -114,6 +114,29 @@ internal sealed class LatticeBackupCaptureService(
         }
     }
 
+    /// <summary>
+    /// Whether <paramref name="manifest"/> or an increment below it names a key of CRDT kind. Up to
+    /// v10.6.0 such an increment lacks the changes of that key (issue #7106), and one on top of it would
+    /// not bring them back. A current increment names such a key only for a delete; a tree with these
+    /// gets a full backup more often than it needs.
+    /// </summary>
+    private async Task<bool> ChainMayMissCrdtChangesAsync(BackupManifest manifest, CancellationToken cancellationToken)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var current = manifest; current is { Kind: BackupKind.Incremental } && seen.Add(current.Id);)
+        {
+            foreach (var key in current.KeyDescriptors)
+            {
+                if (key.MergeMode == BackupKeyMergeMode.Crdt) return true;
+            }
+
+            if (current.BaseBackupId is not { } baseId) return false;
+            current = await sink.ReadManifestAsync(baseId, cancellationToken).ConfigureAwait(false);
+        }
+
+        return false;
+    }
+
     /// <inheritdoc />
     public async Task<LatticeBackupCaptureResult> CaptureIncrementalAsync(
         LatticeBackupIncrementalCaptureRequest request,
@@ -198,6 +221,17 @@ internal sealed class LatticeBackupCaptureService(
             logger.LogWarning(
                 "Base backup {BaseBackupId} of tree {TreeId} predates undecided-saga recording; "
                 + "falling back to a full backup.",
+                request.BaseBackupId, treeId);
+            LatticeBackupMetrics.RecordCaptureRetry(LatticeBackupMetrics.ReasonIncrementalFallback);
+            return await CaptureTreeAsync(request.Name, scope, request.PageSize, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (await ChainMayMissCrdtChangesAsync(baseManifest, cancellationToken).ConfigureAwait(false))
+        {
+            logger.LogWarning(
+                "The chain of base backup {BaseBackupId} of tree {TreeId} has an increment that may lack changes of "
+                + "counters, sets or maps; falling back to a full backup.",
                 request.BaseBackupId, treeId);
             LatticeBackupMetrics.RecordCaptureRetry(LatticeBackupMetrics.ReasonIncrementalFallback);
             return await CaptureTreeAsync(request.Name, scope, request.PageSize, cancellationToken)
@@ -333,8 +367,8 @@ internal sealed class LatticeBackupCaptureService(
             throw;
         }
 
-        // A trim that raced the up-front check, a range delete that the uniform
-        // point-keyed artifact cannot faithfully encode, a committed atomic write the
+        // A trim that raced the up-front check, a range delete or a CRDT change that the
+        // uniform point-keyed artifact cannot faithfully encode, a committed atomic write the
         // window does not hold whole, or a decision gate that was not held throughout
         // abandons the delta for a fresh full backup. The partial artifact is
         // addressed by this capture's artifact id and simply orphaned.
@@ -347,7 +381,7 @@ internal sealed class LatticeBackupCaptureService(
                 collector.FellOffLog
                     ? "the WAL trimmed past the base resume point mid-drain"
                     : collector.RequiresFullFallback
-                        ? "a range delete surfaced in the delta window"
+                        ? collector.FullFallbackReason
                         : collector.RequiresSagaFallback
                             ? "a committed atomic write's prepares precede the delta window"
                             : "the saga decision gate was not held for the whole drain");

@@ -15,7 +15,10 @@ public sealed class BackupOperationResultsTests
         var restore = new LatticeRestoreResult(
             "bk-1", "orders", LatticeRestoreMode.ShadowCutover, "restore-op", ["bk-0", "bk-1"], 42,
             shadowPhysicalTreeId: "phys-new", previousPhysicalTreeId: "phys-old",
-            deadLetteredCrossTenant: 2, deadLetteredOverQuota: 3);
+            deadLetteredCrossTenant: 2, deadLetteredOverQuota: 3)
+        {
+            KeysWithMissingChanges = 7,
+        };
 
         var ok = BackupOperationResults.TryReadRestoreResult(BackupOperationResults.ToResultMap(restore), out var read);
 
@@ -32,6 +35,7 @@ public sealed class BackupOperationResultsTests
             Assert.That(read.PreviousPhysicalTreeId, Is.EqualTo("phys-old"));
             Assert.That(read.DeadLetteredCrossTenant, Is.EqualTo(2));
             Assert.That(read.DeadLetteredOverQuota, Is.EqualTo(3));
+            Assert.That(read.KeysWithMissingChanges, Is.EqualTo(7));
         });
     }
 

@@ -332,6 +332,7 @@ public sealed partial class BackupGrpcDtoSerializationTests
             EntriesApplied = 4242,
             ShadowPhysicalTreeId = "shadow",
             PreviousPhysicalTreeId = "previous",
+            KeysWithMissingChanges = 7,
         };
 
         var copy = RoundTrip(original);
@@ -341,6 +342,12 @@ public sealed partial class BackupGrpcDtoSerializationTests
             Assert.That(copy.EntriesApplied, Is.EqualTo(4242));
             Assert.That(copy.ShadowPhysicalTreeId, Is.EqualTo("shadow"));
             Assert.That(copy.PreviousPhysicalTreeId, Is.EqualTo("previous"));
+            Assert.That(copy.KeysWithMissingChanges, Is.EqualTo(7));
+
+            // Both ends convert through the same two methods.
+            var result = RestoreResponseMapping.ToRestoreResult(copy);
+            Assert.That(result.KeysWithMissingChanges, Is.EqualTo(7));
+            Assert.That(RestoreResponseMapping.ToRestoreResponse(result).KeysWithMissingChanges, Is.EqualTo(7));
         });
     }
 
