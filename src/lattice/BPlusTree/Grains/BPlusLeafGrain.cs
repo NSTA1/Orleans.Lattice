@@ -3955,6 +3955,14 @@ internal sealed partial class BPlusLeafGrain(
         return new LeafCompactionPage { Result = result, NextSibling = state.State.NextSibling, KeyRange = CurrentKeyRange() };
     }
 
+    /// <summary>
+    /// Whether the row compaction picked for removal is still there unchanged (issue #7112).
+    /// </summary>
+    private bool IsStillCondemned(string key, HybridLogicalClock reapAt, bool wasExpired) =>
+        Cache.TryPeekRow(key, out var row, out _)
+        && row.Timestamp == reapAt
+        && (wasExpired ? row.IsExpired(DateTimeOffset.UtcNow.Ticks) : row.IsTombstone);
+
     private async Task<LeafCompactionResult> CompactTombstonesCoreAsync(TimeSpan gracePeriod, HybridLogicalClock? reapCeiling)
     {
         // Clock starts here, not at the scan loop. The replay barrier below is
@@ -4048,6 +4056,10 @@ internal sealed partial class BPlusLeafGrain(
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
         var cutoff = nowTicks - gracePeriod.Ticks;
         var toRemove = new List<(string Key, HybridLogicalClock ReapAt, bool WasExpired)>();
+
+        // What this turn can have seen. A write that is still under way has published its stamp and stores its row
+        // later, so the leaf cannot be marked as done then.
+        var scanned = _mutationsInFlight == 0 ? state.State.Version.Clone() : null;
         var anyInGraceRemaining = false;
         var tombstonesRemoved = 0;
         var expiredRemoved = 0;
@@ -4170,8 +4182,17 @@ internal sealed partial class BPlusLeafGrain(
             var transactionId = LatticeTransactionContext.Current;
             var maintenance = LatticeMaintenanceContext.Current;
 
+            var visited = 0;
             foreach (var (key, reapAt, wasExpired) in toRemove)
             {
+                visited++;
+
+                // The leaf takes writes in during every wait below. A row written since the scan is not the one that
+                // was condemned, and stays: before its turn nothing is logged for it, and after the wait for its own
+                // log record that record finds a newer row on replay and removes nothing (issue #7112).
+                if (!IsStillCondemned(key, reapAt, wasExpired))
+                    continue;
+
                 if (writer is not null)
                 {
                     var entry = new WalRecord
@@ -4205,8 +4226,12 @@ internal sealed partial class BPlusLeafGrain(
                             LatticeTenantLabel.ForTree(treeId));
                     }
 
-                    RemoveEntry(key);
+                    var condemned = IsStillCondemned(key, reapAt, wasExpired);
+                    if (condemned)
+                        RemoveEntry(key);
                     MarkLiveAppendApplied(entry, reapOffset);
+                    if (!condemned)
+                        continue;
                 }
                 else
                 {
@@ -4226,7 +4251,7 @@ internal sealed partial class BPlusLeafGrain(
                 // boundary. Every re-scan therefore finds strictly less than
                 // the one before it, which is the exit from the absorbing
                 // state rather than merely a bound on one call.
-                if (entriesRemoved < toRemove.Count && budget.ShouldYield())
+                if (visited < toRemove.Count && budget.ShouldYield())
                 {
                     truncated = true;
                     break;
@@ -4246,8 +4271,9 @@ internal sealed partial class BPlusLeafGrain(
         // projection-checkpoint flush snapshots it alongside Entries, and a
         // missed flush before deactivation simply causes the next activation
         // to re-scan once (no data loss).
-        if (!anyInGraceRemaining && !truncated)
-            state.State.LastCompactionVersion = state.State.Version.Clone();
+        // Not the version of now: it covers writes this turn took in after its scan.
+        if (!anyInGraceRemaining && !truncated && scanned is not null)
+            state.State.LastCompactionVersion = scanned;
 
         var elapsedTotalMs = (Stopwatch.GetTimestamp() - startTicks) * 1000.0 / Stopwatch.Frequency;
         var treeTag = LeafTreeTag();
