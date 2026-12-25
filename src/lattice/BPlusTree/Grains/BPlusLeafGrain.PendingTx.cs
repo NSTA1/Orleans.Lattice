@@ -3300,7 +3300,8 @@ internal sealed partial class BPlusLeafGrain
     ///     assert the saga did not commit, which is precisely what an
     ///     indeterminate reading does not know; with the backstop
     ///     already applied the projected value is correct either way,
-    ///     and without it the read gates.
+    ///     and without it the read gates, unless the registry still has
+    ///     the decision on record as an abort (issue #7114).
     ///   </description></item>
     /// </list>
     /// <para>
@@ -3314,7 +3315,7 @@ internal sealed partial class BPlusLeafGrain
     private async ValueTask<bool> IsShadowedReadSafeAsync(string key, HybridLogicalClock rowStamp, HashSet<Guid> sagas)
     {
         await EnsureTerminalWitnessHydratedAsync();
-        foreach (var txid in sagas)
+        foreach (var txid in sagas.ToArray())
         {
             var status = await ResolvePendingStatusAsync(txid);
             // Per-saga safety is the shared, dependency-free
@@ -3329,10 +3330,40 @@ internal sealed partial class BPlusLeafGrain
             var terminalApplied = IsTerminalWitnessed(txid, key);
             var incorporated = ShadowedMigrationReadGuard.RowIncorporatesMarkedPrepare(
                 rowStamp, ShadowMarkerStamp(key, txid));
-            if (!ShadowedMigrationReadGuard.IsSagaSafe(status, terminalApplied, incorporated))
+            if (ShadowedMigrationReadGuard.IsSagaSafe(status, terminalApplied, incorporated))
+                continue;
+            if (status != TxStatus.Indeterminate || !await IsRecordedAsAbortedAsync(txid))
                 return false;
+
+            // Nothing else may remove it any more. A marker of this batch that came during the call is
+            // as void, and one of another batch stays.
+            ClearSagaShadow(txid);
         }
         return true;
+    }
+
+    /// <summary>
+    /// Whether the registry has an abort on record for a batch whose decision it no longer reports
+    /// (issue #7114). An aborted batch brings no value, so its marker hides nothing. The abort may never
+    /// have removed it: a split can set the marker after the abort has passed, and a dividing leaf hands it
+    /// to a leaf that the abort does not reach. The answer is the one a reader got before the retention
+    /// ended, and gets again once the record is dropped. A registry that cannot be asked counts as "no".
+    /// </summary>
+    private async ValueTask<bool> IsRecordedAsAbortedAsync(Guid txid)
+    {
+        var treeId = state.State.TreeId;
+        if (string.IsNullOrEmpty(treeId))
+            return false;
+
+        try
+        {
+            return await TxRegistryRouting.GetRegistry(grainFactory, treeId, txid).GetRecordedStatusAsync(txid)
+                == TxStatus.Aborted;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     #if LATTICE_DIAG

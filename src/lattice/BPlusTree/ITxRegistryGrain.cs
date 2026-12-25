@@ -249,6 +249,12 @@ internal interface ITxRegistryGrain : IGrainWithStringKey
     /// already owns and disclosing an outcome to a caller.
     /// </para>
     /// <para>
+    /// One reader may ask: the leaf's check of a shadow marker, and it may act on
+    /// <see cref="TxStatus.Aborted"/> only (issue #7114). An aborted saga reads the
+    /// same before the retention ends and after the row is pruned, so that answer
+    /// does not depend on when the prune pass ran.
+    /// </para>
+    /// <para>
     /// A mixed-version cluster whose registry activation predates this method
     /// fails the call rather than answering it. Every caller is a per-saga
     /// sweep step that already tolerates a failed step by leaving the prepare in
