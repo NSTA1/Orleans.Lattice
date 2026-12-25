@@ -26,6 +26,9 @@ Each shard follows this phased pattern:
 1. **Lock** (once) - mark every source shard in the copied range (see
    [Requirements](#requirements)) as deleted. The intent is persisted
    before marking so that a crash mid-lock can be recovered.
+   Once every shard is locked, the snapshot waits up to 5 seconds for open atomic
+   batches to be decided, asks which are committed, and stores the answer. All shards are copied by it, so a batch that
+   commits later, while the shards are copied one after the other, is on none of them.
 2. **Copy** - drain live entries from the source shard's leaf chain, sort them,
    and bulk-load into the corresponding destination shard. An atomic batch that is
    committed but not yet carried out on the shard is copied with its new values and

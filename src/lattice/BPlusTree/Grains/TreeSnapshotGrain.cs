@@ -373,6 +373,7 @@ internal sealed partial class TreeSnapshotGrain(
         var prevFailedTicks = state.State.FailedTicks;
         var prevFailureReason = state.State.FailureReason;
         var prevMigrationWaitStarted = state.State.MigrationWaitStartedTicks;
+        var prevCommittedBatches = state.State.CommittedBatches;
 
         // Persist intent BEFORE any shard-marking side effects.
         state.State.InProgress = true;
@@ -402,6 +403,7 @@ internal sealed partial class TreeSnapshotGrain(
         state.State.FailedTicks = 0;
         state.State.FailureReason = null;
         state.State.MigrationWaitStartedTicks = null;
+        state.State.CommittedBatches = null;
         try
         {
             await WriteSnapshotStateAsync();
@@ -430,6 +432,7 @@ internal sealed partial class TreeSnapshotGrain(
             state.State.FailedTicks = prevFailedTicks;
             state.State.FailureReason = prevFailureReason;
             state.State.MigrationWaitStartedTicks = prevMigrationWaitStarted;
+            state.State.CommittedBatches = prevCommittedBatches;
             throw;
         }
 
@@ -469,6 +472,7 @@ internal sealed partial class TreeSnapshotGrain(
             tasks[i] = shard.MarkDeletedAsync();
         }
         await Task.WhenAll(tasks);
+        var committedBatches = await ReadCommittedBatchesAsync();
 
         // Snapshot the two fields the Lock->Copy flip mutates so a failing
         // persist doesn't leak Phase=Copy / ShardRetries=0 ahead of disk.
@@ -478,8 +482,10 @@ internal sealed partial class TreeSnapshotGrain(
         // in-memory Phase could observe Copy while disk still says Lock.
         var prevPhase = state.State.Phase;
         var prevShardRetries = state.State.ShardRetries;
+        var prevCommittedBatches = state.State.CommittedBatches;
         state.State.Phase = SnapshotPhase.Copy;
         state.State.ShardRetries = 0;
+        state.State.CommittedBatches = committedBatches;
         try
         {
             await WriteSnapshotStateAsync();
@@ -488,9 +494,62 @@ internal sealed partial class TreeSnapshotGrain(
         {
             state.State.Phase = prevPhase;
             state.State.ShardRetries = prevShardRetries;
+            state.State.CommittedBatches = prevCommittedBatches;
             throw;
         }
     }
+
+    /// <summary>
+    /// The batches with an open prepare on a locked source shard that are committed (issue #7111). The lock
+    /// does not hold a decision up, because it is recorded in the transaction registry. So it is asked
+    /// for once, for all shards, before the first one is copied.
+    /// <para>
+    /// A leaf that is loaded during the copy settles its batches with the registry by itself, and this
+    /// answer does not reach it. So an open batch is waited for, up to <see cref="MaxOpenBatchWait"/>: once
+    /// all are decided, the leaf comes to the same result. The locked shards take no new prepare meanwhile.
+    /// </para>
+    /// </summary>
+    private async Task<List<Guid>> ReadCommittedBatchesAsync()
+    {
+        var open = (await Task.WhenAll(CopiedShardIndices.Select(ReadOpenBatchesAsync))).SelectMany(static batches => batches).Distinct().ToList();
+        if (open.Count == 0) return [];
+        var waitStarted = Stopwatch.GetTimestamp();
+        var decisions = await TxRegistryFanOut.GetStatusManyForSettlementAsync(grainFactory, DecisionTreeId, open);
+        while (open.Exists(batch => decisions.GetValueOrDefault(batch) is not (TxStatus.Committed or TxStatus.Aborted))
+            && Stopwatch.GetElapsedTime(waitStarted) < MaxOpenBatchWait)
+        {
+            await Task.Delay(OpenBatchPollInterval);
+            decisions = await TxRegistryFanOut.GetStatusManyForSettlementAsync(grainFactory, DecisionTreeId, open);
+        }
+
+        return open.FindAll(batch => decisions.GetValueOrDefault(batch) == TxStatus.Committed);
+
+        async Task<HashSet<Guid>> ReadOpenBatchesAsync(int shardIndex)
+        {
+            var batches = new HashSet<Guid>();
+            var (slots, virtualShardCount) = SlotsOf(shardIndex);
+            var next = await grainFactory.GetGrain<IShardRootGrain>($"{SourcePhysicalTreeId}/{shardIndex}").GetLeftmostLeafIdAsync();
+            while (next is { } leafId)
+            {
+                var page = await grainFactory.GetGrain<IBPlusLeafGrain>(leafId).GetPendingMutationsForSlotsAndNextSiblingAsync(slots, virtualShardCount);
+                foreach (var prepare in page.Mutations) batches.Add(prepare.TransactionId);
+                next = page.NextSibling;
+            }
+
+            return batches;
+        }
+    }
+
+    /// <summary>
+    /// How long an offline snapshot waits, with its source locked, for open batches to be decided. As long
+    /// as a phase tick, so that the turn stays well inside the response timeout.
+    /// </summary>
+    internal static readonly TimeSpan MaxOpenBatchWait = TimeSpan.FromSeconds(5);
+
+    private static readonly TimeSpan OpenBatchPollInterval = TimeSpan.FromMilliseconds(100);
+
+    /// <summary>The tree under which the source's batches record their decisions.</summary>
+    private string DecisionTreeId => string.IsNullOrEmpty(state.State.LogicalTreeId) ? SourceTreeId : state.State.LogicalTreeId;
 
     public async Task RunSnapshotPassAsync()
     {
@@ -1250,6 +1309,11 @@ internal sealed partial class TreeSnapshotGrain(
         LeafKeyRange previousRange = default;
         List<PendingMutationSnapshot>? prepares = null;
         var (slots, virtualShardCount) = offline ? SlotsOf(shardIndex) : default;
+
+        // Issue #7111: a leaf shows the values of committed batches among its live rows, and would ask for
+        // the decisions at its own moment. A batch that is not in this answer counts as undecided there.
+        var decisions = offline ? state.State.CommittedBatches?.ToDictionary(static batch => batch, static _ => TxStatus.Committed) : null;
+        using var decided = decisions is null ? null : LatticeRegistrySnapshotContext.BeginScope(decisions);
         while (walk.HasLeaf)
         {
             var earlierPrepares = prepares?.Count ?? 0;
@@ -1313,12 +1377,13 @@ internal sealed partial class TreeSnapshotGrain(
             if (!await walk.MoveNextAsync(page.Link)) break;
         }
 
+        decided?.Dispose();
         if (offline)
         {
             atomicWalk.RecordLeavesVisited(walk.LeavesVisited);
             atomicWalk.ReportIfSlow(Logger, Context.GrainId);
 
-            if (prepares is { Count: > 0 }) await ApplyCommittedPreparesAsync(entries, prepares, deleted ?? []);
+            if (prepares is { Count: > 0 }) await ApplyCommittedPreparesAsync(entries, prepares, deleted ?? [], decisions);
             if (entries.Count == 0) return (true, null);
 
             // Offline drain: source is locked, destination is guaranteed empty.
@@ -1370,13 +1435,14 @@ internal sealed partial class TreeSnapshotGrain(
     /// </summary>
     /// <param name="entries">The live rows of the shard.</param>
     /// <param name="prepares">The open prepares of the shard's leaves.</param>
+    /// <param name="decisions">The decisions of the whole snapshot, or <see langword="null"/> to ask for them now.</param>
     /// <param name="deleted">The deletes and expired rows that can be newer than a prepare, with their stamps. The batches' own are added.</param>
     private async Task ApplyCommittedPreparesAsync(
-        List<LwwEntry> entries, List<PendingMutationSnapshot> prepares, Dictionary<string, HybridLogicalClock> deleted)
+        List<LwwEntry> entries, List<PendingMutationSnapshot> prepares, Dictionary<string, HybridLogicalClock> deleted,
+        Dictionary<Guid, TxStatus>? decisions)
     {
-        var decisionTreeId = string.IsNullOrEmpty(state.State.LogicalTreeId) ? SourceTreeId : state.State.LogicalTreeId;
-        var decisions = await TxRegistryFanOut.GetStatusManyForSettlementAsync(
-            grainFactory, decisionTreeId, [.. prepares.Select(static prepare => prepare.TransactionId).Distinct()]);
+        decisions ??= await TxRegistryFanOut.GetStatusManyForSettlementAsync(
+            grainFactory, DecisionTreeId, [.. prepares.Select(static prepare => prepare.TransactionId).Distinct()]);
         var now = DateTimeOffset.UtcNow.UtcTicks;
         var values = new List<(LwwEntry Entry, bool IsChange)>();
         foreach (var prepare in prepares)
@@ -1753,9 +1819,7 @@ internal sealed partial class TreeSnapshotGrain(
         // Fall back to SourceTreeId when no logical name was threaded in -
         // preserves offline/standalone-snapshot behaviour where the source
         // grain key already IS the user-visible name.
-        var logicalTreeId = string.IsNullOrEmpty(state.State.LogicalTreeId)
-            ? SourceTreeId
-            : state.State.LogicalTreeId;
+        var logicalTreeId = DecisionTreeId;
 
         var shardIndices = CopiedShardIndices;
         var tasks = new Task[shardIndices.Length];

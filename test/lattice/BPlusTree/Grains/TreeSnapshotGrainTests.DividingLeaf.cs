@@ -110,6 +110,34 @@ public partial class TreeSnapshotGrainTests
         Assert.That(h.Copied, Is.EquivalentTo(new[] { ("a", 100L), ("p", 200L) }));
     }
 
+    /// <summary>
+    /// Issue #7111: the snapshot has asked for the decisions once, when it had locked the source. Later
+    /// ones do not count, also not after a restart, and the leaves are told so.
+    /// </summary>
+    [Test]
+    public async Task Offline_copy_goes_by_the_decisions_that_the_snapshot_has_stored([Values] bool wasCommitted)
+    {
+        var h = CreateDividingCopy(SnapshotMode.Offline, oldLeaf: null, newLeaf: [LiveRow("p", 100)], isDividing: false);
+        StubDecisions(h.GrainFactory, SourceTreeId, wasCommitted ? TxStatus.InFlight : TxStatus.Committed);
+        var prepare = PreparedValue("p", 200);
+        h.State.State.CommittedBatches = wasCommitted ? [prepare.TransactionId] : [];
+        List<Guid[]?> toldToLeaves = [], toldToCopy = [];
+        h.OldLeaf.GetPendingMutationsForSlotsAsync(Arg.Any<int[]>(), Arg.Any<int>()).Returns([prepare]);
+        h.OldLeaf.When(leaf => leaf.GetLiveRawEntriesAndNextSiblingAsync())
+            .Do(_ => toldToLeaves.Add(LatticeRegistrySnapshotContext.Current?.Keys.ToArray()));
+        h.Destination.When(shard => shard.BulkLoadRawAsync(Arg.Any<string>(), Arg.Any<List<LwwEntry>>()))
+            .Do(_ => toldToCopy.Add(LatticeRegistrySnapshotContext.Current?.Keys.ToArray()));
+
+        await h.Restart().ProcessNextPhaseAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(h.Copied, Is.EquivalentTo(wasCommitted ? [("a", 100L), ("p", 200L), ("p", 100L)] : new[] { ("a", 100L), ("p", 100L) }));
+            Assert.That(toldToLeaves, Is.EqualTo(new[] { h.State.State.CommittedBatches.ToArray() }));
+            Assert.That(toldToCopy, Is.EqualTo(new Guid[]?[] { null }));
+        });
+    }
+
     [Test]
     public async Task Offline_copy_finds_a_later_delete_that_moves_while_its_leaf_is_asked([Values] bool divisionHasEnded)
     {

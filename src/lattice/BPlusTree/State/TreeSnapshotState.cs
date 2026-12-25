@@ -197,6 +197,15 @@ internal sealed class TreeSnapshotState
     /// does not begin the bounded wait again; earlier versions ignore it.
     /// </summary>
     [Id(21)] public long? MigrationWaitStartedTicks { get; set; }
+
+    /// <summary>
+    /// The atomic batches that were committed, but not carried out on every shard, when an offline
+    /// snapshot had locked its source (issue #7111). Every shard is copied by this one answer, so a batch
+    /// that commits while the shards are copied one after the other is not on some of them only.
+    /// <see langword="null"/> for an online snapshot, and for an offline one that an earlier version has
+    /// locked: each of its shards asks for the decisions itself.
+    /// </summary>
+    [Id(22)] public List<Guid>? CommittedBatches { get; set; }
 }
 
 /// <summary>

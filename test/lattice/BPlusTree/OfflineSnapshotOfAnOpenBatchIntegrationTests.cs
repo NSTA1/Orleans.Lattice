@@ -68,6 +68,134 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
 
         Assert.That(copy, Is.EqualTo(new[] { "batch", "absent" }));
     }
+    /// <summary>
+    /// Issue #7111: the shards are copied one after the other, and the batch commits after the first
+    /// one was copied. It was not decided when the shards were locked, so the copy has nothing of it.
+    /// One that was committed before is there with both shards.
+    /// </summary>
+    [Test]
+    public async Task The_copy_has_all_or_nothing_of_a_batch_over_two_shards([Values] bool deletes, [Values] bool commitsBefore)
+    {
+        var (id, tree, all, keys) = await CreateTwoShardsAsync();
+        var prepared = Hold.Arm(nameof(ITxRegistryGrain.MarkCommittedAsync), typeof(AtomicWriteGrain));
+        var batch = StartBatch(tree, keys, deletes);
+        await (await Task.WhenAny(prepared, batch)).WaitAsync(Limit);
+        Assert.That(batch.IsCompleted, Is.False, "precondition: the batch is open");
+        var firstCopied = Hold.Arm(nameof(IShardRootGrain.UnmarkDeletedAsync), typeof(TreeSnapshotGrain));
+        var committed = Hold.Arm(nameof(IShardRootGrain.AppendTxTerminalAsync), typeof(AtomicWriteGrain));
+
+        if (commitsBefore)
+        {
+            Hold.Release(nameof(ITxRegistryGrain.MarkCommittedAsync));
+            await committed.WaitAsync(Limit);
+        }
+
+        var snapshot = SnapshotAsync(tree, $"{id}-copy");
+        await (await Task.WhenAny(firstCopied, snapshot)).WaitAsync(Limit);
+        Hold.Release(nameof(ITxRegistryGrain.MarkCommittedAsync));
+        await committed.WaitAsync(Limit);
+        Hold.Release(nameof(IShardRootGrain.UnmarkDeletedAsync));
+        await snapshot;
+
+        var copy = await ReadAsync($"{id}-copy", keys);
+        Assert.That(await ReadAsync($"{id}-copy", all.Except(keys)), Is.All.EqualTo("old"), "precondition: the copy has the rest");
+        Hold.ReleaseAll();
+        await batch.WaitAsync(Limit);
+        var changed = deletes ? "absent" : "batch";
+        Assert.That(await ReadAsync(id, keys), Is.All.EqualTo(changed), "the source has all of it");
+        Assert.That(copy, Is.All.EqualTo(commitsBefore ? changed : "old"));
+    }
+
+    /// <summary>
+    /// A batch commits just after the shards were locked, and a leaf that has its prepare is loaded again
+    /// before its shard is copied. Such a leaf settles its batches by itself, whatever the snapshot has stored.
+    /// </summary>
+    [Test]
+    public async Task The_copy_has_all_of_a_batch_when_a_leaf_is_loaded_again_meanwhile([Values] bool deletes)
+    {
+        var (id, tree, all, keys) = await CreateTwoShardsAsync();
+        var prepared = Hold.Arm(nameof(ITxRegistryGrain.MarkCommittedAsync), typeof(AtomicWriteGrain));
+        var batch = StartBatch(tree, keys, deletes);
+        await (await Task.WhenAny(prepared, batch)).WaitAsync(Limit);
+        Assert.That(batch.IsCompleted, Is.False, "precondition: the batch is open");
+        var firstCopied = Hold.Arm(nameof(IShardRootGrain.UnmarkDeletedAsync), typeof(TreeSnapshotGrain));
+        var committed = Hold.Arm(nameof(IShardRootGrain.AppendTxTerminalAsync), typeof(AtomicWriteGrain));
+        var asked = Hold.Answer(nameof(ITxRegistryGrain.GetStatusManyForSettlementAsync), typeof(TreeSnapshotGrain));
+
+        var snapshot = SnapshotAsync(tree, $"{id}-copy");
+        await (await Task.WhenAny(asked, snapshot)).WaitAsync(Limit);
+        Hold.Release(nameof(ITxRegistryGrain.MarkCommittedAsync));
+        await committed.WaitAsync(Limit);
+        await (await Task.WhenAny(firstCopied, snapshot)).WaitAsync(Limit);
+        await ReloadLeavesAsync(id, shard: 1);
+        Hold.Release(nameof(IShardRootGrain.UnmarkDeletedAsync));
+        await snapshot;
+
+        var copy = await ReadAsync($"{id}-copy", keys);
+        Assert.That(await ReadAsync($"{id}-copy", all.Except(keys)), Is.All.EqualTo("old"), "precondition: the copy has the rest");
+        Hold.ReleaseAll();
+        await batch.WaitAsync(Limit);
+        Assert.That(copy, Is.All.EqualTo(deletes ? "absent" : "batch"));
+    }
+
+    private async Task ReloadLeavesAsync(string id, int shard)
+    {
+        var reloaded = 0;
+        var next = await _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{id}/{shard}").GetLeftmostLeafIdAsync();
+        while (next is { } leaf)
+        {
+            next = await Leaf(leaf).GetNextSiblingAsync();
+            await Leaf(leaf).ForceDeactivateAsync();
+            reloaded++;
+        }
+
+        Assert.That(reloaded, Is.Positive, "precondition: the shard has leaves");
+    }
+
+    /// <summary>Returns a tree of two shards, its keys, and one key on each shard for the batch.</summary>
+    private async Task<(string Id, ILattice Tree, string[] All, string[] Keys)> CreateTwoShardsAsync()
+    {
+        var id = $"open-batch-{Guid.NewGuid():N}";
+        await _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
+            .RegisterAsync(id, new TreeRegistryEntry { ShardCount = 2, MaxLeafKeys = 4 });
+        var tree = _cluster.GrainFactory.GetGrain<ILattice>(id);
+        var all = Enumerable.Range(0, 24).Select(static i => $"k-{i:D2}").ToArray();
+        foreach (var key in all)
+        {
+            await tree.SetAsync(key, "old"u8.ToArray());
+        }
+
+        var map = (await tree.GetRoutingAsync(forceRefresh: true)).Map;
+        return (id, tree, all, [all.First(key => map.Resolve(key) == 0), all.First(key => map.Resolve(key) == 1)]);
+    }
+
+    private static Task StartBatch(ILattice tree, string[] keys, bool deletes) => tree.SetManyAtomicAsync(
+        deletes ? [] : [.. keys.Select(key => KeyValuePair.Create(key, "batch"u8.ToArray()))],
+        deletes ? [.. keys] : [],
+        $"batch-{Guid.NewGuid():N}");
+
+    private static async Task SnapshotAsync(ILattice tree, string copyId)
+    {
+        await tree.SnapshotAsync(copyId, SnapshotMode.Offline).WaitAsync(Limit);
+        for (var tries = 0; tries < 600 && !await tree.IsSnapshotCompleteAsync(); tries++)
+        {
+            await Task.Delay(50);
+        }
+
+        Assert.That(await tree.IsSnapshotCompleteAsync(), Is.True, "precondition: the snapshot has ended");
+    }
+
+    private async Task<string[]> ReadAsync(string id, IEnumerable<string> keys)
+    {
+        var values = new List<string>();
+        foreach (var key in keys)
+        {
+            values.Add(await _cluster.GrainFactory.GetGrain<ILattice>(id).GetAsync(key) is { } value ? Encoding.UTF8.GetString(value) : "absent");
+        }
+
+        return [.. values];
+    }
+
     /// <summary>Returns the batch's keys, and what the copy holds for them.</summary>
     private async Task<(string[] Keys, string[] Copy)> SnapshotBesideABatchAsync(
         bool deletes, bool divisionHasEnded, bool isDecided, bool deletesLater = false)
@@ -88,10 +216,7 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
         string[] keys = [all[0], held[^1]];
 
         var decided = Hold.Arm(isDecided ? nameof(IShardRootGrain.AppendTxTerminalAsync) : nameof(ITxRegistryGrain.MarkCommittedAsync), typeof(AtomicWriteGrain));
-        var batch = tree.SetManyAtomicAsync(
-            deletes ? [] : [.. keys.Select(key => KeyValuePair.Create(key, "batch"u8.ToArray()))],
-            deletes ? [.. keys] : [],
-            $"batch-{Guid.NewGuid():N}");
+        var batch = StartBatch(tree, keys, deletes);
         await (await Task.WhenAny(decided, batch)).WaitAsync(Limit);
         Assert.That(batch.IsCompleted, Is.False, "precondition: the batch is open");
 
@@ -125,28 +250,14 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
             Assert.That((await Leaf(range.NextSibling!.Value).GetRawEntryAsync(keys[1]))?.IsTombstone, Is.True, "precondition: deleted on the new leaf");
         }
         var copyId = $"{id}-copy";
-        await tree.SnapshotAsync(copyId, SnapshotMode.Offline).WaitAsync(Limit);
-        for (var tries = 0; tries < 600 && !await tree.IsSnapshotCompleteAsync(); tries++)
-        {
-            await Task.Delay(50);
-        }
-
-        Assert.That(await tree.IsSnapshotCompleteAsync(), Is.True, "precondition: the snapshot has ended");
-        var copy = new List<string>();
-        foreach (var key in keys)
-        {
-            copy.Add(await _cluster.GrainFactory.GetGrain<ILattice>(copyId).GetAsync(key) is { } value ? Encoding.UTF8.GetString(value) : "absent");
-        }
-
-        foreach (var key in all.Except(keys))
-        {
-            Assert.That(await _cluster.GrainFactory.GetGrain<ILattice>(copyId).GetAsync(key), Is.EqualTo("old"u8.ToArray()), $"precondition: the copy has the rest, {key}");
-        }
+        await SnapshotAsync(tree, copyId);
+        var copy = await ReadAsync(copyId, keys);
+        Assert.That(await ReadAsync(copyId, all.Except(keys)), Is.All.EqualTo("old"), "precondition: the copy has the rest");
 
         Assert.That(Hold.IsWaiting, Is.True, "precondition: the batch is still open");
         Hold.ReleaseAll();
         await batch.WaitAsync(Limit);
-        return (keys, [.. copy]);
+        return (keys, copy);
     }
 
     private IBPlusLeafGrain Leaf(GrainId id) => _cluster.GrainFactory.GetGrain<IBPlusLeafGrain>(id);
@@ -165,12 +276,22 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
     private sealed class Hold : IOutgoingGrainCallFilter
     {
         private static readonly Lock Sync = new();
-        private static readonly Dictionary<string, (Type Caller, TaskCompletionSource Reached)> Armed = [];
-        private static TaskCompletionSource _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private static readonly Dictionary<string, (Type Caller, TaskCompletionSource Reached, TaskCompletionSource Released)> Armed = [];
+
+        private static (string Method, Type? Caller, TaskCompletionSource Reached) _answered = ("", null, new());
 
         private static volatile bool _hasInterrupted;
 
-        public static bool IsWaiting => !_released.Task.IsCompleted;
+        public static bool IsWaiting
+        {
+            get
+            {
+                lock (Sync)
+                {
+                    return Armed.Count > 0;
+                }
+            }
+        }
 
         /// <summary>Whether a division fails once its rows have moved, and again whenever it is resumed.</summary>
         public static bool InterruptsDivisions { get; set; }
@@ -179,14 +300,30 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
         {
             lock (Sync)
             {
-                if (Armed.Count == 0)
-                {
-                    _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
-                }
-
                 var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-                Armed[method] = (caller, reached);
+                Armed[method] = (caller, reached, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
                 return reached.Task;
+            }
+        }
+
+        /// <summary>Completes when the method has answered its caller for the first time.</summary>
+        public static Task Answer(string method, Type caller)
+        {
+            lock (Sync)
+            {
+                _answered = (method, caller, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+                return _answered.Reached.Task;
+            }
+        }
+
+        public static void Release(string method)
+        {
+            lock (Sync)
+            {
+                if (Armed.Remove(method, out var hold))
+                {
+                    hold.Released.TrySetResult();
+                }
             }
         }
 
@@ -194,10 +331,12 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
         {
             lock (Sync)
             {
-                Armed.Clear();
                 InterruptsDivisions = false;
                 _hasInterrupted = false;
-                _released.TrySetResult();
+                foreach (var method in Armed.Keys.ToList())
+                {
+                    Release(method);
+                }
             }
         }
 
@@ -218,7 +357,7 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
                 if (Armed.TryGetValue(context.MethodName, out var hold) && context.SourceContext?.GrainInstance?.GetType() == hold.Caller)
                 {
                     hold.Reached.TrySetResult();
-                    released = _released.Task;
+                    released = hold.Released.Task;
                 }
             }
 
@@ -228,6 +367,13 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
             }
 
             await context.Invoke();
+            lock (Sync)
+            {
+                if (context.MethodName == _answered.Method && context.SourceContext?.GrainInstance?.GetType() == _answered.Caller)
+                {
+                    _answered.Reached.TrySetResult();
+                }
+            }
         }
     }
 }
