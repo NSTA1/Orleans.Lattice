@@ -55,11 +55,8 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
             ("k0002", "k0004"),
             ("k0004", null),
         }));
-        Received.InOrder(() =>
-        {
-            tail.NarrowHighKeyAsync("k0000", Arg.Any<GrainId?>(), Arg.Any<List<GraftEntry>?>());
-            tail.SetNextSiblingAsync(Arg.Any<GrainId?>());
-        });
+        await tail.Received(1).NarrowHighKeyAsync("k0000", Arg.Is<GrainId?>(first => first != null), Arg.Any<List<GraftEntry>?>());
+        await tail.DidNotReceive().SetNextSiblingAsync(Arg.Any<GrainId?>());
     }
 
     [Test]

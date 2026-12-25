@@ -3374,6 +3374,16 @@ internal sealed partial class BPlusLeafGrain(
     private bool WouldNarrowHighKey(string highKeyExclusive) =>
         state.State.HighKeyExclusive is not { } high || string.CompareOrdinal(high, highKeyExclusive) > 0;
 
+    /// <summary>
+    /// The leaf behind this one unless it is <paramref name="named"/>. An interrupted division
+    /// counts: completing it links its new half behind this leaf (issue #7090).
+    /// </summary>
+    private GrainId? SuccessorOtherThan(GrainId named)
+    {
+        var successor = HasInterruptedSplit ? state.State.SplitSiblingId : state.State.NextSibling;
+        return successor == named ? null : successor;
+    }
+
     /// <inheritdoc />
     public async Task<LeafNarrowResult?> NarrowHighKeyAsync(
         string highKeyExclusive,
@@ -3394,16 +3404,17 @@ internal sealed partial class BPlusLeafGrain(
         // forwards every later out-of-span write, so it has nothing to wait for.
         // A drain that misses its deadline narrows nothing and returns null, and
         // the graft takes the 10.2.0 path (review B1 of #5702): a slow commit never
-        // fails a bulk chunk that succeeded on 10.2.0.
+        // fails a bulk chunk that succeeded on 10.2.0. A graft that attaches at the end
+        // only has that path taken here, under the gate (issue #7090).
+        var onlyAtEnd = nextSibling is not null && relocationTargets is [{ AttachOnlyAtEnd: true }, ..];
         var drained = false;
         if (WouldNarrowHighKey(highKeyExclusive))
         {
-            if (!await DrainMutationsAdmittedBeforeAsync(allowance: 0))
+            drained = await DrainMutationsAdmittedBeforeAsync(allowance: 0);
+            if (!drained && !onlyAtEnd)
             {
                 return null;
             }
-
-            drained = true;
         }
 
         var partitionCount = drained ? Math.Max(1, (await GetOptionsAsync()).WalPartitions) : 0;
@@ -3419,16 +3430,28 @@ internal sealed partial class BPlusLeafGrain(
                     + $"below its low bound '{low}'.");
             }
 
+            if (onlyAtEnd && SuccessorOtherThan(nextSibling!.Value) is { } successor)
+            {
+                return new LeafNarrowResult { Successor = successor };
+            }
+
             // Narrows only, so a re-driven graft converges rather than widening a
             // bound a later graft has already narrowed further.
             var prevHighKey = state.State.HighKeyExclusive;
             var prevNext = state.State.NextSibling;
             var narrow = WouldNarrowHighKey(highKeyExclusive);
-            if (narrow && !drained)
+            var undrained = narrow && !drained;
+            if (undrained)
             {
-                // A widening (a reclaim absorbing a neighbour) ran between the check
-                // above and the gate. Nothing is narrowed without a drain.
-                return null;
+                // The drain missed its deadline, or a widening (a reclaim absorbing a
+                // neighbour) ran between the check above and the gate. Nothing is
+                // narrowed without a drain.
+                if (!onlyAtEnd)
+                {
+                    return null;
+                }
+
+                narrow = false;
             }
 
             // Issue #5654: the successor is linked in the same persist that narrows
@@ -3472,6 +3495,11 @@ internal sealed partial class BPlusLeafGrain(
                     state.State.NextSibling = prevNext;
                     throw;
                 }
+            }
+
+            if (undrained)
+            {
+                return new LeafNarrowResult();
             }
 
             // Issue #5610: a copy of every row at or above the bound, tombstones

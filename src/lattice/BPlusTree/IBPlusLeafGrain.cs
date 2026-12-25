@@ -858,6 +858,15 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     /// unapplied by every leaf. The caller links without narrowing, as 10.2.0 does.
     /// </para>
     /// <para>
+    /// A leaf that has divided is no longer the last one, and linking
+    /// <paramref name="nextSibling"/> behind it would drop its new half from the chain
+    /// (issue #7090). When the first of <paramref name="relocationTargets"/> sets
+    /// <see cref="GraftEntry.AttachOnlyAtEnd"/>, such a leaf changes nothing and names the
+    /// new half in <see cref="LeafNarrowResult.Successor"/>. It decides while it holds its
+    /// division gate, so no division can come in between. Asked this way it never returns
+    /// <see langword="null"/>: at a missed drain deadline it links without narrowing itself.
+    /// </para>
+    /// <para>
     /// The result also carries the leaf's replay frontier when this call narrowed it
     /// (<see cref="LeafNarrowResult.ReadFrontier"/>, issue #5752): the appended leaves
     /// may start reading the WAL no higher than it, or a record of their range that

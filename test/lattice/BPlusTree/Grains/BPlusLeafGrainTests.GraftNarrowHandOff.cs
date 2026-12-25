@@ -196,4 +196,85 @@ public partial class BPlusLeafGrainTests
         });
         Assert.That(await grain.GetAsync("a"), Is.Not.Null, "the copy changes nothing");
     }
+
+    /// <summary>The appended leaves as a shard root hands them over that understands a refusal (issue #7090).</summary>
+    private static List<GraftEntry> GraftTargetsAtEndOnly()
+    {
+        var targets = GraftTargets();
+        targets[0] = targets[0] with { AttachOnlyAtEnd = true };
+        return targets;
+    }
+
+    [Test]
+    public async Task Graft_narrow_of_a_leaf_that_has_divided_changes_nothing_and_names_the_new_half([Values] bool divisionInterrupted)
+    {
+        var (grain, state, _, _) = CreateGraftDonor();
+        await grain.SetAsync("a", Encoding.UTF8.GetBytes("1"));
+        await grain.SetAsync("z", Encoding.UTF8.GetBytes("2"));
+        var half = GrainId.Create("leaf", "new-half");
+        if (divisionInterrupted)
+            (state.State.SplitInFlight, state.State.SplitSiblingId) = (true, half);
+        else
+            state.State.NextSibling = half;
+        var (next, writes) = (state.State.NextSibling, state.WriteCount);
+
+        var result = await grain.NarrowHighKeyAsync("m", GraftFirst, GraftTargetsAtEndOnly());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result?.Successor, Is.EqualTo(half));
+            Assert.That(result?.Rows, Is.Empty);
+            Assert.That(state.State.NextSibling, Is.EqualTo(next));
+            Assert.That(state.State.HighKeyExclusive, Is.Null);
+            Assert.That(state.WriteCount, Is.EqualTo(writes));
+        });
+    }
+
+    [Test]
+    public async Task Graft_narrow_asked_by_a_shard_root_that_knows_no_refusal_links_as_before()
+    {
+        var (grain, state, _, _) = CreateGraftDonor();
+        await grain.SetAsync("z", Encoding.UTF8.GetBytes("2"));
+        state.State.NextSibling = GrainId.Create("leaf", "new-half");
+
+        var result = await grain.NarrowHighKeyAsync("m", GraftFirst, GraftTargets());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result?.Successor, Is.Null);
+            Assert.That(result?.Rows.Select(r => r.Key), Is.EqualTo(new[] { "z" }));
+            Assert.That(state.State.NextSibling, Is.EqualTo(GraftFirst));
+        });
+    }
+
+    [Test]
+    public async Task Graft_narrow_whose_drain_misses_its_deadline_links_without_narrowing_when_the_leaf_is_the_last()
+    {
+        var state = new FakePersistentState<LeafNodeState>();
+        var commitLog = new FakeCommitLogWriter();
+        var grain = CreateGrain(state, commitLog: commitLog);
+        grain.SetMutationDrainDeadlineForTest(TimeSpan.FromMilliseconds(200));
+        var hold = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        commitLog.HoldNextAppend = hold;
+        var write = grain.SetAsync("z", Encoding.UTF8.GetBytes("vz"));
+        await commitLog.AppendHeld.Task.WaitAsync(TimeSpan.FromSeconds(10));
+
+        LeafNarrowResult? result;
+        try
+        {
+            result = await grain.NarrowHighKeyAsync("m", GraftFirst, GraftTargetsAtEndOnly()).WaitAsync(TimeSpan.FromSeconds(10));
+        }
+        finally
+        {
+            hold.SetResult();
+            await write.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.Not.Null.And.Property(nameof(LeafNarrowResult.ReadFrontier)).Null);
+            Assert.That(state.State.HighKeyExclusive, Is.Null, "nothing is narrowed without a drain");
+            Assert.That(state.State.NextSibling, Is.EqualTo(GraftFirst));
+        });
+    }
 }

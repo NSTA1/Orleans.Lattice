@@ -1013,15 +1013,20 @@ internal sealed partial class ShardRootGrain
         RecordWrite(sortedEntries.Count);
         var phase = BulkPhaseStart();
 
-        if (state.State.PendingBulkGraft is not null)
+        if (state.State.PendingBulkGraft is { } pending)
         {
-            if (state.State.PendingBulkGraft.OperationId == operationId)
+            var attached = await CompleteBulkGraftAsync(pending);
+            if (pending.OperationId == operationId)
             {
-                await CompleteBulkGraftAsync();
+                if (!attached)
+                {
+                    await AppendByMergingAsync(operationId, sortedEntries);
+                    return;
+                }
+
                 await MirrorAppliedRowsAsync(MirroredKeys(sortedEntries), joinCrdt: false, MissingRow.OmitAfterRetry);
                 return;
             }
-            await CompleteBulkGraftAsync();
         }
 
         if (sortedEntries.Count == 0) return;
@@ -1063,21 +1068,40 @@ internal sealed partial class ShardRootGrain
         // cannot be driven now (saturated, or awaiting a rebuild) leaves the append
         // exactly as it was before this drive, starting at its lagging frontier.
         phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.prepare", phase);
-        do
+        // Decided by node TYPE so a corrupt RootIsLeaf flag over an internal
+        // root (issue 899) descends to the rightmost leaf rather than
+        // blind-casting the internal root to IBPlusLeafGrain.
+        rightmostLeafId = RootIsLeafTyped
+            ? state.State.RootNodeId!.Value
+            : await TraverseToRightmostLeafAsync();
+        for (var walking = false; ;)
         {
-            // Decided by node TYPE so a corrupt RootIsLeaf flag over an internal
-            // root (issue 899) descends to the rightmost leaf rather than
-            // blind-casting the internal root to IBPlusLeafGrain.
-            rightmostLeafId = RootIsLeafTyped
-                ? state.State.RootNodeId!.Value
-                : await TraverseToRightmostLeafAsync();
             rightmostLeaf = grainFactory.GetGrain<IBPlusLeafGrain>(rightmostLeafId);
-            await CatchUpRightmostLeafAsync(rightmostLeaf);
-            phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.catch-up", phase);
-            (graftSeams, existingCount, rightEdge) = await ReadAppendTailAsync(rightmostLeaf);
+            if (!walking)
+            {
+                await CatchUpRightmostLeafAsync(rightmostLeaf);
+                phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.catch-up", phase);
+            }
+
             chain = await rightmostLeaf.GetKeyRangeAndNextSiblingAsync();
+            if (chain.NextSibling is { } successor)
+            {
+                // The parents may not name the new half even now, so the chain is followed.
+                await LinkLeavesBehindAsync(rightmostLeaf);
+                rightmostLeafId = (await rightmostLeaf.GetKeyRangeAndNextSiblingAsync()).NextSibling ?? successor;
+                walking = true;
+            }
+            else if (walking)
+            {
+                walking = false;
+            }
+            else
+            {
+                break;
+            }
         }
-        while (chain.NextSibling is not null && await LinkLeavesBehindAsync(rightmostLeaf));
+
+        (graftSeams, existingCount, rightEdge) = await ReadAppendTailAsync(rightmostLeaf);
 
         // Entries the right edge cannot take: at or below the shard's highest key,
         // or below the rightmost leaf's own low bound. Either they were grafted by
@@ -1093,12 +1117,20 @@ internal sealed partial class ShardRootGrain
         // from that moved edge reuses the same leaves under other ranges, and keys land
         // in leaves whose declared range excludes them. Only a re-delivery puts entries
         // below the edge, so only then is the first attempt's layout looked up.
-        var priorLayoutLow = belowEdge > 0 && graftSeams
-            ? await PriorAttemptLayoutLowAsync(operationId, rightmostLeafId, lowBound)
-            : null;
-        if (priorLayoutLow is not null)
+        string? priorLayoutLow = null;
+        if (belowEdge > 0 && graftSeams)
         {
-            belowEdge = FirstAtOrAbove(sortedEntries, priorLayoutLow);
+            (priorLayoutLow, var leavesTaken) = await PriorAttemptLayoutLowAsync(operationId, rightmostLeafId, lowBound);
+            if (priorLayoutLow is not null)
+            {
+                belowEdge = FirstAtOrAbove(sortedEntries, priorLayoutLow);
+            }
+            else if (leavesTaken)
+            {
+                // Issue #7090: the leaves exist and cannot be laid out again, so none is
+                // appended: every entry goes where the routing names it.
+                belowEdge = sortedEntries.Count;
+            }
         }
 
         int idx = 0;
@@ -1234,16 +1266,22 @@ internal sealed partial class ShardRootGrain
 
         phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.seed", phase);
         NoteStructuralRoutingChange(); // #5876
-        state.State.PendingBulkGraft = new PendingBulkGraft
+        var graft = new PendingBulkGraft
         {
             OperationId = operationId,
             ExistingRightmostLeafId = rightmostLeafId,
             NewLeaves = graftEntries,
             RootWasLeaf = state.State.RootIsLeaf,
         };
+        state.State.PendingBulkGraft = graft;
         await WriteShardStateAsync();
 
-        await CompleteBulkGraftAsync();
+        if (!await CompleteBulkGraftAsync(graft))
+        {
+            await AppendByMergingAsync(operationId, sortedEntries);
+            return;
+        }
+
         phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.graft", phase);
         await MirrorBulkAppendAsync(mirrored, sortedEntries);
         AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.mirror", phase);
@@ -1251,17 +1289,20 @@ internal sealed partial class ShardRootGrain
 
     /// <summary>
     /// Links the leaves behind <paramref name="leaf"/>, which the parents name last although it
-    /// has a successor, and returns whether there was anything to link (issue #7076). Its
-    /// division's report was lost with the write that divided it, or a snapshot made up for the
+    /// has a successor (issue #7076). Its division's report was lost with the write that divided it, or a snapshot made up for the
     /// report and the link is only recorded. The new half is the real last leaf, and an append
     /// behind the old one would drop it from the chain for good. Asked after the catch-up drive,
     /// which can end in such a snapshot.
     /// </summary>
-    private async Task<bool> LinkLeavesBehindAsync(IBPlusLeafGrain leaf)
+    /// <param name="leaf">The leaf the parents name last.</param>
+    /// <param name="required">
+    /// Whether a recorded link that cannot be carried out now is a failure. A graft that follows
+    /// the leaf chain needs no parent's link; it stays recorded for the next operation.
+    /// </param>
+    private async Task LinkLeavesBehindAsync(IBPlusLeafGrain leaf, bool required = true)
     {
-        var linked = state.State.PendingChildLinks.Count > 0;
         await ResumePendingChildLinksAsync();
-        if (state.State.PendingChildLinks.Count != _inFlightChildLinks.Count)
+        if (required && state.State.PendingChildLinks.Count != _inFlightChildLinks.Count)
         {
             throw new InvalidOperationException(
                 $"Shard {MyShardIndex} of tree '{TreeId}' could not link a divided leaf, so a bulk append would lose keys. Nothing was appended; retry it.");
@@ -1279,13 +1320,7 @@ internal sealed partial class ShardRootGrain
             split = await leaf.MergeManyAsync([]);
         }
 
-        while (split is not null)
-        {
-            split = await PromoteRootAsync(split);
-            linked = true;
-        }
-
-        return linked;
+        await LinkReportedSplitAsync(split);
     }
 
     /// <summary>
@@ -1311,6 +1346,11 @@ internal sealed partial class ShardRootGrain
     /// on a tree of many shards lie in every shard's leaf ranges: each leaf's consistent
     /// cut then owed a read to the newest fill, near the head. A re-claimed generation is
     /// retried under the current one, and a leaf on an earlier build fills unrouted.
+    /// <para>
+    /// The leaf can have divided since the append looked it up. A merge passes on what its range
+    /// no longer covers and reports a division the fill itself causes; the leaf-to-leaf transfer
+    /// used before checked no range, so such rows were stored where no read looks (issue #7090).
+    /// </para>
     /// </summary>
     private async Task FillRightmostLeafAsync(IBPlusLeafGrain rightmostLeaf, Dictionary<string, LwwValue<byte[]>> batch)
     {
@@ -1321,7 +1361,7 @@ internal sealed partial class ShardRootGrain
         {
             try
             {
-                await rightmostLeaf.MergeEntriesStampedAsync(batch, routing);
+                await LinkReportedSplitAsync(await rightmostLeaf.MergeManyStampedAsync(batch, isCrossShardMigration: false, routing));
                 return;
             }
             catch (WalRoutingGenerationStaleException stale)
@@ -1335,7 +1375,15 @@ internal sealed partial class ShardRootGrain
             }
         }
 
-        await rightmostLeaf.MergeEntriesAsync(batch);
+        await LinkReportedSplitAsync(await rightmostLeaf.MergeManyAsync(batch));
+    }
+
+    private async Task LinkReportedSplitAsync(SplitResult? split)
+    {
+        while (split is not null)
+        {
+            split = await PromoteRootAsync(split);
+        }
     }
 
     /// <summary>
@@ -1396,19 +1444,20 @@ internal sealed partial class ShardRootGrain
     /// while it lies inside the current rightmost leaf's range, which that attempt was to
     /// narrow, and that leaf is not one of the operation's own: a later operation that
     /// grafted beyond it, or this one having grafted, leaves the below-edge path as it is.
-    /// One call, made only on a re-delivery.
+    /// <c>Taken</c> then says that the leaves exist all the same, so the operation must not
+    /// create them under other ranges (issue #7090). One call, made only on a re-delivery.
     /// </summary>
-    private async Task<string?> PriorAttemptLayoutLowAsync(string operationId, GrainId rightmostLeafId, string? rightmostLow)
+    private async Task<(string? Low, bool Taken)> PriorAttemptLayoutLowAsync(string operationId, GrainId rightmostLeafId, string? rightmostLow)
     {
         var first = grainFactory.GetGrain<IBPlusLeafGrain>(
             DeterministicGuid($"{context.GrainId.Key}/append/{operationId}/leaf/0"));
         if (first.GetGrainId() == rightmostLeafId)
         {
-            return null;
+            return (null, true);
         }
 
         var low = (await first.GetKeyRangeAndNextSiblingAsync()).KeyRange.LowKeyInclusive;
-        return low is not null && (rightmostLow is null || string.CompareOrdinal(low, rightmostLow) > 0) ? low : null;
+        return (low is not null && (rightmostLow is null || string.CompareOrdinal(low, rightmostLow) > 0) ? low : null, low is not null);
     }
 
     /// <summary>The index of the first entry at or above <paramref name="key"/>; the entries sort ordinally.</summary>
@@ -1587,15 +1636,13 @@ internal sealed partial class ShardRootGrain
     }
 
     /// <summary>
-    /// Completes (or resumes) a bulk-append graft whose intent has been persisted.
+    /// Completes (or resumes) a bulk-append graft whose intent has been persisted, and returns
+    /// whether its leaves are part of the tree. They are not when the shard has gained a leaf
+    /// inside their range: see <see cref="AttachBulkGraftAsync"/>.
     /// </summary>
-    private async Task CompleteBulkGraftAsync()
+    private async Task<bool> CompleteBulkGraftAsync(PendingBulkGraft graft)
     {
         using var structuralRouting = EnterStructuralRouting(); // #5876
-        var graft = state.State.PendingBulkGraft!;
-
-        var existingLeaf = grainFactory.GetGrain<IBPlusLeafGrain>(graft.ExistingRightmostLeafId);
-        var firstNewLeaf = grainFactory.GetGrain<IBPlusLeafGrain>(graft.NewLeaves[0].LeafId);
 
         // The rightmost leaf stops declaring the keyspace the appended leaves now
         // own, and links the first of them, in one persist (issues #5460, #5654).
@@ -1605,7 +1652,11 @@ internal sealed partial class ShardRootGrain
         // relocation that fails part-way is handed the same rows when the graft is
         // resumed. A resume narrows whenever the leaf was already narrowed, even
         // with the gate closed, so it never abandons rows a first attempt stranded.
-        var readFrontier = await NarrowAndRelocateAsync(graft, existingLeaf);
+        var (attached, readFrontier) = await AttachBulkGraftAsync(graft);
+        if (!attached)
+        {
+            return false;
+        }
 
         // The appended leaves were born, armed their coverage timers, and are about to
         // wait out the link loop; their read position is set before it, so no first
@@ -1618,10 +1669,6 @@ internal sealed partial class ShardRootGrain
             await ApplyBulkBirthHintAsync(graft.OperationId, newLeafIds, readFrontier);
         }
 
-        // Re-asserts the link for the 10.2.0 path and for a graft resumed after the
-        // narrow; a no-op persist-wise once the narrow linked it.
-        await existingLeaf.SetNextSiblingAsync(graft.NewLeaves[0].LeafId);
-        await firstNewLeaf.SetPrevSiblingAsync(graft.ExistingRightmostLeafId);
 
         // Hoisted out of the per-entry loop: a single Stack<GrainId> is reused
         // across every entry in graft.NewLeaves via Clear() (which preserves
@@ -1742,6 +1789,7 @@ internal sealed partial class ShardRootGrain
         state.State.PendingBulkGraft = null;
         state.State.LastCompletedBulkOperationId = graft.OperationId;
         await WriteShardStateAsync();
+        return true;
     }
 
     /// <summary>
@@ -1779,43 +1827,58 @@ internal sealed partial class ShardRootGrain
     /// or below the old leaf's frontier (issue #5752), and a leaf narrowed by an earlier
     /// attempt reports none.</item>
     /// </list>
+    /// <c>Attached</c> is <see langword="false"/>, and nothing has changed, when the leaf has
+    /// divided and so is not the last one any more (issue #7090).
     /// </para>
     /// </summary>
-    private async Task<long[]?> NarrowAndRelocateAsync(PendingBulkGraft graft, IBPlusLeafGrain existingLeaf)
+    private async Task<(bool Attached, long[]? ReadFrontier)> NarrowAndRelocateAsync(
+        PendingBulkGraft graft, IBPlusLeafGrain existingLeaf, string? high)
     {
         var separator = graft.NewLeaves[0].SeparatorKey;
-        if (!BulkGraftSeamsAvailable)
-        {
-            // The gate is closed, but a first attempt with it open may have
-            // narrowed the leaf already; its stranded rows must still be moved.
-            var high = (await existingLeaf.GetKeyRangeAndNextSiblingAsync()).KeyRange.HighKeyExclusive;
-            if (high is null || string.CompareOrdinal(high, separator) > 0)
-                return null;
-        }
+        LeafNarrowResult? narrowed = null;
 
-        LeafNarrowResult? narrowed;
-        try
+        // With the gate closed, a first attempt with it open may have narrowed the
+        // leaf already; its stranded rows must still be moved.
+        if (BulkGraftSeamsAvailable || (high is not null && string.CompareOrdinal(high, separator) <= 0))
         {
-            narrowed = await existingLeaf.NarrowHighKeyAsync(separator, graft.NewLeaves[0].LeafId, graft.NewLeaves);
-        }
-        catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
-        {
-            // An older silo joined and hosts the leaf before the gate saw it: the
-            // 10.2.0 path, which links without narrowing.
-            return null;
+            var targets = new List<GraftEntry>(graft.NewLeaves);
+            targets[0] = targets[0] with { AttachOnlyAtEnd = true };
+            try
+            {
+                narrowed = await existingLeaf.NarrowHighKeyAsync(separator, targets[0].LeafId, targets);
+            }
+            catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
+            {
+                // An older silo joined and hosts the leaf before the gate saw it: the
+                // 10.2.0 path, which links without narrowing.
+            }
         }
 
         if (narrowed is null)
         {
-            // Review B1 of #5702: the leaf could not drain the writes it admitted
-            // before the narrow within its deadline, so it narrowed nothing. The
-            // 10.2.0 path: link without narrowing, and apply no hint.
-            return null;
+            // The 10.2.0 path: link without narrowing, and apply no hint. Also taken by a
+            // leaf on 10.6.0 that could not drain the writes it admitted before the narrow
+            // within its deadline (review B1 of #5702). In every other case the leaf linked
+            // the graft itself, and linking it again would undo a division since.
+            await existingLeaf.SetNextSiblingAsync(graft.NewLeaves[0].LeafId);
+            return (true, null);
         }
 
-        var stranded = narrowed.Rows;
+        if (narrowed.Successor is not null)
+            return (false, null);
+
+        await RelocateStrandedRowsAsync(graft, existingLeaf, narrowed.Rows);
+        return (true, narrowed.ReadFrontier);
+    }
+
+    /// <summary>
+    /// Delivers <paramref name="stranded"/>, which <paramref name="existingLeaf"/> holds outside
+    /// its range, into the appended leaves, and only then drops exactly those rows from it.
+    /// </summary>
+    private async Task RelocateStrandedRowsAsync(PendingBulkGraft graft, IBPlusLeafGrain existingLeaf, List<LwwEntry> stranded)
+    {
         if (stranded.Count == 0)
-            return narrowed.ReadFrontier;
+            return;
 
         await RelocateIntoGraftedLeavesAsync(graft, stranded);
 
@@ -1832,8 +1895,6 @@ internal sealed partial class ShardRootGrain
             // no read reaches them there and its replay does not reload them; only
             // the in-memory copy on an older silo's activation is left behind.
         }
-
-        return narrowed.ReadFrontier;
     }
 
     /// <summary>
@@ -1892,11 +1953,35 @@ internal sealed partial class ShardRootGrain
         // #5812: relocated under the graft's still-open switch, as its seed was, so the
         // relocation claims no append epoch for an appended leaf either.
         var seedRouting = await BulkSeedRoutingAsync(graft.OperationId);
-        foreach (var (leafId, batch) in byLeaf)
+        foreach (var (leafId, rowsOfLeaf) in byLeaf)
         {
-            var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
-            await WalFenceSeamRetry.RunAsync(
-                () => MergeBulkSeedAsync(leaf, batch, seedRouting), WalFenceSeamRetry.CallerShardCoordinator, TreeId);
+            // Issue #7090: an appended leaf over its byte limit can have divided by now, and a
+            // seed checks no range, so the rows follow the chain to the half that declares them.
+            var (current, batch) = (leafId, rowsOfLeaf);
+            while (true)
+            {
+                var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(current);
+                var chain = await leaf.GetKeyRangeAndNextSiblingAsync();
+                Dictionary<string, LwwValue<byte[]>>? beyond = null;
+                if (chain is { KeyRange.HighKeyExclusive: { } high, NextSibling: not null })
+                {
+                    beyond = batch.Where(row => string.CompareOrdinal(row.Key, high) >= 0).ToDictionary(StringComparer.Ordinal);
+                    foreach (var key in beyond.Keys)
+                        batch.Remove(key);
+                }
+
+                if (batch.Count > 0)
+                {
+                    var seed = batch;
+                    await WalFenceSeamRetry.RunAsync(
+                        () => MergeBulkSeedAsync(leaf, seed, seedRouting), WalFenceSeamRetry.CallerShardCoordinator, TreeId);
+                }
+
+                if (beyond is not { Count: > 0 })
+                    break;
+
+                (current, batch) = (chain.NextSibling!.Value, beyond);
+            }
         }
 
         RecordBulkRelocation(rows.Count, LatticeMetrics.BulkRelocationRightmostLeaf);
@@ -1907,7 +1992,7 @@ internal sealed partial class ShardRootGrain
     /// </summary>
     private async Task ResumePendingBulkGraftAsync()
     {
-        if (state.State.PendingBulkGraft is null) return;
-        await CompleteBulkGraftAsync();
+        if (state.State.PendingBulkGraft is not { } graft) return;
+        await CompleteBulkGraftAsync(graft);
     }
 }

@@ -25,7 +25,7 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
 
     private static string[][] MergedKeySets(IBPlusLeafGrain leaf) =>
         leaf.ReceivedCalls()
-            .Where(c => c.GetMethodInfo().Name is nameof(IBPlusLeafGrain.MergeEntriesAsync) or nameof(IBPlusLeafGrain.MergeBulkSeedAsync))
+            .Where(c => c.GetMethodInfo().Name is nameof(IBPlusLeafGrain.MergeManyAsync) or nameof(IBPlusLeafGrain.MergeBulkSeedAsync))
             .Select(c => ((Dictionary<string, LwwValue<byte[]>>)c.GetArguments()[0]!).Keys
                 .Order(StringComparer.Ordinal)
                 .ToArray())
@@ -50,7 +50,7 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
 
         foreach (var leaf in h.Leaves.Values)
         {
-            await leaf.DidNotReceive().MergeEntriesAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>());
+            await leaf.DidNotReceive().MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>());
             await leaf.DidNotReceive().MergeBulkSeedAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<Orleans.Lattice.BPlusTree.Grains.WalRoutingStamp>());
             await leaf.DidNotReceive().InitializeSiblingAsync(Arg.Any<SiblingInitialization>());
         }
@@ -150,8 +150,8 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
             .ToArray();
         Assert.Multiple(() =>
         {
-            Assert.That(merged, Is.EqualTo(new[] { "k0000", "k0001" }));
-            Assert.That(MergedKeySets(tail), Is.Empty, "nothing is grafted at the right edge");
+            Assert.That(merged, Is.EqualTo(new[] { "k0000", "k0001" }), "each is merged once, and nothing more fills the leaf");
+            Assert.That(h.Leaves.Values.SelectMany(l => l.ReceivedCalls()).Select(c => c.GetMethodInfo().Name), Does.Not.Contain(nameof(IBPlusLeafGrain.InitializeSiblingAsync)), "nothing is grafted at the right edge");
             Assert.That(h.State.State.PendingBulkGraft, Is.Null);
             Assert.That(h.State.State.LastCompletedBulkOperationId, Is.EqualTo("out-of-order"));
         });

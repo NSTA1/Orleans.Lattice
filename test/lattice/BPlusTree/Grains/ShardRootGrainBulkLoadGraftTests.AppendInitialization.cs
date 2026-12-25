@@ -25,7 +25,7 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
         await leaf.DidNotReceive().CountAsync();
         await leaf.DidNotReceive().GetKeysAsync();
         await leaf.DidNotReceive().GetRawEntryAsync(Arg.Any<string>());
-        await leaf.Received(1).MergeEntriesAsync(
+        await leaf.Received(1).MergeManyAsync(
             Arg.Is<Dictionary<string, LwwValue<byte[]>>>(rows => rows.Count == expectedTake));
     }
 
@@ -120,7 +120,7 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
         Assert.That(await Task.WhenAny(append, Task.Delay(TimeSpan.FromSeconds(10))), Is.SameAs(append),
             "a drive that never completes must not hold the shard root past the budget");
         await append;
-        await leaf.Received(1).MergeEntriesAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>());
+        await leaf.Received(1).MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>());
         Assert.That(h.State.State.LastCompletedBulkOperationId, Is.EqualTo("slow-drive"));
 
         // The abandoned drive's later fault is observed rather than surfacing anywhere.

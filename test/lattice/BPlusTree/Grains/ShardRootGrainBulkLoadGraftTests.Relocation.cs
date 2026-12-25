@@ -70,8 +70,8 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
             Assert.That(relocatedTombstone.Timestamp, Is.EqualTo(stamp), "a relocated row keeps its stamp");
         });
 
-        // Issue #5654: the narrow links the first appended leaf in the same call,
-        // and precedes the separate re-assertion of the link. Issue #5610: the rows
+        // Issue #5654: the narrow links the first appended leaf in the same call, and
+        // nothing links it again (issue #7090). Issue #5610: the rows
         // are dropped from the old leaf only after they were delivered, exactly as
         // handed back.
         var firstAppended = ((IGrainBase)appended["k0000"]).GrainContext.GrainId;
@@ -81,8 +81,8 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
             appended["k0004"].MergeBulkSeedAsync(Arg.Is<Dictionary<string, LwwValue<byte[]>>>(b => b.ContainsKey("k0009")), Arg.Any<Orleans.Lattice.BPlusTree.Grains.WalRoutingStamp>());
             tail.DropRelocatedRowsAsync(Arg.Is<Dictionary<string, HybridLogicalClock>>(d =>
                 d.Count == 2 && d["k0003"] == stamp && d["k0009"] == stamp));
-            tail.SetNextSiblingAsync(firstAppended);
         });
+        await tail.DidNotReceive().SetNextSiblingAsync(Arg.Any<GrainId?>());
     }
 
     [Test]

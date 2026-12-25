@@ -370,7 +370,7 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
         // leaves for entries the first attempt already persisted.
         await h.Grain.BulkAppendAsync("op-1", Pairs(4));
 
-        await h.Leaf(existing).Received().SetNextSiblingAsync(Arg.Any<GrainId>());
+        await h.Leaf(existing).Received().NarrowHighKeyAsync("s00", Arg.Any<GrainId?>(), Arg.Any<List<GraftEntry>?>());
         Assert.Multiple(() =>
         {
             Assert.That(h.State.State.PendingBulkGraft, Is.Null);
@@ -389,7 +389,7 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
         // before the new entries are appended to its rightmost leaf.
         await h.Grain.BulkAppendAsync("new-op", Pairs(2));
 
-        await h.Leaf(existing).Received().SetNextSiblingAsync(Arg.Any<GrainId>());
+        await h.Leaf(existing).Received().NarrowHighKeyAsync("s00", Arg.Any<GrainId?>(), Arg.Any<List<GraftEntry>?>());
         Assert.Multiple(() =>
         {
             Assert.That(h.State.State.PendingBulkGraft, Is.Null);
@@ -589,7 +589,7 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
         // leaves stay durable but unreachable, invisible to every read.
         _ = await h.Grain.GetAsync("k0000");
 
-        await h.Leaf(existing).Received().SetNextSiblingAsync(Arg.Any<GrainId>());
+        await h.Leaf(existing).Received().NarrowHighKeyAsync("s00", Arg.Any<GrainId?>(), Arg.Any<List<GraftEntry>?>());
         Assert.Multiple(() =>
         {
             Assert.That(h.State.State.PendingBulkGraft, Is.Null);

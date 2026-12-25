@@ -102,7 +102,7 @@ public sealed class LostDivisionReportIntegrationTests
             met += lost && report switch
             {
                 Report.Owed => await CountUnlinkedAsync(id) > 0,
-                Report.Recorded => root.State.PendingChildLinks.Count > 0,
+                Report.Recorded => root.State!.PendingChildLinks.Count > 0,
                 _ => true,
             } ? 1 : 0;
 

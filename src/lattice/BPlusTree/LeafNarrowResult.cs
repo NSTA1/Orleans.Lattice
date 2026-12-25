@@ -32,4 +32,11 @@ internal sealed record LeafNarrowResult
     /// record of that range - so no read position can be inferred.
     /// </summary>
     [Id(1)] public long[]? ReadFrontier { get; init; }
+
+    /// <summary>
+    /// Set when the leaf changed nothing because it has divided: the new half, which the
+    /// caller did not name as its successor (issue #7090). Only a caller that asked with
+    /// <see cref="State.GraftEntry.AttachOnlyAtEnd"/> gets it.
+    /// </summary>
+    [Id(2)] public GrainId? Successor { get; init; }
 }

@@ -252,6 +252,14 @@ makes that link before it adds its leaves. If it cannot, it fails with
 `InvalidOperationException` and appends nothing, so the same call can be retried. Up to
 10.6.0 such an append left keys unreadable for good (issue #7076).
 
+**The last leaf can also divide during the append**, because large values take it over
+[`MaxLeafBytes`](configuration.md) or because of a write beside the append. The append's leaves
+then go behind the new half. If the new half begins inside the append's own key range, the
+append adds no leaves and merges its entries as `SetManyAsync` would. Up to 10.6.0 both cases
+left keys unreadable (issue #7090). While a rolling upgrade from 10.6.0 is under way, a last
+leaf on a silo that is not upgraded yet can still divide unseen in the moment before the leaves
+are added.
+
 A bulk entry is stamped with the wall-clock time of the append, like any write.
 So for a key both the chunk and an earlier write hold, **the later-stamped
 write wins**: a chunk appended after a point write replaces its value, and a

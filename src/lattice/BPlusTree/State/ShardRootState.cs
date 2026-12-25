@@ -547,4 +547,11 @@ internal sealed record GraftEntry
 {
     [Id(0)] public required string SeparatorKey { get; init; }
     [Id(1)] public required GrainId LeafId { get; init; }
+
+    /// <summary>
+    /// Set on the first entry handed to <c>NarrowHighKeyAsync</c>, never stored: the leaf links
+    /// this entry only if it is the last leaf, and names its successor otherwise (issue #7090).
+    /// A shard root on 10.6.0 does not set it and would not understand the refusal.
+    /// </summary>
+    [Id(2)] public bool AttachOnlyAtEnd { get; init; }
 }

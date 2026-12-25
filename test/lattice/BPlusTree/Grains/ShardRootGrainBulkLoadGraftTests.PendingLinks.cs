@@ -90,7 +90,7 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
     }
 
     [Test]
-    public async Task An_append_behind_a_last_leaf_that_owes_nothing_makes_no_call_more()
+    public async Task An_append_behind_a_last_leaf_that_owes_nothing_only_looks_at_it_twice()
     {
         var h = CreateHarness(maxLeafKeys: 2);
         var last = h.AddLeaf();
@@ -99,8 +99,8 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
 
         await h.Grain.BulkAppendAsync("op", Pairs(5));
 
-        await h.Leaf(last).Received(1).GetKeyRangeAndNextSiblingAsync();
+        await h.Leaf(last).Received(2).GetKeyRangeAndNextSiblingAsync();
         await h.Leaf(last).DidNotReceive().CompleteRequestedDivisionAsync();
-        await h.Leaf(last).DidNotReceive().MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>());
+        await h.Leaf(last).DidNotReceive().MergeManyAsync(Arg.Is<Dictionary<string, LwwValue<byte[]>>>(rows => rows.Count == 0), Arg.Any<bool>());
     }
 }
