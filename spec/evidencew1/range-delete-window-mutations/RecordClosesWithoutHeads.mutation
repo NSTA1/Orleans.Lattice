@@ -1,0 +1,12 @@
+# Pairs with HandOffBound. The view would let the leaf re-arm below the delete's record.
+MODULE: RecordClosesWithoutHeads
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: a close under the window records no heads
+PERTURBS: RecordCloses
+
+--- FIND
+Max2(whead[r], ClaimHead) ELSE whead[r]]
+--- REPLACE
+whead[r] ELSE whead[r]] \* MUTATION: no head
+--- END

@@ -1,0 +1,16 @@
+# Pairs with HandOffBound. A walk in flight could still append above them.
+MODULE: PlainClaimBeforeFence
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: a plain intent's close reads its heads without raising the WAL shard's entry
+PERTURBS: PlainClaim
+BOUNDS: Grows = FALSE, MaxTakeovers = 1, WithOldFence = TRUE, WithReader = FALSE
+
+--- FIND
+    /\ entry' = Max2(entry, gen)
+    /\ ihead' 
+--- REPLACE
+    \* MUTATION: the entry is not raised
+    /\ entry' = entry
+    /\ ihead' 
+--- END

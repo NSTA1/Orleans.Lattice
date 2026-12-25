@@ -1,0 +1,22 @@
+# Pairs with HandOffBound. Only an unstamped record is reported to every leaf, so nothing else may stand above the heads.
+MODULE: UnstampedWalkRecordedAsStamped
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: a walk whose delete has closed appends as a stamped author
+PERTURBS: WalkUnstamped
+
+--- FIND
+    /\ ~IsOpen(d)
+    /\ wst' = [wst EXCEPT ![d] = "done"]
+    /\ UNCHANGED <<dst, list, stamp>>
+    /\ UNCHANGED <<wal, map, fenceRow, act, markers, reader>>
+--- REPLACE
+    /\ ~IsOpen(d)
+    /\ wst' = [wst EXCEPT ![d] = "done"]
+    \* MUTATION: the record is a stamped one
+    /\ next < MaxOff
+    /\ next' = next + 1
+    /\ author' = [author EXCEPT ![next] = d]
+    /\ UNCHANGED <<entry, dst, list, stamp>>
+    /\ UNCHANGED <<map, fenceRow, act, markers, reader>>
+--- END

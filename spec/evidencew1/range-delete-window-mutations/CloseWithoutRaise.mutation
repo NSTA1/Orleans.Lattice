@@ -1,0 +1,17 @@
+# Pairs with HandOffBound. A walk stamped before the close could then still append above the heads it recorded.
+MODULE: CloseWithoutRaise
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: a coalesced close does not raise the generation
+PERTURBS: CloseDeletes
+
+--- FIND
+    /\ gen' = gen + 1
+    /\ UNCHANGED <<int, ishard, win, wdel, whead, wend>>
+
+--- REPLACE
+    \* MUTATION: the generation stays
+    /\ gen' = gen
+    /\ UNCHANGED <<int, ishard, win, wdel, whead, wend>>
+
+--- END

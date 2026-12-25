@@ -1,0 +1,14 @@
+# Pairs with OpenTokenIsRecorded.
+MODULE: ClosedTokenOpensAgain
+TARGET: OpenTokenIsRecorded
+CLASS: Invariant
+SUMMARY: a shard root opens a token that it has recorded closed, when an open that was sent again arrives late
+PERTURBS: LateOpen
+
+--- FIND
+    /\ t \in shut[s]
+    /\ OpenOn(s, t)
+--- REPLACE
+    /\ t \in shut[s]
+    /\ tok' = [tok EXCEPT ![s] = @ \cup {t}]
+--- END
