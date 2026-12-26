@@ -4,7 +4,7 @@ using Orleans.Lattice.Primitives;
 namespace Orleans.Lattice.BPlusTree.Grains;
 
 /// <summary>
-/// Writes that overlap a delete on the leaf (issues #7022 and #7027). Each has its stamp before it
+/// Writes that overlap a delete on the leaf (issues #7022, #7027 and #7142). Each has its stamp before it
 /// is logged and lands afterwards, so another call can come in between. The log orders them by
 /// their stamps, and the leaf has to end up with the same, or the next opening shows something else.
 /// </summary>
@@ -16,6 +16,8 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <item>A CRDT change that comes while a delete of its key is being logged waits for it. It would
 /// be added to the amount the delete is about to remove, under a stamp the delete then loses to.
 /// The delete waits for no one, so the wait ends with its log append, however that ends.</item>
+/// <item>Removing an expired row counts as a delete of it (issue #7142): a change waits, and then starts
+/// from nothing. A row whose change is being logged already is left for the next pass.</item>
 /// </list>
 /// </remarks>
 internal sealed partial class BPlusLeafGrain
@@ -68,6 +70,27 @@ internal sealed partial class BPlusLeafGrain
         var delete = new DeleteBeingLogged(this, start, endExclusive, stamp);
         (_deletesBeingLogged ??= []).Add(delete);
         return delete;
+    }
+
+    /// <summary>Keys of CRDT rows with an expiry that a change is being added to, once for each change.</summary>
+    private List<string>? _expiringRowsInChange;
+
+    /// <summary>
+    /// Call as a CRDT change reads the row it is added to, and dispose once it is applied. Were the row removed in
+    /// between, the log would hold the change with or without the old amount, depending on which record came first.
+    /// </summary>
+    private ChangeOfExpiringRow BeginChangeOfExpiringRow(string key, in LwwValue<byte[]> row)
+    {
+        if (row.ExpiresAtTicks == 0)
+            return default;
+
+        (_expiringRowsInChange ??= []).Add(key);
+        return new(_expiringRowsInChange, key);
+    }
+
+    private readonly struct ChangeOfExpiringRow(List<string> changes, string key) : IDisposable
+    {
+        public void Dispose() => changes?.Remove(key);
     }
 
     /// <summary>The end of a delete of <paramref name="key"/> that is being logged, or <see langword="null"/> when there is none.</summary>

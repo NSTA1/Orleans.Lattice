@@ -44,7 +44,7 @@ public partial class BPlusLeafGrainTests
                 var frozen = await it.Leaf.Grain.FreezeProjectionAsync(CancellationToken.None);
                 frozen.FrontierPerPartition = [-1, -1];
                 var rows = await it.Leaf.Grain.FoldTailOntoFrozenAsync(frozen, [.. it.Leaf.Wal.Select(static wal => wal.NewestOffset + 1)], CancellationToken.None);
-                return rows.FirstOrDefault(row => row.Key == key).Value is { IsTombstone: false, Value: { } value } ? it.Decode(value) : null;
+                return rows.FirstOrDefault(row => row.Key == key).Value is { IsTombstone: false, Value: { } value } copy && !copy.IsExpired(DateTimeOffset.UtcNow.Ticks) ? it.Decode(value) : null;
             default:
                 if (how.Contains("snapshot"))
                     await StoreSnapshotAsync(it);

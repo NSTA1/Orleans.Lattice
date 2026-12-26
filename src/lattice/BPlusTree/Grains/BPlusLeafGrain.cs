@@ -4225,8 +4225,15 @@ internal sealed partial class BPlusLeafGrain(
                 if (!IsStillCondemned(key, reapAt, wasExpired))
                     continue;
 
+                if (wasExpired && _expiringRowsInChange?.Contains(key) == true)
+                {
+                    heldBack = true;
+                    continue;
+                }
+
                 if (writer is not null)
                 {
+                    using var beingLogged = wasExpired ? BeginLoggingDelete(key, endExclusive: null, reapAt) : null;
                     var entry = new WalRecord
                     {
                         TreeId = treeId,

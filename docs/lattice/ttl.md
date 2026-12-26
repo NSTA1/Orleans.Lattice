@@ -52,6 +52,8 @@ Behavior:
 - **Why this differs from the LWW-TTL path.** A last-writer-wins row resolves its whole value - expiry included - by the single last-writer-by-HLC. A CRDT has no single winning write: both deltas fold into the converged state, so the expiry needs its own independent commutative join, applied regardless of which write wins the row-level HLC merge.
 - **A durable (no-TTL) CRDT write leaves any existing expiry unchanged.** Writing without a TTL contributes `0` (the bottom element), which the max-join ignores, so it neither introduces nor clears an expiry. Clearing a TTL'd entry back to durable is out of scope for this version.
 
+- **An expired entry keeps its content until compaction removes it.** A write with a TTL that comes before that brings the entry back, old content included. After the removal, a write starts from nothing.
+
 ### Replication and cold rebuild
 
 The resolved absolute expiry ships on the wire with each replicated CRDT delta (`WalRecord.ExpiresAtTicks`) and is applied verbatim by the receiver - the absolute tick is never re-resolved from a relative TTL on receive, so inter-cluster clock skew cannot shift a replicated entry's lifetime. The batched receive path threads the same per-entry absolute expiry into each coalesced dispatch item. On a cold projection rebuild, each WAL record carries the cumulative-max expiry and replay re-applies the same `max(priorExpiry, recordExpiry)` join, so the rebuilt entry's expiry is reconstructed independently of HLC replay order.

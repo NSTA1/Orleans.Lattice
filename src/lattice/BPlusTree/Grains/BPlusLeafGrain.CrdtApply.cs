@@ -405,6 +405,7 @@ internal sealed partial class BPlusLeafGrain
         // unchanged (v1: refresh-only; reverting a TTL'd entry to durable is
         // out of scope).
         var existingExpiry = hasExistingRow ? existing.ExpiresAtTicks : 0L;
+        using var changeOfExpiringRow = batch is null ? BeginChangeOfExpiringRow(key, existing) : default;
         var resolvedExpiry = Math.Max(existingExpiry, expiresAtTicks);
         object typedState;
         if (Cache.TryGetTyped<object>(key, out var shadowed))

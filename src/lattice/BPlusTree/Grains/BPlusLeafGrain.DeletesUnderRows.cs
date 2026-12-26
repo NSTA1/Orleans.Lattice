@@ -102,11 +102,13 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Whether <paramref name="delete"/> removed what a record holds that is read. One of the same stamp too, as a joined
-    /// copy can have: it is logged before the delete arrives. A copy that does not say what had been deleted under it is
-    /// left alone then, because the leaf may have noted the copy's own stamp (<see cref="NoteWhatWasPassedOver"/>).
+    /// copy can have: it is logged before the delete arrives. So can a change that expired, because the row was cleaned
+    /// up at its own stamp (issue #7142). A copy that does not say what had been deleted under it is left alone then, because the leaf
+    /// may have noted the copy's own stamp (<see cref="NoteWhatWasPassedOver"/>).
     /// </summary>
     internal static bool IsRemovedBy(in LatticeMutation change, HybridLogicalClock delete) =>
-        (change.Timestamp < delete || (change.KnowsDeletes && change.Timestamp == delete)) && !(change.BuildsOnDelete >= delete);
+        (change.Timestamp < delete || ((change.KnowsDeletes || change.Delta is not null) && change.Timestamp == delete))
+        && !(change.BuildsOnDelete >= delete);
 
     /// <summary>
     /// Whether a row stamped <paramref name="stamp"/>, which knows of the delete <paramref name="own"/>, was put on the
