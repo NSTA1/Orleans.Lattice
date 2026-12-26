@@ -1308,6 +1308,7 @@ internal sealed partial class TreeSnapshotGrain(
         IBPlusLeafGrain? previousLeaf = null;
         LeafKeyRange previousRange = default;
         List<PendingMutationSnapshot>? prepares = null;
+        Dictionary<string, HashSet<IBPlusLeafGrain>>? changedOn = null;
         var (slots, virtualShardCount) = offline ? SlotsOf(shardIndex) : default;
 
         // Issue #7111: a leaf shows the values of committed batches among its live rows, and would ask for
@@ -1327,6 +1328,12 @@ internal sealed partial class TreeSnapshotGrain(
                 // the leaf is read below, and the leaf then shows the prepare's value. The newer row can be a
                 // delete, so the leaves behind are asked for this key too.
                 if (open.Count > 0) (prepares ??= []).AddRange(open);
+                foreach (var change in open.Where(IsChange))
+                {
+                    changedOn ??= new(StringComparer.Ordinal);
+                    if (!changedOn.TryGetValue(change.Key, out var leaves)) changedOn[change.Key] = leaves = [];
+                    leaves.Add(walk.CurrentLeaf);
+                }
             }
 
             // The entries and the leaf's chain link come back from one leaf
@@ -1386,7 +1393,7 @@ internal sealed partial class TreeSnapshotGrain(
             atomicWalk.RecordLeavesVisited(walk.LeavesVisited);
             atomicWalk.ReportIfSlow(Logger, Context.GrainId);
 
-            if (prepares is { Count: > 0 }) await ApplyCommittedPreparesAsync(entries, prepares, deleted ?? [], decisions);
+            if (prepares is { Count: > 0 }) await ApplyCommittedPreparesAsync(entries, prepares, changedOn ?? [], deleted ?? [], decisions);
             if (entries.Count == 0) return (true, null);
 
             // Offline drain: source is locked, destination is guaranteed empty.
@@ -1433,24 +1440,38 @@ internal sealed partial class TreeSnapshotGrain(
     /// out. The leaf's range says nothing about these values: they are not old copies of a moved row.
     /// <para>
     /// A later delete undoes a value, but not a change of a counter, set or map: the source joins such a
-    /// change into the deleted row when it carries the batch out, and the key is there again.
+    /// change into the deleted row when it carries the batch out, and the key is there again. The value that
+    /// came with the change is the one of the moment when it was staged, so the leaf that holds the prepare is
+    /// asked what it shows now.
     /// </para>
     /// </summary>
     /// <param name="entries">The live rows of the shard.</param>
     /// <param name="prepares">The open prepares of the shard's leaves.</param>
+    /// <param name="changedOn">The leaves that hold a prepare with such a change, by key.</param>
     /// <param name="decisions">The decisions of the whole snapshot, or <see langword="null"/> to ask for them now.</param>
     /// <param name="deleted">The deletes and expired rows that can be newer than a prepare, with their stamps. The batches' own are added.</param>
     private async Task ApplyCommittedPreparesAsync(
-        List<LwwEntry> entries, List<PendingMutationSnapshot> prepares, Dictionary<string, HybridLogicalClock> deleted,
-        Dictionary<Guid, TxStatus>? decisions)
+        List<LwwEntry> entries, List<PendingMutationSnapshot> prepares, Dictionary<string, HashSet<IBPlusLeafGrain>> changedOn,
+        Dictionary<string, HybridLogicalClock> deleted, Dictionary<Guid, TxStatus>? decisions)
     {
         decisions ??= await TxRegistryFanOut.GetStatusManyForSettlementAsync(
             grainFactory, DecisionTreeId, [.. prepares.Select(static prepare => prepare.TransactionId).Distinct()]);
         var now = DateTimeOffset.UtcNow.UtcTicks;
         var values = new List<(LwwEntry Entry, bool IsChange)>();
+        Dictionary<IBPlusLeafGrain, HashSet<string>> changed = [];
+        var shownKeys = new HashSet<string>(StringComparer.Ordinal);
         foreach (var prepare in prepares)
         {
             if (prepare.SupersededByRow || decisions.GetValueOrDefault(prepare.TransactionId) != TxStatus.Committed) continue;
+            if (IsChange(prepare))
+            {
+                foreach (var leaf in changedOn[prepare.Key])
+                {
+                    if (!changed.TryGetValue(leaf, out var keys)) changed[leaf] = keys = [];
+                    keys.Add(prepare.Key);
+                }
+            }
+
             var value = new LwwValue<byte[]>
             {
                 Value = prepare.Value,
@@ -1462,11 +1483,25 @@ internal sealed partial class TreeSnapshotGrain(
             };
             if (!value.IsTombstone && !value.IsExpired(now))
             {
-                values.Add((new LwwEntry(prepare.Key, value), prepare.Delta is not null && prepare.Mode != LatticeMergeMode.LwwRegister));
+                values.Add((new LwwEntry(prepare.Key, value), IsChange(prepare)));
             }
             else if (value.Timestamp > deleted.GetValueOrDefault(prepare.Key))
             {
                 deleted[prepare.Key] = value.Timestamp;
+            }
+        }
+
+        using (LatticeRegistrySnapshotContext.BeginScope(decisions))
+        {
+            foreach (var (leaf, keys) in changed)
+            {
+                foreach (var shown in await leaf.GetVisibleRawEntriesAsync([.. keys]))
+                {
+                    if (shown is not { } entry || entry.IsTombstone || entry.ToLwwValue().IsExpired(now)) continue;
+                    values.RemoveAll(value => value.IsChange && value.Entry.Key == entry.Key && !shownKeys.Contains(entry.Key));
+                    shownKeys.Add(entry.Key);
+                    values.Add((entry, true));
+                }
             }
         }
 
@@ -1481,6 +1516,9 @@ internal sealed partial class TreeSnapshotGrain(
 
         bool IsDeleted(LwwEntry entry) => deleted.TryGetValue(entry.Key, out var stamp) && entry.Timestamp <= stamp;
     }
+
+    private static bool IsChange(PendingMutationSnapshot prepare) =>
+        prepare.Delta is not null && prepare.Mode != LatticeMergeMode.LwwRegister;
 
     /// <summary>
     /// Adds to <paramref name="deleted"/> every key from <paramref name="low"/> on that

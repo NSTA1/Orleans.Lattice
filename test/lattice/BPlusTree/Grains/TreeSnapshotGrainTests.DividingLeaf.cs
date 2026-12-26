@@ -121,10 +121,27 @@ public partial class TreeSnapshotGrainTests
         StubDecisions(h.GrainFactory, SourceTreeId, TxStatus.Committed);
         h.OldLeaf.GetPendingMutationsForSlotsAsync(Arg.Any<int[]>(), Arg.Any<int>())
             .Returns([PreparedValue("p", 200) with { Delta = [1], Mode = LatticeMergeMode.GCounter }]);
+        // It has nothing to show, so the value that came with the change stands.
+        h.OldLeaf.GetVisibleRawEntriesAsync(Arg.Any<List<string>>()).Returns([null]);
 
         await h.Grain.ProcessNextPhaseAsync();
 
         Assert.That(h.Copied, Is.EquivalentTo(new[] { ("a", 100L), ("p", 200L) }));
+    }
+
+    /// <summary>The change comes with the counter as it was when it was staged. The leaf knows what has happened since (issue #7140).</summary>
+    [Test]
+    public async Task Offline_copy_takes_a_changed_counter_as_its_leaf_shows_it([Values] bool isDividing)
+    {
+        var h = CreateDividingCopy(SnapshotMode.Offline, oldLeaf: null, newLeaf: [DeletedRow("p", 300, hasExpired: false)], isDividing: isDividing);
+        StubDecisions(h.GrainFactory, SourceTreeId, TxStatus.Committed);
+        h.OldLeaf.GetPendingMutationsForSlotsAsync(Arg.Any<int[]>(), Arg.Any<int>())
+            .Returns([PreparedValue("p", 200) with { Delta = [1], Mode = LatticeMergeMode.GCounter }]);
+        h.OldLeaf.GetVisibleRawEntriesAsync(Arg.Is<List<string>>(static keys => keys.Count == 1 && keys[0] == "p")).Returns([LiveRow("p", 301)]);
+
+        await h.Grain.ProcessNextPhaseAsync();
+
+        Assert.That(h.Copied, Is.EquivalentTo(new[] { ("a", 100L), ("p", 301L) }));
     }
 
     /// <summary>

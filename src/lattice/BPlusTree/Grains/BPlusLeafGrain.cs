@@ -838,7 +838,7 @@ internal sealed partial class BPlusLeafGrain(
         switch (AtomicVisibilityGate.ResolveKey(status, IsRecentlyTerminal(txid), pendingValue.IsTombstone || pendingValue.IsExpired(nowTicks)))
         {
             case PendingReadOutcome.SurfacePrepared:
-                return pendingValue.Value;
+                return (await AsCommittedAsync(key, txid, pendingValue)).Value;
             case PendingReadOutcome.Hidden:
                 return null;
             default:
@@ -920,6 +920,7 @@ internal sealed partial class BPlusLeafGrain(
         switch (AtomicVisibilityGate.ResolveKey(status, IsRecentlyTerminal(txid), pendingValue.IsTombstone || pendingValue.IsExpired(nowTicks)))
         {
             case PendingReadOutcome.SurfacePrepared:
+                pendingValue = await AsCommittedAsync(key, txid, pendingValue);
                 return new VersionedValue
                 {
                     Value = pendingValue.Value,
@@ -5244,7 +5245,7 @@ internal sealed partial class BPlusLeafGrain(
                     if (visibility == PendingReadOutcome.Hidden) continue;
                     if (visibility == PendingReadOutcome.SurfacePrepared)
                     {
-                        result.Add(new LwwEntry(key, pending.value));
+                        result.Add(ToCopiedEntry(key, pending.txid, pending.value));
                         continue;
                     }
                     // InFlight, Aborted, or already-terminal orphan - fall through to Entries
@@ -5259,7 +5260,7 @@ internal sealed partial class BPlusLeafGrain(
             if (Cache.ContainsKey(key)) continue;
             var status = ResolveReadOutcome(outcomes, pending.txid, pendingKeys.Count);
             if (AtomicVisibilityGate.ResolveKey(status, IsRecentlyTerminal(pending.txid), pending.value.IsTombstone || pending.value.IsExpired(nowTicks)) != PendingReadOutcome.SurfacePrepared) continue;
-            result.Add(new LwwEntry(key, pending.value));
+            result.Add(ToCopiedEntry(key, pending.txid, pending.value));
         }
         return result;
     }

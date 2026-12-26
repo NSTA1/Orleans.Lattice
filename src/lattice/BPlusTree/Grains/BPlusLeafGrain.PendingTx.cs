@@ -1108,9 +1108,29 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private byte[] FoldPreparedCrdtDelta(string key, byte[] delta, LatticeMergeMode mode, HybridLogicalClock stamp = default)
     {
+        // Before anything is noted: a change without a shape fails.
+        var shape = RequireShape(key, mode);
+        NoteCopyUnder(key);
+        var isLive = Cache.TryGetRow(key, out var existing) && !existing.IsTombstone && existing.Value is { Length: > 0 };
+        if (!isLive)
+        {
+            DeleteUnder(key, existing, default);
+            if (existing.Timestamp == default)
+                NoteRemovedUnder(key, stamp);
+        }
+
+        return AddChange(shape, delta, isLive ? existing.Value : null);
+    }
+
+    /// <summary>Adds <paramref name="delta"/> to <paramref name="state"/>, or to nothing. Changes nothing on the leaf.</summary>
+    private byte[] AddChange(string key, byte[] delta, LatticeMergeMode mode, byte[]? state) =>
+        AddChange(RequireShape(key, mode), delta, state);
+
+    private CrdtShape RequireShape(string key, LatticeMergeMode mode)
+    {
         var treeId = LogicalTreeId(RequireBoundTreeId(key, mode, "the prepared CRDT-mode terminal-commit fold"));
         var registry = ResolveCrdtShapeRegistry();
-        var shape = registry.TryGet(treeId, mode)
+        return registry.TryGet(treeId, mode)
             ?? throw new LatticeCrdtShapeNotRegisteredException(
                 "No CrdtShape is registered for tree '"
                 + treeId
@@ -1121,7 +1141,10 @@ internal sealed partial class BPlusLeafGrain
                 + "register the OR-Map pair via ISiloBuilder.AddOrMapShape<TKey, TValue>(treeName) "
                 + "for OR-Map trees (closed-shape modes resolve through the global fallback).",
                 treeId);
+    }
 
+    private byte[] AddChange(CrdtShape shape, byte[] delta, byte[]? state)
+    {
         // Strip any version envelope from the durable delta before deserialising
         // (version-agnostic; identity when no versioning is active) so the fold
         // sees the raw typed-CRDT body. See the determinism remarks on
@@ -1134,21 +1157,7 @@ internal sealed partial class BPlusLeafGrain
         // re-decodes the same bytes the row becomes permanently unwritable while
         // still reading back cleanly.
         var typedDelta = shape.DeserializeDelta(StripDeltaForFold(delta));
-        object typedState;
-        NoteCopyUnder(key);
-        if (Cache.TryGetRow(key, out var existing)
-            && !existing.IsTombstone
-            && existing.Value is { Length: > 0 } existingBytes)
-        {
-            typedState = shape.DeserializeState(StripStateForFold(existingBytes));
-        }
-        else
-        {
-            DeleteUnder(key, existing, default);
-            if (existing.Timestamp == default)
-                NoteRemovedUnder(key, stamp);
-            typedState = shape.CreateEmpty();
-        }
+        var typedState = state is { Length: > 0 } ? shape.DeserializeState(StripStateForFold(state)) : shape.CreateEmpty();
         shape.MergeDelta(typedState, typedDelta);
         return shape.SerializeState(typedState);
     }
@@ -1704,6 +1713,7 @@ internal sealed partial class BPlusLeafGrain
             await ResolveRecordedAbortsAsync(filtered);
             SelectContestedPrepares(pendingKeys, contested, filtered);
             await DropPreparesOlderThanMovedRowsAsync(pendingKeys, filtered);
+            await ShowAsCommittedAsync(pendingKeys, filtered);
             return (filtered, pendingKeys);
         }
 
@@ -1753,6 +1763,7 @@ internal sealed partial class BPlusLeafGrain
         await ResolveRecordedAbortsAsync(outcomes);
         SelectContestedPrepares(pendingKeys, contested, outcomes);
         await DropPreparesOlderThanMovedRowsAsync(pendingKeys, outcomes);
+        await ShowAsCommittedAsync(pendingKeys, outcomes);
         return (outcomes, pendingKeys);
     }
 

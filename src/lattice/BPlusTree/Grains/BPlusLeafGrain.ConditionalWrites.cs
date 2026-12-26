@@ -99,7 +99,7 @@ internal sealed partial class BPlusLeafGrain
 
         return outcome switch
         {
-            PendingReadOutcome.SurfacePrepared => Live(prepared),
+            PendingReadOutcome.SurfacePrepared => Live(await AsCommittedAsync(key, txid, prepared)),
             PendingReadOutcome.FallThroughToPreSaga when at.Found => Live(row),
             _ => null,
         };
