@@ -585,7 +585,8 @@ gaps, states its full scope.
     from a snapshot older than both; and a counter whose whole row a division hands
     over behind increases the new leaf has read; and a division that stops while its rows
     are still moving and goes on later; and a bulk append whose last leaf divides while it
-    runs. Range ownership during
+    runs;
+    and what a bulk load leaves behind that breaks off (`BulkLoadParts`). Range ownership during
     adaptive shard split, online reshard and resize is already covered by the
     `ShardOwnership` models above.
   - **Does not cover:** an unbounded-height proof (the level-indexed model is

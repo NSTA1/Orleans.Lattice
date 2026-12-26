@@ -1,0 +1,14 @@
+# Pairs with NothingIsLeftOver.
+MODULE: BrokenLoadIsNeverCleared
+TARGET: NothingIsLeftOver
+CLASS: Temporal
+SUMMARY: nobody clears the parts of a load that is not made again, as before #7139
+PERTURBS: ClearBegins
+
+--- FIND
+ClearBegins ==
+    /\ job = "idle"
+--- REPLACE
+ClearBegins ==
+    /\ FALSE
+--- END

@@ -782,7 +782,7 @@ internal static class TlcCiShard
         "ShardOwnershipCounter" => ShardOwnershipCounter,
         "ShardOwnershipCounterBase" => ShardOwnershipCounterBase,
         "DeferredReplayWork" => DeferredReplay,
-        "BulkAppendTail" or "DivisionReads" or "DivisionTransfer" or "DivisionTurns" or "FoldComparison" or "OfflineSnapshot"
+        "BulkAppendTail" or "BulkLoadParts" or "DivisionReads" or "DivisionTransfer" or "DivisionTurns" or "FoldComparison" or "OfflineSnapshot"
             or "RebuildDivision" or "ResumedDivision" or "SecondDivision" => LeafDivision,
         "WalBirthPosition" or "WalDivisionPosition" or "WalEmptyPin" or "WalPositionBeyondEnd" or "WalReopenPastGap" or "WalSnapshotStore" => WalLeafPosition,
         "WalCarriedPrepares" or "WalDeleteOrder" => WalDeleteOrder,

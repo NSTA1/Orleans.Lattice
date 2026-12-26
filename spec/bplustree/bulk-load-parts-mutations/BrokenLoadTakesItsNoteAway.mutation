@@ -1,0 +1,17 @@
+# Pairs with EveryPartIsNamed.
+MODULE: BrokenLoadTakesItsNoteAway
+TARGET: EveryPartIsNamed
+CLASS: Invariant
+SUMMARY: a load that breaks off takes its note away
+PERTURBS: BreaksOff
+
+--- FIND
+/\ job = "making"
+    /\ job' = "idle"
+    /\ UNCHANGED <<shard, made,
+--- REPLACE
+/\ job = "making"
+    /\ job' = "idle"
+    /\ note' = FALSE
+    /\ UNCHANGED <<root, shown, made,
+--- END

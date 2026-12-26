@@ -175,7 +175,7 @@ internal sealed partial class ShardRootGrain
             clocks[i] = clock;
         }
 
-        await RunBulkLoadAsync(operationId, seededRoot, "bulk", sortedEntries.Count, i => sortedEntries[i].Key, (start, count) =>
+        await RunBulkLoadAsync(operationId, seededRoot, LoadSegment, sortedEntries.Count, i => sortedEntries[i].Key, (start, count) =>
         {
             var batch = new Dictionary<string, LwwValue<byte[]>>(count);
             for (int j = 0; j < count; j++)
@@ -215,7 +215,7 @@ internal sealed partial class ShardRootGrain
         // TTL) flows through verbatim instead of being re-stamped with a fresh
         // zero-based clock. Used by snapshot / restore (TreeSnapshotGrain) so
         // TTL metadata survives the transfer end-to-end.
-        await RunBulkLoadAsync(operationId, seededRoot, "bulkraw", sortedEntries.Count, i => sortedEntries[i].Key, (start, count) =>
+        await RunBulkLoadAsync(operationId, seededRoot, RawLoadSegment, sortedEntries.Count, i => sortedEntries[i].Key, (start, count) =>
         {
             var batch = new Dictionary<string, LwwValue<byte[]>>(count);
             for (int j = 0; j < count; j++)
@@ -295,18 +295,18 @@ internal sealed partial class ShardRootGrain
 
         RecordWrite(entryCount);
 
-        var shardKey = context.GrainId.Key.ToString()!;
         var options = await GetOptionsAsync();
         var maxLeafKeys = options.MaxLeafKeys;
         var maxChildren = options.MaxInternalChildren;
 
-        var (leafIds, separators) = PlanBulkLoadLeaves(shardKey, operationId, planPrefix, maxLeafKeys, entryCount, keyAt);
+        var (leafIds, separators) = PlanBulkLoadLeaves(operationId, planPrefix, maxLeafKeys, entryCount, keyAt);
+        await NoteBulkLoadBegunAsync(operationId, planPrefix == RawLoadSegment, leafIds.Count, maxChildren);
         await SeedBulkLoadLeavesAsync(leafIds, separators, maxLeafKeys, entryCount, seedRouting, buildBatch, seedHint);
 
         var (root, rootIsLeaf) = await BuildBulkLoadRootAsync(operationId, leafIds, separators, maxChildren);
         if (!switched)
         {
-            if (await TryPublishNeverWrittenAsync(operationId, root, rootIsLeaf))
+            if (await TryPublishNeverWrittenAsync(operationId, planPrefix, root, rootIsLeaf))
             {
                 var hint = BPlusLeafGrain.HeadsAsCheckpoints(birthHeads!);
                 await BoundedFanOut.ForEachAsync(
@@ -322,7 +322,7 @@ internal sealed partial class ShardRootGrain
             await BeginBulkSwitchAsync(operationId, null, withHint: false);
         }
 
-        var replaced = PublishBulkLoadRoot(operationId, root, rootIsLeaf);
+        var replaced = PublishBulkLoadRoot(operationId, planPrefix, root, rootIsLeaf);
         await WriteShardStateAsync();
         var readFrontier = await RetireReplacedRootAsync(seededRoot, replaced);
 
@@ -340,10 +340,10 @@ internal sealed partial class ShardRootGrain
     /// nothing, when a batch write seeded a root first. Holding the gate means a root
     /// seed in flight finishes first, and one that starts afterwards finds this root.
     /// The persist follows outside the gate; if it fails, the published root is kept in
-    /// memory, so a batch write admitted into it is not orphaned, and the same
-    /// operation's retry finds it complete.
+    /// memory, and the same operation's retry finds it complete. No write goes into it
+    /// before it is stored (<see cref="_shownRootIsUnstored"/>).
     /// </summary>
-    private async Task<bool> TryPublishNeverWrittenAsync(string operationId, GrainId root, bool rootIsLeaf)
+    private async Task<bool> TryPublishNeverWrittenAsync(string operationId, string segment, GrainId root, bool rootIsLeaf)
     {
         await _ensureRootGate.WaitAsync().ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext);
         try
@@ -353,7 +353,7 @@ internal sealed partial class ShardRootGrain
                 return false;
             }
 
-            PublishBulkLoadRoot(operationId, root, rootIsLeaf);
+            PublishBulkLoadRoot(operationId, segment, root, rootIsLeaf);
         }
         finally
         {
@@ -719,6 +719,18 @@ internal sealed partial class ShardRootGrain
     /// was a leaf.
     /// </summary>
     private readonly record struct ReplacedBulkRoot(GrainId? RootId, bool WasLeaf);
+    /// <summary>What the ids of a normal load's leaves have in them.</summary>
+    private const string LoadSegment = "bulk";
+
+    /// <summary>The same for a raw load.</summary>
+    private const string RawLoadSegment = "bulkraw";
+
+    private Guid BulkLoadLeafKey(string operationId, string segment, int index) =>
+        DeterministicGuid($"{context.GrainId.Key}/{segment}/{operationId}/leaf/{index}");
+
+    private Guid BulkLoadParentKey(string operationId, int level, int index) =>
+        DeterministicGuid($"{context.GrainId.Key}/bulk/{operationId}/internal/{level}/{index}");
+
     /// <summary>
     /// Computes every bulk-load leaf's deterministic identity and promoted
     /// separator up front, without issuing a single grain call.
@@ -733,7 +745,6 @@ internal sealed partial class ShardRootGrain
     /// bulk load addresses the same grains.
     /// </remarks>
     private (List<GrainId> LeafIds, List<string?> Separators) PlanBulkLoadLeaves(
-        string shardKey,
         string operationId,
         string segment,
         int maxLeafKeys,
@@ -746,8 +757,7 @@ internal sealed partial class ShardRootGrain
 
         for (int i = 0, leafIndex = 0; i < entryCount; i += maxLeafKeys, leafIndex++)
         {
-            var deterministicId = DeterministicGuid($"{shardKey}/{segment}/{operationId}/leaf/{leafIndex}");
-            leafIds.Add(grainFactory.GetGrain<IBPlusLeafGrain>(deterministicId).GetGrainId());
+            leafIds.Add(grainFactory.GetGrain<IBPlusLeafGrain>(BulkLoadLeafKey(operationId, segment, leafIndex)).GetGrainId());
             separators.Add(leafIndex == 0 ? null : keyAt(i));
         }
 
@@ -907,7 +917,6 @@ internal sealed partial class ShardRootGrain
             return (leafIds[0], true);
         }
 
-        var shardKey = context.GrainId.Key.ToString()!;
         var currentLevel = new List<(string? separator, GrainId id)>(leafIds.Count);
         for (int i = 0; i < leafIds.Count; i++)
             currentLevel.Add((separators[i], leafIds[i]));
@@ -937,8 +946,7 @@ internal sealed partial class ShardRootGrain
                     ids.Add(currentLevel[j].id);
                 }
 
-                var deterministicId = DeterministicGuid($"{shardKey}/bulk/{operationId}/internal/{level}/{nodeIndex++}");
-                var nodeId = grainFactory.GetGrain<IBPlusInternalGrain>(deterministicId).GetGrainId();
+                var nodeId = grainFactory.GetGrain<IBPlusInternalGrain>(BulkLoadParentKey(operationId, level, nodeIndex++)).GetGrainId();
 
                 plans.Add((nodeId, seps, ids));
                 nextLevel.Add((promotedSeparator, nodeId));
@@ -979,7 +987,7 @@ internal sealed partial class ShardRootGrain
     /// so a root a concurrent batch write seeded or divided while the load ran is the one
     /// reported (issue #5642). The caller persists.
     /// </summary>
-    private ReplacedBulkRoot PublishBulkLoadRoot(string operationId, GrainId root, bool rootIsLeaf)
+    private ReplacedBulkRoot PublishBulkLoadRoot(string operationId, string segment, GrainId root, bool rootIsLeaf)
     {
         using var structuralRouting = EnterStructuralRouting(); // #5876
         var replaced = new ReplacedBulkRoot(state.State.RootNodeId, state.State.RootIsLeaf);
@@ -987,6 +995,8 @@ internal sealed partial class ShardRootGrain
         state.State.RootNodeId = root;
         state.State.RootIsLeaf = rootIsLeaf;
         state.State.LastCompletedBulkOperationId = operationId;
+        ForgetPublishedBulkLoad(operationId, segment == RawLoadSegment);
+        _shownRootIsUnstored = true;
         return replaced;
     }
 

@@ -1,0 +1,15 @@
+{
+  "mutations": "bulk-load-parts-mutations",
+  "refinement": "BulkLoadPartsRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 6,
+    "properties": 1,
+    "actions": 13,
+    "mutations": 14,
+    "behaviourRows": 18,
+    "distinctStates": 475
+  }
+}

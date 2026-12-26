@@ -1,0 +1,14 @@
+# Pairs with EveryPartIsNamed.
+MODULE: FirstLeafReplacesTheTree
+TARGET: EveryPartIsNamed
+CLASS: Invariant
+SUMMARY: a call puts a first leaf in the place of the loaded tree
+PERTURBS: FirstLeaf
+
+--- FIND
+FirstLeaf ==
+    /\ shown = "none"
+--- REPLACE
+FirstLeaf ==
+    /\ shown # "first"
+--- END

@@ -81,6 +81,9 @@ internal sealed partial class ShardRootGrain
     /// <summary>The one-shot timer that ends a run; registered once, re-armed per chunk.</summary>
     private IGrainTimer? _bulkIdleCloseTimer;
 
+    /// <summary>When that timer fires next, or did last, in <see cref="Environment.TickCount64"/>.</summary>
+    private long _bulkIdleCloseDueAt;
+
     /// <summary>The token a bulk operation opens on its shard's marker.</summary>
     internal static string BulkHandOffToken(string operationId) => string.Concat("bulk:", operationId);
 
@@ -410,6 +413,7 @@ internal sealed partial class ShardRootGrain
     private void ArmBulkIdleClose(TimeSpan? dueTime = null)
     {
         var due = dueTime ?? BulkSwitchIdleClose;
+        _bulkIdleCloseDueAt = Environment.TickCount64 + (long)due.TotalMilliseconds;
         if (_bulkIdleCloseTimer is { } timer)
         {
             timer.Change(due, Timeout.InfiniteTimeSpan);
@@ -435,8 +439,10 @@ internal sealed partial class ShardRootGrain
     /// Review S1 of #5815: arms the idle close on an activation of a shard that has
     /// completed a bulk operation, which is the only kind whose switch can have been left
     /// open by a previous activation (a tail that faulted, or a deactivation before the
-    /// run's close), and of a shard that still owes a leaf its clear (issue #7121). Reads
-    /// nothing: the timer reads the marker, and closes only when a bulk switch is open. A shard that never bulk-loaded pays one null check.
+    /// run's close), of a shard that still owes a leaf its clear (issue #7121), and of one
+    /// whose row notes a load that has not published its tree (issue #7139). Reads nothing:
+    /// the timer reads the marker, and closes only when a bulk switch is open. A shard that
+    /// never bulk-loaded pays one null check.
     /// <para>
     /// <b>Cost (review N1 of #5815).</b> A completed bulk append records its id too, so
     /// "has completed a bulk operation" covers every shard a bulk load or a streaming
@@ -447,7 +453,9 @@ internal sealed partial class ShardRootGrain
     /// </summary>
     private void ArmBulkIdleCloseOnActivation()
     {
-        if ((state.State.LastCompletedBulkOperationId is not null && HasHandOffStorage()) || state.State.PendingLeafClears.Count > 0)
+        if ((state.State.LastCompletedBulkOperationId is not null && HasHandOffStorage())
+            || state.State.PendingLeafClears.Count > 0
+            || state.State.BulkLoadsBegun is { Count: > 0 })
         {
             ArmBulkIdleClose();
         }
@@ -484,7 +492,9 @@ internal sealed partial class ShardRootGrain
         try
         {
             await CloseBulkSwitchesAsync(drainBatchWrites: true);
-            done = await ClearLeavesOfAbandonedAppendsAsync();
+            var appendsAreDone = await ClearLeavesOfAbandonedAppendsAsync();
+            await ClearPartsOfAbandonedLoadsAsync();
+            done = appendsAreDone;
         }
         catch (Exception ex)
         {

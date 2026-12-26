@@ -1,0 +1,14 @@
+# Pairs with TreeIsWhole.
+MODULE: PublishesWithoutTheParent
+TARGET: TreeIsWhole
+CLASS: Invariant
+SUMMARY: the tree is published before its parent exists
+PERTURBS: Publish
+
+--- FIND
+    /\ made = Parts
+    /\ shown'
+--- REPLACE
+    /\ Leaves \subseteq made
+    /\ shown'
+--- END
