@@ -7,9 +7,9 @@ SUMMARY: the terminal carries no fallback values, so a prepare its leaf has lost
 PERTURBS: SagaAnnounce
 
 --- FIND
-                val |-> [s \in Shards |-> plan.val[s] \cup
-                            IF dec = "committed" THEN FallbackKeys(s) ELSE {}]]
+                !.val = [s \in Shards |-> @[s] \cup
+                            IF dec = "committed" THEN FallbackKeys(s) \ plan.newer ELSE {}],
 --- REPLACE
 \* MUTATION: no shard gets a value.
-                val |-> plan.val]
+                !.val = @,
 --- END

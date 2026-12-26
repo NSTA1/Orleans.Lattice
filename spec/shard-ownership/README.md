@@ -367,7 +367,7 @@ them with their issues.
 | `MigrationCompletes` | liveness | fold | A split or a fold that opened its window finishes. |
 | `SeededInMap` | invariant | reuse | No shard outside the registration's map holds a root: a routed call a re-created tree's shard refuses seeds nothing (#6903). |
 | `NoOldValue` | invariant | range delete | What the owner shows is the newest client write, never an older value. |
-| `ScanShowsNoOldValue` | invariant | fold, range delete | A scan never shows an older value of a key, nor a deleted key. The fold module allows two exceptions, both for a deleted key: a row that an older build left on a shard that does not own it, and a value that a commit sent to the survivor while a fold is copying (#7002). The range-delete module leaves out what a batch shows while a fold runs (#7069). |
+| `ScanShowsNoOldValue` | invariant | fold, range delete | A scan never shows an older value of a key, nor a deleted key. The fold module allows one exception, for a deleted key: a row that an older build left on a shard that does not own it. The range-delete module leaves out what a batch shows while a fold runs (#7069). |
 | `WriteKept` | invariant | range delete | An acknowledged write is there, unless the range delete may have come after it. |
 | `SlotStaysMoved` | invariant | range delete | A slot that has moved never goes back to a shard that has given it away. |
 | `DeletedKeyGone` | invariant | range delete | Once the range delete is acknowledged, a key written before it is gone for good, by key and from every scan, but for what a batch shows in a scan while a fold runs (#7069). |
@@ -504,6 +504,7 @@ standing mutation. The refinement notes record which are fixed.
 | #6990 | A key that an atomic batch deleted came back as an empty row when its leaf had lost the prepare (found by reading, outside this area, whose batches then only set keys; fixed) | `NoKeyLostFoldFallbackForgetsDelete`, `AtomicOnOwnerFoldSweepForgetsDeletes` |
 | #6991 | An atomic batch left rows on a shard that owned none of its keys. Scans showed them, and a later fold onto that shard made them the keys' values (found by reading, outside this area, which then assumed that a shard stores only what it owns; fixed, but a scan can show a row an older build left until a fold removes it) | `NoStrayRowsFoldWholeBatchToNonOwner`, `ScanShowsNoOldValueFoldBatchLeavesStrays`, `NoKeyLostFoldCleansOnlySealedRows`, `NoKeyLostFoldSecondMergeKeepsNewerRow`, `NoKeyLostFoldAnyPrepareProtectsTheOldRow` |
 | #6987 | An atomic batch on a key failed for as long as a fold moved the key back onto a shard that has its slot sealed (found by the fold module; fixed) | `SealRefusesEveryPrepare` |
+| #7002 | A key that was deleted just before a fold opened showed in scans with an atomic batch's value, until the fold had copied the delete (found by the fold module; fixed) | `ScanShowsNoOldValueFoldReplacedValueSentOn` |
 | #6991 | A commit that reached a shard after its slot had moved on did not deliver its value to the new owner (found by the admission module; fixed) | `RetiredShardNamesNoTarget`, `FrozenShardNamesNoTarget` |
 | #6991 | A prepare on the donor protected an old row of the survivor, and a deleted key came back if the batch aborted (found by the fold module; fixed) | `AnyPrepareProtectsTheOldRow`, `NoKeyLostFoldAnyPrepareProtectsTheOldRow` |
 | #7001 | The clean-up of a fold judges a row by its age and mark, and errs for a batch's row in three rare cases (found while the admission module was written; fixed for batches that are open for less than an hour; the rest is #7023) | `SealedRowGoesAtAnyAge`, `PrepareWithoutItsStampProtectsEveryRow` |
@@ -600,7 +601,7 @@ TLC's own state counts.
 | `ShardOwnershipRetention` | 7 | 4 | 28 | 43 | 37 | 501,574 |
 | `ShardOwnershipCrdt` | 2 | 0 | 10 | 10 | 10 | 1,573 |
 | `ShardOwnershipCutover` | 3 | 1 | 14 | 15 | 16 | 2,088 |
-| `ShardOwnershipFold` | 8 | 3 | 18 | 31 | 27 | 403,217 |
+| `ShardOwnershipFold` | 8 | 3 | 19 | 35 | 28 | 403,217 |
 | `ShardOwnershipReuse` | 4 | 0 | 6 | 9 | 8 | 151 |
 | `ShardOwnershipRangeDelete` | 7 | 1 | 22 | 37 | 28 | 1,329,150 |
 | `ShardOwnershipCounter` | 7 | 1 | 21 | 42 | 27 | 116,183 |

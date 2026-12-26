@@ -1,0 +1,12 @@
+# Pairs with ScanShowsNoOldValue. The saga tells the survivor at the same time as the donor, so
+# the donor's report of a newer row comes too late (#7002).
+MODULE: ScanShowsNoOldValueFoldSurvivorNotToldLast
+TARGET: ScanShowsNoOldValue
+CLASS: Invariant
+SUMMARY: the survivor is told of the commit without waiting for the donor's answer
+
+--- FIND
+    /\ s \in plan.late => plan.to \ plan.late \subseteq told
+--- REPLACE
+\* MUTATION: the order does not matter.
+--- END
