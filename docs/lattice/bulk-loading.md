@@ -255,10 +255,27 @@ makes that link before it adds its leaves. If it cannot, it fails with
 **The last leaf can also divide during the append**, because large values take it over
 [`MaxLeafBytes`](configuration.md) or because of a write beside the append. The append's leaves
 then go behind the new half. If the new half begins inside the append's own key range, the
-append adds no leaves and merges its entries as `SetManyAsync` would. Up to 10.6.0 both cases
+append adds no leaves and merges its entries as `SetManyAsync` would. For a division that has
+not ended the append waits instead. Up to 10.6.0 both cases
 left keys unreadable (issue #7090). While a rolling upgrade from 10.6.0 is under way, a last
 leaf on a silo that is not upgraded yet can still divide unseen in the moment before the leaves
 are added.
+
+**A stored append is completed first by every later call to its shard**, reads included. If the
+last leaf's division does not end, such calls fail with `InvalidOperationException` and the silo
+logs a warning at most once a minute that names the shard, the leaf and the operation id. They
+have to fail: the old leaf may still hold acknowledged rows of the append's range, and a read
+would call them absent. What to do:
+
+1. Restart the silo that hosts the named leaf. The leaf resumes its division when it opens, and
+   the next call completes the append.
+2. If the leaf cannot open because its log was trimmed too far, run
+   [`RebuildLeafProjectionAsync`](projection-rebuild.md) on the shard. It is the one call that
+   goes through meanwhile, and it does not touch the append's new leaves.
+
+**Repeat a failed `BulkAppendChunkAsync` with the same operation id.** An append that breaks off
+and is never repeated leaves its new leaves in storage. So can one that another call to the shard
+gives up. They are not part of the tree, but they can hold its log back (issue #7121).
 
 A bulk entry is stamped with the wall-clock time of the append, like any write.
 So for a key both the chunk and an earlier write hold, **the later-stamped

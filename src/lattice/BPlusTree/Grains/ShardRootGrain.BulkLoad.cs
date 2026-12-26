@@ -1088,7 +1088,7 @@ internal sealed partial class ShardRootGrain
             if (walking && !walk.Reaches(rightmostLeafId, chain))
             {
                 throw new InvalidOperationException(
-                    $"The leaf chain of shard {MyShardIndex} of tree '{TreeId}' does not lead to a last leaf: it comes back to {rightmostLeafId}. Nothing was appended.");
+                    $"The leaf chain of shard {MyShardIndex} of tree '{TreeId}' is damaged and does not lead to a last leaf: it comes back to {rightmostLeafId}. Nothing was appended, and a retry will not help: load the data into a new tree.");
             }
 
             if (chain.NextSibling is { } successor)
@@ -1650,6 +1650,7 @@ internal sealed partial class ShardRootGrain
     /// </summary>
     private async Task<bool> CompleteBulkGraftAsync(PendingBulkGraft graft)
     {
+        ThrowIfGraftIsHeld(graft);
         using var structuralRouting = EnterStructuralRouting(); // #5876
 
         // The rightmost leaf stops declaring the keyspace the appended leaves now
@@ -1792,10 +1793,16 @@ internal sealed partial class ShardRootGrain
         // is left for the run's fence (epic #5605, member 3).
         await FinishBulkSwitchAsync(graft.OperationId, newLeafIds, relocated: readFrontier is not null, closeNow: false, readFrontier, applyHint: false);
 
-        NoteStructuralRoutingChange(); // #5876
-        state.State.PendingBulkGraft = null;
-        state.State.LastCompletedBulkOperationId = graft.OperationId;
-        await WriteShardStateAsync();
+        // Writes interleave, and one can have completed this graft too while this call was slower. The stored graft is
+        // then a later append's, or none.
+        if (state.State.PendingBulkGraft?.OperationId == graft.OperationId)
+        {
+            NoteStructuralRoutingChange(); // #5876
+            state.State.PendingBulkGraft = null;
+            state.State.LastCompletedBulkOperationId = graft.OperationId;
+            await WriteShardStateAsync();
+        }
+
         return true;
     }
 
@@ -2001,6 +2008,14 @@ internal sealed partial class ShardRootGrain
     private async Task ResumePendingBulkGraftAsync()
     {
         if (state.State.PendingBulkGraft is not { } graft) return;
-        await CompleteBulkGraftAsync(graft);
+        try
+        {
+            await CompleteBulkGraftAsync(graft);
+        }
+        catch (Exception ex)
+        {
+            _graftFault = ex;
+            throw;
+        }
     }
 }

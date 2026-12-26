@@ -44,9 +44,13 @@ public sealed class BulkAppendDividedTailIntegrationTests
     private static bool s_leavesCannotRefuse;
     private static List<string> s_written = [];
     private static EnumerableMemoryGrainStorage s_storage = new();
+    private static GrainId? s_cannotOpen;
+    private static bool s_breakOffAtTheAttachment;
+    private static bool s_divideAtTheAttachment;
+    private static volatile bool s_divisionsCannotEnd;
 
     [SetUp]
-    public void SetUp() => (s_beside, s_leavesCannotRefuse, s_written, s_storage) = (null, false, [], new());
+    public void SetUp() => (s_beside, s_leavesCannotRefuse, s_written, s_storage, s_cannotOpen, s_breakOffAtTheAttachment, s_divideAtTheAttachment, s_divisionsCannotEnd) = (null, false, [], new(), null, false, false, false);
 
     [Test]
     public async Task Appends_of_large_values_that_divide_the_last_leaf_lose_no_key([Values] bool leavesCannotRefuse)
@@ -160,6 +164,70 @@ public sealed class BulkAppendDividedTailIntegrationTests
         Assert.That(stored, Is.EquivalentTo(chain), "a stored leaf outside the tree would hold its log back");
     }
 
+    /// <summary>
+    /// The last leaf begins to divide while the append attaches its leaves, and the division does not end for a while. A
+    /// write works on the same stored append then. Neither may give it up: the leaf holds a confirmed key of its range.
+    /// </summary>
+    [Test]
+    public async Task A_stored_append_waits_for_a_division_that_stays_open_and_loses_no_key_beside_a_write()
+    {
+        await using var cluster = await DeployAsync<KeyLimit>();
+        var (tree, shard) = await CreateTreeAsync(cluster, "open", maxLeafKeys: 8);
+        string[] before = ["k0", "k1", "k2", "k3"];
+        foreach (var key in before) await tree.SetAsync(key, "x"u8.ToArray());
+        var appended = Enumerable.Range(0, 24).Select(static i => $"z{i:D2}").ToList();
+        var entries = appended.ConvertAll(static k => new KeyValuePair<string, byte[]>(k, "x"u8.ToArray()));
+        (s_divideAtTheAttachment, s_divisionsCannotEnd) = (true, true);
+
+        Assert.That(async () => await shard.BulkAppendAsync("append", entries), Throws.Exception);
+        Assert.That(s_divideAtTheAttachment, Is.False, "precondition: the leaf began to divide");
+        Assert.That(async () => await shard.SetAsync("k5", "x"u8.ToArray()), Throws.Exception, "precondition: the append is still stored");
+
+        s_divisionsCannotEnd = false;
+        var again = DateTime.UtcNow.AddSeconds(30);
+        async Task UntilItSucceedsAsync(Func<Task> call)
+        {
+            while (true)
+            {
+                try { await call(); return; }
+                catch when (DateTime.UtcNow < again) { await Task.Delay(100); }
+            }
+        }
+
+        await Task.WhenAll(
+            UntilItSucceedsAsync(() => shard.SetAsync("k5", "x"u8.ToArray())),
+            UntilItSucceedsAsync(() => shard.BulkAppendAsync("append", entries)),
+            UntilItSucceedsAsync(() => shard.SetManyAsync(s_written.ConvertAll(static k => new KeyValuePair<string, byte[]>(k, "x"u8.ToArray())))));
+        await AssertHoldsAsync(tree, [.. before, "k5", "zz0", .. s_written, .. appended]);
+    }
+
+    /// <summary>
+    /// Every call completes a stored append first. A last leaf that cannot open keeps that from ending, and only the
+    /// rebuild opens it, so the rebuild must not be refused as well (issue #7090).
+    /// </summary>
+    [Test]
+    public async Task A_rebuild_opens_the_last_leaf_a_stored_append_waits_for_and_the_append_completes([Values] bool alreadyAttachedToTheLeaf)
+    {
+        await using var cluster = await DeployAsync<KeyLimit>();
+        var (tree, shard) = await CreateTreeAsync(cluster, "rebuild", maxLeafKeys: 8);
+        var before = Enumerable.Range(0, 20).Select(static i => $"k{i:D2}").ToList();
+        foreach (var key in before) await tree.SetAsync(key, "x"u8.ToArray());
+        var last = (await shard.GetLeafIdForKeyAsync("z"))!.Value;
+        var appended = Enumerable.Range(0, 24).Select(static i => $"z{i:D2}").ToList();
+        var entries = appended.ConvertAll(static k => new KeyValuePair<string, byte[]>(k, "x"u8.ToArray()));
+        s_breakOffAtTheAttachment = !alreadyAttachedToTheLeaf;
+        s_beside = alreadyAttachedToTheLeaf ? Beside.AttachesAndDividesAndAnswerIsLost : null;
+        Assert.That(async () => await shard.BulkAppendAsync("append", entries), Throws.InstanceOf<IOException>());
+        s_cannotOpen = last;
+
+        Assert.That(async () => await tree.GetAsync("k00"), Throws.Exception, "precondition: the stored append refuses calls");
+        await tree.RebuildLeafProjectionAsync(0);
+
+        Assert.That(s_cannotOpen, Is.Null, "the rebuild reached the leaf");
+        await shard.BulkAppendAsync("append", entries);
+        await AssertHoldsAsync(tree, [.. before, .. s_written, .. appended]);
+    }
+
     private static async Task AssertHoldsAsync(ILattice tree, List<string> expected)
     {
         expected = [.. expected.Distinct().Order(StringComparer.Ordinal)];
@@ -224,6 +292,17 @@ public sealed class BulkAppendDividedTailIntegrationTests
     {
         public async Task Invoke(IOutgoingGrainCallContext context)
         {
+            if (s_cannotOpen is { } closed && context.TargetId == closed)
+            {
+                if (context.MethodName == nameof(IBPlusLeafGrain.RebuildProjectionAndNextSiblingAsync))
+                    s_cannotOpen = null;
+                else if (context.MethodName is not (nameof(IBPlusLeafGrain.GetKeyRangeAndNextSiblingAsync) or nameof(IBPlusLeafGrain.GetNextSiblingAsync)))
+                    throw new IOException("the leaf cannot open");
+            }
+
+            if (s_divisionsCannotEnd && context.MethodName.StartsWith("MergeEntries", StringComparison.Ordinal))
+                throw new IOException("the rows did not reach the new half");
+
             var fills = context.MethodName is nameof(IBPlusLeafGrain.MergeManyStampedAsync) or nameof(IBPlusLeafGrain.MergeEntriesStampedAsync);
             var attaches = context.MethodName == nameof(IBPlusLeafGrain.NarrowHighKeyAsync);
             if (context.InterfaceMethod.DeclaringType != typeof(IBPlusLeafGrain)
@@ -240,6 +319,22 @@ public sealed class BulkAppendDividedTailIntegrationTests
 
             if (s_beside is not { } beside)
             {
+                if (s_divideAtTheAttachment && attaches)
+                {
+                    s_divideAtTheAttachment = false;
+                    s_written = [.. Enumerable.Range(0, 9).Select(static i => $"k0{i}")];
+                    var leaf = s_client!.GetGrain<IBPlusLeafGrain>(context.TargetId);
+                    await leaf.SetManyAsync([new("zz0", "x"u8.ToArray())]);
+                    try { await leaf.SetManyAsync(s_written.ConvertAll(static k => new KeyValuePair<string, byte[]>(k, "x"u8.ToArray()))); }
+                    catch (IOException) { /* the division it began does not end; the test repeats these writes */ }
+                }
+
+                if (s_breakOffAtTheAttachment && attaches)
+                {
+                    s_breakOffAtTheAttachment = false;
+                    throw new IOException("the call to the leaf failed");
+                }
+
                 await context.Invoke();
                 return;
             }

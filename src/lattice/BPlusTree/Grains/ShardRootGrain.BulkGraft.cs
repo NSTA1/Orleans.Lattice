@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 
@@ -22,24 +23,49 @@ internal sealed partial class ShardRootGrain
     private static readonly TimeSpan GraftAttemptPause = TimeSpan.FromMilliseconds(100);
 
     /// <summary>
+    /// How long calls fail at once after a stored graft could not be completed. Every call completes a stored graft
+    /// first, and asking the leaf again each time would hold the shard's turn for most of a second per call.
+    /// </summary>
+    internal TimeSpan HeldGraftPause { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>How often a graft that cannot be completed is reported.</summary>
+    private static readonly TimeSpan HeldGraftWarningPause = TimeSpan.FromMinutes(1);
+
+    /// <summary>The operation whose graft could not be completed last.</summary>
+    private string? _heldGraft;
+
+    /// <summary>The <see cref="Environment.TickCount64"/> until which calls fail at once for it, and from which the next warning is due.</summary>
+    private long _graftHeldUntil;
+    private long _graftHeldWarningDue;
+
+    /// <summary>
     /// Attaches <paramref name="graft"/>'s leaves behind the last leaf, following the chain from
     /// the leaf the graft names. <c>Attached</c> is <see langword="false"/> when a leaf that is not
     /// one of the graft's begins inside its range: a write beside the append put keys there and a
     /// division followed. No attachment keeps that chain in order, so the graft is given up with
-    /// none of its leaves in the tree, and the append's entries are merged instead.
+    /// none of its leaves in the tree, and the append's entries are merged instead. The same goes for
+    /// a damaged chain that runs in a circle.
     /// </summary>
     private async Task<(bool Attached, long[]? ReadFrontier)> AttachBulkGraftAsync(PendingBulkGraft graft)
     {
         var first = graft.NewLeaves[0];
-        var walk = new WalkToTheRight();
+        var reached = new HashSet<GrainId>();
         for (var attempt = 0; ;)
         {
             var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(graft.ExistingRightmostLeafId);
             var chain = await leaf.GetKeyRangeAndNextSiblingAsync();
-            if (attempt == 0 && !walk.Reaches(graft.ExistingRightmostLeafId, chain))
+            if (attempt == 0 && !reached.Add(graft.ExistingRightmostLeafId))
             {
-                // Pending, it would fail every operation of the shard from now on.
-                await GiveUpUnlinkedBulkGraftAsync(graft, chain.NextSibling);
+                // The chain runs in a circle. Such damage does not end by itself, so a stored graft would fail every
+                // operation of the shard for good. Every leaf of the circle has a next one, so no other call can have
+                // attached the graft there; a chain that only turns back has an end, and there it is attached. Unless
+                // an attempt that died has linked it already: then it may still owe rows.
+                if (await LeadsToAsync(chain.NextSibling, first.LeafId))
+                {
+                    throw HoldGraft(graft);
+                }
+
+                await GiveUpBulkGraftAsync(graft);
                 return (false, null);
             }
 
@@ -73,15 +99,7 @@ internal sealed partial class ShardRootGrain
             }
             else if (++attempt == MaxGraftAttemptsPerLeaf)
             {
-                if (chain.NextSibling is { } behind && behind != first.LeafId)
-                {
-                    // The leaf still declares keys of the next one. Whatever keeps it so may last.
-                    await GiveUpUnlinkedBulkGraftAsync(graft, behind);
-                    return (false, null);
-                }
-
-                throw new InvalidOperationException(
-                    $"Shard {MyShardIndex} of tree '{TreeId}' could not complete an interrupted division, so bulk append '{graft.OperationId}' is not attached yet. The next operation on the shard retries it.");
+                throw HoldGraft(graft);
             }
             else
             {
@@ -105,10 +123,11 @@ internal sealed partial class ShardRootGrain
         }
 
         // An attempt that attached the graft here and died before it moved this leaf's rows left
-        // them behind. The leaf has its bound already, so this call only hands them back.
+        // them behind. The leaf has its bound already, so this call only hands them back. It is
+        // made whether or not the append-fence gate is open, which it is not while any silo joins:
+        // a leaf that cannot answer it cannot give its rows up either, so the graft stays stored.
         var separator = graft.NewLeaves[0].SeparatorKey;
-        if (BulkGraftSeamsAvailable
-            && chain.KeyRange.HighKeyExclusive is { } high && string.CompareOrdinal(high, separator) <= 0
+        if (chain.KeyRange.HighKeyExclusive is { } high && string.CompareOrdinal(high, separator) <= 0
             && await leaf.NarrowHighKeyAsync(separator, relocationTargets: graft.NewLeaves) is { Rows.Count: > 0 } kept)
         {
             var stranded = kept.Rows.FindAll(row => string.CompareOrdinal(row.Key, separator) >= 0);
@@ -143,7 +162,7 @@ internal sealed partial class ShardRootGrain
             if (attempt == MaxGraftAttemptsPerLeaf)
             {
                 throw new InvalidOperationException(
-                    $"Shard {MyShardIndex} of tree '{TreeId}' could not complete an interrupted division, so a bulk append would lose keys. Nothing was appended; retry it.");
+                    $"Shard {MyShardIndex} of tree '{TreeId}' could not complete an interrupted division of leaf {leaf.GetGrainId()}, so a bulk append would lose keys. Nothing was appended; retry it. If that keeps failing, restart the silo that hosts the leaf: it completes its division when it opens.");
             }
 
             await Task.Delay(GraftAttemptPause * (1 << (attempt - 1)));
@@ -163,11 +182,10 @@ internal sealed partial class ShardRootGrain
     /// <summary>Whether the leaf chain from <paramref name="from"/> reaches <paramref name="target"/>.</summary>
     private async Task<bool> LeadsToAsync(GrainId? from, GrainId target)
     {
-        var walk = new WalkToTheRight();
+        var reached = new HashSet<GrainId>();
         while (from is { } leaf && leaf != target)
         {
-            var link = await grainFactory.GetGrain<IBPlusLeafGrain>(leaf).GetKeyRangeAndNextSiblingAsync();
-            from = walk.Reaches(leaf, link) ? link.NextSibling : null;
+            from = reached.Add(leaf) ? (await grainFactory.GetGrain<IBPlusLeafGrain>(leaf).GetKeyRangeAndNextSiblingAsync()).NextSibling : null;
         }
 
         return from is not null;
@@ -197,20 +215,62 @@ internal sealed partial class ShardRootGrain
     }
 
     /// <summary>
-    /// Gives <paramref name="graft"/> up unless its first leaf is already in the chain from <paramref name="next"/> on.
-    /// Then an attempt that died has linked it, and the leaf it was linked behind may still hold acknowledged rows of
-    /// its range: only the pending graft keeps them there until they are moved. So the graft stays, and the call fails.
+    /// Keeps <paramref name="graft"/> stored, because the leaf it goes behind has not ended its division, and returns
+    /// what the call fails with. It is never given up for that (issue #7090): another call can be completing it at the
+    /// same time and see the division end, and the old leaf may hold acknowledged rows of the graft's range, which only
+    /// a stored graft has moved.
     /// </summary>
-    private async Task GiveUpUnlinkedBulkGraftAsync(PendingBulkGraft graft, GrainId? next)
+    private InvalidOperationException HoldGraft(PendingBulkGraft graft)
     {
-        if (await LeadsToAsync(next, graft.NewLeaves[0].LeafId))
+        var now = Environment.TickCount64;
+        (_heldGraft, _graftHeldUntil) = (graft.OperationId, now + (long)HeldGraftPause.TotalMilliseconds);
+        if (now >= _graftHeldWarningDue)
         {
-            throw new InvalidOperationException(
-                $"Shard {MyShardIndex} of tree '{TreeId}' could not complete an interrupted division behind which bulk append '{graft.OperationId}' is already linked. The next operation on the shard retries it.");
+            _graftHeldWarningDue = now + (long)HeldGraftWarningPause.TotalMilliseconds;
+            logger.LogWarning(
+                "Shard {ShardIndex} of tree '{TreeId}' refuses every call: bulk append '{OperationId}' waits for leaf {LeafId} to end its division, and that leaf may still hold acknowledged rows of the append's range. Each later call tries again. If this lasts, restart the silo that hosts the leaf: it completes its division when it opens. If the leaf cannot open, rebuild the shard's leaf projections with RebuildLeafProjectionAsync (issue #7090).",
+                MyShardIndex, TreeId, graft.OperationId, graft.ExistingRightmostLeafId);
         }
 
-        await GiveUpBulkGraftAsync(graft);
+        return CreateHeldGraftRefusal(graft);
     }
+
+    /// <summary>The fault of the last attempt to complete a stored graft; tells it from every other refusal of a call.</summary>
+    private Exception? _graftFault;
+
+    /// <summary>
+    /// Prepares a projection rebuild of the shard. A stored graft that cannot be completed does not refuse it, as it
+    /// does every other call: a leaf that cannot open may be what the graft waits for, and the rebuild is what opens
+    /// it. The graft stays stored, and the next call completes it.
+    /// </summary>
+    /// <returns>The graft that is still stored, if any: the walk ends before its leaves.</returns>
+    private async Task<PendingBulkGraft?> PrepareForRebuildAsync()
+    {
+        try
+        {
+            await PrepareForOperationAsync();
+        }
+        catch (Exception ex) when (ReferenceEquals(ex, _graftFault))
+        {
+            logger.LogWarning(
+                ex,
+                "Shard {ShardIndex} of tree '{TreeId}' rebuilds its leaf projections although bulk append '{OperationId}' could not be completed. The append stays stored, its new leaves are not rebuilt, and the next call completes it.",
+                MyShardIndex, TreeId, state.State.PendingBulkGraft?.OperationId);
+        }
+
+        return state.State.PendingBulkGraft;
+    }
+
+    private void ThrowIfGraftIsHeld(PendingBulkGraft graft)
+    {
+        if (graft.OperationId == _heldGraft && Environment.TickCount64 < _graftHeldUntil)
+        {
+            throw CreateHeldGraftRefusal(graft);
+        }
+    }
+
+    private InvalidOperationException CreateHeldGraftRefusal(PendingBulkGraft graft) => new(
+        $"Shard {MyShardIndex} of tree '{TreeId}' could not complete an interrupted division of leaf {graft.ExistingRightmostLeafId}, so bulk append '{graft.OperationId}' is not attached yet. The next operation on the shard retries it.");
 
     private async Task GiveUpBulkGraftAsync(PendingBulkGraft graft)
     {

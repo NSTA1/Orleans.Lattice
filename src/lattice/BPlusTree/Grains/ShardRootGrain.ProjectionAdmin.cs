@@ -52,7 +52,7 @@ internal sealed partial class ShardRootGrain
         ScanPageWalk scan)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        await PrepareForOperationAsync();
+        var pending = await PrepareForRebuildAsync();
         cancellationToken.ThrowIfCancellationRequested();
 
         scan.Phase = ScanPagePhase.Descent;
@@ -94,6 +94,8 @@ internal sealed partial class ShardRootGrain
             var link = await leaf.RebuildProjectionAndNextSiblingAsync();
             rebuilt++;
             var next = link.NextSibling;
+            if (pending is not null && pending.NewLeaves.Exists(entry => entry.LeafId == next))
+                next = null;
             var bounds = link.KeyRange;
 
             scan.Budget.RecordLeafVisited();
