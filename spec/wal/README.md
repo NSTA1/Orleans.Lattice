@@ -24,6 +24,7 @@ cores in the product assembly, and a Coyote model that executes those cores.
 | [`WalBirthPosition.tla`](WalBirthPosition.tla) | When a leaf may open, and where it reads the log from (#7003, #7009): its birth position, where the log ended when its shard was born, half-saved snapshots, trims up to its pin, past it and while it reads, lost snapshots, operator rebuilds, and silos of an older build. See [below](#walbirthposition). |
 | [`WalDivisionPosition.tla`](WalDivisionPosition.tla) | From where in the log the two halves of a divided leaf read on: a leaf that divides while it opens, and a new leaf that divides before it has set its position (#7042, #5752). See [below](#waldivisionposition). |
 | [`WalEmptyPin.tla`](WalEmptyPin.tla) | What the trim may take where a leaf holds nothing durable (#7051): the clock in the leaf's empty pin, writes with a new or an old stamp that are under way when it reports, snapshot saves that fail, hard stops, and the clock the leaf opens with after one (#7059, #7060). See [below](#walemptypin). |
+| [`WalPositionBeyondEnd.tla`](WalPositionBeyondEnd.tla) | A leaf whose stored position lies beyond the end of its log (#7037), as an online resize of v10.6.0 could leave it (#7034): how it finds out, the correction of its pin, snapshot and row in three steps, stops between them, trims, and values that only the snapshot has. See [below](#walpositionbeyondend). |
 | [`WalRoutingFloor.tla`](WalRoutingFloor.tla) | The routing floor of the fenced live checkpoint advance (epic #5605): a tree's purge and re-creation keeping every write the purged incarnation admitted below the close the re-created incarnation's first initialisation records, and every live shard root's routing generation above its own floor - the per-initiator floors in the row and at the WAL, the claim where a floor is checked, the seam retry that never re-stamps (#5705), and the re-seed catch-up after a purge that finished on 10.2.0 (#5716). The third module promoted from the design draft. See [below](#walroutingfloor). |
 | [`WalBulkSwitch.tla`](WalBulkSwitch.tla) | The bulk switch of the fenced live checkpoint advance: a bulk append's leaf born from the old rightmost leaf's range - the birth hint stored with the switch's open token, the heads each chunk reads and the fence that folds its completed switches, the drain before the narrow, and the relocation of the rows the range held (copy, deliver, drop) - against a crash of the shard root, a drain past its deadline and a foreign record of the range the old leaf replays, with the hint capped at its read frontier. See [below](#walbulkswitch). |
 | [`WalLiveAdvanceCore.tla`](WalLiveAdvanceCore.tla) | The core of the same live advance: when a leaf's activation is armed to advance its read position over its own applied appends without reading the WAL - its raised claim, its replay to the claim head and to the last close's heads, no open or uninitialised marker, every reported unstamped append read, every own append applied - and the shared snapshot and GC trim that follow, with the other promoted modules' guarantees as environment constraints. The sink of their assume-guarantee graph. See [below](#walliveadvancecore). |
@@ -72,6 +73,7 @@ and its mutations as the record each module took its own from.
 | `WalBirthPosition` | 7 | 0 | 20 | 40 | 25 | 6,029,680 |
 | `WalDivisionPosition` | 3 | 1 | 7 | 15 | 9 | 275,345 |
 | `WalEmptyPin` | 4 | 0 | 11 | 15 | 13 | 18,599,402 |
+| `WalPositionBeyondEnd` | 5 | 0 | 16 | 19 | 19 | 1 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 8 | 1 | 23 | 32 | 30 | 4,624,752 |
 | `WalLiveAdvanceCore` | 18 | 2 | 59 | 138 | 77 | 2,021,047 |
@@ -223,6 +225,9 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | `WalEmptyPin.tla` / `.cfg` / `.manifest.json` | The empty-pin module, its TLC model and its manifest. |
 | [`mutations-empty-pin/`](mutations-empty-pin/) | One or more deliberate defects per property and per action of `WalEmptyPin`. |
 | [`EmptyPinRefinement.md`](EmptyPinRefinement.md) | `WalEmptyPin` mapped to production. |
+| `WalPositionBeyondEnd.tla` / `.cfg` / `.manifest.json` | The module of positions beyond the end of the log, its TLC model and its manifest. |
+| [`position-beyond-end-mutations/`](position-beyond-end-mutations/) | One or more deliberate defects per property and per action of `WalPositionBeyondEnd`. |
+| [`PositionBeyondEndRefinement.md`](PositionBeyondEndRefinement.md) | `WalPositionBeyondEnd` mapped to production. |
 | `WalRoutingFloor.tla` / `.cfg` / `.manifest.json` | The routing-floor module, its TLC model and its manifest. |
 | `WalRoutingFloor.WideGenerations.cfg` | The routing-floor module with the purged incarnation's generations up to 3, checked against every invariant and the action property. |
 | [`routing-floor-mutations/`](routing-floor-mutations/) | One or more deliberate defects per property and per action of `WalRoutingFloor`. |
@@ -883,6 +888,36 @@ open batches or silos of an older build; the refinement note says more.
 
 ```powershell
 java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalEmptyPin.cfg WalEmptyPin.tla
+```
+
+## WalPositionBeyondEnd
+
+A leaf stores how far it has read its log. In trees that v10.3.0 to v10.6.0 resized online, that position
+can come from another, longer log (#7034). The leaf then skips everything that is written below it, and
+the log is trimmed up to it. `WalPositionBeyondEnd` checks what a leaf does about that when it opens (#7037).
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `OpenLeafIsWhole` | Invariant | An open leaf shows everything it has acknowledged and that is not lost already. |
+| `TrimmedIsStored` | Invariant | A record that is trimmed is in the stored snapshot. |
+| `ClaimIsWhole` | Invariant | A snapshot has everything it claims. |
+| `PositionsAreTrue` | Invariant | No stored position of an open leaf lies at or beyond the end of its log. |
+
+### Defects on this path
+
+| Issue | Defect | Mutations |
+|-------|--------|-----------|
+| #7037 | A leaf trusted a stored position beyond the end of its log. **Fixed**: it compares, and corrects its pin, snapshot and row before it reads. | `PositionIsNotCompared`, `PinStaysHigh`, `ClaimStaysHigh`, `RowStaysHigh` |
+
+### What it covers, and what it does not
+
+It covers one leaf, one partition, a log of up to five records, and one false position. Once the log has
+grown past that position, nothing tells it from a true one. The module says so with `blind`, and promises
+nothing for that leaf. Records that were trimmed for a false pin before the correction are lost.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalPositionBeyondEnd.cfg WalPositionBeyondEnd.tla
 ```
 
 ## WalReopenPastGap

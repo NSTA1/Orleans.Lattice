@@ -4778,7 +4778,7 @@ internal sealed partial class BPlusLeafGrain
             replayCompletedCleanly = true;
             LogOpening(cold: replayCheckpointOverride == -1L);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not PositionBeyondTheLogException)
         {
             // Memory-adaptive backpressure (issue #2781). Decided here, applied
             // in the finally.
@@ -5991,6 +5991,8 @@ internal sealed partial class BPlusLeafGrain
         {
             sweep = await BuildPassOneSweepOrderAsync(
                 treeId, partitionCount, checkpointOverride, readCap, activationCut != ActivationCut.None, cancellationToken);
+            if (activationCut != ActivationCut.None)
+                ThrowIfAPositionIsBeyondTheLog(sweep, partitionCount);
             census?.Lap(ActivationReplayCensus.Phase.Sweep);
 
             // Issue #6166. A warm activation first passes, by the consistent cut, the span
@@ -6318,6 +6320,7 @@ internal sealed partial class BPlusLeafGrain
                 replayCut = await ReplaySliceReader.AwaitProviderReadAsync(
                     ProbeReplayHeadAsync(treeId, partition, atActivation: true, cancellationToken), cancellationToken);
                 partitionHead = replayCut.Head;
+                ThrowIfPositionIsBeyondTheLog(partition, partitionCount, replayCut);
             }
 
             if (!windowEmpty)

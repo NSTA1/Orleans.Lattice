@@ -204,6 +204,15 @@ public partial class BPlusLeafGrainTests
                 return outcome;
             });
 
+            store.LowerClaimsAsync(Arg.Any<long[]>(), Arg.Any<CancellationToken>()).Returns(call =>
+            {
+                ThrowIfGone(activation);
+                if (StoreIsOlder)
+                    return Task.FromException(ShardBulkLoadCompletionTests.MethodUnknown());
+                Stored = Stored?.WithClaimsUpTo(call.ArgAt<long[]>(0));
+                return Task.CompletedTask;
+            });
+
             var factory = Substitute.For<IGrainFactory>();
             factory.GetGrain<ILeafSnapshotStorageGrain>(Arg.Any<Guid>()).Returns(store);
             factory.GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>()).Returns(Sibling);

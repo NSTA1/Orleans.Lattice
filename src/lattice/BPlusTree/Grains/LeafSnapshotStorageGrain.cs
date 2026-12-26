@@ -206,9 +206,27 @@ internal sealed class LeafSnapshotStorageGrain(
     /// with fewer rows. A blob reporting coverage it cannot reproduce would let
     /// the coverage-gated WAL GC trim the last durable copy of that prefix, so
     /// this is a fail-closed gate rather than a nicety.
+    /// <para>
+    /// A snapshot whose claims were all lowered to nothing (<see cref="LowerClaimsAsync"/>) still counts while it has rows:
+    /// no log may have them any more.
+    /// </para>
     /// </summary>
     private static bool HasUsableSnapshot(LeafSnapshotBlob blob)
-        => HasCapturedPrefix(blob) && blob.ValidateRowPayload();
+        => (HasCapturedPrefix(blob) || (blob.SnapshotOffsetsByPartition is { Length: > 0 } && (blob.IsSegmented() || blob.GetRowCount() > 0))) && blob.ValidateRowPayload();
+
+    /// <inheritdoc />
+    public async Task LowerClaimsAsync(long[] ceilings, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(ceilings);
+        cancellationToken.ThrowIfCancellationRequested();
+        await EnsureStoredRowKnownAsync().ConfigureAwait(true);
+        if (!HasUsableSnapshot(state.State))
+            return;
+
+        var lowered = state.State.WithClaimsUpTo(ceilings);
+        if (!ReferenceEquals(lowered, state.State))
+            await WriteManifestAsync(lowered).ConfigureAwait(true);
+    }
 
     /// <summary>
     /// True when <paramref name="blob"/> carries a durably-captured prefix that

@@ -1,0 +1,15 @@
+{
+  "mutations": "position-beyond-end-mutations",
+  "refinement": "PositionBeyondEndRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 5,
+    "properties": 0,
+    "actions": 16,
+    "mutations": 19,
+    "behaviourRows": 19,
+    "distinctStates": 1
+  }
+}

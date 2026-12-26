@@ -135,7 +135,8 @@ may happen, each a stop of the leaf or an append that is given up.
 - **A stored position beyond the end of the log.** The model has none: every position comes from
   this log. In production a tree with CRDT values that was
   resized online, or restored by a switch to a copy, can hold one (#7034). The leaf then skips what is written below
-  it, and acknowledged writes are lost in a crash. Nothing notices such a position, a known issue (#7037).
+  it, and acknowledged writes are lost in a crash. An opening notices and corrects such a position while the log
+  is still shorter (#7037, `WalPositionBeyondEnd`).
   Production symbols: `BPlusLeafGrain.ResolveDurablePinForPartition`, `LeafNodeState.ProjectionCheckpointOffsetsByPartition`.
 - **Clocks, keys and values.** An offset names its record.
   No production symbol: the gap is the model's naming, not a production mechanism.

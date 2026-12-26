@@ -798,7 +798,15 @@ internal sealed partial class BPlusLeafGrain
             {
                 using (AwaitDiagnostics.Begin("leaf.replay", context.GrainId, "tree=" + treeId))
                 {
-                    await ExecuteActivationReplayAsync(cancellationToken);
+                    try
+                    {
+                        await ExecuteActivationReplayAsync(cancellationToken);
+                    }
+                    catch (PositionBeyondTheLogException)
+                    {
+                        await CorrectPositionsBeyondTheLogAsync(cancellationToken);
+                        await ExecuteActivationReplayAsync(cancellationToken);
+                    }
                 }
             }
 

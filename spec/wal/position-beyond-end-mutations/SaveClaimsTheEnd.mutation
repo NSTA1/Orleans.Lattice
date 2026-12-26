@@ -1,0 +1,12 @@
+# Pairs with PositionsAreTrue.
+MODULE: SaveClaimsTheEnd
+TARGET: PositionsAreTrue
+CLASS: Invariant
+SUMMARY: a snapshot claims the next offset, which is not written yet
+PERTURBS: Save
+
+--- FIND
+claim |-> rp, rows |-> cache]
+--- REPLACE
+claim |-> Min(head, MaxOff - 1), rows |-> cache]
+--- END

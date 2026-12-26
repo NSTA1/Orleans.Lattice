@@ -4435,6 +4435,8 @@ internal sealed partial class BPlusLeafGrain
         // snapshot already protects and can authorise the WAL GC to trim
         // them. Missing this on the decline path is exactly what would keep a
         // block pin from ever lifting (unbounded WAL).
+        if (_claimCeilings is { } ceilings)
+            blob = blob.WithClaimsUpTo(ceilings);
         RecordDurableSnapshotCoverage(blob);
 
         // Read deliberately from the raw scalar, not through

@@ -1,0 +1,12 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: ReadSkipsARecord
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: an opening passes over a record of the leaf
+PERTURBS: Read
+
+--- FIND
+    /\ cache' = cache \cup ({rp + 1} \cap mine)
+--- REPLACE
+    /\ cache' = cache
+--- END

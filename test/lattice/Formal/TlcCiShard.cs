@@ -784,7 +784,7 @@ internal static class TlcCiShard
         "DeferredReplayWork" => DeferredReplay,
         "BulkAppendTail" or "DivisionReads" or "DivisionTransfer" or "DivisionTurns" or "FoldComparison" or "OfflineSnapshot"
             or "RebuildDivision" or "ResumedDivision" or "SecondDivision" => LeafDivision,
-        "WalBirthPosition" or "WalDivisionPosition" or "WalEmptyPin" or "WalReopenPastGap" or "WalSnapshotStore" => WalLeafPosition,
+        "WalBirthPosition" or "WalDivisionPosition" or "WalEmptyPin" or "WalPositionBeyondEnd" or "WalReopenPastGap" or "WalSnapshotStore" => WalLeafPosition,
         "WalCarriedPrepares" or "WalDeleteOrder" => WalDeleteOrder,
         "WalRangeDeleteWindow" or "WalTwoPhaseCommit" => WalTwoPhaseCommit,
         _ => null,

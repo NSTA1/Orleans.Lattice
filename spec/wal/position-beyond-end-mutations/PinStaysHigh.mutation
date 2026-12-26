@@ -1,0 +1,12 @@
+# Pairs with TrimmedIsStored.
+MODULE: PinStaysHigh
+TARGET: TrimmedIsStored
+CLASS: Invariant
+SUMMARY: the leaf corrects its row and snapshot only, and the log is still trimmed up to the false pin
+PERTURBS: LowerPin
+
+--- FIND
+    /\ pin' = -1
+--- REPLACE
+    /\ pin' = pin
+--- END

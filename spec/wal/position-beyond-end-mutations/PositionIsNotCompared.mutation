@@ -1,0 +1,12 @@
+# Pairs with OpenLeafIsWhole. This is v10.6.0 (#7037).
+MODULE: PositionIsNotCompared
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: a leaf trusts its stored positions, also beyond the end of its log, and skips what is written below them
+PERTURBS: Open
+
+--- FIND
+BeyondTheEnd == Highest > head - 1
+--- REPLACE
+BeyondTheEnd == Highest < -1
+--- END

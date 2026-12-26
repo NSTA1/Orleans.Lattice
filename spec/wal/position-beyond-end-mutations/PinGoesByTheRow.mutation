@@ -1,0 +1,12 @@
+# Pairs with TrimmedIsStored.
+MODULE: PinGoesByTheRow
+TARGET: TrimmedIsStored
+CLASS: Invariant
+SUMMARY: the pin follows the row and not the snapshot
+PERTURBS: PublishPin
+
+--- FIND
+Max(pin, Min(row, snap.claim))
+--- REPLACE
+Max(pin, row)
+--- END

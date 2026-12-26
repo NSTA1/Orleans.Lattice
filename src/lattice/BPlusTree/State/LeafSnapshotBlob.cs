@@ -423,6 +423,22 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     internal bool IsSegmented() => SegmentCount > 0;
 
     /// <summary>
+    /// This snapshot with no claim above <paramref name="ceilings"/>, and with the same rows; the same instance when none is
+    /// (issue #7037).
+    /// </summary>
+    internal LeafSnapshotBlob WithClaimsUpTo(long[] ceilings)
+    {
+        var claims = SnapshotOffsetsByPartition is { Length: > 0 } stored ? stored : [ScalarOffsetOrSentinel()];
+        if (!claims.Where((claim, partition) => partition < ceilings.Length && claim > ceilings[partition]).Any())
+            return this;
+
+        var lowered = (LeafSnapshotBlob)MemberwiseClone();
+        lowered.SnapshotOffsetsByPartition = [.. claims.Select((claim, partition) => partition < ceilings.Length ? Math.Min(claim, ceilings[partition]) : claim)];
+        lowered.SnapshotOffset = NormalizeScalarOffset(lowered.SnapshotOffsetsByPartition[0]);
+        return lowered;
+    }
+
+    /// <summary>
     /// <see langword="true"/> when this blob claims to carry its rows as a
     /// <see cref="LeafSnapshotCodec"/> binary frame. Claiming is not the same
     /// as being valid - see <see cref="ValidateRowPayload"/>.
