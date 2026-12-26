@@ -618,6 +618,7 @@ internal sealed partial class ShardRootGrain(
     private async Task WriteShardStateAsync()
     {
         await _stateWriteGate.WaitAsync().ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext);
+        var storesShownRoot = _shownRootIsUnstored;
         try
         {
             // #1566: converge a benign cold-start first-create write race
@@ -634,6 +635,8 @@ internal sealed partial class ShardRootGrain(
             // write-drain fence (#2432), which an immediate deactivation would bypass.
             await TopologySeedPersist.WriteAdoptingBenignFirstCreateRaceAsync(
                 state, logger, context, retireOnUnadoptedConflict: false);
+            if (storesShownRoot)
+                _shownRootIsUnstored = false;
         }
         finally
         {
@@ -3768,7 +3771,8 @@ internal sealed partial class ShardRootGrain(
         if (state.State.RootNodeId is not null
             && state.State.PendingPromotion is null
             && state.State.PendingBulkGraft is null
-            && state.State.PendingChildLinks.Count == _inFlightChildLinks.Count)
+            && state.State.PendingChildLinks.Count == _inFlightChildLinks.Count
+            && !_shownRootIsUnstored)
         {
             return ShardReady;
         }
@@ -3787,6 +3791,8 @@ internal sealed partial class ShardRootGrain(
         {
             if (!await EnsureRootAsync(forWrite, purgedAnswersEmpty, admittedLineage))
                 return false;
+            if (_shownRootIsUnstored)
+                await StoreShownRootAsync();
 
             // A call that waited on the seed gate passed the hot-path check before
             // the seed recorded the incarnation (issue #6903).

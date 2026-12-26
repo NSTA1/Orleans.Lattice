@@ -1,0 +1,14 @@
+# Pairs with EveryPartIsNamed.
+MODULE: NoteGoesTooSoon
+TARGET: EveryPartIsNamed
+CLASS: Invariant
+SUMMARY: the note goes before all parts are cleared
+PERTURBS: ClearEnds
+
+--- FIND
+/\ job = "clearing"
+    /\ made = {}
+--- REPLACE
+/\ job = "clearing"
+    /\ TRUE
+--- END

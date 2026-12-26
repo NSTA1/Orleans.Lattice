@@ -1,0 +1,12 @@
+# Pairs with NothingIsLeftOver.
+MODULE: ParentStays
+TARGET: NothingIsLeftOver
+CLASS: Temporal
+SUMMARY: the clean-up clears the leaves and forgets the parent
+PERTURBS: ClearPart
+
+--- FIND
+/\ part \in made
+--- REPLACE
+/\ part \in made \cap Leaves
+--- END

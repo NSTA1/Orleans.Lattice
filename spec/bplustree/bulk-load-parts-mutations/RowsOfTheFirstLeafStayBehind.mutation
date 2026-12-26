@@ -1,0 +1,12 @@
+# Pairs with WriteIsShown.
+MODULE: RowsOfTheFirstLeafStayBehind
+TARGET: WriteIsShown
+CLASS: Invariant
+SUMMARY: the loaded tree does not take over what the first leaf has
+PERTURBS: Publish
+
+--- FIND
+inLoaded' = inFirst
+--- REPLACE
+inLoaded' = FALSE
+--- END

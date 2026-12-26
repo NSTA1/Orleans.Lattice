@@ -114,6 +114,13 @@ below. For append-style ingestion that re-flushes batches over time, use
 `SetAsync`, `SetManyAsync`, or the streaming extension below; `BulkLoadAsync`
 is not intended to be called repeatedly against a continuously-fed tree.
 
+**A load that breaks off cleans up after itself.** It has made leaves and parent nodes that are not part
+of the tree yet, and the leaves can hold the tree's log back. The shard clears them about ten minutes
+later and tries again if that fails; deleting and purging the tree clears them at once
+([#7139](https://github.com/NSTA1/Orleans.Lattice/issues/7139)). This happens while the shard is in use:
+one that nobody calls any more keeps them until the next call to it, or the purge, and no report lists
+them. A silo on v10.6.0 never clears them.
+
 ## Streaming bulk load (extension method)
 
 For datasets too large to materialise in memory, the `LatticeExtensions.BulkLoadAsync`

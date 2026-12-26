@@ -1,0 +1,12 @@
+# Pairs with EveryPartIsNamed.
+MODULE: NoteGoesBeforeTheRoot
+TARGET: EveryPartIsNamed
+CLASS: Invariant
+SUMMARY: a write takes the note away without storing the root
+PERTURBS: Store
+
+--- FIND
+/\ root' = "loaded"
+--- REPLACE
+/\ root' = root
+--- END

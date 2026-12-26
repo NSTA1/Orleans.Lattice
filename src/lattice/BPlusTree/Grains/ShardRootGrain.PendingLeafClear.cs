@@ -116,6 +116,7 @@ internal sealed partial class ShardRootGrain
     private async Task ClearPendingLeavesForPurgeAsync()
     {
         await OweClearsOfUnattachedLeavesForPurgeAsync();
+        await ClearPartsOfBulkLoadsForPurgeAsync();
         var owed = state.State.PendingLeafClears;
         if (owed.Count == 0)
         {

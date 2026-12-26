@@ -421,6 +421,13 @@ internal sealed class ShardRootState
     /// </summary>
     [Id(30)] public FoldAdmission? FoldAdmission { get; set; }
 
+    /// <summary>
+    /// The bulk loads that have begun to make leaves and have not published their tree (issue #7139). The write that
+    /// publishes it takes the load out; one that stays has broken off, and its leaves and parents are cleared if it is not
+    /// made again. A shard root on 10.6.0 drops the list, and what such a load made then stays, as on that version.
+    /// </summary>
+    [Id(31)] public List<BulkLoadBegun>? BulkLoadsBegun { get; set; }
+
     // [Id(25)] RESERVED: the retired shard-wide LeafClearsBegun flag (issue #4700).
     // State persisted by an older silo still carries it; never reuse this slot.
 }
@@ -542,6 +549,27 @@ internal sealed record PendingBulkGraft
     /// root on 10.6.0 does not know it and records the operation as before.
     /// </summary>
     [Id(4)] public bool EntriesMayBeMissing { get; init; }
+}
+
+/// <summary>
+/// A bulk load that has begun and has not published its tree. The ids of its leaves and parents follow from this.
+/// </summary>
+[GenerateSerializer]
+[Alias(TypeAliases.BulkLoadBegun)]
+[Immutable]
+internal sealed record BulkLoadBegun
+{
+    /// <summary>The load's operation id.</summary>
+    [Id(0)] public required string OperationId { get; init; }
+
+    /// <summary>Whether it is a raw load, whose leaves have other ids.</summary>
+    [Id(1)] public bool IsRaw { get; init; }
+
+    /// <summary>The most leaves that an attempt has begun to make.</summary>
+    [Id(2)] public int LeafCount { get; init; }
+
+    /// <summary>The fewest children per parent that an attempt went by; 0 when the parents are part of the tree.</summary>
+    [Id(3)] public int MaxChildren { get; init; }
 }
 
 /// <summary>

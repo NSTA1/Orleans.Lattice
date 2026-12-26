@@ -23,6 +23,7 @@ refinement note mapping each construct to production and to detector tests.
 | [`DivisionTransfer.tla`](DivisionTransfer.tla) | A counter that a division hands over: the whole row, logged once more with its old stamp, after the last increases a new leaf may have read already, beside deletes and an increase that is stored late. |
 | [`ResumedDivision.tla`](ResumedDivision.tla) | A leaf division that stops while its rows are still moving and goes on later, beside writes, deletes, create-only writes and compaction: when the new leaf may divide itself, what is behind it then, and where a late row goes. |
 | [`BulkAppendTail.tla`](BulkAppendTail.tla) | A bulk append whose last leaf divides at any moment: the walk to the real last leaf, the fill, the leaf's refusal, a graft that moves on to the new half or is given up, a write that completes the same graft beside the append, an append that breaks off and is made again, a division that stops before its end and goes on later, a leaf that opens again with rows it had handed over, an append that is never made again, and a new leaf that cannot open. |
+| [`BulkLoadParts.tla`](BulkLoadParts.tla) | The leaves and parents that a bulk load makes before it publishes its tree: the note that names them, a load that breaks off and is made again or not, a crash between showing and storing the new root, a write confirmed in between, the clean-up and a purge. |
 
 ## Counts
 
@@ -41,6 +42,7 @@ refinement note mapping each construct to production and to detector tests.
 | `DivisionTransfer` | 5 | 0 | 9 | 21 | 12 | 32487 |
 | `ResumedDivision` | 8 | 1 | 11 | 20 | 18 | 3696 |
 | `BulkAppendTail` | 6 | 2 | 29 | 43 | 35 | 4,786,238 |
+| `BulkLoadParts` | 6 | 1 | 13 | 15 | 18 | 475 |
 
 `Actions` counts the disjuncts of `Next`, including the non-behavioural `Stutter`.
 `Behaviour rows` counts the action rows of the refinement note, excluding
@@ -93,6 +95,9 @@ for the module's cfg.
 | [`BulkAppendTail.cfg`](BulkAppendTail.cfg) / [`BulkAppendTail.manifest.json`](BulkAppendTail.manifest.json) | The instance with one append, one write that completes its graft too, two divisions, two attempts that break off and one leaf that opens again, and its verified gate counts. |
 | [`bulk-append-tail-mutations/`](bulk-append-tail-mutations/) | Controlled defects for every behavior in `BulkAppendTail`. |
 | [`BulkAppendTailRefinement.md`](BulkAppendTailRefinement.md) | The model of a bulk append mapped to production and detector tests. |
+| [`BulkLoadParts.cfg`](BulkLoadParts.cfg) / [`BulkLoadParts.manifest.json`](BulkLoadParts.manifest.json) | The instance with one load that begins twice, two crashes and one write, and its verified gate counts. |
+| [`bulk-load-parts-mutations/`](bulk-load-parts-mutations/) | Controlled defects for every behavior in `BulkLoadParts`. |
+| [`BulkLoadPartsRefinement.md`](BulkLoadPartsRefinement.md) | The model of a broken off bulk load mapped to production and detector tests. |
 
 ## Properties checked
 
@@ -207,6 +212,8 @@ for the module's cfg.
 | #7048 | A leaf divided while a bulk append still had to take a row from it. When it opened again it removed every row from its split key up, that one too (found by this model). Fixed: it asks the shard root first, and keeps the rows while an append is unfinished. | `OpeningForgetsABulkAppend` |
 | #7121 | The new leaves of a bulk append that broke off and was never made again stayed outside the tree and held the log back (found by reading; the model came with the fix). Fixed: the shard root clears those the tree does not lead to. | `LeftOverLeafStays`, `LeftOverLeafIsInTheTree`, `LeftOverLeafIsStillNamed` |
 | #7122 | A new leaf of a stored bulk append could not open, and a rebuild left it out. If it had to take a row, no call to the shard succeeded any more (found by reading; the model came with the fix). Fixed: the rebuild opens it, and the append writes its entries again. | `RebuildLeavesTheNewLeafOut`, `RebuiltLeafCountsAsWhole` |
+| #7139 | The leaves and parents of a bulk load that broke off before it published its tree stayed in storage, and the leaves held the log back (found by reading). Fixed: the shard's row names the load before its first leaf, and the shard root clears what it left. | `LoadLeavesNoNote`, `BrokenLoadIsNeverCleared`, `PurgeMissesTheParts` |
+| #7145 | A write was confirmed in the new tree of a bulk load before the shard's row named it, and was gone after a crash (found by a test for #7139). Fixed: a call that meets such a tree waits for the row, stores it, or fails. | `WriteEntersAnUnstoredTree` |
 | #7090 | A write that completed the graft of an earlier append and came to its end late removed the graft of a later one from the store. If the shard root stopped then, rows were left where no read looks (found by reading while the model got its second caller). Fixed: it removes only its own. | `RemovesTheGraftOfALaterAppend` |
 
 ## What the assurance covers, and what it does not
@@ -235,7 +242,8 @@ still leads to the owner of every key when two calls or two activations divide i
 checks that a counter keeps its amounts, and gets back none that was deleted, when a
 division hands it over (#7080). `ResumedDivision` checks that no leaf drops out, no deleted key
 comes back and no value is replaced when a division stops and goes on later (#7084, #7109). `BulkAppendTail`
-checks that a bulk append loses no key when the last leaf divides beside it (#7076, #7090). The models do not
+checks that a bulk append loses no key when the last leaf divides beside it (#7076, #7090). `BulkLoadParts` checks that a bulk load
+which breaks off leaves nothing behind, and that no confirmed write is lost with its tree (#7139). The models do not
 cover the orphan audit/repair algorithm itself. The existing `ShardOwnership`
 models cover range ownership through adaptive shard split, online reshard and
 resize. See the refinement notes for bounded claims and abstraction gaps.

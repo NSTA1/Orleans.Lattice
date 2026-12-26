@@ -1,0 +1,12 @@
+# Pairs with WriteStays. The rule before #7145.
+MODULE: WriteEntersAnUnstoredTree
+TARGET: WriteStays
+CLASS: Invariant
+SUMMARY: a write is acknowledged in a tree that the row does not name yet
+PERTURBS: Write
+
+--- FIND
+    /\ shown = root
+--- REPLACE
+    /\ TRUE
+--- END

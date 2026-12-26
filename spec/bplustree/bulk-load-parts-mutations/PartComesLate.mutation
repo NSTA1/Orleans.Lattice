@@ -1,0 +1,14 @@
+# Pairs with EveryPartIsNamed.
+MODULE: PartComesLate
+TARGET: EveryPartIsNamed
+CLASS: Invariant
+SUMMARY: a part is still made when the load is over
+PERTURBS: Make
+
+--- FIND
+Make(part) ==
+    /\ job = "making"
+--- REPLACE
+Make(part) ==
+    /\ job \in {"making", "idle"}
+--- END

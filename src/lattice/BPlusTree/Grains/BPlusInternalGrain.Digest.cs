@@ -186,6 +186,12 @@ internal sealed partial class BPlusInternalGrain
         }
         try
         {
+            // This node has been cleared, by a purge or after a load that broke off, and a leaf of it reports
+            // late. Storing that would bring back a row that nothing clears any more (issue #7139). A node that
+            // is being made holds the gate until it has its children.
+            if (state.State.Children.Count == 0 && !state.RecordExists)
+                return;
+
             await ApplyChildSnapshotAsync(childId, newSnapshot);
         }
         finally
