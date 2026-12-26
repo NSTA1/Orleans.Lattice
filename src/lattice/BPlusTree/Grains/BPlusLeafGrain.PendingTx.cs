@@ -1355,8 +1355,19 @@ internal sealed partial class BPlusLeafGrain
     /// than the raw transport exception and never a guessed status. There is
     /// deliberately no retry here - the caller owns retry policy.
     /// </para>
+    /// <para>
+    /// Issue #7114: a batch the registry still has on record as aborted counts as
+    /// <see cref="TxStatus.Aborted"/>, also when its decision is no longer reported.
+    /// </para>
     /// </summary>
     private async ValueTask<TxStatus> ResolvePendingStatusAsync(Guid txid, string? key = null)
+    {
+        var status = await ResolveReportedStatusAsync(txid, key);
+        return status == TxStatus.Indeterminate && await IsRecordedAsAbortedAsync(txid) ? TxStatus.Aborted : status;
+    }
+
+    /// <summary>The outcome of a batch as the registry reports it to a reader.</summary>
+    private async ValueTask<TxStatus> ResolveReportedStatusAsync(Guid txid, string? key)
     {
         if (txid == Guid.Empty) return TxStatus.InFlight;
 
@@ -1686,6 +1697,7 @@ internal sealed partial class BPlusLeafGrain
             {
                 filtered[t] = ambient.TryGetValue(t, out var s) ? s : TxStatus.InFlight;
             }
+            await ResolveRecordedAbortsAsync(filtered);
             SelectContestedPrepares(pendingKeys, contested, filtered);
             return (filtered, pendingKeys);
         }
@@ -1733,6 +1745,7 @@ internal sealed partial class BPlusLeafGrain
                 treeId, key: null, pendingKeys.Count, txids, ex);
         }
 
+        await ResolveRecordedAbortsAsync(outcomes);
         SelectContestedPrepares(pendingKeys, contested, outcomes);
         return (outcomes, pendingKeys);
     }
@@ -3330,24 +3343,24 @@ internal sealed partial class BPlusLeafGrain
             var terminalApplied = IsTerminalWitnessed(txid, key);
             var incorporated = ShadowedMigrationReadGuard.RowIncorporatesMarkedPrepare(
                 rowStamp, ShadowMarkerStamp(key, txid));
-            if (ShadowedMigrationReadGuard.IsSagaSafe(status, terminalApplied, incorporated))
-                continue;
-            if (status != TxStatus.Indeterminate || !await IsRecordedAsAbortedAsync(txid))
+            if (!ShadowedMigrationReadGuard.IsSagaSafe(status, terminalApplied, incorporated))
                 return false;
 
             // Nothing else may remove it any more. A marker of this batch that came during the call is
             // as void, and one of another batch stays.
-            ClearSagaShadow(txid);
+            if (status == TxStatus.Aborted)
+                ClearSagaShadow(txid);
         }
         return true;
     }
 
     /// <summary>
     /// Whether the registry has an abort on record for a batch whose decision it no longer reports
-    /// (issue #7114). An aborted batch brings no value, so its marker hides nothing. The abort may never
-    /// have removed it: a split can set the marker after the abort has passed, and a dividing leaf hands it
-    /// to a leaf that the abort does not reach. The answer is the one a reader got before the retention
-    /// ended, and gets again once the record is dropped. A registry that cannot be asked counts as "no".
+    /// (issue #7114). An aborted batch brings no value, so neither its marker nor its prepare hides the
+    /// row. The abort may never have removed them: a split can set the marker after the abort has passed,
+    /// and a dividing leaf hands it to a leaf that the abort does not reach, which finds the prepare in the
+    /// log when it opens again. The answer is the one a reader got before the retention ended, and gets
+    /// again once the record is dropped. A registry that cannot be asked counts as "no".
     /// </summary>
     private async ValueTask<bool> IsRecordedAsAbortedAsync(Guid txid)
     {
@@ -3363,6 +3376,37 @@ internal sealed partial class BPlusLeafGrain
         catch (Exception)
         {
             return false;
+        }
+    }
+
+    /// <summary><see cref="IsRecordedAsAbortedAsync"/> for every batch of a read of several keys.</summary>
+    private async ValueTask ResolveRecordedAbortsAsync(Dictionary<Guid, TxStatus> outcomes)
+    {
+        List<Guid>? unreported = null;
+        foreach (var (txid, status) in outcomes)
+        {
+            if (status == TxStatus.Indeterminate)
+                (unreported ??= []).Add(txid);
+        }
+
+        var treeId = state.State.TreeId;
+        if (unreported is null || string.IsNullOrEmpty(treeId))
+            return;
+
+        Dictionary<Guid, TxStatus> recorded;
+        try
+        {
+            recorded = await TxRegistryFanOut.GetRecordedStatusManyAsync(grainFactory, treeId, unreported);
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        foreach (var txid in unreported)
+        {
+            if (recorded.GetValueOrDefault(txid) == TxStatus.Aborted)
+                outcomes[txid] = TxStatus.Aborted;
         }
     }
 

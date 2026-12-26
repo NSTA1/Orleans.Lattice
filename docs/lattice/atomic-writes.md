@@ -807,13 +807,12 @@ value unreadable for as long as the row stays masked, and nothing
 guarantees the lazy purge that ends the mask ever runs on an idle
 registry shard (issue #4428).
 
-A key that a shard split or a leaf split moved while a saga had it
-prepared is guarded in the same way at its new place, until the saga's
-outcome is known there. If the registry answers `Indeterminate` for such
-a key, the leaf also asks for the recorded decision. A recorded abort
-brings no value, so the leaf serves the row and drops the guard. For any
-other answer, or none, the read is refused as before
-(issue [#7114](https://github.com/NSTA1/Orleans.Lattice/issues/7114)).
+There is a second exception. If the registry answers `Indeterminate`, the
+leaf also asks for the recorded decision. A recorded abort brings no value,
+so the leaf treats the saga as aborted and serves the row. For any other
+answer, or none, the key stays hidden
+(issues [#7114](https://github.com/NSTA1/Orleans.Lattice/issues/7114) and
+[#7118](https://github.com/NSTA1/Orleans.Lattice/issues/7118)).
 
 Snapshots carry the masked row explicitly rather than dropping it, so
 absence from a snapshot means only "no decision recorded". That
