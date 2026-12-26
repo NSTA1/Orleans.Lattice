@@ -17,8 +17,8 @@ EXTENDS Naturals
 \* every record of a key it declares, whichever leaf appended it.
 \*
 \* A batch that is settled hands the leaf the key's value. No division waits for that: the leaf
-\* looks whether it declares the key, waits for the log, and stores the value. If a division has
-\* ended meanwhile, the value goes to the key's new leaf (#7041).
+\* looks whether it has the key, waits for the log, and stores the value. If a division has taken the
+\* key meanwhile, or its row while it is still running, the value goes to the key's new leaf (#7041, #7047).
 \*
 \* A batch that is not settled yet stays out of sight. A leaf that holds its prepared value asks how
 \* the batch has ended, and a conditional write decides on what a read returns: the row while the
@@ -103,6 +103,11 @@ Marked == marked /\ dec # "none" /\ srow < bver
 
 \* What a read that starts now returns at least. A committed value counts before it is stored.
 Shown == IF dec = "committed" THEN Max2(acked, bver) ELSE acked
+
+\* The donor may have given the row away. If it has none now, a value that is stored belongs to the
+\* sibling: a newer row may be there, and a read would find the donor's first (#7047).
+MovedAway == phase = "narrowed" \/ (phase = "intent" /\ chained)
+Left == phase = "narrowed" \/ (MovedAway /\ drow = 0)
 
 TypeOK ==
     /\ phase \in {"idle", "intent", "narrowed"}
@@ -312,14 +317,14 @@ WriteArrives ==
        \/ ~linked /\ phase = "narrowed" /\ wst' = "forward"
     /\ UNCHANGED <<division, rows, clock, reader, cond, batch, crashes, ghosts>>
 
-\* A new version is stored, a value or a delete, and acknowledged. The donor
-\* checks its span again: a row that no longer belongs to it goes to the sibling.
+\* A new version is stored, a value or a delete, and acknowledged. The donor looks again where the
+\* row belongs: one of a key that has left it goes to the sibling.
 StoreAtDonor(del) ==
     /\ last' = last + 1
     /\ acked' = last + 1
     /\ tombs' = IF del THEN tombs \cup {last + 1} ELSE tombs
     /\ log' = last + 1
-    /\ IF phase = "narrowed"
+    /\ IF Left
        THEN srow' = last + 1 /\ UNCHANGED drow
        ELSE drow' = last + 1 /\ UNCHANGED srow
     /\ UNCHANGED copied
@@ -409,12 +414,12 @@ AbortSettles(reached) ==
     /\ Over(dheld /\ ~reached, sheld /\ ~reached)
     /\ UNCHANGED <<division, clock, wst, reader, cond, crashes, ghosts>>
 
-\* The value of a committed batch goes to the leaf that declares the key, whether that leaf holds the
+\* The value of a committed batch goes to the leaf that has the key, whether that leaf holds the
 \* prepared value or never had it.
 SettleArrives ==
     /\ \/ bst = "idle" /\ last < MaxVersion
        \/ bst = "held" /\ dec = "committed"
-    /\ bst' = IF linked \/ phase = "narrowed" THEN "forward" ELSE "checked"
+    /\ bst' = IF linked \/ Left THEN "forward" ELSE "checked"
     /\ UNCHANGED <<bver, dheld, sheld, marked, dec, masked>>
     /\ UNCHANGED <<division, rows, clock, wst, reader, cond, crashes, ghosts>>
 
@@ -432,13 +437,12 @@ SettleLogs ==
     /\ UNCHANGED <<drow, srow, copied, acked, tombs>>
     /\ UNCHANGED <<division, wst, reader, cond, crashes, ghosts>>
 
-\* It looks again whether it declares the key. A value older than the row that has just moved is not
-\* stored here in this model: a read could then find it until the division ends (#7047).
+\* It looks again whether the key is still here, and stores the value or sends it to the sibling.
+\* The value can be older than a row that has moved meanwhile.
 SettleLands ==
     /\ bst = "logged"
-    /\ phase = "narrowed" \/ drow # 0 \/ srow <= bver
     /\ UNCHANGED <<log, srow, copied, last, tombs>>
-    /\ IF phase = "narrowed"
+    /\ IF Left
        THEN bst' = "forward" /\ UNCHANGED <<drow, acked>>
             /\ UNCHANGED <<bver, dheld, sheld, marked, dec, masked>>
        ELSE /\ drow' = Max2(drow, bver)
@@ -506,7 +510,6 @@ ReadAtCache ==
 \* goes to the leaf its chain names, whichever that is. A prepared value is the answer once its batch
 \* has committed. If that cannot be told, the read ends without an answer. If the donor has no row
 \* any more, the one that has moved may be newer than the prepared value, so the donor asks for it.
-MovedAway == phase = "narrowed" \/ (phase = "intent" /\ chained)
 AsksForNewer == rkey = "moved" /\ HeldAtDonor /\ dec = "committed" /\ ~masked /\ drow = 0 /\ MovedAway
 
 ReadAtDonor ==

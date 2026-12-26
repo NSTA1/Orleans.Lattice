@@ -19,8 +19,8 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <para>
 /// Its own rows are read first. A row is on the sibling before it leaves this leaf, so none
 /// falls between the two reads, and a row this leaf still holds, a tombstone included, decides
-/// the key. It is at least as new as the sibling's copy, unless a value with an older stamp has
-/// landed here after the newer row moved (#7047).
+/// the key. It is at least as new as the sibling's copy: a value that lands here after its key's
+/// row has moved is stored on the sibling (#7047).
 /// </para>
 /// </remarks>
 internal sealed partial class BPlusLeafGrain

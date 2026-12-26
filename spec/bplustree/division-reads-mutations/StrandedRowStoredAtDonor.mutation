@@ -5,12 +5,12 @@ CLASS: Invariant
 SUMMARY: a write whose range moved while it was appending is stored on the donor
 
 --- FIND
-    /\ IF phase = "narrowed"
+    /\ IF Left
        THEN srow' = last + 1 /\ UNCHANGED drow
 
 --- REPLACE
     \* MUTATION: the stranded row is dropped where it landed
-    /\ IF phase = "narrowed"
+    /\ IF Left
        THEN UNCHANGED <<srow, drow>>
 
 --- END

@@ -21,7 +21,9 @@ overwrote them. The model specifies the rules that fix it:
 
 A batch that is settled hands the leaf its value, and no division waits for that. A division can end
 while the value waits for its log record. The leaf then has to look again whether it still
-declares the key, and sends the value to the key's new leaf (#7041).
+declares the key, and sends the value to the key's new leaf (#7041). While the division is still running,
+the leaf declares the key although its row may have moved. A late value that is older than that row must not be
+stored here, or reads would find it first, so it goes to the new leaf too (#7047).
 
 A batch that is not settled yet stays out of sight. Production took a key for absent while a batch
 held a prepared value of it, so a `GetOrSet` or a create-only `SetIfVersion` beside an open batch
@@ -87,7 +89,7 @@ is shared and replay looks at the key and never at who appended the record.
 | `NarrowPersisted` | The narrowed range is persisted with the marker cleared | The final persist of `BPlusLeafGrain.CompleteSplitAsync`. | Yes: `BPlusLeafGrainTests.Split_flushes_source_state_before_returning_SplitResult` and `BPlusLeafGrainTests.Donor_whose_narrow_is_durable_replays_no_row_of_the_moved_range`. |
 | `Link` | The parent routes the moved key to the sibling, only once the division is complete | `ShardRootGrain.LinkSplitLockedAsync`, given the result `BPlusLeafGrain.CompleteSplitAsync` returns last. | Yes: `BPlusLeafGrainBoundedSplitTransferTests.The_parent_is_not_told_the_sibling_exists_until_every_row_has_moved`. |
 | `WriteArrives` | The donor admits a write for a key it declares, waits for a division in flight, and forwards a write for a key it no longer declares | `BPlusLeafGrain.RecoverSplitForWriteAsync`, then `BPlusLeafGrain.TryResolveSpanForwardTarget`. | Yes: `BPlusLeafGrainTests.Recovery_forwards_write_to_sibling_when_key_at_or_above_split_key`. |
-| `WriteLands(del)` | An admitted write is logged, stored and acknowledged. A row the donor no longer declares by then goes to the sibling | The span check after the append, in `BPlusLeafGrain.StoreAdmittedEntry`. | Yes: `BPlusLeafGrainTests.SetAsync_relocates_value_when_span_narrows_during_wal_append`, `BPlusLeafGrainTests.DeleteTrackedAsync_relocates_tombstone_when_span_narrows_during_wal_append` and `BPlusLeafGrainTests.SetAsync_keeps_value_local_when_span_still_covers_key_after_wal_append`. |
+| `WriteLands(del)` | An admitted write is logged, stored and acknowledged. A row whose key has left the donor by then goes to the sibling | The check after the append, in `BPlusLeafGrain.StoreAdmittedEntry`. | Yes: `BPlusLeafGrainTests.SetAsync_relocates_value_when_span_narrows_during_wal_append`, `BPlusLeafGrainTests.DeleteTrackedAsync_relocates_tombstone_when_span_narrows_during_wal_append` and `BPlusLeafGrainTests.SetAsync_keeps_value_local_when_span_still_covers_key_after_wal_append`. |
 | `WriteForwarded(del)` | The sibling logs and stores a forwarded write, and the reply returns through the donor | `BPlusLeafGrain.ForwardedStampedOrPlainAsync`. | Yes: `BPlusLeafGrainTests.Recovery_forwards_write_to_sibling_when_key_at_or_above_split_key` and `LeafDivisionSiloLossIntegrationTests.A_write_forwarded_before_the_narrowed_range_is_persisted_survives_the_donors_loss`. |
 | `ReadStarts(k)` | The parent routes the read: to the sibling once linked, and until then to the donor or its cache | `ShardRootGrain.TraverseForReadAsync`. | Yes: `LeafSplitPointReadWindowIntegrationTests.Point_reads_while_a_division_is_held_return_every_acknowledged_value`. |
 | `ReadAtCache` | The cache answers from the donor's rows, and passes on a miss for a key the division took or one past the donor's range | `LeafCacheGrain.MayBeOnAnotherLeaf`, over the limit each refresh carries. | Yes: `LeafSplitPointReadWindowIntegrationTests.Reads_at_a_dividing_leaf_and_its_cache_find_moved_rows`, `LeafCacheGrainTests.Cache_prunes_entries_above_split_key`, `LeafCacheGrainTests.A_miss_is_passed_on_only_past_a_limit_the_leaf_published` and `InternalNodeLinkReadWindowIntegrationTests.Reads_while_an_internal_division_is_being_linked_return_every_acknowledged_key`. |
@@ -108,7 +110,7 @@ is shared and replay looks at the key and never at who appended the record.
 | `AbortSettles(reached)` | An abort drops the prepared value, or goes to the leaf that does not hold it | `BPlusLeafGrain.ApplyTxAbort`. | Yes: `BPlusLeafGrainTests.Materialiser_terminal_abort_drops_pending_tx_without_visible_writes`. |
 | `SettleArrives` | A batch is settled, and its value goes to the leaf that declares the key | `BPlusLeafGrain.ApplyTxTerminalAsync`. | Yes: `BPlusLeafGrainTests.ApplyTxTerminalAsync_backstop_whose_key_moves_during_its_append_goes_to_the_owner`. |
 | `SettleLogs` | The value is logged there | The append in `BPlusLeafGrain.ApplyTxTerminalAsync`. | Yes: `BPlusLeafGrainTests.ApplyTxTerminalAsync_backstop_whose_key_moves_during_its_append_goes_to_the_owner`. |
-| `SettleLands` | The leaf looks again whether it declares the key, and stores the value or sets it aside | `BPlusLeafGrain.StoreAdmittedEntry`. | Yes: `BPlusLeafGrainTests.ApplyTxTerminalAsync_backstop_whose_key_moves_during_its_append_goes_to_the_owner`. |
+| `SettleLands` | The leaf looks again whether the key is still here, and stores the value or sets it aside | `BPlusLeafGrain.StoreAdmittedEntry`, through `BPlusLeafGrain.TryResolveStoreTarget`. | Yes: `BPlusLeafGrainTests.ApplyTxTerminalAsync_backstop_whose_key_moves_during_its_append_goes_to_the_owner` and `BPlusLeafGrainTests.Late_older_write_does_not_hide_the_newer_row_that_a_division_has_moved`. |
 | `SettleForwarded` | The new leaf stores the value, unless its row is newer | The same call on the new leaf. | Yes: `BPlusLeafGrainTests.ApplyTxTerminalAsync_backstop_whose_key_moves_during_its_append_is_taken_once`. |
 | `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock | Not applicable: a modelling device with no production step. | Not applicable |
 
@@ -227,15 +229,14 @@ is shared and replay looks at the key and never at who appended the record.
   (`BPlusLeafGrain.HasMovedRight`). `ShardOwnershipCrdt` models how copies of such a
   row are joined.
   Production symbols: `BPlusLeafGrain.HasMovedRight`.
-- **A value that is older than the row that has just moved.** It lands on the old leaf while the division
-  still moves rows. The old leaf has no row for the key any more, so a read finds the older value
-  there until the last sweep takes it along; the new leaf keeps the newer one. That is a known issue
-  (#7047). The model has found it for a batch's value, and leaves that value waiting at that
-  moment. It gives every other write the newest version when it lands, so it cannot show the
+- **Which late values are older than the row that has just moved.** The model has this for a batch's value only.
+  It gives every other write the newest version when it lands, so it cannot show the
   same for two plain writes of one key whose log records come back in the other order, or for a
-  replicated write or a merge that brings an older stamp. By reading, production stores those in the
-  same way.
-  Production symbols: `BPlusLeafGrain.StoreAdmittedEntry`.
+  replicated write or a merge that brings an older stamp. Production has one rule for all of them
+  (`BPlusLeafGrain.TryResolveStoreTarget`). A value that an opening or a catch-up reads from the log as a plain record
+  is stored without that rule. Pinned by
+  `BPlusLeafGrainTests.Late_older_write_does_not_hide_the_newer_row_that_a_division_has_moved`.
+  Production symbols: `BPlusLeafGrain.TryResolveStoreTarget`.
 - **Reads of more than one key.** Scans, counts and reads under a predicate are not
   modelled. For one key a scan does at a leaf what a read does. The gap on reads, scans and topology
   operations in the `SplitLink` note says how they stay right beside a division. What the model says

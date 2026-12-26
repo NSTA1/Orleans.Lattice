@@ -616,9 +616,8 @@ internal sealed partial class BPlusLeafGrain
                 if (_maintainProjectionDigest)
                 {
                     // Fold out what the row holds now, before the change is added to the shadow.
-                    // A division that is moving this key may have taken the row while the change
-                    // was being logged; its contribution is then out already, and the state read
-                    // before is stored again for the division's last sweep to carry over.
+                    // A row that a division took while the change was being logged is not here:
+                    // the change went to the row's new leaf above.
                     EnsureProjectionHashInitialized();
                     Span<byte> oldContribution = stackalloc byte[ProjectionHashSize];
                     var hasOld = Cache.TryPeekRow(key, out var replaced, out var replacedDeferred);
@@ -877,14 +876,16 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// Whether <paramref name="key"/> now lies past this leaf's range, and the leaf that
-    /// covers it. Asked again after an append, because a write admitted while a division was
-    /// waiting for earlier ones is not waited for itself.
+    /// Whether <paramref name="key"/> now lies past this leaf's range or has gone with a division
+    /// that is still running, and the leaf that has it. Asked again after an append, because a
+    /// write admitted while a division was waiting for earlier ones is not waited for itself.
     /// </summary>
     private bool HasMovedRight(string key, out GrainId target)
     {
         target = default;
-        return IsPastRange(key) && TryResolveSpanForwardTarget(key, out target, out _);
+        return IsPastRange(key)
+            ? TryResolveSpanForwardTarget(key, out target, out _)
+            : HasLeftDuringDivision(key, out target);
     }
 
     /// <summary>

@@ -2511,9 +2511,12 @@ internal sealed partial class BPlusLeafGrain
     private static bool IsForwardablePreparedValue(in LwwValue<byte[]> prepared) =>
         prepared.IsTombstone || (prepared.Value is not null && prepared.ExpiresAtTicks == 0);
 
-    /// <summary>Whether a division has taken a prepared key, whose value then goes to the leaf that has it now.</summary>
+    /// <summary>
+    /// Whether a division has taken a prepared key, or the key's row while it is still running. The
+    /// prepared value then goes to the leaf that has it now.
+    /// </summary>
     private bool IsStrandedPrepare(string key, in LwwValue<byte[]> prepared, IReadOnlyDictionary<string, byte[]>? committedValues) =>
-        !DeclaresKey(key) && (committedValues?.ContainsKey(key) == true || IsForwardablePreparedValue(prepared));
+        (!DeclaresKey(key) || HasLeftDuringDivision(key, out _)) && (committedValues?.ContainsKey(key) == true || IsForwardablePreparedValue(prepared));
 
     /// <summary>Whether a division took a prepared key after <paramref name="stranded"/> was collected.</summary>
     private bool HasNewlyStrandedPrepare(Guid transactionId, HashSet<string>? stranded, IReadOnlyDictionary<string, byte[]>? committedValues) =>
@@ -2613,7 +2616,7 @@ internal sealed partial class BPlusLeafGrain
         // which is also what replay does: a prepare outside the declared
         // span is never bucketed on replay (issue #4335).
         HashSet<string>? strandedPrepared = null;
-        if (hadPending && committed && !alreadyFlipped && HasDeclaredSpan)
+        if (hadPending && committed && !alreadyFlipped && MayStoreElsewhere)
         {
             foreach (var (key, prepared) in bucket!)
             {
@@ -2693,12 +2696,12 @@ internal sealed partial class BPlusLeafGrain
         // split can narrow this leaf in between; a backstop for a key it then no longer
         // owns is self-fenced at dispatch, never appended under the close's raised epoch.
         var backstopAdmission = StampedRouting(WalRoutingStamp.None);
-        if (missingKeys is { Count: > 0 } && HasDeclaredSpan)
+        if (missingKeys is { Count: > 0 } && MayStoreElsewhere)
         {
             List<KeyValuePair<string, byte[]>>? local = null;
             foreach (var kvp in missingKeys)
             {
-                if (TryResolveSpanForwardTarget(kvp.Key, out var target, out var failOpen))
+                if (TryResolveStoreTarget(kvp.Key, out var target, out var failOpen))
                 {
                     forwarded ??= new Dictionary<GrainId, Dictionary<string, byte[]>>();
                     if (!forwarded.TryGetValue(target, out var subset))
@@ -3000,7 +3003,7 @@ internal sealed partial class BPlusLeafGrain
                 WalRecord? backstopEntry = null;
                 long backstopOffset = -1;
                 // A division may have taken this key while an earlier one was being logged.
-                if (writer is not null && !(HasDeclaredSpan && TryResolveSpanForwardTarget(kvp.Key, out _, out _)))
+                if (writer is not null && !TryResolveStoreTarget(kvp.Key, out _, out _))
                 {
                     var entry = new WalRecord
                     {

@@ -91,6 +91,37 @@ internal sealed partial class BPlusLeafGrain
     private bool DeclaresKey(string key) =>
         SplitBoundary.Owns(key, state.State.LowKeyInclusive, state.State.HighKeyExclusive);
 
+    /// <summary>Whether <see cref="TryResolveStoreTarget"/> can name another leaf at all.</summary>
+    private bool MayStoreElsewhere => HasDeclaredSpan || HasInterruptedSplit;
+
+    /// <summary>
+    /// Resolves the leaf that a value logged here has to be stored on, or returns <see langword="false"/>
+    /// when it is this one: the leaf that declares the key, or the one that a division in flight has
+    /// moved the key's row to (issue #7047).
+    /// </summary>
+    private bool TryResolveStoreTarget(string key, out GrainId target, out SpanFailOpenReason failOpen)
+    {
+        target = default;
+        failOpen = SpanFailOpenReason.None;
+        return MayStoreElsewhere
+            && (TryResolveSpanForwardTarget(key, out target, out failOpen)
+                || (failOpen == SpanFailOpenReason.None && HasLeftDuringDivision(key, out target)));
+    }
+
+    /// <summary>
+    /// Whether this leaf declares <paramref name="key"/> and has no row of it because a division in flight
+    /// may have moved it. A value stored here now could be older than that row, and a read would find it
+    /// here first. A key that never had a row looks the same; its new leaf takes it as well.
+    /// </summary>
+    private bool HasLeftDuringDivision(string key, out GrainId target)
+    {
+        target = default;
+        return HasInterruptedSplit
+            && DeclaresKey(key)
+            && !Cache.TryPeekRow(key, out _, out _)
+            && TryResolveMovedReadTarget(key, out target);
+    }
+
     /// <summary>
     /// Whether <paramref name="pivot"/> may be used to divide this leaf, via the
     /// shared <see cref="SplitPivotAdmission"/> core the Coyote model also
@@ -379,7 +410,7 @@ internal sealed partial class BPlusLeafGrain
 
         foreach (var (key, lww) in entries)
         {
-            if (!TryResolveSpanForwardTarget(key, out var target, out var failOpen))
+            if (!TryResolveStoreTarget(key, out var target, out var failOpen))
             {
                 if (failOpen != SpanFailOpenReason.None)
                 {
@@ -473,6 +504,11 @@ internal sealed partial class BPlusLeafGrain
     /// them.
     /// </para>
     /// <para>
+    /// A value is set aside too while the division is still running, if its key has no row here and is
+    /// in the half that moves (issue #7047). A newer row of the key may be on the sibling already, and a
+    /// read that arrives here would find this older value first.
+    /// </para>
+    /// <para>
     /// A key with no resolvable forward target is stored here, as it would be
     /// at admission. Such a key was already out of span when it was admitted
     /// and was counted as a fail-open then. Stranding it would count it a
@@ -486,7 +522,7 @@ internal sealed partial class BPlusLeafGrain
         bool isMerge = false)
     {
         var settled = isMerge ? value : SettledAgainstDeletes(key, value);
-        if (HasDeclaredSpan && TryResolveSpanForwardTarget(key, out _, out _))
+        if (TryResolveStoreTarget(key, out _, out _))
         {
             (stranded ??= new Dictionary<string, LwwValue<byte[]>>())[key] = settled;
             return;
@@ -512,6 +548,8 @@ internal sealed partial class BPlusLeafGrain
     /// this waits for it on <c>_splitGate</c> and then routes by the narrowed
     /// span. No caller holds <c>_splitGate</c> here: relocation runs in the
     /// commit path, which takes no gate, and a split never waits on a commit.
+    /// A value whose key the running split has moved already goes to the new sibling
+    /// at once: the sibling is born, and nothing it does waits for this leaf.
     /// </para>
     /// <para>
     /// <paramref name="completeInterruptedSplit"/> is false only for a caller
@@ -524,7 +562,7 @@ internal sealed partial class BPlusLeafGrain
         Dictionary<string, LwwValue<byte[]>> stranded, bool isCrossShardMigration, bool completeInterruptedSplit = true)
     {
         SplitResult? recovered = null;
-        if (completeInterruptedSplit && NeedsSplitRecovery)
+        if (completeInterruptedSplit && NeedsSplitRecovery && !stranded.Keys.All(key => HasLeftDuringDivision(key, out _)))
         {
             using (AwaitDiagnostics.Begin("leaf.relocate.recover-split", context.GrainId, null))
             {
