@@ -31,6 +31,7 @@ public sealed class FoldOfADividingLeafIntegrationTests
         builder.AddSiloBuilderConfigurator<Silo>();
         await using var cluster = builder.Build();
         await cluster.DeployAsync();
+        await cluster.WaitForAppendFenceGateAsync();
         var registry = cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
         await registry.RegisterAsync("t", new TreeRegistryEntry { ShardCount = 2, WalPartitions = 1, MaxLeafKeys = MaxLeafKeys });
         var tree = cluster.Client.GetGrain<ILattice>("t");

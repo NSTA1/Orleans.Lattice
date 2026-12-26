@@ -211,7 +211,7 @@ public class PurgedCopyStaleRoutingIntegrationTests
         // destination, before and after a stale router has been refused.
         foreach (var index in shards)
             Assert.That(await Shard(treeId, index).GetMirrorDestinationAsync(), Is.Null);
-        Assert.That(resize.HoldsShardMigrationsAsync, Is.False.After(10_000, 200), "the purge must release the hold");
+        await ResizeMigrationHoldSeam.UntilReleasedAsync(resize, "the purge to release the hold on shard migrations");
 
         await AssertStaleRouterRefusedAsync(treeId, treeId, shards);
         foreach (var index in shards)

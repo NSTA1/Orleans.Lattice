@@ -39,6 +39,7 @@ public sealed class CounterInDividedLeafIntegrationTests
         builder.AddSiloBuilderConfigurator<Configurator>();
         await using var cluster = builder.Build();
         await cluster.DeployAsync();
+        await cluster.WaitForAppendFenceGateAsync();
         var id = $"divided-{Guid.NewGuid():N}";
         await cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
             .RegisterAsync(id, new TreeRegistryEntry { ShardCount = 2, MaxLeafKeys = 16, MaxInternalChildren = 16, WalPartitions = 1 });

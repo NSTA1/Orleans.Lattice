@@ -5,6 +5,7 @@ using NSubstitute.Extensions;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -568,13 +569,7 @@ public partial class BPlusLeafGrainTests
         var opening = leaf.ActivateAsync();
         await slow.Entered;
         var (next, _) = await GiveUpAndCallAgainAsync(leaf);
-        for (var waited = 0; waited < 200 && !leaf.Deactivated; waited++)
-        {
-            await leaf.Grain.GetAsync("any").ContinueWith(_ => { }, TaskScheduler.Current);
-            await Task.Delay(50);
-        }
-
-        Assert.That(leaf.Deactivated, Is.True, "the next activation opens the leaf");
+        await UntilAfterACallAsync(leaf, () => leaf.Deactivated, "the leaf to end its activation, so that the next one opens it");
 
         // Whatever the old attempt still does, it opens nothing and stores no snapshot.
         var saves = 0;
@@ -620,17 +615,24 @@ public partial class BPlusLeafGrainTests
         next.Release();
         await opening.ContinueWith(_ => { }, TaskScheduler.Current);
         await caller;
-        for (var calls = 0; calls < 200 && !leaf.Grain.ReplayBarrierSatisfiedForTest; calls++)
-        {
-            await leaf.Grain.GetAsync("any").ContinueWith(_ => { }, TaskScheduler.Current);
-            await Task.Delay(50);
-        }
+        await UntilAfterACallAsync(leaf, () => leaf.Grain.ReplayBarrierSatisfiedForTest, "the leaf to open");
 
         Assert.That(Waits(), Has.Length.EqualTo(1));
         Assert.That(int.Parse(Waits()[0].Split(" waited ")[1].Split(' ')[0]), Is.InRange(25, 60_000));
 
         string[] Waits() => [.. leaf.Logs.At(LogLevel.Information).Where(line => line.Contains(" waited ", StringComparison.Ordinal))];
     });
+
+    /// <summary>Calls the leaf, whatever it answers, until <paramref name="state"/> holds.</summary>
+    private static Task UntilAfterACallAsync(DeferredWorkLeaf leaf, Func<bool> state, string because) => TestPoll.UntilAsync(
+        async () =>
+        {
+            await leaf.Grain.GetAsync("any").ContinueWith(_ => { }, TaskScheduler.Current);
+            return state();
+        },
+        because,
+        timeout: TimeSpan.FromMinutes(1),
+        cadence: TimeSpan.FromMilliseconds(50));
 
     /// <summary>
     /// Calls until one gives the slow opening up, then once more, which starts the next attempt.

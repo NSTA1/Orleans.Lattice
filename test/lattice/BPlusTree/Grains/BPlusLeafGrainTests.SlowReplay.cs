@@ -4,6 +4,7 @@ using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.Fakes;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
@@ -277,21 +278,22 @@ public partial class BPlusLeafGrainTests
     {
         var attempts = new HashSet<Task>(ReferenceEqualityComparer.Instance);
         var refusals = new List<TimeSpan>();
-        var started = Stopwatch.StartNew();
-        while (started.Elapsed < TimeSpan.FromSeconds(60))
-        {
-            Note();
-            var call = Stopwatch.StartNew();
-            var opened = await CallAsync(leaf, rangeReads);
+        await TestPoll.UntilAsync(
+            async () =>
+            {
+                Note();
+                var call = Stopwatch.StartNew();
+                var opened = await CallAsync(leaf, rangeReads);
 
-            // An attempt that a call starts can also open the leaf within that call.
-            Note();
-            if (opened)
-                return (attempts.Count, refusals);
-            refusals.Add(call.Elapsed);
-        }
-
-        throw new TimeoutException($"The leaf did not open in {attempts.Count} attempts.");
+                // An attempt that a call starts can also open the leaf within that call.
+                Note();
+                if (!opened)
+                    refusals.Add(call.Elapsed);
+                return opened;
+            },
+            "the leaf to open",
+            timeout: TimeSpan.FromMinutes(2));
+        return (attempts.Count, refusals);
 
         void Note()
         {

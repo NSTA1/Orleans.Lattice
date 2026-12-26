@@ -283,6 +283,7 @@ public sealed class BulkAppendDividedTailIntegrationTests
         builder.AddSiloBuilderConfigurator<TSilo>();
         var cluster = builder.Build();
         await cluster.DeployAsync();
+        await cluster.WaitForAppendFenceGateAsync();
         s_client = cluster.Client;
         return cluster;
     }

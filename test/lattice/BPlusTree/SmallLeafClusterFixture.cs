@@ -47,6 +47,7 @@ public sealed class SmallLeafClusterFixture
 
         Cluster = builder.Build();
         await Cluster.DeployAsync();
+        await Cluster.WaitForAppendFenceGateAsync();
         await SharedInMemoryWal.AssertAllSilosShareOneWalAsync(Cluster);
 
         var registry = Cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);

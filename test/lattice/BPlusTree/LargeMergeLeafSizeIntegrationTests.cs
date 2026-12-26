@@ -1,4 +1,5 @@
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.Testing;
 using Orleans.TestingHost;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
@@ -63,11 +64,11 @@ public class LargeMergeLeafSizeIntegrationTests
 
     private async Task AssertLeavesReachAsync(int limit, string physicalTreeId, int firstShard = 0)
     {
-        var waited = System.Diagnostics.Stopwatch.StartNew();
-        List<int> sizes;
-        while ((sizes = await LeafSizesAsync(physicalTreeId, firstShard)).Max() > limit && waited.Elapsed < TimeSpan.FromMinutes(2))
-            await Task.Delay(500);
-        Assert.That(sizes, Is.Not.Empty.And.All.LessThanOrEqualTo(limit));
+        await TestPoll.UntilAsync(
+            async () => (await LeafSizesAsync(physicalTreeId, firstShard)).Max() <= limit,
+            $"every leaf of {physicalTreeId} to hold at most {limit} keys",
+            timeout: TimeSpan.FromMinutes(2),
+            cadence: TimeSpan.FromMilliseconds(500));
     }
 
     private static async Task AssertHoldsEveryKeyAsync(ILattice tree)

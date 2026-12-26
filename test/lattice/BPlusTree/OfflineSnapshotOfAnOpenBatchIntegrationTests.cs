@@ -4,6 +4,7 @@ using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.TestingHost;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
@@ -18,6 +19,7 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
 {
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(60);
+    private const int LeafKeys = 4;
     private TestCluster _cluster = null!;
 
     [OneTimeSetUp]
@@ -27,6 +29,7 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
         builder.AddSiloBuilderConfigurator<SiloConfigurator>();
         _cluster = builder.Build();
         await _cluster.DeployAsync();
+        await _cluster.WaitForAppendFenceGateAsync();
     }
 
     [OneTimeTearDown]
@@ -79,10 +82,15 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
         var (id, tree, all) = await CreateOneShardAsync();
         var (dividing, held) = await SecondLeafAsync(id);
         string[] keys = [all[0], held[^1]];
+
+        // Deleted before the batch is decided: a delete after that applies the batch's value first.
+        var prepared = Hold.Arm(nameof(ITxRegistryGrain.MarkCommittedAsync), typeof(AtomicWriteGrain));
         var decided = Hold.Arm(nameof(IShardRootGrain.AppendTxTerminalAsync), typeof(AtomicWriteGrain));
         var batch = StartBatch(tree, keys, deletes: false);
-        await (await Task.WhenAny(decided, batch)).WaitAsync(Limit);
+        await (await Task.WhenAny(prepared, batch)).WaitAsync(Limit);
         await Leaf(dividing).DeleteAsync(keys[1]);
+        Hold.Release(nameof(ITxRegistryGrain.MarkCommittedAsync));
+        await (await Task.WhenAny(decided, batch)).WaitAsync(Limit);
         Assert.That((await Leaf(dividing).GetPendingMutationsForSlotsAsync([0], 1)).Select(static prepare => prepare.SupersededByRow), Is.EqualTo(new[] { true }), "precondition: the delete is newer");
         var between = Hold.Arm(nameof(IBPlusLeafGrain.GetLiveRawEntriesAndNextSiblingAsync), typeof(TreeSnapshotGrain), dividing);
 
@@ -224,7 +232,7 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
     {
         var id = $"open-batch-{Guid.NewGuid():N}";
         await _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
-            .RegisterAsync(id, new TreeRegistryEntry { ShardCount = 2, MaxLeafKeys = 4 });
+            .RegisterAsync(id, new TreeRegistryEntry { ShardCount = 2, MaxLeafKeys = LeafKeys });
         var tree = _cluster.GrainFactory.GetGrain<ILattice>(id);
         var all = Enumerable.Range(0, 24).Select(static i => $"k-{i:D2}").ToArray();
         foreach (var key in all)
@@ -244,12 +252,7 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
     private static async Task SnapshotAsync(ILattice tree, string copyId)
     {
         await tree.SnapshotAsync(copyId, SnapshotMode.Offline).WaitAsync(Limit);
-        for (var tries = 0; tries < 600 && !await tree.IsSnapshotCompleteAsync(); tries++)
-        {
-            await Task.Delay(50);
-        }
-
-        Assert.That(await tree.IsSnapshotCompleteAsync(), Is.True, "precondition: the snapshot has ended");
+        await TestPoll.UntilAsync(() => tree.IsSnapshotCompleteAsync(), "the snapshot to end", timeout: TimeSpan.FromMinutes(1));
     }
 
     private async Task<string[]> ReadAsync(string id, IEnumerable<string> keys)
@@ -305,7 +308,7 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
     {
         var id = $"open-batch-{Guid.NewGuid():N}";
         await _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
-            .RegisterAsync(id, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = 4 });
+            .RegisterAsync(id, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = LeafKeys });
         var tree = _cluster.GrainFactory.GetGrain<ILattice>(id);
         var all = Enumerable.Range(0, 24).Select(static i => $"k-{i:D2}").ToArray();
         foreach (var key in all)
@@ -313,7 +316,22 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
             await tree.SetAsync(key, "old"u8.ToArray());
         }
 
+        await TestPoll.UntilAsync(() => LeavesAreWithinTheirSizeAsync(id), "every leaf to have divided", timeout: TimeSpan.FromMinutes(1));
         return (id, tree, all);
+    }
+
+    /// <summary>A leaf that has to read its log first divides later (issue #7042), which here must not be beside the batch.</summary>
+    private async Task<bool> LeavesAreWithinTheirSizeAsync(string id)
+    {
+        for (var leaf = await _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{id}/0").GetLeftmostLeafIdAsync(); leaf is { } at; leaf = await Leaf(at).GetNextSiblingAsync())
+        {
+            if ((await Leaf(at).GetKeysAsync()).Count > LeafKeys)
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private async Task<(GrainId Leaf, List<string> Keys)> SecondLeafAsync(string id)
@@ -324,7 +342,8 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
     }
 
     /// <summary>
-    /// Divides a leaf by new keys behind its first one, so that its last row moves. As when a silo stops, an
+    /// Divides a leaf by new keys behind its first one, so that its last row moves. It gets one row more than it may
+    /// hold: with more it would divide again, and the row would go on to a third leaf. As when a silo stops, an
     /// interrupted division stays where it is: behind the move of the rows, before its end.
     /// </summary>
     private async Task<LeafChainLink> DivideAsync(GrainId leaf, string firstKey, bool ends)
@@ -333,15 +352,24 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
         var next = (await Leaf(leaf).GetNextSiblingAsync())!.Value;
         try
         {
-            for (var i = 0; i < 8 && await Leaf(leaf).GetNextSiblingAsync() == next; i++)
+            for (var rows = (await Leaf(leaf).GetKeysAsync()).Count; rows <= LeafKeys; rows++)
             {
-                await Leaf(leaf).SetAsync($"{firstKey}-{i}", "old"u8.ToArray());
+                await Leaf(leaf).SetAsync($"{firstKey}-{rows}", "old"u8.ToArray());
             }
         }
         catch (TimeoutException) when (!ends)
         {
         }
 
+        // A leaf that has to read its log first divides after the write (issue #7042).
+        await TestPoll.UntilAsync(
+            async () =>
+            {
+                var probe = await Leaf(leaf).GetReclaimProbeAsync();
+                return probe.NextSibling != next && (ends ? probe.SplitTargetSiblingId is null : Hold.HasInterrupted);
+            },
+            ends ? "the leaf to have divided" : "the leaf's division to be interrupted",
+            timeout: TimeSpan.FromMinutes(1));
         return await Leaf(leaf).GetKeyRangeAndNextSiblingAsync();
     }
 
@@ -366,6 +394,9 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
         private static (string Method, Type? Caller, TaskCompletionSource Reached) _answered = ("", null, new());
 
         private static volatile bool _hasInterrupted;
+
+        /// <summary>Whether a division was interrupted since the last release.</summary>
+        public static bool HasInterrupted => _hasInterrupted;
 
         public static bool IsWaiting
         {

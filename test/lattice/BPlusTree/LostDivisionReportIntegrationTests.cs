@@ -192,6 +192,7 @@ public sealed class LostDivisionReportIntegrationTests
         builder.AddSiloBuilderConfigurator<SiloConfigurator>();
         var cluster = builder.Build();
         await cluster.DeployAsync();
+        await cluster.WaitForAppendFenceGateAsync();
         return cluster;
     }
 

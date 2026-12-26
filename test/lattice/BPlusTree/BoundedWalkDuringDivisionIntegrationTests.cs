@@ -34,6 +34,7 @@ public sealed partial class BoundedWalkDuringDivisionIntegrationTests
         builder.AddSiloBuilderConfigurator<SiloConfigurator>();
         _cluster = builder.Build();
         await _cluster.DeployAsync();
+        await _cluster.WaitForAppendFenceGateAsync();
     }
 
     [OneTimeTearDown]

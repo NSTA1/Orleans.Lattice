@@ -71,6 +71,7 @@ public sealed class LeafDividedTwiceIntegrationTests
         builder.AddSiloBuilderConfigurator<Configurator>();
         _cluster = builder.Build();
         await _cluster.DeployAsync();
+        await _cluster.WaitForAppendFenceGateAsync();
     }
 
     [OneTimeTearDown]

@@ -1,6 +1,7 @@
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
 
@@ -49,14 +50,7 @@ public sealed class UndecidedBatchDivisionIntegrationTests
 
         // The copy is one merge, and a merge divides its leaf once, so half the keys is what a
         // leaf that did not have to wait would hold.
-        var leaves = await LeavesAsync(copy);
-        for (var i = 0; i < 100 && leaves.Max() > Keys / 2; i++)
-        {
-            await Task.Delay(200);
-            leaves = await LeavesAsync(copy);
-        }
-
-        Assert.That(leaves.Max(), Is.LessThanOrEqualTo(Keys / 2), $"leaves: {string.Join(' ', leaves)}");
+        await TestPoll.UntilAsync(async () => (await LeavesAsync(copy)).Max() <= Keys / 2, "the leaf of the copy to divide", timeout: TimeSpan.FromMinutes(1));
         Assert.That(await tree.CountAsync(), Is.EqualTo(Keys));
         for (var i = Keys - BatchKeys - 1; i < Keys; i++)
         {

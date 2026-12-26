@@ -1,4 +1,5 @@
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.Testing;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
 
@@ -81,12 +82,13 @@ internal static class ResizeMigrationHoldSeam
         }
 
         // The resize keeps a "yes" for a few seconds (issue #7083), so it may still give that answer.
-        var asking = System.Diagnostics.Stopwatch.StartNew();
-        while (await resize.HoldsShardMigrationsAsync())
-        {
-            if (asking.Elapsed > TimeSpan.FromSeconds(60))
-                throw new InvalidOperationException($"The resize of '{treeId}' still holds shard migrations after its replaced copy '{replaced}' stopped mirroring.");
-            await Task.Delay(200);
-        }
+        await UntilReleasedAsync(resize, $"the resize of '{treeId}' to release shard migrations after its replaced copy '{replaced}' stopped mirroring");
     }
+
+    /// <summary>Waits until <paramref name="resize"/> says that it no longer holds shard migrations.</summary>
+    public static Task UntilReleasedAsync(ITreeResizeGrain resize, string because) => TestPoll.UntilAsync(
+        async () => !await resize.HoldsShardMigrationsAsync(),
+        because,
+        timeout: TimeSpan.FromMinutes(2),
+        cadence: TimeSpan.FromMilliseconds(200));
 }

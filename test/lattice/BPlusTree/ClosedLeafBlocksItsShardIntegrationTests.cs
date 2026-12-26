@@ -2,6 +2,7 @@ using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.Runtime;
 using Orleans.TestingHost;
 
@@ -136,21 +137,22 @@ public sealed class ClosedLeafBlocksItsShardIntegrationTests
         return tree;
     }
 
-    private static async Task UntilOpenAsync(Func<Task> call)
-    {
-        for (var attempt = 0; ; attempt++)
+    private static Task UntilOpenAsync(Func<Task> call) => TestPoll.UntilAsync(
+        async () =>
         {
             try
             {
                 await call();
-                return;
+                return true;
             }
-            catch (LatticeSaturatedException) when (attempt < 100)
+            catch (LatticeSaturatedException)
             {
-                await Task.Delay(100);
+                return false;
             }
-        }
-    }
+        },
+        "the leaf to open and serve the call",
+        timeout: TimeSpan.FromMinutes(2),
+        cadence: TimeSpan.FromMilliseconds(100));
 
     private static ClosedLeaf? _closed;
 

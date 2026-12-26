@@ -116,6 +116,7 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
         builder.AddSiloBuilderConfigurator<SiloConfigurator>();
         _cluster = builder.Build();
         await _cluster.DeployAsync();
+        await _cluster.WaitForAppendFenceGateAsync();
     }
 
     [OneTimeTearDown]

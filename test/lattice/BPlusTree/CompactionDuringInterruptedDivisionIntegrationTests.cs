@@ -32,6 +32,7 @@ public sealed class CompactionDuringInterruptedDivisionIntegrationTests
         builder.AddSiloBuilderConfigurator<Silo>();
         await using var cluster = builder.Build();
         await cluster.DeployAsync();
+        await cluster.WaitForAppendFenceGateAsync();
         await cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
             .RegisterAsync("t", new TreeRegistryEntry { ShardCount = 1, WalPartitions = 1, MaxLeafKeys = 8 });
         var tree = cluster.Client.GetGrain<ILattice>("t");

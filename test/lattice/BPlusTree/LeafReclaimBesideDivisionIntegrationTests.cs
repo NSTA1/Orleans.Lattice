@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.TestingHost;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
@@ -26,6 +27,7 @@ public sealed class LeafReclaimBesideDivisionIntegrationTests
         builder.AddSiloBuilderConfigurator<SiloConfigurator>();
         _cluster = builder.Build();
         await _cluster.DeployAsync();
+        await _cluster.WaitForAppendFenceGateAsync();
     }
 
     [OneTimeTearDown]
@@ -100,14 +102,8 @@ public sealed class LeafReclaimBesideDivisionIntegrationTests
         // Written to the leaf directly, so that nobody passes the report of the division on, as when
         // the silo of the shard root stops. The leaf's own requests for the link are held back.
         HeldCalls.Hold("RequestLeafDivisionAsync", "LinkLeafSplitFromCaptureAsync");
-        SplitResult? division = null;
-        for (var i = 0; division is null && i < 32; i++)
-        {
-            division = await Leaf(before).SetAsync($"!{i:D2}", Value($"!{i:D2}"));
-            keys.Add($"!{i:D2}");
-        }
-
-        var born = division!.NewSiblingId;
+        var division = await WriteUntilDividedAsync(before, static i => $"!{i:D2}", keys);
+        var born = division.NewSiblingId;
         var emptied = await Leaf(born).GetKeysAsync();
         foreach (var key in emptied)
         {
@@ -143,13 +139,7 @@ public sealed class LeafReclaimBesideDivisionIntegrationTests
         var low = (await Leaf(owing).GetKeyRangeAndNextSiblingAsync()).KeyRange.LowKeyInclusive!;
 
         HeldCalls.Hold("RequestLeafDivisionAsync", "LinkLeafSplitFromCaptureAsync");
-        SplitResult? division = null;
-        for (var i = 0; division is null && i < 32; i++)
-        {
-            division = await Leaf(owing).SetAsync($"{low}-{i:D2}", Value($"{low}-{i:D2}"));
-            keys.Add($"{low}-{i:D2}");
-        }
-
+        var division = await WriteUntilDividedAsync(owing, i => $"{low}-{i:D2}", keys);
         var emptied = await Leaf(owing).GetKeysAsync();
         foreach (var key in emptied)
         {
@@ -157,7 +147,7 @@ public sealed class LeafReclaimBesideDivisionIntegrationTests
             keys.Remove(key);
         }
 
-        var moved = await Leaf(division!.NewSiblingId).GetKeysAsync();
+        var moved = await Leaf(division.NewSiblingId).GetKeysAsync();
         Assert.Multiple(() =>
         {
             Assert.That(emptied, Is.Not.Empty, "precondition: the leaf had rows");
@@ -176,6 +166,31 @@ public sealed class LeafReclaimBesideDivisionIntegrationTests
             Assert.That(whileOwed, Is.Zero);
         });
         await AssertReclaimedLaterAsync(router, shard, keys, owing, low);
+    }
+
+    /// <summary>
+    /// Writes to a leaf until a write reports its division. A leaf that has to read its log first divides only after
+    /// that (issue #7042), so it gets up to 32 keys and then the last one again.
+    /// </summary>
+    private async Task<SplitResult> WriteUntilDividedAsync(GrainId leaf, Func<int, string> keyAt, List<string> keys)
+    {
+        SplitResult? division = null;
+        var next = 0;
+        await TestPoll.UntilAsync(
+            async () =>
+            {
+                var key = keyAt(Math.Min(next++, 31));
+                division = await Leaf(leaf).SetAsync(key, Value(key));
+                if (!keys.Contains(key))
+                {
+                    keys.Add(key);
+                }
+
+                return division is not null;
+            },
+            "a write to report the leaf's division",
+            timeout: TimeSpan.FromMinutes(1));
+        return division!;
     }
 
     /// <summary>Writes in front of and behind the division, reads every key, and scans the tree.</summary>
