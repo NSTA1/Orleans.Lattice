@@ -110,7 +110,8 @@ had no snapshot, and so did not show `DeletedChangeIsReadAgain`, which a rig fou
   Production symbols: `BPlusLeafGrain.FoldPreparedCrdtDelta`.
 - **Rows from elsewhere.** The model has no split, merge, shard copy or replication, whose rows and
   prepares bring stamps of another clock, and no batch that is aborted. Its leaf always knows that
-  a key holds a counter. One that has it as a plain copy from v10.6.0 does not (#7077). A leaf born by a division gets
+  a key holds a counter. One that has it as a plain copy does not, which `ShardOwnershipCounter`
+  models (#7077). A leaf born by a division gets
   the deletes below its rows along with them (#7080), which
   [`DivisionTransfer`](../bplustree/DivisionTransferRefinement.md) models. From an older build it gets
   none, and treats the rows like those of an old snapshot. Pinned by

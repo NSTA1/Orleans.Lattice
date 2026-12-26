@@ -1085,6 +1085,7 @@ internal sealed class TreeShardSplitGrain(
 
         var target = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{state.State.TargetShardIndex}");
         var emptyVector = new VersionVector();
+        Task MergeAsync(Dictionary<string, LwwValue<byte[]>> rows) => target.MergeManyAsync(rows, isCrossShardMigration: true);
 
         // Bounded retry: BoundedLeafWalk's cursor is always a key, so
         // restarting from the pass's ORIGINAL resumeFromInclusive (never a
@@ -1105,7 +1106,7 @@ internal sealed class TreeShardSplitGrain(
             var walk = await BoundedLeafWalk.StartAsync(grainFactory, source, resumeFromInclusive, budget);
             if (!walk.HasLeaf) return (true, null, 0);
 
-            var batch = new Dictionary<string, LwwValue<byte[]>>(batchSize);
+            var batch = new CopyBatch(batchSize);
 
             try
             {
@@ -1123,18 +1124,12 @@ internal sealed class TreeShardSplitGrain(
                     {
                         // Both halves of a dividing leaf can hold the key, the old one the newer row.
                         // The target takes the newer one, or joins them, if it gets each by itself.
-                        if (batch.ContainsKey(key))
-                        {
-                            await target.MergeManyAsync(batch, isCrossShardMigration: true);
-                            batch.Clear();
-                        }
+                        if (batch.Rows.ContainsKey(key))
+                            await batch.SendAsync(MergeAsync);
 
-                        batch[key] = lww;
-                        if (batch.Count >= batchSize)
-                        {
-                            await target.MergeManyAsync(batch, isCrossShardMigration: true);
-                            batch.Clear();
-                        }
+                        batch.Add(key, lww, page.Delta);
+                        if (batch.IsFull(batchSize))
+                            await batch.SendAsync(MergeAsync);
                     }
 
                     if (!await walk.MoveNextAsync(page.Link)) break;
@@ -1145,8 +1140,8 @@ internal sealed class TreeShardSplitGrain(
                 // accepted. Persisting a cursor past an unflushed batch would
                 // drop those entries permanently: the next pass resumes
                 // beyond them and no later sweep re-reads them.
-                if (batch.Count > 0)
-                    await target.MergeManyAsync(batch, isCrossShardMigration: true);
+                if (batch.Rows.Count > 0)
+                    await batch.SendAsync(MergeAsync);
 
                 return (walk.Completed, walk.ResumeFromInclusive, walk.LeavesVisited);
             }

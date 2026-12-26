@@ -1105,8 +1105,8 @@ internal sealed partial class TreeShardConsolidationGrain(
 
             var batchSize = Options.ConsolidationDrainBatchSize;
             if (batchSize <= 0) batchSize = LatticeOptions.DefaultConsolidationDrainBatchSize;
-            var overTombstones = new Dictionary<string, LwwValue<byte[]>>(StringComparer.Ordinal);
-            var overCopies = new Dictionary<string, LwwValue<byte[]>>(StringComparer.Ordinal);
+            var overTombstones = new CopyBatch(0);
+            var overCopies = new CopyBatch(0);
             var restored = 0;
             leavesVisited += await WalkSlotRowsAsync(donor, slots, vsc, async page =>
             {
@@ -1115,9 +1115,9 @@ internal sealed partial class TreeShardConsolidationGrain(
                     if (!refused.TryGetValue(key, out var held) || row.Timestamp <= held.Timestamp)
                         continue;
                     var batch = held.IsCopy ? overCopies : overTombstones;
-                    if (batch.ContainsKey(key)) await FlushAsync(batch); // both halves of a dividing leaf hold it
-                    batch[key] = row with { IsMigrated = true };
-                    if (batch.Count >= batchSize) await FlushAsync(batch);
+                    if (batch.Rows.ContainsKey(key)) await FlushAsync(batch); // both halves of a dividing leaf hold it
+                    batch.Add(key, row with { IsMigrated = true }, page.Delta);
+                    if (batch.IsFull(batchSize)) await FlushAsync(batch);
                 }
             });
             await FlushAsync(overTombstones);
@@ -1130,18 +1130,18 @@ internal sealed partial class TreeShardConsolidationGrain(
                     state.State.OperationId, TreeId, restored, state.State.SurvivorShardIndex, state.State.DonorShardIndex);
             }
 
-            async Task FlushAsync(Dictionary<string, LwwValue<byte[]>> batch)
+            async Task FlushAsync(CopyBatch batch)
             {
-                if (batch.Count == 0) return;
+                var count = batch.Rows.Count;
+                if (count == 0) return;
                 using (LatticeMaintenanceContext.BeginScope())
                 using (LatticeCrdtJoinMergeContext.BeginScope())
                 {
                     // Joined with what the leaf may have read of the donor's changes before (issue #7080).
-                    await survivor.MergeManyAsync(batch, isCrossShardMigration: batch == overCopies);
+                    await batch.SendAsync(rows => survivor.MergeManyAsync(rows, isCrossShardMigration: batch == overCopies));
                 }
 
-                restored += batch.Count;
-                batch.Clear();
+                restored += count;
             }
         }
         finally
@@ -1660,7 +1660,7 @@ internal sealed partial class TreeShardConsolidationGrain(
                 return true;
             }
 
-            var batch = new Dictionary<string, LwwValue<byte[]>>(batchSize);
+            var batch = new CopyBatch(batchSize);
             entriesForwarded = 0L;
 
             try
@@ -1681,30 +1681,27 @@ internal sealed partial class TreeShardConsolidationGrain(
                     {
                         // Both halves of a dividing leaf can hold the key, the old one the newer row.
                         // The survivor takes the newer one, or joins them, if it gets each by itself.
-                        if (batch.ContainsKey(key))
+                        if (batch.Rows.ContainsKey(key))
                         {
-                            entriesForwarded += batch.Count;
-                            await survivor.MergeManyAsync(batch, isCrossShardMigration: true);
-                            batch.Clear();
+                            entriesForwarded += batch.Rows.Count;
+                            await batch.SendAsync(MergeAsync);
                         }
 
-                        batch[key] = lww;
-                        if (batch.Count >= batchSize)
+                        batch.Add(key, lww, page.Delta);
+                        if (batch.IsFull(batchSize))
                         {
-                            entriesForwarded += batch.Count;
-                            await survivor.MergeManyAsync(batch, isCrossShardMigration: true);
-                            batch.Clear();
+                            entriesForwarded += batch.Rows.Count;
+                            await batch.SendAsync(MergeAsync);
                         }
                     }
 
                     if (comparison is not null && comparison.Add(page, batchSize))
                     {
                         // Only rows the survivor has been given can be compared.
-                        if (batch.Count > 0)
+                        if (batch.Rows.Count > 0)
                         {
-                            entriesForwarded += batch.Count;
-                            await survivor.MergeManyAsync(batch, isCrossShardMigration: true);
-                            batch.Clear();
+                            entriesForwarded += batch.Rows.Count;
+                            await batch.SendAsync(MergeAsync);
                         }
 
                         await comparison.CompareAsync();
@@ -1718,11 +1715,13 @@ internal sealed partial class TreeShardConsolidationGrain(
                 // accepted. A cursor past an unflushed batch would drop those
                 // entries permanently: the next pass resumes beyond them and
                 // no later sweep re-reads them.
-                if (batch.Count > 0)
+                if (batch.Rows.Count > 0)
                 {
-                    entriesForwarded += batch.Count;
-                    await survivor.MergeManyAsync(batch, isCrossShardMigration: true);
+                    entriesForwarded += batch.Rows.Count;
+                    await batch.SendAsync(MergeAsync);
                 }
+
+                Task MergeAsync(Dictionary<string, LwwValue<byte[]>> rows) => survivor.MergeManyAsync(rows, isCrossShardMigration: true);
 
                 if (comparison is not null) await comparison.CompleteAsync();
                 break;

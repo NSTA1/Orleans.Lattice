@@ -14,10 +14,10 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 internal sealed partial class BPlusLeafGrain
 {
     /// <summary>What a named delete adds beside its key: a stamp in the call and one in the row's log record.</summary>
-    private const int DeleteNoteBytes = 48;
+    internal const int DeleteNoteBytes = 48;
 
     /// <summary>What a row's kind adds beside its key, in the call and in the log record.</summary>
-    private const int KindNoteBytes = 16;
+    internal const int KindNoteBytes = 16;
 
     /// <summary>The most a call carries of them, whatever the budget: they travel in the message's header, which has a limit of its own (10 MB unless the host sets it).</summary>
     internal const long MaxNoteBytes = 4 * 1024 * 1024;
@@ -167,6 +167,10 @@ internal sealed partial class BPlusLeafGrain
         return new(deletes, _deletesUnknownUpTo, kinds, IsCrdtTree ? ResolveMergeMode() : null, copies);
     }
 
+    /// <summary>What a copy of the one row says (see <see cref="LwwEntry.DeletedUpTo"/>).</summary>
+    private HybridLogicalClock? DeletedUpTo(string key, in LwwValue<byte[]> row) =>
+        row.IsTombstone || (HoldsUntoldCopy(key, row) && !Cache.HasReplacedCrdtRow(key)) ? null : DeleteToName(key, row) ?? default(HybridLogicalClock);
+
     /// <summary>
     /// The delete the new leaf has to know under a row. A plain value that replaced a counter, as a batch's does that is
     /// stored over a deleted one, replaced all that is older, and the new leaf may read the counter's old changes. So it
@@ -235,7 +239,7 @@ internal sealed partial class BPlusLeafGrain
     /// Stores a row the old leaf sent. One it said something about goes the way its log record goes at an opening:
     /// this leaf may have read some of its changes already, and both must end the same.
     /// </summary>
-    private void StoreHandedOver(string key, in LwwValue<byte[]> row, LatticeMergeMode? kind, HybridLogicalClock? delete)
+    private void StoreHandedOver(string key, in LwwValue<byte[]> row, LatticeMergeMode? kind, HybridLogicalClock? delete, bool knowsDeletes)
     {
         if (row.IsTombstone || (kind is null && delete is null))
         {
@@ -256,6 +260,7 @@ internal sealed partial class BPlusLeafGrain
                 NoteDeleteNamed(key, known);
             }
 
+            NoteWhatTheCopySaid(key, knowsDeletes);
             return;
         }
 
@@ -274,6 +279,7 @@ internal sealed partial class BPlusLeafGrain
             IsMigrated = true,
             JoinedAs = kind,
             BuildsOnDelete = delete,
+            KnowsDeletes = knowsDeletes,
         });
         NoteDeleteNamed(key, delete);
     }

@@ -1,0 +1,14 @@
+# Pairs with DeletedStaysDeleted.
+MODULE: BaseEarlierCopyCountsAsTheLast
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a copy that was read before the freeze counts as the one after it
+PERTURBS: Freeze
+
+--- FIND
+    /\ phase' = "frozen"
+    /\ final' = FALSE
+--- REPLACE
+    /\ phase' = "frozen"
+    /\ UNCHANGED final
+--- END

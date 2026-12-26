@@ -2,10 +2,10 @@
 MODULE: OldCopyIsJoined
 TARGET: DeletedStaysDeleted
 CLASS: Invariant
-SUMMARY: a copy older than the base under the row is joined with the row
+SUMMARY: a copy older than the delete under the row is joined with the row
 
 --- FIND
-old == Live(r) /\ ~l.row.dead /\ ~Stands(r, met.below)
+(\/ OldCopies \in {"skipped", "arrives"} /\ Live(l.row) /\ r.ts < l.below
 --- REPLACE
-old == FALSE
+(\/ FALSE
 --- END

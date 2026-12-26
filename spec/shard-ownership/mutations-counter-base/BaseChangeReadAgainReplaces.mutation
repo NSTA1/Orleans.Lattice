@@ -1,0 +1,13 @@
+# Pairs with OpeningLosesNothing.
+MODULE: BaseChangeReadAgainReplaces
+TARGET: OpeningLosesNothing
+CLASS: Invariant
+SUMMARY: a change that is read replaces the row instead of joining it
+
+--- FIND
+             shows == k.row.shows \cup c.shows
+         IN  [m EXCEPT
+--- REPLACE
+             shows == c.shows
+         IN  [m EXCEPT
+--- END

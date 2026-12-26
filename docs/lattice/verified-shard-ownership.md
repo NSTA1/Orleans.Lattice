@@ -100,9 +100,10 @@ reader is most likely to over-read are these.
   lacks an amount can be too old to have it, or the amount can have been deleted.
   `ShardOwnershipCounter` checks that no copy, no second reading of the log and no
   opening of a leaf brings a deleted amount back or loses an acknowledged one (#7036,
-  #7049, #7050, #7053, #7061, #7064, #7077, #7078, #7079, #7080, all fixed). It follows one
-  counter between two shards. A copy from a silo on v10.6.0 does not say what had been deleted under
-  it, and is outside the module.
+  #7050, #7061, #7077, #7079, #7080, all fixed). It follows one counter between two shards.
+  Its copies do not say what had been deleted under them, as those of v10.6.0. Since
+  #7049 a copy says so, and `ShardOwnershipCounterBase` checks the same promises for that, with
+  the clean-up of deleted rows (#7049, #7053, #7064, #7078, all fixed). No module has copies of both kinds.
 - **Cross-cluster replication is not modelled.** Unlike the
   [atomic-commit protocol](verified-atomic-commit.md#the-replicated-half), whose
   replicated half has its own module, shard ownership's has no formal artefact.
@@ -141,9 +142,10 @@ reader is most likely to over-read are these.
 | `NoLiveKeyIsDeleted`, `EveryRowArrives`, `ForgottenKeysGo`, `MergeEnds` | A fold brings every key over and deletes only what the retiring shard has deleted, also while a leaf of that shard divides, and it ends. | `FoldComparison` |
 | `WholeBatch`, `NewestIsCopied`, `OnlyTheCommitted`, `CommittedIsCopied`, `SnapshotEnds` | An offline snapshot has an atomic batch on all its keys or on none, has what was written or deleted before it, and ends. | `OfflineSnapshot` |
 | `SeededInMap` | A call that a re-created tree refuses creates nothing on a shard outside the new tree's map. | `ShardOwnershipReuse`, which also checks `UniqueOwner` and `NoKeyLost` for the re-created tree |
-| `DeletedStaysDeleted`, `OpeningBringsNothingBack`, `LogBringsNothingBack` | A deleted amount of a counter is not shown again, neither on the open leaf nor after it opens from a snapshot or from the whole log. | `ShardOwnershipCounter` |
-| `IncreasesCount`, `OpeningLosesNothing`, `LogLosesNothing` | An acknowledged increase counts in the same three cases, unless a delete may have come after it. | `ShardOwnershipCounter` |
-| `KindIsKnown`, `ClockIsNotBehind` | A leaf knows that a row it was given is a counter, and what it writes next is newer than the row. | `ShardOwnershipCounter` |
+| `DeletedStaysDeleted`, `OpeningBringsNothingBack`, `LogBringsNothingBack` | A deleted amount of a counter is not shown again, neither on the open leaf nor after it opens from a snapshot or from the whole log. | `ShardOwnershipCounter`, `ShardOwnershipCounterBase` |
+| `IncreasesCount`, `OpeningLosesNothing`, `LogLosesNothing` | An acknowledged increase counts in the same three cases, unless a delete may have come after it. | `ShardOwnershipCounter`, `ShardOwnershipCounterBase` |
+| `DivisionHandsOnTheCopy` | A new leaf knows of a counter what the leaf that divided knew. | `ShardOwnershipCounter` |
+| `KindIsKnown`, `ClockIsNotBehind` | A leaf knows that a row it was given is a counter, and what it writes next is newer than the row. | `ShardOwnershipCounterBase` |
 
 Every property has a mutation that breaks it: the full-bound clean control
 holds and the targeted mutant fails. If the mutant cfg differs, the clean source

@@ -5,13 +5,13 @@ CLASS: Invariant
 SUMMARY: a row that is older than the base of the copy is joined with it
 
 --- FIND
-joins == Live(r) /\ Live(l.row) /\ ~old /\ Stands(l.row, met.below)
+joins == Live(r) /\ Live(l.row) /\ ~old /\ Stands(l.row, l.below, met.below)
 --- REPLACE
 joins == Live(r) /\ Live(l.row) /\ ~old
 --- END
 
 --- FIND
-/\ ~late /\ Stands(l.row, base)
+/\ ~late /\ Stands(l.row, l.below, base)
 --- REPLACE
 /\ ~late
 --- END

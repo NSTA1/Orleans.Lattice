@@ -165,6 +165,12 @@ internal static class TlcCiShard
     /// </summary>
     public const string ShardOwnershipCounterVariants = "TlcShardShardOwnershipCounterVariants";
 
+    /// <summary>The base and every mutation of <c>ShardOwnershipCounterBase</c> (epic #7131).</summary>
+    public const string ShardOwnershipCounterBase = "TlcShardShardOwnershipCounterBase";
+
+    /// <summary>The variant configurations of <c>ShardOwnershipCounterBase</c>, apart for the same reason.</summary>
+    public const string ShardOwnershipCounterBaseVariants = "TlcShardShardOwnershipCounterBaseVariants";
+
     /// <summary>Every base, variant and mutation of <c>DeferredReplayWork</c> (epic #6938).</summary>
     public const string DeferredReplay = "TlcShardDeferredReplay";
 
@@ -368,6 +374,7 @@ internal static class TlcCiShard
          WalLiveAdvanceCoreFreeSnapshot, WalLiveAdvanceCoreFreeLink, WalLiveAdvanceCoreFreeReadPosition, WalLiveAdvanceCoreFreeVariants,
          WalLiveAdvanceCoreFreeSplitVariants, WalLiveAdvanceComposite,
          ShardOwnershipAdmission, ShardOwnershipRangeDelete, ShardOwnershipCounter, ShardOwnershipCounterVariants,
+         ShardOwnershipCounterBase, ShardOwnershipCounterBaseVariants,
          DeferredReplay, LeafDivision, WalLeafPosition, WalDeleteOrder, WalTwoPhaseCommit];
 
     private static readonly Lazy<IReadOnlyDictionary<(string Module, string Variant), string>> AtomicVariantCategories =
@@ -583,6 +590,11 @@ internal static class TlcCiShard
             return ShardOwnershipCounterVariants;
         }
 
+        if (string.Equals(module.Name, "ShardOwnershipCounterBase", StringComparison.Ordinal))
+        {
+            return ShardOwnershipCounterBaseVariants;
+        }
+
         if (GroupedCategory(module.Name) is { } groupedCategory)
         {
             return groupedCategory;
@@ -760,7 +772,7 @@ internal static class TlcCiShard
     /// catch-all an 88-minute item of ci.yml run 51815400958, and most of their bases ran apart
     /// from their mutations, each of which then launched its full-bound control itself. A group
     /// holds whole modules, so every base serves its mutations' controls; only
-    /// <c>ShardOwnershipCounter</c>'s variants are routed apart before this is consulted.
+    /// the variants of <c>ShardOwnershipCounter</c> and <c>ShardOwnershipCounterBase</c> are routed apart before this is consulted.
     /// Listed by exact name, because each group is a measured decision.
     /// </summary>
     private static string? GroupedCategory(string name) => name switch
@@ -768,6 +780,7 @@ internal static class TlcCiShard
         "ShardOwnershipAdmission" => ShardOwnershipAdmission,
         "ShardOwnershipRangeDelete" => ShardOwnershipRangeDelete,
         "ShardOwnershipCounter" => ShardOwnershipCounter,
+        "ShardOwnershipCounterBase" => ShardOwnershipCounterBase,
         "DeferredReplayWork" => DeferredReplay,
         "BulkAppendTail" or "DivisionReads" or "DivisionTransfer" or "DivisionTurns" or "FoldComparison" or "OfflineSnapshot"
             or "RebuildDivision" or "ResumedDivision" or "SecondDivision" => LeafDivision,

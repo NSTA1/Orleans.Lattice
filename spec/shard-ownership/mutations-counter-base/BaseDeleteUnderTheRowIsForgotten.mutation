@@ -1,0 +1,11 @@
+# Pairs with OpeningBringsNothingBack. This is the first form of #7036.
+MODULE: BaseDeleteUnderTheRowIsForgotten
+TARGET: OpeningBringsNothingBack
+CLASS: Invariant
+SUMMARY: a leaf reads an own change again and does not check it against the delete under the row
+
+--- FIND
+    ELSE l.below # 0 /\ (c.ts < l.below \/ (c.kind = "copy" /\ c.ts = l.below)) /\ c.on < l.below
+--- REPLACE
+    ELSE FALSE
+--- END

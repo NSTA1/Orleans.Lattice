@@ -65,6 +65,24 @@ internal sealed record StateDelta
     /// </summary>
     [Id(6)] public string? HighKeyExclusive { get; init; }
 
+    /// <summary>
+    /// The newest delete the leaf knows under each row that stands on one (issue #7049), or <see langword="null"/> for
+    /// none. Set, with the three below, for rows that are copied to another shard, not on a cache refresh.
+    /// </summary>
+    [Id(7)] public Dictionary<string, HybridLogicalClock>? DeletesUnderRows { get; init; }
+
+    /// <summary>
+    /// Rows stamped up to here may stand on a delete that <see cref="DeletesUnderRows"/> does not name.
+    /// <see langword="null"/> from a build that does not say.
+    /// </summary>
+    [Id(8)] public HybridLogicalClock? DeletesUnknownUpTo { get; init; }
+
+    /// <summary>The kind of each row the leaf knows one of, where that is not <see cref="TreeKind"/>.</summary>
+    [Id(9)] public Dictionary<string, LatticeMergeMode>? Kinds { get; init; }
+
+    /// <summary>The kind of CRDT value the tree is declared for, or <see langword="null"/>.</summary>
+    [Id(10)] public LatticeMergeMode? TreeKind { get; init; }
+
     /// <summary><c>true</c> if there were no changes to send.</summary>
     public bool IsEmpty => Entries.Count == 0;
 }

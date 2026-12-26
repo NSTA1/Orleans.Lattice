@@ -1,12 +1,12 @@
-# Pairs with DeletedStaysDeleted.
+# Pairs with IncreasesCount.
 MODULE: ForwardedRowIsNoCopy
-TARGET: DeletedStaysDeleted
+TARGET: IncreasesCount
 CLASS: Invariant
-SUMMARY: a row that is passed on during the move is not marked as a copy, so a later copy that says it was deleted is refused
+SUMMARY: a row that is passed on during the move is not marked as a copy, so later copies are refused
 PERTURBS: LandForward
 
 --- FIND
-Landing(leaf[Target], passed)
+Landing(leaf[Target], passed, Target)
 --- REPLACE
-Landing(leaf[Target], [passed EXCEPT !.v.mig = FALSE])
+Landing(leaf[Target], [passed EXCEPT !.v.mig = FALSE], Target)
 --- END

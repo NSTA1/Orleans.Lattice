@@ -178,6 +178,8 @@ lattice	formal-tlc-shard-ownership-admission	deterministic	14.74
 lattice	formal-tlc-shard-ownership-range-delete	deterministic	21.50
 lattice	formal-tlc-shard-ownership-counter	deterministic	10.40
 lattice	formal-tlc-shard-ownership-counter-variants	deterministic	20.60
+lattice	formal-tlc-shard-ownership-counter-base	deterministic	10.40
+lattice	formal-tlc-shard-ownership-counter-base-variants	deterministic	20.60
 lattice	formal-tlc-deferred-replay	deterministic	14.30
 lattice	formal-tlc-leaf-division	deterministic	11.90
 lattice	formal-tlc-wal-leaf-position	deterministic	7.36

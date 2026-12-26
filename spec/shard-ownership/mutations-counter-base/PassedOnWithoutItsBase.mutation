@@ -1,0 +1,14 @@
+# Pairs with OpeningBringsNothingBack.
+MODULE: PassedOnWithoutItsBase
+TARGET: OpeningBringsNothingBack
+CLASS: Invariant
+SUMMARY: a row is passed on without saying what had been deleted under it
+PERTURBS: Forward
+
+--- FIND
+           base == BaseOf(leaf[Source])
+           a == Arrive(leaf[Target], r, base, Sealed(Target))
+--- REPLACE
+           base == 0
+           a == Arrive(leaf[Target], r, base, Sealed(Target))
+--- END

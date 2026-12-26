@@ -284,7 +284,7 @@ internal sealed partial class BPlusLeafGrain
         try
         {
             // Just above both, so that a delete or a write the owner takes meanwhile is still the newer one.
-            return TryJoinMigratedCrdtRow(key, row, held, out var both, out _)
+            return TryJoinMigratedCrdtRow(key, row, held, told: null, knowsDeletes: false, out var both, out _)
                 ? both with { Timestamp = TreeShardConsolidationGrain.JustAbove(row.Timestamp > held.Timestamp ? row.Timestamp : held.Timestamp) }
                 : row;
         }

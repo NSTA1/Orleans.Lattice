@@ -1,0 +1,163 @@
+using Orleans.Lattice.Primitives;
+using Orleans.Runtime;
+
+namespace Orleans.Lattice.BPlusTree.Grains;
+
+/// <summary>
+/// Rows on their way to another shard or tree, with what their leaf knows of each: the newest delete under it
+/// and its kind (issues #7049 and #7064). The value of a CRDT row does not say what had been deleted before,
+/// so the leaf that gets it could not tell an amount the copy lacks from one that was deleted.
+/// </summary>
+/// <remarks>
+/// They travel in the request context, beside a merge call that v10.6.0 has too, as those of a leaf division do.
+/// A silo of that build passes them over.
+/// </remarks>
+internal sealed class CopyBatch(int capacity)
+{
+    private Dictionary<string, HybridLogicalClock>? _deletes;
+    private Dictionary<string, LatticeMergeMode>? _kinds;
+    private LatticeMergeMode? _treeKind;
+    private HybridLogicalClock _deletesUnknownUpTo;
+    private long _noteBytes;
+
+    internal Dictionary<string, LwwValue<byte[]>> Rows { get; } = new(capacity, StringComparer.Ordinal);
+
+    /// <summary>Whether it has <paramref name="rows"/> rows, or as many notes as one call may carry.</summary>
+    internal bool IsFull(int rows) => Rows.Count >= rows || _noteBytes >= BPlusLeafGrain.MaxNoteBytes;
+
+    /// <summary>Adds a row that a leaf sent in <paramref name="page"/>.</summary>
+    internal void Add(string key, in LwwValue<byte[]> row, StateDelta page)
+    {
+        _treeKind ??= page.TreeKind;
+        Add(key, row, page.DeletesUnknownUpTo, page.DeletesUnderRows?.TryGetValue(key, out var delete) == true ? delete : null,
+            page.Kinds?.TryGetValue(key, out var kind) == true ? kind : null);
+    }
+
+    internal void Add(in LwwEntry entry) => Add(
+        entry.Key, entry.ToLwwValue(), entry.DeletedUpTo is null ? null : default(HybridLogicalClock),
+        entry.DeletedUpTo is { } delete && delete != default ? delete : null, entry.MergeMode);
+
+    private void Add(string key, in LwwValue<byte[]> row, HybridLogicalClock? unknownUpTo, HybridLogicalClock? delete, LatticeMergeMode? kind)
+    {
+        Rows[key] = row;
+        if (row.IsTombstone)
+            return;
+
+        // A leaf of an older build says nothing, so nothing is known of its row.
+        if ((unknownUpTo is not { } said || row.Timestamp <= said) && row.Timestamp > _deletesUnknownUpTo)
+            _deletesUnknownUpTo = row.Timestamp;
+        if (delete is { } under)
+        {
+            (_deletes ??= new(StringComparer.Ordinal))[key] = under;
+            _noteBytes += LeafEntryCache.EntryBytes(key, null) + BPlusLeafGrain.DeleteNoteBytes;
+        }
+
+        if (kind is { } told)
+        {
+            (_kinds ??= new(StringComparer.Ordinal))[key] = told;
+            _noteBytes += LeafEntryCache.EntryBytes(key, null) + BPlusLeafGrain.KindNoteBytes;
+        }
+    }
+
+    /// <summary>One row by itself.</summary>
+    internal static Task SendAsync(LwwEntry entry, Func<Dictionary<string, LwwValue<byte[]>>, Task> merge)
+    {
+        var batch = new CopyBatch(1);
+        batch.Add(entry);
+        return batch.SendAsync(merge);
+    }
+
+    /// <summary>Sends the rows with their notes, and is empty then.</summary>
+    internal async Task SendAsync(Func<Dictionary<string, LwwValue<byte[]>>, Task> merge)
+    {
+        await RunAsync(() => merge(Rows), new(_deletes, _deletesUnknownUpTo, _kinds, _treeKind));
+        Rows.Clear();
+        (_deletes, _kinds, _treeKind, _deletesUnknownUpTo, _noteBytes) = (null, null, null, default, 0);
+    }
+
+    private static readonly AsyncLocal<SplitTransferScope.Notes> Held = new();
+
+    /// <summary>
+    /// Keeps the notes of the merge call a shard root is in for its leaves, and takes them out of the context: the
+    /// calls that route the rows need not carry them.
+    /// </summary>
+    internal static void HoldNotes()
+    {
+        var notes = TakeNotes();
+        if (notes.DeletesUnknownUpTo is not null || Held.Value.DeletesUnknownUpTo is not null)
+            Held.Value = notes;
+    }
+
+    /// <summary>What is held for <paramref name="rows"/>, or nothing.</summary>
+    internal static SplitTransferScope.Notes NotesFor(Dictionary<string, LwwValue<byte[]>> rows) =>
+        Held.Value is { DeletesUnknownUpTo: not null } held ? held.For(rows) : default;
+
+    /// <summary>Runs <paramref name="call"/>, a merge of copied rows, with what is known of them. Nothing is set if nothing was said.</summary>
+    internal static async Task RunAsync(Func<Task> call, SplitTransferScope.Notes notes)
+    {
+        if (notes.DeletesUnknownUpTo is null)
+        {
+            await call();
+            return;
+        }
+
+        Set(notes);
+        try
+        {
+            await call();
+        }
+        finally
+        {
+            Set(default);
+        }
+    }
+
+    internal static async Task<T> RunAsync<T>(Func<Task<T>> call, SplitTransferScope.Notes notes)
+    {
+        if (notes.DeletesUnknownUpTo is null)
+            return await call();
+
+        Set(notes);
+        try
+        {
+            return await call();
+        }
+        finally
+        {
+            Set(default);
+        }
+    }
+
+    /// <summary>
+    /// Takes the notes out of the context, so that the calls the leaf makes itself do not carry them. Those of a
+    /// sender that says nothing have no <see cref="SplitTransferScope.Notes.DeletesUnknownUpTo"/>.
+    /// </summary>
+    internal static SplitTransferScope.Notes TakeNotes()
+    {
+        if (RequestContext.Get(LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey) is not HybridLogicalClock unknownUpTo)
+            return default;
+        var notes = new SplitTransferScope.Notes(
+            RequestContext.Get(LatticeEventConstants.CopyDeletesRequestContextKey) as Dictionary<string, HybridLogicalClock>,
+            unknownUpTo,
+            RequestContext.Get(LatticeEventConstants.CopyKindsRequestContextKey) as Dictionary<string, LatticeMergeMode>,
+            RequestContext.Get(LatticeEventConstants.CopyTreeKindRequestContextKey) as LatticeMergeMode?);
+        Set(default);
+        return notes;
+    }
+
+    private static void Set(SplitTransferScope.Notes notes)
+    {
+        Set(LatticeEventConstants.CopyDeletesRequestContextKey, notes.DeletesUnderRows);
+        Set(LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey, notes.DeletesUnknownUpTo);
+        Set(LatticeEventConstants.CopyKindsRequestContextKey, notes.Kinds);
+        Set(LatticeEventConstants.CopyTreeKindRequestContextKey, notes.TreeKind);
+    }
+
+    private static void Set(string key, object? value)
+    {
+        if (value is null)
+            RequestContext.Remove(key);
+        else
+            RequestContext.Set(key, value);
+    }
+}

@@ -1,0 +1,12 @@
+# Pairs with IncreasesCount.
+MODULE: BaseIncreaseReplacesTheRow
+TARGET: IncreasesCount
+CLASS: Invariant
+SUMMARY: an increase replaces the row instead of joining it
+PERTURBS: LandIncrease
+
+--- FIND
+shows |-> l.row.shows \cup {i},
+--- REPLACE
+shows |-> {i},
+--- END
