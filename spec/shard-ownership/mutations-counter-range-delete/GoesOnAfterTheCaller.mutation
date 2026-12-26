@@ -1,0 +1,16 @@
+# Pairs with LaterChangesStay.
+MODULE: GoesOnAfterTheCaller
+TARGET: LaterChangesStay
+CLASS: Invariant
+SUMMARY: the router deletes a counter when nobody waits any more
+PERTURBS: DeleteIt
+
+--- FIND
+    /\ left = serving
+    /\ ~quit
+
+--- REPLACE
+    /\ left = serving
+    \* MUTATION
+
+--- END

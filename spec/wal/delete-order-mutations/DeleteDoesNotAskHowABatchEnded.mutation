@@ -8,8 +8,7 @@ BOUNDS: Batches = TRUE, LateEnds = TRUE, MaxSnapshots = 0, MaxRereads = 0
 
 --- FIND
     /\ ~OnItsWay
-
+    /\ LET found == Found(Covered(kind), t)
 --- REPLACE
-    \* MUTATION
-
+    /\ LET found == Found(Covered(kind), t) \* MUTATION
 --- END

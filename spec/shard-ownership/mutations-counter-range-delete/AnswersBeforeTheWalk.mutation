@@ -1,0 +1,14 @@
+# Pairs with DeletedAmountIsGone.
+MODULE: AnswersBeforeTheWalk
+TARGET: DeletedAmountIsGone
+CLASS: Invariant
+SUMMARY: the delete is successful before it has visited the shard
+PERTURBS: Answer
+
+--- FIND
+    /\ walked
+
+--- REPLACE
+    \* MUTATION
+
+--- END
