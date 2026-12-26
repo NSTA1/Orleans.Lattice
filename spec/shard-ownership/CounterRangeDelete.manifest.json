@@ -1,0 +1,15 @@
+{
+  "mutations": "mutations-counter-range-delete",
+  "refinement": "RefinementCounterRangeDelete.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 4,
+    "properties": 0,
+    "actions": 11,
+    "mutations": 16,
+    "behaviourRows": 14,
+    "distinctStates": 4315
+  }
+}

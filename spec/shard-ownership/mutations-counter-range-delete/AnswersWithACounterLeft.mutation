@@ -1,0 +1,15 @@
+# Pairs with DeletedAmountIsGone.
+MODULE: AnswersWithACounterLeft
+TARGET: DeletedAmountIsGone
+CLASS: Invariant
+SUMMARY: the delete is successful although a reported counter is still there
+PERTURBS: Answer
+
+--- FIND
+    /\ left = "none"
+    /\ ~quit
+
+--- REPLACE
+    /\ ~quit \* MUTATION
+
+--- END

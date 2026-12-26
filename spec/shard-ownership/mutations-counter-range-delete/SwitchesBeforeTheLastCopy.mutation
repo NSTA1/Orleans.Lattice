@@ -1,0 +1,14 @@
+# Pairs with TakesEffectOnce.
+MODULE: SwitchesBeforeTheLastCopy
+TARGET: TakesEffectOnce
+CLASS: Invariant
+SUMMARY: clients use the copy before it has everything
+PERTURBS: Switch
+
+--- FIND
+    /\ Joined(row["copy"], row["owner"]) = row["copy"]
+
+--- REPLACE
+    \* MUTATION
+
+--- END

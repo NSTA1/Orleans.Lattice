@@ -1,0 +1,14 @@
+# Pairs with TypeOK. It shows that the phases are checked against their domain.
+MODULE: PhaseHasNoName
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: the delete is in a phase that does not exist
+PERTURBS: Begin
+
+--- FIND
+    /\ phase' = "walking"
+
+--- REPLACE
+    /\ phase' = "begun" \* MUTATION
+
+--- END

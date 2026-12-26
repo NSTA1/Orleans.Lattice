@@ -1,0 +1,18 @@
+# Pairs with DeletedAmountIsGone.
+MODULE: RefusalEndsTheWalk
+TARGET: DeletedAmountIsGone
+CLASS: Invariant
+SUMMARY: the router takes a refusal for the end of it
+PERTURBS: Refused
+
+--- FIND
+/\ left # serving
+    /\ left' = "none"
+    /\ walked' = FALSE
+
+--- REPLACE
+/\ left # serving
+    /\ left' = "none"
+    /\ walked' = TRUE \* MUTATION
+
+--- END

@@ -1,0 +1,14 @@
+# Pairs with DeletedAmountIsGone.
+MODULE: DeleteGetsNoStamp
+TARGET: DeletedAmountIsGone
+CLASS: Invariant
+SUMMARY: the range delete goes out without a stamp, so every row is newer
+PERTURBS: Begin
+
+--- FIND
+    /\ stamp' = last + 1
+
+--- REPLACE
+    /\ stamp' = 0 \* MUTATION
+
+--- END

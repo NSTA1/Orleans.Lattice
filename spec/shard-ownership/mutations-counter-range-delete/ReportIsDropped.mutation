@@ -1,0 +1,14 @@
+# Pairs with DeletedAmountIsGone.
+MODULE: ReportIsDropped
+TARGET: DeletedAmountIsGone
+CLASS: Invariant
+SUMMARY: the router takes the counter off its list and does not delete it
+PERTURBS: DeleteIt
+
+--- FIND
+    /\ LET there == row[serving].has # {}
+
+--- REPLACE
+    /\ LET there == FALSE \* MUTATION
+
+--- END

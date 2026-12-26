@@ -1,0 +1,15 @@
+# Pairs with SomeOrderExplains. An increase that was made after that is lost.
+MODULE: CounterIsDeletedAfterTheCallerGaveUp
+TARGET: SomeOrderExplains
+CLASS: Invariant
+SUMMARY: the router goes on when nobody waits any more
+PERTURBS: Follow
+BOUNDS: MaxCalls = 4, OnTheWay = TRUE, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+    /\ ~call[i].quit
+    /\ n < MaxCalls
+--- REPLACE
+    \* MUTATION
+    /\ n < MaxCalls
+--- END

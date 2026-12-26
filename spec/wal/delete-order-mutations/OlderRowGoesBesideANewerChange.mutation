@@ -1,0 +1,13 @@
+# Pairs with OpeningAgrees. The leaf shows the new change alone, and an opening both.
+MODULE: OlderRowGoesBesideANewerChange
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a delete removes the older row of a counter while a newer change of it is being logged
+PERTURBS: BeginDelete
+BOUNDS: RouterStamps = TRUE, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+    {k \in keys : Live(row[k]) /\ row[k].ts < t /\ ~(k = "count" /\ NewerIsLogged(t))}
+--- REPLACE
+    {k \in keys : Live(row[k]) /\ row[k].ts < t} \* MUTATION
+--- END
