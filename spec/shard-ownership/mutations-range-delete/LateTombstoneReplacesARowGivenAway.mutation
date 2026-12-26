@@ -7,7 +7,7 @@ PERTURBS: Finish
 BOUNDS: MaxStamp = 5, Batches = 0
 
 --- FIND
-ImportLate(s, r) == IF row[s].at # 0 /\ ~row[s].copy /\ s \notin foreign THEN row[s] ELSE Import(s, r)
+    /\ LET now == ImportLate(m + 1, row[m])
 --- REPLACE
-ImportLate(s, r) == Import(s, r)
+    /\ LET now == Import(m + 1, row[m]) \* MUTATION
 --- END
