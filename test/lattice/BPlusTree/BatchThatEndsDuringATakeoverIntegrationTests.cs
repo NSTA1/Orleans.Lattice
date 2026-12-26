@@ -130,13 +130,13 @@ public sealed class BatchThatEndsDuringATakeoverIntegrationTests
 
             Assert.That(await target.GetAsync("k"), Is.EqualTo(expected), "the open leaf");
             var leaf = grains.GetGrain<IBPlusLeafGrain>((await target.GetLeftmostLeafIdAsync())!.Value);
-            await CloseAsync(leaf);
+            await grains.CloseLeavesAsync([leaf.GetGrainId()]);
             Assert.That(await target.GetAsync("k"), Is.EqualTo(expected), "the leaf after it has opened again");
 
             // Everything from before the new leaf's birth goes, the old shard's commit with it if it is there.
             for (var p = 0; p < endsAtBirth.Length; p++)
                 await Log.TrimAsync(tree, p, endsAtBirth[p], CancellationToken.None);
-            await CloseAsync(leaf);
+            await grains.CloseLeavesAsync([leaf.GetGrainId()]);
             Assert.That(await grains.GetGrain<ILeafSnapshotStorageGrain>(leaf.GetPrimaryKey()).LoadAsync(CancellationToken.None), Is.Null,
                 "precondition: the leaf has only the log");
             Assert.That(await target.GetAsync("k"), Is.EqualTo(expected), "the leaf after the log was trimmed up to its birth");
@@ -149,18 +149,6 @@ public sealed class BatchThatEndsDuringATakeoverIntegrationTests
 
     private static Task<long[]> LogEndsAsync(string tree) => Task.WhenAll(Enumerable.Range(0, Partitions)
         .Select(p => Log.GetHighestOffsetAsync(tree, p, CancellationToken.None)));
-
-    private async Task CloseAsync(IBPlusLeafGrain leaf)
-    {
-        var management = _cluster.Client.GetGrain<IManagementGrain>(0);
-        for (var attempt = 0; attempt < 100 && await management.GetActivationAddress(leaf) is not null; attempt++)
-        {
-            await management.ForceActivationCollection(TimeSpan.Zero);
-            await Task.Delay(50);
-        }
-
-        Assert.That(await management.GetActivationAddress(leaf), Is.Null, "precondition: the leaf is closed");
-    }
 
     /// <summary>Keeps no leaf's snapshot, so that every opening has only the log.</summary>
     private sealed class StorageWithoutSnapshots : IGrainStorage

@@ -1,6 +1,7 @@
 using System.Text;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.TestingHost;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
@@ -119,9 +120,8 @@ public sealed class DigestAfterLogReadIntegrationTests
         Assert.That(root!.Value.IsLeaf, Is.False, "precondition: the leaves have a parent");
         var parent = _cluster.Client.GetGrain<IBPlusInternalGrain>(root.Value.NodeId);
 
-        var (held, told) = ("", "");
-        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
-        do
+        var seen = "";
+        await TestPoll.UntilAsync(async () =>
         {
             var hash = new byte[16];
             var rows = 0L;
@@ -134,15 +134,13 @@ public sealed class DigestAfterLogReadIntegrationTests
             }
 
             var known = await parent.GetChildDigestSnapshotAsync();
-            held = $"{rows} rows, {Convert.ToHexString(hash)}";
-            told = $"{known.EntryCount} rows, {Convert.ToHexString(known.Hash!)}";
-            if (held == told)
-                return;
-            await Task.Delay(100);
-        }
-        while (DateTime.UtcNow < deadline);
-
-        Assert.That(told, Is.EqualTo(held), when);
+            var held = $"{rows} rows, {Convert.ToHexString(hash)}";
+            var told = $"{known.EntryCount} rows, {Convert.ToHexString(known.Hash!)}";
+            var now = $"{when}: the leaves hold {held}; the root knows {told}";
+            if (now != seen)
+                TestContext.Out.WriteLine(seen = now);
+            return held == told;
+        }, $"the root to know what its leaves hold, {when} (the test's output says what each had)", timeout: Patience);
     }
 
     private sealed class SiloConfigurator : ISiloConfigurator
