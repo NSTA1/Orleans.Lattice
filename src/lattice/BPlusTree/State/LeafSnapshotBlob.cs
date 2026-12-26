@@ -416,7 +416,7 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     /// Those of <see cref="BatchesOpenElsewhere"/> whose original prepare stamp is known (issue #7010), or
     /// <see langword="null"/> for none. Without it a read would wait for a value that the key's row already holds.
     /// </summary>
-    [Id(19)] public BatchOpenElsewhere[]? StampsOfBatchesOpenElsewhere { get; set; }
+    [Id(21)] public BatchOpenElsewhere[]? StampsOfBatchesOpenElsewhere { get; set; }
 
     /// <summary>
     /// <see langword="true"/> when this blob is a segmented manifest whose rows

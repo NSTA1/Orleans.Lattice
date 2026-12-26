@@ -574,7 +574,7 @@ includes JVM start-up):
 
 ```
 ShardOwnership:          100,666 distinct states, depth 26, clean, 1 min 32 s
-ShardOwnershipRetention: 479,604 distinct states, depth 27, clean
+ShardOwnershipRetention: 501,574 distinct states, clean (in CI)
 ShardOwnershipCrdt:        1,573 distinct states, depth 11, clean, 2 s
 ShardOwnershipCutover:     2,088 distinct states, depth 15, clean, 1 s
 ShardOwnershipFold:      403,217 distinct states, clean, 131 s (in CI)
@@ -597,7 +597,7 @@ TLC's own state counts.
 | Module | Invariants | Properties | Actions | Mutations | Behaviour rows | Distinct states |
 |--------|------------|------------|---------|-----------|----------------|-----------------|
 | `ShardOwnership` | 7 | 5 | 29 | 45 | 39 | 100,666 |
-| `ShardOwnershipRetention` | 7 | 4 | 28 | 43 | 37 | 479,604 |
+| `ShardOwnershipRetention` | 7 | 4 | 28 | 43 | 37 | 501,574 |
 | `ShardOwnershipCrdt` | 2 | 0 | 10 | 10 | 10 | 1,573 |
 | `ShardOwnershipCutover` | 3 | 1 | 14 | 15 | 16 | 2,088 |
 | `ShardOwnershipFold` | 8 | 3 | 18 | 31 | 27 | 403,217 |
