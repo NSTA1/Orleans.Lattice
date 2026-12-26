@@ -71,6 +71,7 @@ public partial class BPlusLeafGrainTests
             seedState: static state => SeedFrontier(state, 0),
             maxLeafKeys: 4,
             configureGrainFactory: ConfigureFactory);
+        wal.GrowTo(0);
         await ActivateAsync(grain);
         for (var i = 1; i <= 4; i++)
             await grain.SetAsync($"k{i}", Encoding.UTF8.GetBytes($"v{i}"));
