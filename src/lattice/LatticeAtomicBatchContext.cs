@@ -214,6 +214,22 @@ public static class LatticeAtomicBatchContext
     }
 
     /// <summary>
+    /// The batch's size and the index of <paramref name="key"/> in it. A write of the one entry reads it here as the whole
+    /// batch does: a leaf can write the entries one by one, and a silo of v10.6.0 passes them on like that (issue #7147).
+    /// </summary>
+    internal static (int Size, int Index)? EntryOf(string key) =>
+        Current is not { } batch ? null
+        : CurrentIndexMap?.TryGetValue(key, out var index) == true ? (batch.Size, index) : batch;
+
+    /// <summary>The CRDT change of <paramref name="key"/> in the batch, or that of the write itself.</summary>
+    internal static byte[]? ChangeOf(string key) =>
+        CurrentDeltaMap?.TryGetValue(key, out var change) == true ? change : LatticeDeltaContext.Current;
+
+    /// <summary>Whether the batch that is being staged deletes <paramref name="key"/>. Its entry is an empty placeholder then, not a value.</summary>
+    internal static bool Deletes(string key) =>
+        LatticePreparedContext.Current && CurrentDeleteSet?.Contains(key) == true;
+
+    /// <summary>
     /// Sets <see cref="Current"/>, <see cref="CurrentIndexMap"/>,
     /// <see cref="CurrentDeltaMap"/>, AND <see cref="CurrentDeleteSet"/> for the
     /// lifetime of the returned scope. Restores all four prior values on

@@ -939,6 +939,13 @@ internal sealed partial class ShardRootGrain(
     public async Task SetAsync(string key, byte[] value)
     {
         EnsureInternalOrigin(LatticeOperation.Write);
+        if (LatticeAtomicBatchContext.Deletes(key))
+        {
+            // A shard of v10.6.0 that is moving the key passes the delete on like this.
+            await DeleteAsync(key);
+            return;
+        }
+
         ThrowIfShuttingDown();
         await PrepareForWriteAsync();
         await EnsureRoutingGenerationAsync();
@@ -1761,7 +1768,10 @@ internal sealed partial class ShardRootGrain(
     {
         foreach (var entry in entries)
         {
-            await ForwardLocalWriteToShadowIfNeededAsync(entry.Key, entry.Value);
+            if (LatticeAtomicBatchContext.Deletes(entry.Key))
+                await ForwardLocalDeleteToShadowIfNeededAsync(entry.Key);
+            else
+                await ForwardLocalWriteToShadowIfNeededAsync(entry.Key, entry.Value);
         }
     }
 

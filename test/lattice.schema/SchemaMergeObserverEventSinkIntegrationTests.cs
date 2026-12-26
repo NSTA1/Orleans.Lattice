@@ -121,6 +121,18 @@ public sealed class SchemaMergeObserverEventSinkIntegrationTests
         });
     }
 
+    /// <summary>The observer makes the leaf write a batch's entries one by one (issue #7147).</summary>
+    [Test]
+    public async Task A_key_that_an_atomic_batch_deletes_is_gone()
+    {
+        var tree = Tree("merge-sink-batch-delete");
+        await tree.SetAsync("deleted", First);
+        await tree.SetManyAtomicAsync([new("kept", Second)], ["deleted"], Guid.NewGuid().ToString("N"));
+
+        Assert.That(await tree.GetAsync("deleted"), Is.Null);
+        Assert.That(await tree.CountAsync(), Is.EqualTo(1));
+    }
+
     [Test]
     public async Task A_compliant_merge_result_is_neither_counted_nor_logged()
     {

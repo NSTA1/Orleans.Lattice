@@ -36,8 +36,8 @@ internal static class WalRecordBuilder
         LwwValue<byte[]> committed,
         bool isPrepared)
     {
-        var delta = LatticeDeltaContext.Current;
-        var batch = LatticeAtomicBatchContext.Current;
+        var delta = LatticeAtomicBatchContext.ChangeOf(key);
+        var batch = LatticeAtomicBatchContext.EntryOf(key);
         return new WalRecord
         {
             TreeId = treeId,
@@ -74,8 +74,8 @@ internal static class WalRecordBuilder
         LwwValue<byte[]> tombstone,
         bool isPrepared)
     {
-        var delta = LatticeDeltaContext.Current;
-        var batch = LatticeAtomicBatchContext.Current;
+        var delta = LatticeAtomicBatchContext.ChangeOf(key);
+        var batch = LatticeAtomicBatchContext.EntryOf(key);
         return new WalRecord
         {
             TreeId = treeId,

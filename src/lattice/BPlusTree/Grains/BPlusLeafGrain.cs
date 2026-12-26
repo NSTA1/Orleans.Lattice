@@ -1293,6 +1293,9 @@ internal sealed partial class BPlusLeafGrain(
     private async Task<SplitResult?> SetCoreAsync(string key, byte[] value, long expiresAtTicks, WalRoutingStamp routing)
     {
         EnsureInternalOrigin(LatticeOperation.Write);
+        if (LatticeAtomicBatchContext.Deletes(key))
+            return (await DeleteCoreAsync(key, tracked: true, routing)).Split;
+
         using var _mutationScope = EnterMutationScope();
         // Recovery: if a previous split was interrupted, complete it first.
         // The caller's write is then routed by the declared span below, not
@@ -1476,7 +1479,7 @@ internal sealed partial class BPlusLeafGrain(
             // so the foreground commit and the activation-time WAL replay
             // reconstruct the side-map identically. Plain LWW prepared writes
             // leave the ambient delta null and the side-map untouched.
-            var preparedDelta = LatticeDeltaContext.Current;
+            var preparedDelta = LatticeAtomicBatchContext.ChangeOf(key);
             var preparedMode = preparedDelta is null
                 ? LatticeMergeMode.LwwRegister
                 : ResolveMergeMode();
@@ -1488,7 +1491,7 @@ internal sealed partial class BPlusLeafGrain(
                     newEntry,
                     delta: preparedDelta,
                     mode: preparedMode,
-                    batch: LatticeAtomicBatchContext.Current ?? default,
+                    batch: LatticeAtomicBatchContext.EntryOf(key) ?? default,
                     stampOriginal: stampOriginal);
             }
             beingLogged!.Dispose();
@@ -2431,8 +2434,8 @@ internal sealed partial class BPlusLeafGrain(
                 VectorClock = LatticeVectorClockContext.Current,
                 IsMigrated = stampCarried,
             };
-        var delta = LatticeDeltaContext.Current;
-        var batch = LatticeAtomicBatchContext.Current;
+        var delta = LatticeAtomicBatchContext.ChangeOf(key);
+        var batch = LatticeAtomicBatchContext.EntryOf(key);
         var transactionId = LatticeTransactionContext.Current;
 
         // step 1 (wal)
