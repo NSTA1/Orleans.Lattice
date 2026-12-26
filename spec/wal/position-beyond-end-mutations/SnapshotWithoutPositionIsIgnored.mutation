@@ -3,10 +3,14 @@ MODULE: SnapshotWithoutPositionIsIgnored
 TARGET: OpenLeafIsWhole
 CLASS: Invariant
 SUMMARY: a snapshot whose claim is lowered to nothing counts as none, and a value that only it has is gone
-PERTURBS: Open
+PERTURBS: LowerRow
 
 --- FIND
-Loads == snap.exists
+    /\ StartsReading
+    /\ UNCHANGED <<log, snap, came, lost, blind>>
 --- REPLACE
-Loads == snap.claim >= 0
+    /\ up' = "reading"
+    /\ rp' = snap.claim
+    /\ cache' = IF snap.claim >= 0 THEN snap.rows ELSE {}
+    /\ UNCHANGED <<log, snap, came, lost, blind>>
 --- END
