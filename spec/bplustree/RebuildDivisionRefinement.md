@@ -90,9 +90,9 @@ there are three writes and two lost silos.
   division runs.
   No production symbol: the gap is which caller starts a division, not a mechanism.
 - **An opening is one step.** `Activate` gives the leaf every row at once, and `GivePosition` therefore names
-  the end of the log. Production names what the leaf has read, and the end of the log only where it has
-  read nothing. A leaf that is still opening does not divide (#7042, #7096), so what is left is a record that
-  another author has logged since. [`WalDivisionPosition`](../wal/DivisionPositionRefinement.md) has that.
+  the end of the log. Production names what the leaf has read, and the end of the log only with a proof
+  that the leaf holds everything. A leaf that is still opening does not divide (#7042, #7096).
+  [`WalDivisionPosition`](../wal/DivisionPositionRefinement.md) has that.
   Production symbols: `BPlusLeafGrain.IsReadingToOpen`, `BPlusLeafGrain.CapAtOwnReadFrontier`.
 - **A row is the set of its records.** Reading a record never takes another away here. In production a
   newer or equal stamp decides which row stays, and the record of a division that a new leaf reads

@@ -6,9 +6,11 @@ SUMMARY: the log goes on past the bound of the instance
 PERTURBS: OtherAuthorWrites
 
 --- FIND
-OtherAuthorWrites(p, g) ==
-    /\ head[p] < MaxOff
+    /\ Append(p, g, Another)
+
 --- REPLACE
-OtherAuthorWrites(p, g) ==
     /\ head[p] <= MaxOff
+    /\ head' = [head EXCEPT ![p] = @ + 1]
+    /\ UNCHANGED <<recs, left>>
+
 --- END

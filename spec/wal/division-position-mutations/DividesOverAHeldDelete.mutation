@@ -1,0 +1,14 @@
+# Pairs with NewHalfSkipsNothing. The rule before #7042.
+MODULE: DividesOverAHeldDelete
+TARGET: NewHalfSkipsNothing
+CLASS: Invariant
+SUMMARY: a leaf divides while it holds a range delete back, and the new half never hears of it
+PERTURBS: Divide
+
+--- FIND
+    /\ MayDivide(owner)
+
+--- REPLACE
+    /\ \A p \in Parts : CanTell(owner, p)
+
+--- END

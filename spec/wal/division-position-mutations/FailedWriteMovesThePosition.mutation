@@ -1,0 +1,15 @@
+# Pairs with OldHalfSkipsNothing.
+MODULE: FailedWriteMovesThePosition
+TARGET: OldHalfSkipsNothing
+CLASS: Invariant
+SUMMARY: the position moves over a write whose answer was lost
+PERTURBS: WriteLosesItsAnswer
+
+--- FIND
+    /\ unsure' = unsure \cup {OwnerOf(g)}
+    /\ UNCHANGED <<owner, unread, reads, told, rows, held>>
+--- REPLACE
+    /\ unsure' = unsure \cup {OwnerOf(g)}
+    /\ reads' = [reads EXCEPT ![OwnerOf(g)][p] = head[p]]
+    /\ UNCHANGED <<owner, unread, told, rows, held>>
+--- END

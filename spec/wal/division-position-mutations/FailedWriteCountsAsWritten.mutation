@@ -1,0 +1,15 @@
+# Pairs with NewHalfSkipsNothing.
+MODULE: FailedWriteCountsAsWritten
+TARGET: NewHalfSkipsNothing
+CLASS: Invariant
+SUMMARY: the position moves as if a write that failed were in the log, and another record gets that place
+PERTURBS: WriteFails
+
+--- FIND
+    /\ unsure' = unsure \cup {OwnerOf(g)}
+    /\ UNCHANGED <<log, owner, unread, reads, told, rows, held>>
+--- REPLACE
+    /\ unsure' = unsure \cup {OwnerOf(g)}
+    /\ \E p \in Parts : head[p] < MaxOff /\ reads' = [reads EXCEPT ![OwnerOf(g)][p] = head[p]]
+    /\ UNCHANGED <<log, owner, unread, told, rows, held>>
+--- END

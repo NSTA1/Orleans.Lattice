@@ -1,0 +1,11 @@
+# Pairs with NewHalfSkipsNothing.
+MODULE: OthersAreNotAskedFor
+TARGET: NewHalfSkipsNothing
+CLASS: Invariant
+SUMMARY: a leaf whose own writes all have an answer counts as holding everything
+
+--- FIND
+HoldsAll(l, p) == head[p] = 0 \/ (l \notin unsure /\ LastOfOthers(l, p) <= Known(l, p))
+--- REPLACE
+HoldsAll(l, p) == l \notin unsure
+--- END

@@ -1,13 +1,15 @@
-# Pairs with NewHalfSkipsNothing.
+# Pairs with OldHalfSkipsNothing.
 MODULE: OtherWriteMovesThePosition
-TARGET: NewHalfSkipsNothing
+TARGET: OldHalfSkipsNothing
 CLASS: Invariant
 SUMMARY: the position moves over a record of another author
 PERTURBS: OtherAuthorWrites
 
 --- FIND
-    /\ UNCHANGED <<owner, unread, reads, told, rows>>
+    /\ Append(p, g, Another)
+    /\ UNCHANGED <<owner, unread, reads, told, rows, held, unsure>>
 --- REPLACE
+    /\ Append(p, g, Another)
     /\ reads' = [reads EXCEPT ![owner][p] = head[p]]
-    /\ UNCHANGED <<owner, unread, told, rows>>
+    /\ UNCHANGED <<owner, unread, told, rows, held, unsure>>
 --- END

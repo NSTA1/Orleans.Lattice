@@ -483,13 +483,11 @@ reason as the one above.
 ## Deliberate abstraction gaps
 
 - **A split whose donor has no read position (#7042).** `SplitCap` hands the sibling the donor's read
-  position whatever it is, also -1 for "nothing read". Production does not: where the donor has no
-  position in a partition and was told none at its birth, `BPlusLeafGrain.CapAtOwnReadFrontier` names the end of
-  the log, because a sibling that starts at -1 would hold the whole log back (#3094). So
-  `SiblingHintHonest` holds here, and in production only for a donor that has a position. The
-  donor also raises its own checkpoint to that value at the end of the split, which this module does not
-  model. `SiblingHintHonestSplitHintWithoutBound` shows what a sibling misses then.
-  [`WalDivisionPosition`](DivisionPositionRefinement.md) has the rule, with the cases that remain.
+  position whatever it is, also -1 for "nothing read". Production does not: a sibling that starts at -1 would
+  hold the whole log back (#3094). Where the donor has no position in a partition, was told none at its
+  birth, and the guard does not hold, it reads the partition first and divides later. The donor also raises
+  its own checkpoint to that value at the end of the split, which this module does not model.
+  [`WalDivisionPosition`](DivisionPositionRefinement.md) has the rule.
   Production symbols: `BPlusLeafGrain.CapAtOwnReadFrontier`, `BPlusLeafGrain.CompleteSplitAsync`.
 - **A hinted sibling's own capture and persist are not modelled (#5877; a5e2e2ef's H1-H5).**
   C checks what a split hint may claim - every durable record at or below it is in the rows
