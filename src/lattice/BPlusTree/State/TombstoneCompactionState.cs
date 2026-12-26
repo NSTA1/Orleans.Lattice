@@ -119,6 +119,12 @@ internal sealed class TombstoneCompactionState
     [Id(9)] public string? NextLeafKeyInShard { get; set; }
 
     /// <summary>
+    /// How many passes over the whole tree have started. Says which shards a pass walks in full although some of their
+    /// leaves are marked (issue #7144). A build that does not know it starts the count again.
+    /// </summary>
+    [Id(12)] public int Passes { get; set; }
+
+    /// <summary>
     /// In-shard resume position for the current shard's <b>dirty-leaves fast
     /// path</b>: the index of the next entry to visit in
     /// <see cref="CurrentShardDirtyLeaves"/>.

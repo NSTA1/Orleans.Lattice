@@ -43,6 +43,12 @@ internal sealed class TombstoneCompactionGrain(
     private const string KeepaliveReminderName = "compaction-keepalive";
     private const int MaxRetriesPerShard = 1;
 
+    /// <summary>
+    /// Every so many passes a shard is walked in full, although leaves are marked: nothing marks a leaf whose rows
+    /// have expired, or got a delete from another region (issue #7144). Each pass walks other shards.
+    /// </summary>
+    internal const int PassesPerFullWalk = 8;
+
     /// <summary>Trigger label written to pass-level telemetry.</summary>
     internal const string TriggerReminder = "reminder";
     internal const string TriggerRatio = "ratio";
@@ -287,6 +293,7 @@ internal sealed class TombstoneCompactionGrain(
         try
         {
             var (physicalTreeId, physicalShards) = await ResolveShardTopologyAsync();
+            CountPass();
             foreach (var shardIndex in physicalShards)
             {
                 // Operator-driven full pass: drive CompactShardBatchAsync
@@ -554,6 +561,12 @@ internal sealed class TombstoneCompactionGrain(
         var prevPhysicalTreeId = state.State.PhysicalTreeId;
         var prevPhysicalShardIndices = state.State.PhysicalShardIndices;
         var prevShardCursorBegin = CaptureShardCursor();
+        var prevPasses = state.State.Passes;
+
+        // Not for one that goes on after a restart. A pass over one shard that was cut short is not gone on with, this
+        // one is new then.
+        if (!state.State.InProgress || (state.State.PhysicalShardIndices is { Length: 1 } && physicalShards.Count > 1))
+            CountPass();
 
         state.State.InProgress = true;
         state.State.NextShardIndex = startFromShard;
@@ -580,6 +593,7 @@ internal sealed class TombstoneCompactionGrain(
             state.State.ShardRetries = prevShardRetries;
             state.State.PhysicalTreeId = prevPhysicalTreeId;
             state.State.PhysicalShardIndices = prevPhysicalShardIndices;
+            state.State.Passes = prevPasses;
             RestoreShardCursor(prevShardCursorBegin);
             throw;
         }
@@ -592,6 +606,12 @@ internal sealed class TombstoneCompactionGrain(
             dueTime: TimeSpan.FromMinutes(1),
             period: TimeSpan.FromMinutes(1));
     }
+
+    private void CountPass() => state.State.Passes = unchecked(state.State.Passes + 1);
+
+    /// <summary>Whether this pass walks the shard in full. Not one that was started for the shard alone.</summary>
+    private bool IsTurnOfFullWalk(int shardIndex) =>
+        _scopedShardIndices is null && unchecked((uint)state.State.Passes + (uint)shardIndex) % PassesPerFullWalk == 0;
 
     private async Task OnCompactionTimerTick(CancellationToken ct)
     {
@@ -1136,7 +1156,7 @@ internal sealed class TombstoneCompactionGrain(
 
             var resumeFrom = state.State.NextLeafKeyInShard;
             string[]? dirtyLeaves = state.State.CurrentShardDirtyLeaves;
-            if (dirtyLeaves is null && string.IsNullOrEmpty(resumeFrom))
+            if (dirtyLeaves is null && string.IsNullOrEmpty(resumeFrom) && !IsTurnOfFullWalk(shardIndex))
             {
                 var snapshot = await shardRoot.GetDirtyLeavesSinceLastCompactionAsync();
                 LatticeMetrics.CompactionShardDirtyLeaves.Record(snapshot.DirtyLeaves.Count,
@@ -1279,7 +1299,8 @@ internal sealed class TombstoneCompactionGrain(
                     if (!leafFaulted && !leafResult.Completed)
                     {
                         // The leaf stopped on its own work budget with condemned
-                        // entries still in place (issue 4135). It did not fail,
+                        // entries still in place (issue 4135), or has some that are
+                        // too young to go (issue #7144). It did not fail,
                         // so there is nothing to record as a fault - the leaf
                         // itself already tagged this visit `outcome=partial`,
                         // which is what keeps it distinguishable from the
@@ -1312,7 +1333,7 @@ internal sealed class TombstoneCompactionGrain(
                         catch (Exception retainEx)
                         {
                             logger.LogWarning(retainEx,
-                                "Leaf {LeafId} of shard {ShardKey} compacted only partially, within its work budget or beside an unfinished division, and its dirty mark could not be retained above the pass watermark; failing the batch so the drain cannot discard it.",
+                                "Leaf {LeafId} of shard {ShardKey} has entries left to remove, and its dirty mark could not be retained above the pass watermark; failing the batch so the drain cannot discard it.",
                                 dirtyLeafId, shardKey);
                             throw;
                         }
@@ -1325,7 +1346,7 @@ internal sealed class TombstoneCompactionGrain(
                         if (logger.IsEnabled(LogLevel.Debug))
                         {
                             logger.LogDebug(
-                                "Leaf {LeafId} of shard {ShardKey} reaped {EntriesRemoved} entries and left others, for its work budget or to an unfinished division; its dirty mark is retained above the pass watermark so the next pass re-nominates it.",
+                                "Leaf {LeafId} of shard {ShardKey} reaped {EntriesRemoved} entries and left others: they are too young, its work budget was spent, or a division has not ended; its dirty mark is retained above the pass watermark so the next pass re-nominates it.",
                                 dirtyLeafId, shardKey, leafResult.EntriesRemoved);
                         }
                     }

@@ -893,7 +893,7 @@ A rebind discards the floors of the retired log. A replay filter a rebind begins
   - A peer that has no watermark yet makes P zero.
   - The reap watermark is not frozen by a key filter: it claims only the peer's in-scope writes, and the peer never holds an out-of-scope key. Any change to the filter withholds it until the cursor covers a floor read under the new scope, so a key brought into scope is never reaped on the strength of the old one.
 
-A tombstone the ceiling keeps counts as still inside the grace window, so its leaf re-scans it on a later pass. A tree replication is not enabled for, or a replicated tree with no peer and no origin, reaps on the grace period alone. A failure to read the ceiling reaps nothing.
+A tombstone the ceiling keeps counts as still inside the grace window, so its leaf keeps its dirty mark and every pass opens it again until the tombstone is reaped. A tree replication is not enabled for, or a replicated tree with no peer and no origin, reaps on the grace period alone. A failure to read the ceiling reaps nothing.
 
 The gate trades storage for convergence. Tombstones accumulate on a replicated tree for as long as:
 - any origin is degraded or pending;

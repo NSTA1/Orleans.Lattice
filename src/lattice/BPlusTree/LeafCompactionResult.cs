@@ -52,9 +52,9 @@ internal readonly record struct LeafCompactionResult
 
     /// <summary>
     /// Whether this turn reached the end of the leaf before its work budget was
-    /// spent. <see langword="false"/> means the pass was truncated, or left out
-    /// entries a division has yet to hand over (issue #7109), and the leaf
-    /// still holds condemned entries, so its dirty mark must survive and a
+    /// spent, and left nothing to remove. <see langword="false"/> means the pass was truncated, or left out
+    /// entries a division has yet to hand over (issue #7109) or that are still
+    /// inside the grace period (issue #7144), so its dirty mark must survive and a
     /// later pass must re-nominate it. See the type remarks.
     /// </summary>
     [Id(1)] public bool Completed { get; init; }
@@ -66,9 +66,8 @@ internal readonly record struct LeafCompactionResult
         new() { EntriesRemoved = entriesRemoved, Completed = true };
 
     /// <summary>
-    /// A turn truncated by its work budget after reaping
-    /// <paramref name="entriesRemoved"/> entries, with condemned entries still
-    /// outstanding in the leaf.
+    /// A turn that ended after reaping <paramref name="entriesRemoved"/> entries,
+    /// with entries still to be removed from the leaf, now or later.
     /// </summary>
     internal static LeafCompactionResult Truncated(int entriesRemoved) =>
         new() { EntriesRemoved = entriesRemoved, Completed = false };

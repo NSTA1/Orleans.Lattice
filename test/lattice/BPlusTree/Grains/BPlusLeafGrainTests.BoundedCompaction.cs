@@ -371,11 +371,10 @@ public partial class BPlusLeafGrainTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(result.Completed, Is.True,
-                "an in-grace tombstone is not outstanding work the caller must re-nominate for - "
-                + "it is work that is not yet due, so the pass itself completed.");
+            Assert.That(result.Completed, Is.False,
+                "the leaf has to keep its mark, or no pass comes back for the tombstone (issue #7144).");
             Assert.That(state.State.LastCompactionVersion.DominatesOrEquals(state.State.Version), Is.False,
-                "but the completeness stamp must still be withheld, or the eligible-later "
+                "and the completeness stamp must be withheld, or the eligible-later "
                 + "tombstone is dead-ended (audit bug #2).");
         });
     }

@@ -4373,7 +4373,7 @@ internal sealed partial class BPlusLeafGrain(
         // event - bypass the c2-xxviii coalescing window.
         await PublishDigestUpwardInlineAsync();
 
-        return truncated || heldBack
+        return truncated || heldBack || anyInGraceRemaining
             ? LeafCompactionResult.Truncated(entriesRemoved)
             : LeafCompactionResult.Complete(entriesRemoved);
     }
