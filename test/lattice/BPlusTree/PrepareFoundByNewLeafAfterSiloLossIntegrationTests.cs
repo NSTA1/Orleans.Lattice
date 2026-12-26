@@ -8,6 +8,7 @@ using Orleans.Lattice.Primitives;
 using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.BPlusTree.PublicApiContract;
 using Orleans.Runtime;
+using Orleans.Runtime.Placement;
 using Orleans.TestingHost;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
@@ -101,42 +102,45 @@ public sealed class PrepareFoundByNewLeafAfterSiloLossIntegrationTests
         };
     }
 
-    /// <summary>Repeats with new trees until the shard root is on the silo that stays and the new leaf on the other.</summary>
+    /// <summary>
+    /// Lets the key's leaf divide over the prepare, with the shard root on the silo that stays and the new leaf on
+    /// the other. Orleans would create a leaf beside the one that calls it, so the test names the silo.
+    /// </summary>
     private static async Task<(ILattice, IShardRootGrain, IBPlusLeafGrain, Guid, ITxRegistryGrain)> DivideOverPrepareAsync(TestCluster cluster)
     {
         var factory = cluster.Client;
+        var stays = cluster.Primary!.SiloAddress;
+        var lost = cluster.SecondarySilos[0].SiloAddress;
+        RequestContext.Set(IPlacementDirector.PlacementHintKey, stays);
+
+        var treeId = $"found-prepare-{Guid.NewGuid():N}";
+        await factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
+            .RegisterAsync(treeId, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = 4 });
+        var tree = factory.GetGrain<ILattice>(treeId);
+        var shard = factory.GetGrain<IShardRootGrain>($"{treeId}/0");
+        await tree.SetAsync(Key, "old"u8.ToArray());
+
+        var batch = Guid.NewGuid();
+        var decisions = TxRegistryRouting.GetRegistry(factory, treeId, batch);
+        await decisions.RegisterParticipantsAsync(batch, [0]);
+        LatticeTransactionContext.Set(batch);
+        using (LatticePreparedContext.BeginScope())
+            await shard.SetAsync(Key, "new"u8.ToArray());
+        LatticeTransactionContext.Set(Guid.Empty);
+
+        var donor = (await shard.GetLeafIdForKeyAsync(Key))!.Value;
+        RequestContext.Set(IPlacementDirector.PlacementHintKey, lost);
+        for (var i = 1; i <= 6; i++)
+            await tree.SetAsync($"z{i}", "row"u8.ToArray());
+        RequestContext.Remove(IPlacementDirector.PlacementHintKey);
+        await TestPoll.UntilAsync(async () => (await shard.GetLeafIdForKeyAsync(Key))!.Value != donor,
+            "the division to move the key to a new leaf", timeout: TimeSpan.FromSeconds(30));
+
+        var leaf = factory.GetGrain<IBPlusLeafGrain>((await shard.GetLeafIdForKeyAsync(Key))!.Value);
         var management = factory.GetGrain<IManagementGrain>(0);
-        for (var attempt = 0; attempt < 60; attempt++)
-        {
-            var treeId = $"found-prepare-{Guid.NewGuid():N}";
-            await factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
-                .RegisterAsync(treeId, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = 4 });
-            var tree = factory.GetGrain<ILattice>(treeId);
-            var shard = factory.GetGrain<IShardRootGrain>($"{treeId}/0");
-            await tree.SetAsync(Key, "old"u8.ToArray());
-            if (await management.GetActivationAddress(shard) is not { } root || !root.Equals(cluster.Primary!.SiloAddress))
-                continue;
-
-            var batch = Guid.NewGuid();
-            var decisions = TxRegistryRouting.GetRegistry(factory, treeId, batch);
-            await decisions.RegisterParticipantsAsync(batch, [0]);
-            LatticeTransactionContext.Set(batch);
-            using (LatticePreparedContext.BeginScope())
-                await shard.SetAsync(Key, "new"u8.ToArray());
-            LatticeTransactionContext.Set(Guid.Empty);
-
-            var donor = (await shard.GetLeafIdForKeyAsync(Key))!.Value;
-            for (var i = 1; i <= 6; i++)
-                await tree.SetAsync($"z{i}", "row"u8.ToArray());
-            await TestPoll.UntilAsync(async () => (await shard.GetLeafIdForKeyAsync(Key))!.Value != donor,
-                "the division to move the key to a new leaf", timeout: TimeSpan.FromSeconds(30));
-
-            var leaf = factory.GetGrain<IBPlusLeafGrain>((await shard.GetLeafIdForKeyAsync(Key))!.Value);
-            if (await management.GetActivationAddress(leaf) is { } home && home.Equals(cluster.SecondarySilos[0].SiloAddress))
-                return (tree, shard, leaf, batch, decisions);
-        }
-
-        throw new AssertionException("PRECONDITION: no tree had its shard root and its new leaf on different silos.");
+        Assert.That(await management.GetActivationAddress(shard), Is.EqualTo(stays), "PRECONDITION: the shard root is on the silo that stays");
+        Assert.That(await management.GetActivationAddress(leaf), Is.EqualTo(lost), "PRECONDITION: the new leaf is on the silo that is lost");
+        return (tree, shard, leaf, batch, decisions);
     }
 
     private static string Text(byte[]? value) => value is null ? "absent" : Encoding.UTF8.GetString(value);
