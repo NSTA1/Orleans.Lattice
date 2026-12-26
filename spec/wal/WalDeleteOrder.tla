@@ -468,7 +468,6 @@ Absorbed(i) == call[i].phase = "done"
 Reads(ranges) == {m \in 0..Len(wal) : \A j \in 1..m : IsRange(call[Logged(j)].kind) = ranges => Absorbed(Logged(j))}
 
 Snapshot(keyed, ranged, settled) ==
-
     /\ snapshots < MaxSnapshots
     /\ snapshots' = snapshots + 1
     /\ snap' = [row |-> row, keyed |-> keyed, ranged |-> ranged, settled |-> settled,

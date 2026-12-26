@@ -6,7 +6,7 @@ SUMMARY: a leaf trusts its stored positions, also beyond the end of its log, and
 PERTURBS: Open
 
 --- FIND
-BeyondTheEnd == Highest > head - 1
+    /\ IF BeyondTheEnd
 --- REPLACE
-BeyondTheEnd == Highest < -1
+    /\ IF Highest < -1 \* MUTATION
 --- END

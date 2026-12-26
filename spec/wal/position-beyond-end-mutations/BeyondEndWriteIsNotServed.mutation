@@ -1,5 +1,5 @@
 # Pairs with OpenLeafIsWhole.
-MODULE: WriteIsNotServed
+MODULE: BeyondEndWriteIsNotServed
 TARGET: OpenLeafIsWhole
 CLASS: Invariant
 SUMMARY: an acknowledged write is in no row

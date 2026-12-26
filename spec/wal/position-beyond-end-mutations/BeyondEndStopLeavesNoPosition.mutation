@@ -1,0 +1,14 @@
+# Pairs with TypeOK. It shows that the read position is checked against its domain.
+MODULE: BeyondEndStopLeavesNoPosition
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a leaf that stops leaves a read position that no log has
+PERTURBS: Stop
+
+--- FIND
+    /\ up' = "down"
+    /\ rp' = -1
+--- REPLACE
+    /\ up' = "down"
+    /\ rp' = MaxOff \* MUTATION
+--- END

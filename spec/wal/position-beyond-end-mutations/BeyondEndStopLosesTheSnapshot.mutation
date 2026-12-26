@@ -1,5 +1,5 @@
 # Pairs with TrimmedIsStored.
-MODULE: StopLosesTheSnapshot
+MODULE: BeyondEndStopLosesTheSnapshot
 TARGET: TrimmedIsStored
 CLASS: Invariant
 SUMMARY: the snapshot goes away with the leaf
