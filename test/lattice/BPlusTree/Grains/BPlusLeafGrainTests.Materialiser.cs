@@ -218,8 +218,8 @@ public partial class BPlusLeafGrainTests
         // is empty AND no snapshot rehydrated, on the post-restart
         // path). With a populated cache, the persisted checkpoint
         // is by construction coherent with the cache and replay
-        // must short-circuit when head <= checkpoint.
-        var coord = BuildCoordinator(head: 7);
+        // must short-circuit when no record lies above the checkpoint.
+        var coord = BuildCoordinator(head: 8);
         var (grain, state, _, _) = CreateGrainWithMaterialiser(coord, persistedCheckpoint: 7);
         grain.EntriesForTest["seed"] = new LwwValue<byte[]>
         {
@@ -1174,14 +1174,14 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task Materialiser_publishes_cursor_via_activation_hook_when_no_replay_required()
     {
-        // The opposite path: head <= checkpoint so the materialiser
+        // The opposite path: no record above the checkpoint, so the materialiser
         // does NOT advance, so SetCheckpointOffsetAsync never fires.
         // The activation hook's explicit publish must run so the WAL
         // GC sees the leaf eagerly. This test exercises the warm-leaf
         // re-activation case where the projection clock has already
         // advanced from a prior activation.
         var reporter = Substitute.For<ILeafCursorReporter>();
-        var coord = BuildCoordinator(head: 5);
+        var coord = BuildCoordinator(head: 6);
         var (grain, _, _, _) = CreateGrainWithMaterialiser(
             coord,
             persistedCheckpoint: 5,

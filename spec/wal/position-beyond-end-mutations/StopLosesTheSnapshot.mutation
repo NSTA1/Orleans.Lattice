@@ -1,0 +1,15 @@
+# Pairs with TrimmedIsStored.
+MODULE: StopLosesTheSnapshot
+TARGET: TrimmedIsStored
+CLASS: Invariant
+SUMMARY: the snapshot goes away with the leaf
+PERTURBS: Stop
+
+--- FIND
+    /\ cache' = {}
+    /\ UNCHANGED <<log, stored, ghosts>>
+--- REPLACE
+    /\ cache' = {}
+    /\ snap' = NoSnapshot
+    /\ UNCHANGED <<log, row, ghosts>>
+--- END

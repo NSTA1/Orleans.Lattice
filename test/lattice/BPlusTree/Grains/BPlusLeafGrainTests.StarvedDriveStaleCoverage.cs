@@ -158,6 +158,7 @@ public partial class BPlusLeafGrainTests
         var logs = new RecordingLoggerFactory();
         var (grain, state, published) =
             CreateCoveredLeafWithPinCapture(wal.Coordinator, coverageOffset: 0L, logs);
+        wal.GrowTo(0);
 
         await ActivateAsync(grain);
 

@@ -57,7 +57,7 @@ public class BPlusLeafGrainColdActivationAdmissionTests
         snapshotStub.LoadAsync(Arg.Any<CancellationToken>()).Returns(_ => load());
 
         var coord = Substitute.For<ILeafReplayCoordinatorGrain>();
-        coord.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(walHead));
+        coord.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(FakeLogEnd.Above(walHead, projectionCheckpoint)));
         coord.ReadSliceAsync(
                 Arg.Any<long>(),
                 Arg.Any<long>(),

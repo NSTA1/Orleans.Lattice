@@ -57,6 +57,15 @@ internal interface ILeafSnapshotStorageGrain : IGrainWithGuidKey
     Task<LeafSnapshotSaveOutcome> SaveAsync(LeafSnapshotBlob blob, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Lowers what the stored snapshot claims to <paramref name="ceilings"/>, per partition, and keeps its rows. The one
+    /// exception to the rule that coverage never falls: a claim beyond the end of the log is false (issue #7037). The leaf
+    /// has to have taken its pin back before. Writes nothing when no claim lies above its ceiling.
+    /// </summary>
+    /// <param name="ceilings">The highest claim that may stay, per partition; a partition beyond the array keeps its claim.</param>
+    /// <param name="cancellationToken">Cancellation token observed before the write.</param>
+    Task LowerClaimsAsync(long[] ceilings, CancellationToken cancellationToken);
+
+    /// <summary>
     /// Returns the most recently persisted snapshot for this leaf,
     /// or <see langword="null"/> when no snapshot has ever been
     /// captured (or after a successful <see cref="ClearAsync"/>).

@@ -240,7 +240,7 @@ public partial class BPlusLeafGrainTests
         {
             coord.GetHeadOffsetAsync(Arg.Any<CancellationToken>())
                 .Returns(_ => Task.FromResult(
-                    walHead?.Invoke() ?? (persistedCheckpoint < 0 ? 0L : persistedCheckpoint)));
+                    FakeLogEnd.Above(walHead?.Invoke() ?? 0, persistedCheckpoint)));
             coord.GetTailOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(0L));
             coord.ReadSliceAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
                 .Returns(Task.FromResult<IReadOnlyList<CommitLogSliceEntry>>(Array.Empty<CommitLogSliceEntry>()));

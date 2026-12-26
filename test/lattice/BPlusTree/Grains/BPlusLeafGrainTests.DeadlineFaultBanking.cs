@@ -32,11 +32,11 @@ public partial class BPlusLeafGrainTests
             new(20L, BuildCommittedSet("dl-b", Encoding.UTF8.GetBytes("v-b"), treeId: ColdBankTreeId)),
             new(ColdBankReReachedOffset, BuildCommittedSet("dl-c", Encoding.UTF8.GetBytes("v-c"), treeId: ColdBankTreeId)),
         };
-        ReachableWalFixture.EnsureReachable(90L, slice);
+        ReachableWalFixture.EnsureReachable(101L, slice);
 
         var reads = 0;
         var partition0 = Substitute.For<ILeafReplayCoordinatorGrain>();
-        partition0.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(90L));
+        partition0.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(101L));
         partition0.GetTailOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(0L));
         partition0.ReadSliceAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(_ => Interlocked.Increment(ref reads) == 1
@@ -89,13 +89,13 @@ public partial class BPlusLeafGrainTests
                 CountTaggedForTree(failureReasons, value, tags, LatticeMetrics.TagReason)));
 
         var partition0 = Substitute.For<ILeafReplayCoordinatorGrain>();
-        partition0.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(90L));
+        partition0.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(101L));
         partition0.GetTailOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(0L));
         partition0.ReadSliceAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns<Task<IReadOnlyList<CommitLogSliceEntry>>>(_ => throw new ReplaySliceReadDeadlineExceededException(
                 ColdBankTreeId, 0, -1L, TimeSpan.FromSeconds(20)));
         var partition1 = Substitute.For<ILeafReplayCoordinatorGrain>();
-        partition1.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(0L));
+        partition1.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(201L));
         partition1.GetTailOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(0L));
         partition1.ReadSliceAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IReadOnlyList<CommitLogSliceEntry>>(Array.Empty<CommitLogSliceEntry>()));

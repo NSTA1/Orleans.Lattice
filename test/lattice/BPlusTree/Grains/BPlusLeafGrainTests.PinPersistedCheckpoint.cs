@@ -267,6 +267,7 @@ public partial class BPlusLeafGrainTests
     {
         var wal = new GrowingWal();
         var (grain, state, published, durableWrites) = CreateCoalescingLeafWithPinCapture(wal.Coordinator);
+        wal.GrowTo(0);
 
         await ActivateAsync(grain);
         Assert.That(state.State.ProjectionCheckpointOffset, Is.EqualTo(0L),

@@ -1,0 +1,12 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: ClaimStaysHigh
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: the snapshot keeps the false claim, and the leaf reads on from there
+PERTURBS: LowerSnapshot
+
+--- FIND
+!.claim = Min(@, tail - 1)]
+--- REPLACE
+!.claim = @]
+--- END

@@ -99,6 +99,8 @@ public partial class BPlusLeafGrainTests
             return inner.CommitStagedSnapshotAsync(manifest, cancellationToken);
         }
 
+        public Task LowerClaimsAsync(long[] ceilings, CancellationToken cancellationToken) => inner.LowerClaimsAsync(ceilings, cancellationToken);
+
         public Task<LeafSnapshotBlob?> LoadAsync(CancellationToken cancellationToken)
             => inner.LoadAsync(cancellationToken);
 

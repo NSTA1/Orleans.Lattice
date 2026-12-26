@@ -490,7 +490,8 @@ gaps, states its full scope.
     still open (`WalReopenPastGap`); when a leaf whose log was trimmed may open, and where it
     starts to read (`WalBirthPosition`); from where the halves of a divided leaf read on when
     leaves divide faster than they read (`WalDivisionPosition`); what a trim may take where a leaf holds
-    nothing yet (`WalEmptyPin`); the grain that stores a leaf's snapshot, whose writes can
+    nothing yet (`WalEmptyPin`); a leaf whose stored position lies beyond the end of its log
+    (`WalPositionBeyondEnd`); the grain that stores a leaf's snapshot, whose writes can
     fail and which can be replaced in the middle of a save (`WalSnapshotStore`,
     [`spec/snapshot-store/`](../../spec/snapshot-store/README.md)); the two phases in which the
     Azure Table log provider stores a batch, with a second silo on the shard (`WalTwoPhaseCommit`,

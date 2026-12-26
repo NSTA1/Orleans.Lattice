@@ -1,0 +1,12 @@
+# Pairs with ClaimIsWhole.
+MODULE: SaveLacksARow
+TARGET: ClaimIsWhole
+CLASS: Invariant
+SUMMARY: a snapshot claims more than its rows hold
+PERTURBS: Save
+
+--- FIND
+claim |-> rp, rows |-> cache]
+--- REPLACE
+claim |-> rp, rows |-> cache \ {rp}]
+--- END

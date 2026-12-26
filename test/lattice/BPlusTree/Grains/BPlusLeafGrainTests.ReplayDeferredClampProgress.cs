@@ -170,7 +170,8 @@ public partial class BPlusLeafGrainTests
     /// </summary>
     private static ILeafReplayCoordinatorGrain[] BuildDeferredClampCoordinators(
         Action<int>? onPartitionZeroRead,
-        long deferredAt)
+        long deferredAt,
+        long partitionOneCheckpoint)
     {
         var p0 = new CommitLogSliceEntry[12];
         for (var i = 1; i <= 12; i++)
@@ -192,7 +193,7 @@ public partial class BPlusLeafGrainTests
         return
         [
             BuildObservableCoordinator(head: 13, sliceSize: 4, tail: 0, onRead: onPartitionZeroRead, p0),
-            BuildObservableCoordinator(head: 9, sliceSize: 4, tail: 0, onRead: null, p1),
+            BuildObservableCoordinator(head: FakeLogEnd.Above(9, partitionOneCheckpoint), sliceSize: 4, tail: 0, onRead: null, p1),
             BuildObservableCoordinator(head: 21, sliceSize: 4, tail: 0, onRead: null, p2),
         ];
     }
@@ -253,7 +254,8 @@ public partial class BPlusLeafGrainTests
                 if (read >= succeedReads)
                     cts.Cancel();
             },
-            deferredAt);
+            deferredAt,
+            seededLedgerPartitionCheckpoint ?? 0);
 
         var store = new InMemorySnapshotStore();
         var grain = BuildFlushCeilingLeaf(

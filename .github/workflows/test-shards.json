@@ -420,7 +420,7 @@
         "tlc": true,
         "tiers": ["deterministic"],
         "includeCategories": ["TlcShardWalLeafPosition"],
-        "note": "Every base, variant and mutation of WalBirthPosition, WalDivisionPosition, WalEmptyPin, WalReopenPastGap and WalSnapshotStore (epic #6938): where a leaf reads on in its log, and what its snapshot claims."
+        "note": "Every base, variant and mutation of WalBirthPosition, WalDivisionPosition, WalEmptyPin, WalPositionBeyondEnd, WalReopenPastGap and WalSnapshotStore (epic #6938): where a leaf reads on in its log, and what its snapshot claims."
       },
       {
         "shard": "formal-tlc-wal-delete-order",

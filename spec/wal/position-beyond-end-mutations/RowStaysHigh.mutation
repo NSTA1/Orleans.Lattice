@@ -1,0 +1,12 @@
+# Pairs with PositionsAreTrue.
+MODULE: RowStaysHigh
+TARGET: PositionsAreTrue
+CLASS: Invariant
+SUMMARY: the row keeps the false position
+PERTURBS: LowerRow
+
+--- FIND
+    /\ row' = Min(row, tail - 1)
+--- REPLACE
+    /\ row' = row
+--- END

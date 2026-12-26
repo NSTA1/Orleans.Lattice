@@ -79,6 +79,8 @@ public partial class BPlusLeafGrainTests
         public Task<int> StageSnapshotSegmentAsync(byte[] frame, int rowCount, CancellationToken cancellationToken)
             => inner.StageSnapshotSegmentAsync(frame, rowCount, cancellationToken);
 
+        public Task LowerClaimsAsync(long[] ceilings, CancellationToken cancellationToken) => inner.LowerClaimsAsync(ceilings, cancellationToken);
+
         public Task<LeafSnapshotBlob?> LoadAsync(CancellationToken cancellationToken)
             => inner.LoadAsync(cancellationToken);
 

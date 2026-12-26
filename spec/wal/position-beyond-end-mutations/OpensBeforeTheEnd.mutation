@@ -1,0 +1,13 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: OpensBeforeTheEnd
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: the leaf serves calls before it has read its log to the end
+PERTURBS: OpeningEnds
+
+--- FIND
+    /\ up = "reading"
+    /\ rp + 1 >= head
+--- REPLACE
+    /\ up = "reading"
+--- END

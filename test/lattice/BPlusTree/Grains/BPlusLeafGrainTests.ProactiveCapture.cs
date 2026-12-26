@@ -54,7 +54,7 @@ public partial class BPlusLeafGrainTests
                 }));
 
         var coord = Substitute.For<ILeafReplayCoordinatorGrain>();
-        coord.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(walHead));
+        coord.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(FakeLogEnd.Above(Math.Max(walHead, (durableCoverage ?? -1) + 1), persistedCheckpoint)));
         coord.ReadSliceAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IReadOnlyList<CommitLogSliceEntry>>(Array.Empty<CommitLogSliceEntry>()));
 
@@ -400,7 +400,7 @@ public partial class BPlusLeafGrainTests
             .ThrowsAsync(new InvalidOperationException("transient storage failure"));
 
         var coord = Substitute.For<ILeafReplayCoordinatorGrain>();
-        coord.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(3L));
+        coord.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(4L));
         coord.ReadSliceAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IReadOnlyList<CommitLogSliceEntry>>(Array.Empty<CommitLogSliceEntry>()));
 

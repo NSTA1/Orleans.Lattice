@@ -504,6 +504,7 @@ public partial class BPlusLeafGrainTests
         // differ in exactly one input.
         var wal = new GrowingWal();
         var (grain, state) = CreateCoveredLeaf(wal.Coordinator, coverageOffset: 0L);
+        wal.GrowTo(0);
 
         await ActivateAsync(grain);
         wal.GrowTo(3);

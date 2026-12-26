@@ -1,0 +1,12 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: CorrectionDropsTheSnapshot
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: the false snapshot is thrown away with its rows, although the log no longer has all of them
+PERTURBS: LowerSnapshot
+
+--- FIND
+    /\ snap' = [snap EXCEPT !.claim = Min(@, tail - 1)]
+--- REPLACE
+    /\ snap' = NoSnapshot
+--- END

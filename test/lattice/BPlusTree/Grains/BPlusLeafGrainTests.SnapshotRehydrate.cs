@@ -34,7 +34,7 @@ public partial class BPlusLeafGrainTests
         snapshotStub.LoadAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(preloadedSnapshot));
 
         var coord = Substitute.For<ILeafReplayCoordinatorGrain>();
-        coord.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(walHead));
+        coord.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(FakeLogEnd.Above(walHead, persistedCheckpoint, preloadedSnapshot)));
         coord.ReadSliceAsync(
                 Arg.Any<long>(),
                 Arg.Any<long>(),

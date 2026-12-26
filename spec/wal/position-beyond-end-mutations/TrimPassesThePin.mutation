@@ -1,0 +1,12 @@
+# Pairs with TrimmedIsStored.
+MODULE: TrimPassesThePin
+TARGET: TrimmedIsStored
+CLASS: Invariant
+SUMMARY: the trim takes the record after the pin too
+PERTURBS: Trim
+
+--- FIND
+tail' = Min(pin + 1, head)
+--- REPLACE
+tail' = Min(pin + 2, head)
+--- END

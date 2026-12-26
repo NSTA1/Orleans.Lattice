@@ -655,7 +655,8 @@ from this specification.**
 - **A stored position beyond the end of the log.** The model has none: every checkpoint comes from
   this log. In production a tree with CRDT values that was
   resized online, or restored by a switch to a copy, can hold one (#7034). The leaf then skips what is written below
-  it, and acknowledged writes are lost in a crash. Nothing notices such a position, a known issue (#7037).
+  it, and acknowledged writes are lost in a crash. An opening notices and corrects such a position while the log
+  is still shorter (#7037, `WalPositionBeyondEnd`).
   Production symbols: `BPlusLeafGrain.ResolveDurablePinForPartition`, `LeafNodeState.ProjectionCheckpointOffsetsByPartition`.
 - **The live checkpoint advance (epic #5605).** The model's checkpoint advances only
   by `ReadStep`. Production also advances an armed leaf's checkpoint over its own

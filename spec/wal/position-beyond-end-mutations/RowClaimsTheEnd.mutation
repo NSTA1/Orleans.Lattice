@@ -1,0 +1,12 @@
+# Pairs with PositionsAreTrue.
+MODULE: RowClaimsTheEnd
+TARGET: PositionsAreTrue
+CLASS: Invariant
+SUMMARY: the row names the next offset, which is not written yet
+PERTURBS: StoreRow
+
+--- FIND
+row' = Max(row, rp)
+--- REPLACE
+row' = Min(head, MaxOff - 1)
+--- END

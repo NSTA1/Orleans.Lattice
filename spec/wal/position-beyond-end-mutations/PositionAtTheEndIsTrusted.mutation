@@ -1,0 +1,12 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: PositionAtTheEndIsTrusted
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: a position exactly at the end counts as true, and the next record is skipped
+PERTURBS: Open
+
+--- FIND
+BeyondTheEnd == Highest > head - 1
+--- REPLACE
+BeyondTheEnd == Highest > head
+--- END

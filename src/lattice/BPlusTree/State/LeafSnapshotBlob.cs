@@ -419,6 +419,13 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     [Id(21)] public BatchOpenElsewhere[]? StampsOfBatchesOpenElsewhere { get; set; }
 
     /// <summary>
+    /// Whether claims of this snapshot were lowered because they lay beyond the end of the log (issue #7037). Only then is a
+    /// snapshot loaded that claims nothing: its rows may be in no log. Earlier builds stored snapshots without a claim too,
+    /// and left them behind when their leaf was cleared; those stay unread. The next capture does not carry the mark.
+    /// </summary>
+    [Id(22)] public bool ClaimsWereLowered { get; set; }
+
+    /// <summary>
     /// <see langword="true"/> when this blob is a segmented manifest whose rows
     /// live in separate segment grains rather than inline.
     /// <para>
@@ -428,6 +435,23 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     /// </para>
     /// </summary>
     internal bool IsSegmented() => SegmentCount > 0;
+
+    /// <summary>
+    /// This snapshot with no claim above <paramref name="ceilings"/>, and with the same rows; the same instance when none is
+    /// (issue #7037).
+    /// </summary>
+    internal LeafSnapshotBlob WithClaimsUpTo(long[] ceilings)
+    {
+        var claims = SnapshotOffsetsByPartition is { Length: > 0 } stored ? stored : [ScalarOffsetOrSentinel()];
+        if (!claims.Where((claim, partition) => partition < ceilings.Length && claim > ceilings[partition]).Any())
+            return this;
+
+        var lowered = (LeafSnapshotBlob)MemberwiseClone();
+        lowered.SnapshotOffsetsByPartition = [.. claims.Select((claim, partition) => partition < ceilings.Length ? Math.Min(claim, ceilings[partition]) : claim)];
+        lowered.SnapshotOffset = NormalizeScalarOffset(lowered.SnapshotOffsetsByPartition[0]);
+        lowered.ClaimsWereLowered = true;
+        return lowered;
+    }
 
     /// <summary>
     /// <see langword="true"/> when this blob claims to carry its rows as a

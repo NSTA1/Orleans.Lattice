@@ -100,14 +100,14 @@ public partial class BPlusLeafGrainTests
                 ? Task.FromException<LeafSnapshotSaveOutcome>(new InvalidOperationException("snapshot store unavailable"))
                 : Task.FromResult(LeafSnapshotSaveOutcome.Kept));
 
-        // The WAL head sits at the persisted checkpoint and the slice read is
+        // The WAL ends at the persisted checkpoint and the slice read is
         // empty, so the activation replay applies nothing and `advanced` stays
         // false - the precondition for reaching the seed at all. A tail of 0
         // keeps the snapshot rehydrate on its decline path, which still records
         // durable coverage (that is the point: coverage is available here).
         var coord = Substitute.For<ILeafReplayCoordinatorGrain>();
         coord.GetHeadOffsetAsync(Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(Math.Max(0L, persistedCheckpoint)));
+            .Returns(Task.FromResult(FakeLogEnd.Above(0, persistedCheckpoint, snapshot)));
         coord.GetTailOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(0L));
         coord.ReadSliceAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IReadOnlyList<CommitLogSliceEntry>>(Array.Empty<CommitLogSliceEntry>()));

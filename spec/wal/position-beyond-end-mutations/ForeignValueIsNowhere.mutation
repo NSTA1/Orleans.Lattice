@@ -1,0 +1,12 @@
+# Pairs with OpenLeafIsWhole. This is what #7034 did to a leaf without a later snapshot.
+MODULE: ForeignValueIsNowhere
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: a value whose record went to the other log is not in the snapshot either
+PERTURBS: TakesAForeignPosition
+
+--- FIND
+!.rows = @ \cup {Elsewhere}]
+--- REPLACE
+!.rows = @]
+--- END

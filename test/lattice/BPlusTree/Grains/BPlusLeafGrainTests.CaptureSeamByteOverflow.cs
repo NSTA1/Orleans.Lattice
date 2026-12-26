@@ -164,7 +164,7 @@ public sealed partial class BPlusLeafGrainCaptureSeamByteOverflowTests
 
         var coord = Substitute.For<ILeafReplayCoordinatorGrain>();
         coord.GetHeadOffsetAsync(Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(persistedCheckpoint < 0 ? 0L : persistedCheckpoint));
+            .Returns(Task.FromResult(FakeLogEnd.Above(1, persistedCheckpoint)));
         coord.GetTailOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(0L));
         coord.ReadSliceAsync(
                 Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())

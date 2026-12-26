@@ -182,11 +182,11 @@ public partial class BPlusLeafGrainTests
             new(40L, BuildCommittedSet("cold-d", Encoding.UTF8.GetBytes("v-d"), treeId: ColdBankTreeId)),
             new(ColdBankResumedOffset, BuildCommittedSet("cold-e", Encoding.UTF8.GetBytes("v-e"), treeId: ColdBankTreeId)),
         };
-        ReachableWalFixture.EnsureReachable(90L, resumeSlice);
+        ReachableWalFixture.EnsureReachable(101L, resumeSlice);
 
         var resumedReads = 0;
         var partition0 = Substitute.For<ILeafReplayCoordinatorGrain>();
-        partition0.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(90L));
+        partition0.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(101L));
         partition0.GetTailOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(0L));
         partition0.ReadSliceAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(_ => Interlocked.Increment(ref resumedReads) == 1
@@ -197,7 +197,7 @@ public partial class BPlusLeafGrainTests
         // is re-read in full. An empty partition keeps that re-read trivial;
         // the loss-free-ness of the reset is already covered elsewhere.
         var partition1 = Substitute.For<ILeafReplayCoordinatorGrain>();
-        partition1.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(0L));
+        partition1.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(201L));
         partition1.GetTailOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(0L));
         partition1.ReadSliceAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<IReadOnlyList<CommitLogSliceEntry>>(Array.Empty<CommitLogSliceEntry>()));
@@ -262,8 +262,8 @@ public partial class BPlusLeafGrainTests
 
         var reads = 0;
         var partition0 = Substitute.For<ILeafReplayCoordinatorGrain>();
-        ReachableWalFixture.EnsureReachable(90L, slice);
-        partition0.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(90L));
+        ReachableWalFixture.EnsureReachable(101L, slice);
+        partition0.GetHeadOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(101L));
         partition0.GetTailOffsetAsync(Arg.Any<CancellationToken>()).Returns(Task.FromResult(0L));
         partition0.ReadSliceAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(_ =>

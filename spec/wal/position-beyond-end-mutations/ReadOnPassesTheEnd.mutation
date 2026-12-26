@@ -1,0 +1,16 @@
+# Pairs with PositionsAreTrue.
+MODULE: ReadOnPassesTheEnd
+TARGET: PositionsAreTrue
+CLASS: Invariant
+SUMMARY: an open leaf that reads on counts an offset as read that is not written yet
+PERTURBS: ReadOn
+
+--- FIND
+    /\ rp + 1 < head
+    /\ rp' = rp + 1
+    /\ UNCHANGED <<log, stored, up, cache, ghosts>>
+--- REPLACE
+    /\ rp + 1 < MaxOff
+    /\ rp' = rp + 1
+    /\ UNCHANGED <<log, stored, up, cache, ghosts>>
+--- END

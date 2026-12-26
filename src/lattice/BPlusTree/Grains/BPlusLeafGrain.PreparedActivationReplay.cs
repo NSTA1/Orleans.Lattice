@@ -64,10 +64,14 @@ internal sealed partial class BPlusLeafGrain
 
                 census?.Lap(ActivationReplayCensus.Phase.Cut);
                 if (cutFirst is { } taken)
+                {
+                    ThrowIfAPositionIsBeyondTheLog(taken.Sweep, partitionCount);
                     return new PreparedActivationReplay(taken.Sweep, taken.Advanced, taken.ReadCap, census);
+                }
 
                 // No cut was read, so nothing was stamped: probe the heads as before.
                 var probedSweep = await BuildPassOneSweepOrderAsync(treeId, partitionCount, checkpointOverride: null, default, atActivation: true, cancellationToken);
+                ThrowIfAPositionIsBeyondTheLog(probedSweep, partitionCount);
                 census?.Lap(ActivationReplayCensus.Phase.Sweep);
                 return new PreparedActivationReplay(probedSweep, false, default, census);
             }
