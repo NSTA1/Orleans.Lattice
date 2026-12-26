@@ -828,7 +828,8 @@ and the library asks again. So it returns the committed value a little later
 
 A scan or a count waits for such values for ten seconds in all. If one does not
 come by then, it answers without it and logs a warning: the key then shows its
-value from before the saga, or not at all. This can happen while a cluster is
+value from before the saga, or not at all, or a count counts it twice. This can
+happen while a cluster is
 being upgraded, because a leaf of an older build does not pass on a delete whose
 key has moved. A read of the key itself does not give up like that; it fails with
 `StaleShardRoutingException`.

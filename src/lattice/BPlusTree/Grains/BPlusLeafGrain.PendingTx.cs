@@ -3256,7 +3256,6 @@ internal sealed partial class BPlusLeafGrain
 
         // A leaf cache answers for a key without a row itself unless it knows of the marker.
         BumpLocalRevision();
-        _markerInstalls++;
     }
 
     /// <summary>
@@ -3405,15 +3404,11 @@ internal sealed partial class BPlusLeafGrain
     /// value the gate exists to hide.
     /// </para>
     /// </summary>
-    private async ValueTask<bool> IsShadowedReadSafeAsync(
-        string key, HybridLogicalClock rowStamp, HashSet<Guid> sagas, bool forScan = false)
+    private async ValueTask<bool> IsShadowedReadSafeAsync(string key, HybridLogicalClock rowStamp, HashSet<Guid> sagas)
     {
         await EnsureTerminalWitnessHydratedAsync();
         foreach (var txid in sagas.ToArray())
         {
-            if (forScan && _scansRefusedFor?.TryGetValue(txid, out var since) == true && since == ScansGaveUp)
-                continue;
-
             var status = await ResolvePendingStatusAsync(txid);
             // Per-saga safety is the shared, dependency-free
             // ShadowedMigrationReadGuard rule (see #1591): a committed saga is safe
@@ -3428,11 +3423,7 @@ internal sealed partial class BPlusLeafGrain
             var incorporated = ShadowedMigrationReadGuard.RowIncorporatesMarkedPrepare(
                 rowStamp, ShadowMarkerStamp(key, txid));
             if (!ShadowedMigrationReadGuard.IsSagaSafe(status, terminalApplied, incorporated))
-            {
-                if (forScan && ScansGiveUpOn(txid))
-                    continue;
                 return false;
-            }
 
             // Nothing else may remove it any more. A marker of this batch that came during the call is
             // as void, and one of another batch stays.
@@ -3479,49 +3470,120 @@ internal sealed partial class BPlusLeafGrain
 
         _scansRefusedFor[batch] = ScansGaveUp;
         ResolveLogger()?.LogWarning(
-            "Leaf {Leaf} of tree {TreeId} still has no value for {Keys} keys of the committed atomic batch {TransactionId}. Scans and "
-            + "counts no longer wait for it and may show such a key with its value from before the batch, or not at all.",
-            context.GrainId, state.State.TreeId, _shadowedSagas?.Values.Count(batches => batches.Contains(batch)) ?? 0, batch);
+            "Leaf {Leaf} of tree {TreeId} has waited too long for the values of the committed atomic batch {TransactionId} ({Keys} "
+            + "marked keys). Scans and counts no longer wait for them. They may show such a key with its value from before the "
+            + "batch, or not at all, and count it twice.",
+            context.GrainId, state.State.TreeId, batch, _shadowedSagas?.Values.Count(batches => batches.Contains(batch)) ?? 0);
         return true;
     }
 
-    /// <summary>How often markers were installed here.</summary>
-    private int _markerInstalls;
-
     /// <summary>
-    /// The same for a scan or a count of [<paramref name="from"/>, <paramref name="to"/>), if its caller asks
-    /// again. Call it right before the rows are read. Costs a null check unless this leaf has markers.
+    /// <see cref="SnapshotPendingForReadAsync"/> for a scan or a count of [<paramref name="from"/>,
+    /// <paramref name="to"/>). If its caller asks again, it also refuses the read while a committed value is
+    /// missing in the range. Nothing is awaited between the last look at markers and prepares and the
+    /// return, so the rows the caller reads in the same turn are the ones judged here. Costs two checks
+    /// unless this leaf has markers or prepares.
     /// </summary>
-    private ValueTask ThrowIfCommittedValueIsMissingInRangeAsync(string? from, string? to) =>
-        _shadowedSagas is { Count: > 0 } ? new(CheckMarkersInRangeAsync(from, to)) : ValueTask.CompletedTask;
-
-    private async Task CheckMarkersInRangeAsync(string? from, string? to)
+    private async ValueTask<(Dictionary<Guid, TxStatus> outcomes, Dictionary<string, (Guid txid, LwwValue<byte[]> value)> pendingKeys)>
+        SnapshotForRangeReadAsync(string? from, string? to)
     {
-        // The answer rests on the batches' decisions, which change with nothing written here, so no later
-        // walk may be served it again.
-        PublishLeafTransactionalRead(context.GrainId);
-        if (!LatticeMissingValueContext.IsActive)
-            return;
-
-        int installs;
-        do
+        Dictionary<Guid, TxStatus>? asked = null;
+        while (true)
         {
-            // A division can bring more rows and markers while the registry is asked.
-            installs = _markerInstalls;
-            foreach (var key in _shadowedSagas?.Keys.ToArray() ?? [])
+            // Each look asks about every batch that has a prepare by then. With a scan's own view a batch that
+            // came since is not in it and counts as undecided, which is right: when the view was taken, the
+            // batch had not committed. A new marker's batch is asked about in the next round.
+            var read = await SnapshotPendingForReadAsync();
+            var hasMarkers = _shadowedSagas is { Count: > 0 };
+            if (!hasMarkers && read.pendingKeys.Count == 0)
+                return read;
+
+            // The answer rests on the batches' decisions, which change with nothing written here, so no
+            // later walk may be served it again.
+            if (hasMarkers)
+                PublishLeafTransactionalRead(context.GrainId);
+            if (!LatticeMissingValueContext.IsActive)
+                return read;
+
+            if (UnaskedMarkersInRange(from, to, read.outcomes, asked) is { } unasked)
             {
-                if ((from is null || string.CompareOrdinal(key, from) >= 0)
+                await EnsureTerminalWitnessHydratedAsync();
+                asked ??= [];
+                foreach (var batch in unasked)
+                    asked[batch] = await ResolvePendingStatusAsync(batch);
+                continue;
+            }
+
+            // The leaf that a division gave the key to answers for it once the batch's value has come there.
+            // Named from here as well, the key would count twice if that happens between the two leaves. It is
+            // not left to that leaf alone: one of an older build does not know that a value is missing.
+            foreach (var (key, (batch, prepared)) in read.pendingKeys)
+            {
+                if (!prepared.IsTombstone
+                    && !DeclaresKey(key)
+                    && (from is null || string.CompareOrdinal(key, from) >= 0)
                     && (to is null || string.CompareOrdinal(key, to) < 0)
-                    && DeclaresKey(key)
-                    && (!Cache.TryGetRow(key, out var row) || row.IsMigrated)
-                    && TryGetShadowedSagas(key, out var sagas)
-                    && !await IsShadowedReadSafeAsync(key, row.Timestamp, sagas, forScan: true))
+                    && read.outcomes.TryGetValue(batch, out var status) && status == TxStatus.Committed
+                    && !IsRecentlyTerminal(batch)
+                    && !ScansGiveUpOn(batch))
                 {
                     throw new StaleShardRoutingException(-1, -1, -1);
                 }
             }
+
+            return read;
         }
-        while (installs != _markerInstalls);
+    }
+
+    /// <summary>
+    /// The batches with a marker in [<paramref name="from"/>, <paramref name="to"/>) that are not in
+    /// <paramref name="asked"/> yet, or <see langword="null"/>. Refuses the read if one that is in it has
+    /// committed a value that has not come here.
+    /// </summary>
+    private HashSet<Guid>? UnaskedMarkersInRange(
+        string? from, string? to, Dictionary<Guid, TxStatus> outcomes, Dictionary<Guid, TxStatus>? asked)
+    {
+        HashSet<Guid>? unasked = null;
+        HashSet<Guid>? aborted = null;
+        foreach (var (key, batches) in _shadowedSagas ?? [])
+        {
+            if ((from is not null && string.CompareOrdinal(key, from) < 0)
+                || (to is not null && string.CompareOrdinal(key, to) >= 0)
+                || !DeclaresKey(key)
+                || (Cache.TryGetRow(key, out var row) && !row.IsMigrated))
+            {
+                continue;
+            }
+
+            foreach (var batch in batches)
+            {
+                if (_scansRefusedFor?.TryGetValue(batch, out var since) == true && since == ScansGaveUp)
+                    continue;
+
+                if (asked is null || !asked.TryGetValue(batch, out var status))
+                {
+                    (unasked ??= []).Add(batch);
+                    continue;
+                }
+
+                // A batch that also has a prepare here is judged once for both.
+                if (outcomes.TryGetValue(batch, out var judged))
+                    status = judged;
+                if (status == TxStatus.Aborted)
+                {
+                    (aborted ??= []).Add(batch);
+                    continue;
+                }
+
+                var incorporated = ShadowedMigrationReadGuard.RowIncorporatesMarkedPrepare(row.Timestamp, ShadowMarkerStamp(key, batch));
+                if (!ShadowedMigrationReadGuard.IsSagaSafe(status, IsTerminalWitnessed(batch, key), incorporated) && !ScansGiveUpOn(batch))
+                    throw new StaleShardRoutingException(-1, -1, -1);
+            }
+        }
+
+        foreach (var batch in aborted ?? [])
+            ClearSagaShadow(batch);
+        return unasked;
     }
 
     private async Task ThrowUnlessShadowedReadIsSafeAsync(string key, HybridLogicalClock rowStamp, HashSet<Guid> sagas)
