@@ -8,9 +8,9 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 public partial class BPlusLeafGrainTests
 {
     [Test]
-    public async Task A_counter_that_is_cleaned_up_while_it_is_changed_reads_the_same_after_an_opening(
+    public Task A_counter_that_is_cleaned_up_while_it_is_changed_reads_the_same_after_an_opening(
         [Values] bool expired, [Values("no clean-up", "the change comes after the clean-up", "the change is stored first", "the clean-up is stored first", "the clean-up ends first")] string order,
-        [Values] bool undeclared, [Values] bool lives, [ValueSource(nameof(WaysToReadTheLog))] string how)
+        [Values] bool undeclared, [Values] bool lives, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 1, 1) { Undeclared = undeclared };
         await it.OpenAsync();
@@ -74,14 +74,14 @@ public partial class BPlusLeafGrainTests
         await it.PadAsync();
         var opened = await ReadAfterAsync(it, how, it.Key);
         Assert.That(opened, Is.EqualTo(open), "after an opening");
-    }
+    });
 
     /// <summary>The same with the change of an atomic batch. Its end is in the log before the leaf hears of it.</summary>
     [Test]
-    public async Task A_counter_that_is_cleaned_up_while_a_batch_changes_it_reads_the_same_after_an_opening(
+    public Task A_counter_that_is_cleaned_up_while_a_batch_changes_it_reads_the_same_after_an_opening(
         [Values] bool expired,
         [Values("no clean-up", "before it is staged", "while it is staged", "between its end and the news of it", "logged before its end, ends after it", "logged before the news of it, ends after it")] string cleaned,
-        [ValueSource(nameof(WaysToReadTheLog))] string how, [Values(0, 1)] int readLast)
+        [ValueSource(nameof(WaysToReadTheLog))] string how, [Values(0, 1)] int readLast) => OneTurnAtATimeAsync(async () =>
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 1, readLast);
         await it.OpenAsync();
@@ -126,7 +126,7 @@ public partial class BPlusLeafGrainTests
         await it.PadAsync();
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(open), "after an opening");
         Assert.That(open, Is.EqualTo(5).Or.EqualTo(expired ? 13 : 5));
-    }
+    });
 
     /// <summary>The expired row came as a copy. One that a silo of v10.6.0 sends during an upgrade does not say what had been deleted under it, and is not covered.</summary>
     [Test]

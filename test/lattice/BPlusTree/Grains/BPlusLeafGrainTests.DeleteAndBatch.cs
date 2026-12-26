@@ -255,7 +255,7 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>Only a CRDT change of a key the delete reaches waits, and the wait ends also when the delete fails.</summary>
     [Test]
-    public async Task A_change_waits_only_for_a_delete_of_its_key_and_not_beyond_its_failure([Values] bool range, [Values] bool undeclared)
+    public Task A_change_waits_only_for_a_delete_of_its_key_and_not_beyond_its_failure([Values] bool range, [Values] bool undeclared) => OneTurnAtATimeAsync(async () =>
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range, 1, 1) { Undeclared = undeclared };
         await it.OpenAsync();
@@ -272,14 +272,14 @@ public partial class BPlusLeafGrainTests
         Assert.That(async () => await delete, Throws.InstanceOf<TimeoutException>());
         await write;
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(9), "the delete was never acknowledged");
-    }
+    });
 
     /// <summary>
     /// The key moves to a new leaf while its write is being logged. The range delete was applied
     /// here before that, so the new leaf gets the delete and not the value.
     /// </summary>
     [Test]
-    public async Task A_write_the_range_delete_reached_is_deleted_also_when_its_key_moves_meanwhile([Values] bool inBatches)
+    public Task A_write_the_range_delete_reached_is_deleted_also_when_its_key_moves_meanwhile([Values] bool inBatches) => OneTurnAtATimeAsync(async () =>
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, 1, 1) { WritesInBatches = inBatches };
         await it.OpenAsync();
@@ -296,7 +296,7 @@ public partial class BPlusLeafGrainTests
 
         await it.Leaf.Sibling.Received(1).MergeManyAsync(
             Arg.Is<Dictionary<string, LwwValue<byte[]>>>(moved => moved.Count == 1 && moved[it.Key].IsTombstone), false);
-    }
+    });
 
     /// <summary>A key is written again, and that waits for the log while a range delete removes the key, and the leaf reads its log on.</summary>
     private static async Task<(TaskCompletionSource Landing, Task Write)> DeleteUnderAWriteAsync(DeletedBatchLeaf it)
@@ -338,10 +338,10 @@ public partial class BPlusLeafGrainTests
     /// the leaf had the value in memory, and the one a delete came after goes with it.
     /// </summary>
     [Test]
-    public async Task Two_changes_that_are_logged_at_the_same_time_both_count(
+    public Task Two_changes_that_are_logged_at_the_same_time_both_count(
         [Values("a new key", "the first ones after an opening", "in memory", "the key deleted between them", "its range deleted between them", "deleted while both wait", "deleted while both wait, answered last")] string how,
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode,
-        [Values] bool secondAnsweredFirst, [Values] bool undeclared, [Values] bool wholeValues)
+        [Values] bool secondAnsweredFirst, [Values] bool undeclared, [Values] bool wholeValues) => OneTurnAtATimeAsync(async () =>
     {
         var it = new DeletedBatchLeaf(mode, how.Contains("range"), 1, 1) { Undeclared = undeclared, WritesWholeValues = wholeValues };
         await it.OpenAsync();
@@ -395,17 +395,17 @@ public partial class BPlusLeafGrainTests
         await it.Leaf.ActivateAsync();
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "after it opened again");
-    }
+    });
 
     /// <summary>
     /// A change of a counter is being logged when a range delete removes the counter, and the change
     /// with it. The next change starts anew, and the deleted one must not come back with it.
     /// </summary>
     [Test]
-    public async Task A_change_after_a_range_delete_leaves_out_an_older_one_that_lands_late(
+    public Task A_change_after_a_range_delete_leaves_out_an_older_one_that_lands_late(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode,
         [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast,
-        [Values] bool olderLandsFirst, [Values] bool undeclared, [Values] bool wholeValues, [Values] bool atomic)
+        [Values] bool olderLandsFirst, [Values] bool undeclared, [Values] bool wholeValues, [Values] bool atomic) => OneTurnAtATimeAsync(async () =>
     {
         var it = new DeletedBatchLeaf(mode, range: true, rangeIn, readLast) { Undeclared = undeclared && !atomic, WritesWholeValues = wholeValues };
         await it.OpenAsync();
@@ -439,7 +439,7 @@ public partial class BPlusLeafGrainTests
         await it.Leaf.ActivateAsync();
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(held), "after it opened again");
-    }
+    });
 
     /// <summary>The counter as another shard holds it now, for a copy to this one.</summary>
     private static async Task<LwwValue<byte[]>> RowOfAnotherShardAsync(DeletedBatchLeaf it, int amount, string writer = "other")
@@ -497,8 +497,8 @@ public partial class BPlusLeafGrainTests
     /// and the increase both count, whichever was sent and whichever is answered first.
     /// </summary>
     [Test]
-    public async Task A_counter_that_is_increased_while_it_is_copied_keeps_both_amounts(
-        [Values] bool isNewHere, [Values] bool increaseSentFirst, [Values] bool increaseAnsweredFirst, [Values] bool copiedAgain, [Values] bool undeclared)
+    public Task A_counter_that_is_increased_while_it_is_copied_keeps_both_amounts(
+        [Values] bool isNewHere, [Values] bool increaseSentFirst, [Values] bool increaseAnsweredFirst, [Values] bool copiedAgain, [Values] bool undeclared) => OneTurnAtATimeAsync(async () =>
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 1) { Undeclared = undeclared };
         await it.OpenAsync();
@@ -534,15 +534,15 @@ public partial class BPlusLeafGrainTests
         await it.Leaf.ActivateAsync();
         int? expected = isNewHere ? 17 : 19;
         Assert.That((live, await it.ReadAsync(it.Key)), Is.EqualTo((expected, expected)), "the open leaf, and after it opened again");
-    }
+    });
 
     /// <summary>
     /// A batch's counter reaches a leaf that has no prepare for it, and is joined with the row. An
     /// increase that is logged at the same time counts as well.
     /// </summary>
     [Test]
-    public async Task A_counter_a_batch_brings_without_a_prepare_counts_beside_an_increase(
-        [Values] bool isNewHere, [Values] bool increaseSentFirst, [Values] bool increaseAnsweredFirst, [Values] bool deletedBefore)
+    public Task A_counter_a_batch_brings_without_a_prepare_counts_beside_an_increase(
+        [Values] bool isNewHere, [Values] bool increaseSentFirst, [Values] bool increaseAnsweredFirst, [Values] bool deletedBefore) => OneTurnAtATimeAsync(async () =>
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 1);
         await it.OpenAsync();
@@ -578,7 +578,7 @@ public partial class BPlusLeafGrainTests
         it.Leaf.Crash();
         await it.Leaf.ActivateAsync();
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "after it opened again");
-    }
+    });
 
     /// <summary>
     /// A range delete ends, and then a batch commits a key this leaf has no prepare for. The caller was
@@ -621,7 +621,7 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>A division takes the counter while the batch's value is being logged: its owner gets that value, not the old row again.</summary>
     [Test]
-    public async Task A_counter_a_batch_brings_goes_on_alone_when_a_division_takes_it([Values] bool increasedMeanwhile)
+    public Task A_counter_a_batch_brings_goes_on_alone_when_a_division_takes_it([Values] bool increasedMeanwhile) => OneTurnAtATimeAsync(async () =>
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 1);
         await it.OpenAsync();
@@ -643,11 +643,11 @@ public partial class BPlusLeafGrainTests
         await settling;
 
         Assert.That(sent, Is.EqualTo(new[] { (brought, true) }).Using<(byte[] Value, bool HasStamp)>(static (a, b) => a.HasStamp == b.HasStamp && a.Value.SequenceEqual(b.Value)));
-    }
+    });
 
     /// <summary>The same when the other change comes from the batch method or from an atomic batch (#7036).</summary>
     [Test]
-    public async Task A_change_that_lands_after_a_batch_of_changes_counts_beside_it([Values] bool atomic, [Values] bool singleFirst)
+    public Task A_change_that_lands_after_a_batch_of_changes_counts_beside_it([Values] bool atomic, [Values] bool singleFirst) => OneTurnAtATimeAsync(async () =>
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 1);
         await it.OpenAsync();
@@ -672,7 +672,7 @@ public partial class BPlusLeafGrainTests
         it.Leaf.Crash();
         await it.Leaf.ActivateAsync();
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(12), "after it opened again");
-    }
+    });
 
     /// <summary>
     /// Two changes that were logged at the same time stand in the log in the other order (#7036).

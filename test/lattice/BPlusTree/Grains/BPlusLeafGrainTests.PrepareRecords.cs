@@ -187,7 +187,7 @@ public partial class BPlusLeafGrainTests
     /// </summary>
     [TestCase(false)]
     [TestCase(true)]
-    public async Task Division_waits_for_a_prepare_whose_append_has_not_replied(bool batch)
+    public Task Division_waits_for_a_prepare_whose_append_has_not_replied(bool batch) => OneTurnAtATimeAsync(async () =>
     {
         var leaf = new DeferredWorkLeaf { WritesLog = true, LogHasBegun = true, MaxLeafBytes = 1024 };
         await leaf.ActivateAsync();
@@ -216,7 +216,7 @@ public partial class BPlusLeafGrainTests
         Assert.That(await leaf.Grain.GetAsync("a"), Is.EqualTo(DeferredWorkValue("saga")));
         await leaf.Sibling.Received(batch ? 1 : 0).ApplyTxTerminalAsync(
             saga, true, Arg.Is<IReadOnlyDictionary<string, byte[]>>(v => v.ContainsKey("z")));
-    }
+    });
 
     /// <summary>
     /// The wait ends with the saga, or with the drive that records its prepares in the row: a saga

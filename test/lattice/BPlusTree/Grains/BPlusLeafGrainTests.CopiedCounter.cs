@@ -153,9 +153,9 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>A copied counter is increased here for the first time while its delete is being logged.</summary>
     [Test]
-    public async Task A_copied_counter_that_is_increased_while_its_delete_is_logged_starts_from_nothing(
+    public Task A_copied_counter_that_is_increased_while_its_delete_is_logged_starts_from_nothing(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool range, [Values] bool resize,
-        [Values] bool inBatches, [ValueSource(nameof(WaysToReadItAgain))] string how)
+        [Values] bool inBatches, [ValueSource(nameof(WaysToReadItAgain))] string how) => OneTurnAtATimeAsync(async () =>
     {
         var old = await UndeclaredLeafAsync(mode);
         await old.WriteAsync(old.Key, 2);
@@ -172,5 +172,5 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(7), "the open leaf");
 
         Assert.That(await ReadInThisWayAsync(it, how), Is.EqualTo(7), how);
-    }
+    });
 }

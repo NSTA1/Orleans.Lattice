@@ -157,8 +157,8 @@ public partial class BPlusLeafGrainTests
     /// over them knows nothing of their stamps. A change made while the copy is being logged counts all the same.
     /// </summary>
     [Test]
-    public async Task What_a_silo_with_a_clock_ahead_had_deleted_stays_deleted_when_the_counter_comes_back(
-        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool increasedMeanwhile, [Values] bool snapshot)
+    public Task What_a_silo_with_a_clock_ahead_had_deleted_stays_deleted_when_the_counter_comes_back(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool increasedMeanwhile, [Values] bool snapshot) => OneTurnAtATimeAsync(async () =>
     {
         var it = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
         it.Leaf.Map = RoutedToShard(it.Key, 0);
@@ -194,16 +194,16 @@ public partial class BPlusLeafGrainTests
         it.Leaf.Crash();
         await it.Leaf.ActivateAsync();
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "after it opened again");
-    }
+    });
 
     /// <summary>
     /// The counter's only copy arrives after the map has changed, from a shard whose clock is ahead, while the
     /// counter's first increase here is being logged. The leaf had passed over the key. The increase counts.
     /// </summary>
     [Test]
-    public async Task An_increase_that_is_being_logged_as_the_first_copy_comes_back_counts(
+    public Task An_increase_that_is_being_logged_as_the_first_copy_comes_back_counts(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool hadOldChanges, [Values] bool copyIsAhead,
-        [Values] bool snapshotBeforeItLands, [Values] bool readsOn, [Values] bool readsBeforeTheCopy)
+        [Values] bool snapshotBeforeItLands, [Values] bool readsOn, [Values] bool readsBeforeTheCopy) => OneTurnAtATimeAsync(async () =>
     {
         var it = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
         it.Leaf.Map = RoutedToShard(it.Key, 0);
@@ -258,7 +258,7 @@ public partial class BPlusLeafGrainTests
         it.Leaf.Crash();
         await it.Leaf.ActivateAsync();
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(10), "after it opened again");
-    }
+    });
 
     /// <summary>
     /// The leaf had the counter all along, and its first copy arrives before an increase that an earlier run of

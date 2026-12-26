@@ -78,10 +78,10 @@ public partial class BPlusLeafGrainTests
     /// answered first, so the delete records an offset above it. The value arrived after the delete all the same.
     /// </summary>
     [Test]
-    public async Task What_a_batch_was_logging_when_a_range_delete_came_reads_the_same_after_an_opening(
+    public Task What_a_batch_was_logging_when_a_range_delete_came_reads_the_same_after_an_opening(
         [Values(LatticeMergeMode.LwwRegister, LatticeMergeMode.GCounter)] LatticeMergeMode mode,
         [Values("carried", "handed on at an opening")] string value, [Values("logged before the delete", "logged after the delete")] string order,
-        [Values] bool anotherOneWasFaster, [Values] bool deleteAnsweredFirst, [ValueSource(nameof(WaysToReadTheLog))] string how, [Values(0, 1)] int rangeIn)
+        [Values] bool anotherOneWasFaster, [Values] bool deleteAnsweredFirst, [ValueSource(nameof(WaysToReadTheLog))] string how, [Values(0, 1)] int rangeIn) => OneTurnAtATimeAsync(async () =>
     {
         var it = new DeletedBatchLeaf(mode, range: true, rangeIn, 1);
         await it.OpenAsync();
@@ -136,15 +136,15 @@ public partial class BPlusLeafGrainTests
             TransactionId = batch, Key = it.Key, Timestamp = stamp, StampIsOriginal = true, Mode = mode,
             Value = it.IsPlain ? [3] : "staged"u8.ToArray(), Delta = it.IsPlain ? null : GCounterDeltaBytes("r3", 3),
         };
-    }
+    });
 
     /// <summary>
     /// An opening leaf hands on a change of a counter while a range delete of it is being logged here. The
     /// delete removes the amount it found, and the change counts on its own.
     /// </summary>
     [Test]
-    public async Task A_change_handed_on_while_a_range_delete_is_being_logged_is_added_after_it(
-        [Values] bool deleteCameFirst, [ValueSource(nameof(WaysToReadTheLog))] string how, [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast)
+    public Task A_change_handed_on_while_a_range_delete_is_being_logged_is_added_after_it(
+        [Values] bool deleteCameFirst, [ValueSource(nameof(WaysToReadTheLog))] string how, [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast) => OneTurnAtATimeAsync(async () =>
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, rangeIn, readLast);
         await it.OpenAsync();
@@ -178,7 +178,7 @@ public partial class BPlusLeafGrainTests
             TransactionId = batch, Key = it.Key, Timestamp = stamp, StampIsOriginal = true, Mode = LatticeMergeMode.GCounter,
             Value = "staged"u8.ToArray(), Delta = GCounterDeltaBytes("r5", 5),
         };
-    }
+    });
 
     /// <summary>A change that was handed on waits for a delete that is being logged, and no longer than that: the delete fails, and the change is added.</summary>
     [Test]

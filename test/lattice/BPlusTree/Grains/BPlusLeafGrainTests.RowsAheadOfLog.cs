@@ -171,10 +171,10 @@ public sealed partial class BPlusLeafGrainTests
     /// also when the leaf reads it again.
     /// </summary>
     [Test]
-    public async Task A_deleted_change_in_a_copy_that_a_newer_one_overtakes_stays_deleted(
+    public Task A_deleted_change_in_a_copy_that_a_newer_one_overtakes_stays_deleted(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode,
         [Values("arrives last", "logged first, lands last", "logged first, lands first", "logged last, lands last", "logged last, lands first")] string olderCopy, [Values] bool copiedOnceMore, [Values] bool resize,
-        [ValueSource(nameof(WaysToReadItAgain))] string how)
+        [ValueSource(nameof(WaysToReadItAgain))] string how) => OneTurnAtATimeAsync(async () =>
     {
         var old = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
         await old.OpenAsync();
@@ -217,7 +217,7 @@ public sealed partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(16), "the open leaf");
 
         Assert.That(await ReadInThisWayAsync(it, how), Is.EqualTo(16), how);
-    }
+    });
 
     /// <summary>
     /// A range delete visits the new shard once before the copy of a counter gets there, and once more
@@ -299,10 +299,10 @@ public sealed partial class BPlusLeafGrainTests
     /// deleted, and every other amount counts once.
     /// </summary>
     [Test]
-    public async Task A_counter_that_was_copied_twice_holds_what_the_last_copy_and_this_shard_gave_it(
+    public Task A_counter_that_was_copied_twice_holds_what_the_last_copy_and_this_shard_gave_it(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode,
         [Values("deleted", "deleted, tombstone copied", "kept", "kept, increased here before the copy", "kept, increased here during the copy")] string story,
-        [Values("", "stored", "stored and opened")] string snapshotBeforeTheIncrease, [Values("again", "opening", "opening behind", "online snapshot")] string reads)
+        [Values("", "stored", "stored and opened")] string snapshotBeforeTheIncrease, [Values("again", "opening", "opening behind", "online snapshot")] string reads) => OneTurnAtATimeAsync(async () =>
     {
         var old = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
         await old.OpenAsync();
@@ -373,17 +373,17 @@ public sealed partial class BPlusLeafGrainTests
         }
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), reads);
-    }
+    });
 
     /// <summary>
     /// The last copy of a shard split or merge is being logged while this shard deletes the counter
     /// and increases it. The copy still holds what was deleted, and finds a changed row when it lands.
     /// </summary>
     [Test]
-    public async Task A_change_deleted_while_a_copy_of_it_is_being_logged_stays_deleted(
+    public Task A_change_deleted_while_a_copy_of_it_is_being_logged_stays_deleted(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool range, [Values(0, 1)] int rangeIn,
         [Values("deleted", "increased, deleted", "increased", "increased before, increased")] string story,
-        [Values("again", "opening", "opening behind", "online snapshot")] string reads)
+        [Values("again", "opening", "opening behind", "online snapshot")] string reads) => OneTurnAtATimeAsync(async () =>
     {
         var old = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
         await old.OpenAsync();
@@ -436,16 +436,16 @@ public sealed partial class BPlusLeafGrainTests
         }
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), reads);
-    }
+    });
     /// <summary>
     /// The last copy of a shard split or merge is made after the map has changed. By then this shard
     /// has deleted the counter and increased it, and the copy still holds what was deleted (#7050).
     /// </summary>
     [Test]
-    public async Task A_change_deleted_before_the_last_copy_stays_deleted(
+    public Task A_change_deleted_before_the_last_copy_stays_deleted(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool range, [Values(0, 1)] int rangeIn,
         [Values("copied, deleted", "copied, increased, deleted", "copied")] string story, [Values] bool increaseEndsAfterTheCopy,
-        [Values("again", "opening", "opening behind", "online snapshot")] string reads)
+        [Values("again", "opening", "opening behind", "online snapshot")] string reads) => OneTurnAtATimeAsync(async () =>
     {
         var old = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
         await old.OpenAsync();
@@ -497,7 +497,7 @@ public sealed partial class BPlusLeafGrainTests
         }
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), reads);
-    }
+    });
 
     /// <summary>An online snapshot takes the rows as they are and reads the log from where the leaf had read it.</summary>
     [Test]

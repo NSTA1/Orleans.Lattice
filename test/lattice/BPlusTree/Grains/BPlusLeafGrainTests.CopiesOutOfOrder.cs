@@ -11,10 +11,10 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 public partial class BPlusLeafGrainTests
 {
     [Test]
-    public async Task An_older_copy_adds_nothing_to_the_newer_one(
+    public Task An_older_copy_adds_nothing_to_the_newer_one(
         [Values(LatticeMergeMode.LwwRegister, LatticeMergeMode.GCounter)] LatticeMergeMode mode, [Values] bool copiedBefore,
         [Values("newer landed", "older logged first, answered last", "newer logged first, older answered last", "older logged and answered first", "newer logged first, older answered first")] string order,
-        [Values("no", "between the answers", "afterwards", "under way, lands between", "under way, lands last")] string increased, [ValueSource(nameof(WaysToReadItAgain))] string how)
+        [Values("no", "between the answers", "afterwards", "under way, lands between", "under way, lands last")] string increased, [ValueSource(nameof(WaysToReadItAgain))] string how) => OneTurnAtATimeAsync(async () =>
     {
         if (increased.StartsWith("under way") && order == "newer landed")
             Assert.Ignore("only one of the copies is under way");
@@ -78,12 +78,12 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
         Assert.That(await ReadInThisWayAsync(it, how), Is.EqualTo(expected), how);
-    }
+    });
 
     /// <summary>The same for the copies a resize sends, whose rows carry no mark.</summary>
     [Test]
-    public async Task An_older_copy_of_a_resize_adds_nothing_to_the_newer_one(
-        [Values] bool olderLoggedFirst, [Values] bool olderAnsweredFirst, [Values] bool increasedBetween, [ValueSource(nameof(WaysToReadItAgain))] string how)
+    public Task An_older_copy_of_a_resize_adds_nothing_to_the_newer_one(
+        [Values] bool olderLoggedFirst, [Values] bool olderAnsweredFirst, [Values] bool increasedBetween, [ValueSource(nameof(WaysToReadItAgain))] string how) => OneTurnAtATimeAsync(async () =>
     {
         if (increasedBetween && olderAnsweredFirst)
             Assert.Ignore("the increase would be joined with the older copy, and the newer one with both");
@@ -119,11 +119,11 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(7), "the open leaf");
         Assert.That(await ReadInThisWayAsync(it, how), Is.EqualTo(7), how);
-    }
+    });
 
     /// <summary>The older copy is in the log, but has not landed when the snapshot is stored and the silo stops.</summary>
     [Test]
-    public async Task An_older_copy_that_never_landed_adds_nothing([Values] bool olderLoggedFirst, [Values] bool snapshot, [Values] bool increasedLater)
+    public Task An_older_copy_that_never_landed_adds_nothing([Values] bool olderLoggedFirst, [Values] bool snapshot, [Values] bool increasedLater) => OneTurnAtATimeAsync(async () =>
     {
         const LatticeMergeMode mode = LatticeMergeMode.GCounter;
         var it = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
@@ -153,17 +153,17 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(increasedLater ? 12 : 7));
         Assert.That(await ReadInThisWayAsync(it, "again"), Is.EqualTo(increasedLater ? 12 : 7), "again");
-    }
+    });
 
     /// <summary>
     /// The new shard's clock is behind, so its own increase is stamped above the copy it found, but below
     /// two others that are being logged. What replaces the older copy must not remove the increase.
     /// </summary>
     [Test]
-    public async Task An_increase_stamped_below_two_copies_under_way_counts(
+    public Task An_increase_stamped_below_two_copies_under_way_counts(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool olderLoggedFirst,
         [Values("increase, newer, older", "newer, increase, older", "newer, older, increase", "older, newer, increase", "older, newer arrives, increase")] string lands,
-        [Values] bool increasedAgain, [Values] bool snapshotBeforeIncreaseLands, [ValueSource(nameof(WaysToReadItAgain))] string how)
+        [Values] bool increasedAgain, [Values] bool snapshotBeforeIncreaseLands, [ValueSource(nameof(WaysToReadItAgain))] string how) => OneTurnAtATimeAsync(async () =>
     {
         if (snapshotBeforeIncreaseLands && how != "opens from the log")
             Assert.Ignore("it opens from that snapshot");
@@ -214,7 +214,7 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
         Assert.That(await ReadInThisWayAsync(it, how), Is.EqualTo(expected), how);
-    }
+    });
 
     /// <summary>
     /// The older copy comes only after the counter was increased here (#7061), also when the leaf has
@@ -288,10 +288,10 @@ public partial class BPlusLeafGrainTests
     /// that an older one does. Copies are joined in every order, and each amount counts once.
     /// </summary>
     [Test]
-    public async Task Copies_in_a_declared_tree_count_once_in_any_order(
+    public Task Copies_in_a_declared_tree_count_once_in_any_order(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode,
         [Values("older, newer", "newer, older", "newer, increase, older", "both under way, older first", "both under way, newer first")] string order,
-        [Values] bool increasedAtTheEnd, [ValueSource(nameof(WaysToReadItAgain))] string how)
+        [Values] bool increasedAtTheEnd, [ValueSource(nameof(WaysToReadItAgain))] string how) => OneTurnAtATimeAsync(async () =>
     {
         var old = new DeletedBatchLeaf(mode, range: false, 0, 1);
         await old.OpenAsync();
@@ -330,7 +330,7 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
         Assert.That(await ReadInThisWayAsync(it, how), Is.EqualTo(expected), how);
-    }
+    });
 
     /// <summary>
     /// The counter left and came back. What the leaf remembers of the first time refuses no copy of the
@@ -369,7 +369,7 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>A pass that is repeated brings the same copy, which is no delete.</summary>
     [Test]
-    public async Task A_copy_that_comes_twice_counts_once([Values] bool increasedBetween, [Values] bool bothUnderWay, [ValueSource(nameof(WaysToReadItAgain))] string how)
+    public Task A_copy_that_comes_twice_counts_once([Values] bool increasedBetween, [Values] bool bothUnderWay, [ValueSource(nameof(WaysToReadItAgain))] string how) => OneTurnAtATimeAsync(async () =>
     {
         const LatticeMergeMode mode = LatticeMergeMode.GCounter;
         var it = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
@@ -390,5 +390,5 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
         Assert.That(await ReadInThisWayAsync(it, how), Is.EqualTo(expected), how);
-    }
+    });
 }
