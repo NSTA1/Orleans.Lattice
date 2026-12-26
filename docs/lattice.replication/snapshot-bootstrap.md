@@ -1207,9 +1207,9 @@ row as still in flight and serves its pre-saga value beside the drained
 keys' post-saga values, and nothing on either side repairs it. The
 recorded verdict is what the source's own leaf sweep finishes the
 stranded prepare by, so the receiver now holds the state the source
-converges to. The source's read path keeps masking the row: the export
-transfers state the source owns rather than disclosing an outcome to a
-reader. Two cases still ship as prepared rows:
+converges to. The source's read path keeps hiding a key under a recorded commit
+that has aged out: the export transfers state the source owns rather than
+disclosing an outcome to a reader. Two cases still ship as prepared rows:
 
 - An undetermined saga with no stored verdict, such as a cross-tree
   delegation whose coordinator could not be reached.

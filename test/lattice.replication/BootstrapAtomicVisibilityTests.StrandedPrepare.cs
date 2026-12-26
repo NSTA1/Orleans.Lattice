@@ -109,45 +109,92 @@ public partial class BootstrapAtomicVisibilityTests
     }
 
     /// <summary>
-    /// Issue #7103: the registry masks the old decision, so a plain read hides the row that the aborted
-    /// batch had left in place. Without it in the export, a receiver deletes its copy of the row.
+    /// Issue #7103: a row that an aborted batch had left in place belongs in the export, or a receiver deletes
+    /// its copy of it. The registry no longer reports the old decision, but it has the abort on record, so a
+    /// plain read finds the row as well (issue #7118).
     /// </summary>
     [Test]
     public async Task Export_ships_the_row_behind_a_stranded_prepare_of_an_aged_out_abort()
     {
-        var source = _cluster.Client.GetGrain<IReplicationApplyGrain>(AgedTree);
-        var registry = _cluster.Client.GetGrain<ITxRegistryGrain>(AgedTree);
-        var tree = _cluster.Client.GetGrain<ILattice>(AgedTree);
+        const string key = "stranded-abort";
+        var (tree, registry) = await WriteRowsAsync(key);
+        var txid = await PrepareAsync(key);
+        await registry.MarkAbortedAsync(txid);
+        await AgeOutAsync(registry, txid);
+        Assert.That(await tree.GetAsync(key), Is.EqualTo(new byte[] { 5 }));
 
-        // The leaf can settle the batch by itself before the export begins, and then nothing hides the row.
-        var key = "";
-        var isHidden = false;
-        for (var attempt = 0; attempt < 5 && !isHidden; attempt++)
+        Assert.That(await ExportedRowsAsync(key), Is.EqualTo(new[] { (false, (byte)5, Hlc(5_500)) }));
+    }
+
+    /// <summary>
+    /// Issue #7103: the scan finds the row, and then a batch commits a new value whose delivery does not
+    /// come and whose decision ages out. A plain read hides the row from then on. The export has to read it by
+    /// its own decisions, which do not know the batch.
+    /// </summary>
+    [Test]
+    public async Task Export_ships_the_row_it_found_when_a_later_batch_hides_it_from_a_plain_read()
+    {
+        const string key = "stranded-later";
+        var (tree, registry) = await WriteRowsAsync(key);
+        var prepared = 0;
+        byte[]? plain = [0];
+        _provider.BeforeCommittedEntryForTesting = async next =>
         {
-            key = $"stranded-abort-{attempt}";
-            var txid = Guid.NewGuid();
-            foreach (var plain in new[] { "a-first", "stranded-aaa", key })
-            {
-                await source.ApplySetAsync(plain, new byte[] { 5 }, Hlc(5_500), ClusterId, sourceVectorClock: null, expiresAtTicks: 0);
-            }
+            if (next != key || Interlocked.Exchange(ref prepared, 1) != 0)
+                return;
 
-            await source.ApplyPreparedSetAsync(
-                key, new byte[] { 6 }, Hlc(5_600), ClusterId, sourceVectorClock: null,
-                expiresAtTicks: 0, txid, atomicBatchSize: 1, atomicBatchIndex: 0);
-            await registry.MarkAbortedAsync(txid);
-            await registry.ForgetAsync(txid);
-            await Task.Delay(TimeSpan.FromMilliseconds(700));
-            Assert.That((await registry.SnapshotAsync()).GetValueOrDefault(txid), Is.EqualTo(TxStatus.Indeterminate),
-                "precondition: the decision has aged out while its row is stored");
-            isHidden = await tree.GetAsync(key) is null;
+            var txid = await PrepareAsync(key);
+            await registry.MarkCommittedAsync(txid);
+            await AgeOutAsync(registry, txid);
+            plain = await tree.GetAsync(key);
+        };
+        try
+        {
+            var rows = await ExportedRowsAsync(key);
+
+            Assert.That(plain, Is.Null, "precondition: a plain read does not find the row");
+            // The last pass adds what batches have committed since the export began.
+            Assert.That(rows, Is.EqualTo(new[] { (false, (byte)5, Hlc(5_500)), (false, (byte)6, Hlc(5_600)) }));
+        }
+        finally
+        {
+            _provider.BeforeCommittedEntryForTesting = null;
+        }
+    }
+
+    private async Task<(ILattice Tree, ITxRegistryGrain Registry)> WriteRowsAsync(string key)
+    {
+        var source = _cluster.Client.GetGrain<IReplicationApplyGrain>(AgedTree);
+        foreach (var written in new[] { "a-first", "stranded-aaa", key })
+        {
+            await source.ApplySetAsync(written, new byte[] { 5 }, Hlc(5_500), ClusterId, sourceVectorClock: null, expiresAtTicks: 0);
         }
 
-        Assert.That(isHidden, Is.True, "precondition: a plain read does not find the row");
+        return (_cluster.Client.GetGrain<ILattice>(AgedTree), _cluster.Client.GetGrain<ITxRegistryGrain>(AgedTree));
+    }
 
+    /// <summary>Prepares a new value for the key in a batch of its own. No end of the batch is delivered.</summary>
+    private async Task<Guid> PrepareAsync(string key)
+    {
+        var txid = Guid.NewGuid();
+        await _cluster.Client.GetGrain<IReplicationApplyGrain>(AgedTree).ApplyPreparedSetAsync(
+            key, new byte[] { 6 }, Hlc(5_600), ClusterId, sourceVectorClock: null,
+            expiresAtTicks: 0, txid, atomicBatchSize: 1, atomicBatchIndex: 0);
+        return txid;
+    }
+
+    private static async Task AgeOutAsync(ITxRegistryGrain registry, Guid txid)
+    {
+        await registry.ForgetAsync(txid);
+        await Task.Delay(TimeSpan.FromMilliseconds(700));
+        Assert.That((await registry.SnapshotAsync()).GetValueOrDefault(txid), Is.EqualTo(TxStatus.Indeterminate),
+            "precondition: the decision has aged out while its row is stored");
+    }
+
+    private async Task<List<(bool IsPrepared, byte Value, HybridLogicalClock Timestamp)>> ExportedRowsAsync(string key)
+    {
         var stream = await _provider.ExportAsync(AgedTree, HybridLogicalClock.Zero);
-        var rows = (await DrainAsync(stream)).Where(entry => entry.Key == key).ToList();
-
-        Assert.That(rows.Select(row => (row.IsPrepared, row.Value[0], row.Timestamp)), Is.EqualTo(new[] { (false, (byte)5, Hlc(5_500)) }));
+        return [.. (await DrainAsync(stream)).Where(entry => entry.Key == key).Select(row => (row.IsPrepared, row.Value[0], row.Timestamp))];
     }
 
     [Test]

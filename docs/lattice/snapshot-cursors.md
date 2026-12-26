@@ -87,8 +87,8 @@ pages with `HasMore = true` (see [Deferred open](#deferred-open)):
    resolved, during that shard's fold, against the gate's decision
    snapshot: a batch Committed in the snapshot reads post-saga, and any
    other reads pre-saga. The snapshot holds each decision the registry
-   records, including one whose retention window has elapsed - which a
-   live read reports as Indeterminate and hides - because a capture is
+   records, including one whose retention window has elapsed - a live read
+   hides a key under such a commit - because a capture is
    permanent and the sweeps settle such a bucket from the same recorded
    decision ([#4619](https://github.com/NSTA1/Orleans.Lattice/issues/4619)). Every shard resolves against the same decisions, so an
    atomic batch is on one side of the snapshot on every shard it touched,

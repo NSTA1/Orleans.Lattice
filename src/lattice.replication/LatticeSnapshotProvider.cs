@@ -619,8 +619,8 @@ internal sealed class LatticeSnapshotProvider(
                     await Task.Delay(UnprovenReadDelay, cancellationToken).ConfigureAwait(false);
                 }
 
-                // By the export's decisions, as the scan: the registry masks an old one, and
-                // the leaf then hides the row that an aborted batch had left in place. Not for
+                // By the export's decisions, as the scan: a batch that committed since and whose
+                // decision the registry no longer reports hides the row from a plain read. Not for
                 // every key, because each such call carries all decisions with it.
                 using (LatticeRegistrySnapshotContext.BeginScope(snap0))
                 {

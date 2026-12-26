@@ -868,7 +868,8 @@ and a transient one. A read of a key under a prepared mutation then
 throws `LatticeTransactionOutcomeUnavailableException` instead of the
 raw transport exception. The rule, in one line:
 
-- registry says unknown (`Indeterminate`): the key is **hidden**;
+- registry says unknown (`Indeterminate`): the key is **hidden**, unless the
+  registry still has an abort on record;
 - registry unreachable: **typed, retryable error**;
 - never a guessed value - neither the prepared nor the pre-saga value
   is served on the strength of a registry that did not answer.
@@ -1148,7 +1149,8 @@ instant, with any number of parked sagas.
   saga whose outcome actually decides it, on every read path alike: a
   committed saga whose commit has not yet reached the leaf (the newest
   one, if several have committed) surfaces its value; a saga whose
-  outcome is indeterminate hides the key; in-flight and aborted sagas
+  outcome is indeterminate hides the key, unless an abort is on record for
+  it; in-flight and aborted sagas
   are invisible whatever their age; and a prepare a newer row has
   already superseded never decides, because its commit would not
   overwrite that row. A parked saga therefore never shadows a later
