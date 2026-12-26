@@ -61,7 +61,7 @@ public class BPlusLeafGrainResidentWorkingSetTests
 
         var sc = new ServiceCollection();
         sc.AddSingleton(Substitute.For<ICommitLogReader>());
-        sc.AddSingleton(Substitute.For<ILeafCursorReporter>());
+        sc.AddSingleton(TestLeafCursorReporter.Create());
         sc.AddSingleton(workingSet);
         var services = sc.BuildServiceProvider();
 

@@ -1,0 +1,14 @@
+# Pairs with SomeOrderExplains.
+MODULE: DeleteAnswersWithoutARecord
+TARGET: SomeOrderExplains
+CLASS: Invariant
+SUMMARY: a delete that finds rows ends without a record, and they stay
+PERTURBS: BeginDelete
+
+--- FIND
+           THEN Begin([NoCall EXCEPT !.kind = kind, !.phase = "done"]) /\ UNCHANGED clock
+           ELSE /\ Begin([NoCall EXCEPT !.kind = kind, !.phase = "stamped", !.ts = t,
+--- REPLACE
+           THEN Begin([NoCall EXCEPT !.kind = kind, !.phase = "done"]) /\ UNCHANGED clock
+           ELSE /\ Begin([NoCall EXCEPT !.kind = kind, !.phase = "done", !.ts = t, \* MUTATION
+--- END

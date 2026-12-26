@@ -40,10 +40,17 @@ public partial class ShardRootGrainConsolidationTests
     private static Harness CreateHarness(
         int shardIndex = SurvivorShardIndex,
         int leafChainLength = 1,
-        FakePersistentState<ShardRootState>? persistentState = null)
+        FakePersistentState<ShardRootState>? persistentState = null,
+        IWalAppendFenceGate? fenceGate = null)
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("shard", $"{TreeId}/{shardIndex}"));
+        if (fenceGate is not null)
+        {
+            var services = Substitute.For<IServiceProvider>();
+            services.GetService(typeof(IWalAppendFenceGate)).Returns(fenceGate);
+            context.ActivationServices.Returns(services);
+        }
 
         var state = persistentState ?? new FakePersistentState<ShardRootState>();
         state.State.RootNodeId = GrainId.Create("leaf", "leaf-0");
@@ -280,6 +287,37 @@ public partial class ShardRootGrainConsolidationTests
 
         Assert.That(harness.State.State.SplitInProgress, Is.Null);
         Assert.That(harness.State.WriteCount, Is.Zero);
+    }
+
+    /// <summary>
+    /// The first abort clears the record in memory. Were the repeat to return because of that, the
+    /// stored record would come back with the next activation, and no coordinator would own it.
+    /// </summary>
+    [Test]
+    public async Task AbortSplit_repeated_after_a_failed_write_leaves_no_record_for_the_next_activation()
+    {
+        var harness = CreateHarness(shardIndex: DonorShardIndex);
+        var stored = harness.State.State.SplitInProgress = new ShardSplitInProgress
+        {
+            Phase = ShardSplitPhase.Drain,
+            ShadowTargetShardIndex = SurvivorShardIndex,
+            MovedSlots = [1, 3],
+            VirtualShardCount = VirtualShardCount,
+        };
+        harness.State.OnWriteState = saved => stored = saved.SplitInProgress;
+        harness.State.ThrowOnWrite = new IOException("lost");
+
+        Assert.ThrowsAsync<IOException>(() => harness.Grain.AbortSplitAsync());
+        Assert.That(stored, Is.Not.Null, "precondition: storage still holds the record");
+        await harness.Grain.AbortSplitAsync();
+
+        var restarted = new FakePersistentState<ShardRootState>();
+        restarted.State.SplitInProgress = stored;
+        var next = CreateHarness(shardIndex: DonorShardIndex, persistentState: restarted);
+        Assert.That(await next.Grain.GetMigrationTargetShardIndexAsync(), Is.Null);
+
+        await harness.Grain.AbortSplitAsync();
+        Assert.That(harness.State.WriteCount, Is.EqualTo(1), "a further repeat has nothing left to write");
     }
 
     [Test]

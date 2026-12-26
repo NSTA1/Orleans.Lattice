@@ -1,0 +1,15 @@
+# Pairs with NoLiveKeyIsDeleted.
+MODULE: RowsAreReadBeforeThePrepares
+TARGET: NoLiveKeyIsDeleted
+CLASS: Invariant
+SUMMARY: the prepares are noted after the rows were read, and a batch commits in between
+PERTURBS: ReadLeaf
+
+--- FIND
+    /\ cur # "end"
+    /\ noted
+
+--- REPLACE
+    /\ cur # "end"
+
+--- END

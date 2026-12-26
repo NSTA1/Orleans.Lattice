@@ -31,6 +31,7 @@ The contract:
 Task AppendBatchAsync(string treeId, int shardIndex, IReadOnlyList<WalEntry> entries, CancellationToken cancellationToken);
 Task AppendEncodedBatchAsync(string treeId, int shardIndex, ReadOnlyMemory<ArraySegment<byte>> encodedEntries, ReadOnlyMemory<long> offsets, IWalRecordEncoder encoder, CancellationToken cancellationToken);
 int MaxAppendBatchEntries { get; } // optional, default int.MaxValue (no per-call cap)
+int TrimStepEntries { get; } // optional, default int.MaxValue (one TrimAsync call per pass); see Trimming in steps below
 bool IsRemote { get; } // optional, default false; sizes the auto WAL replay ceiling (32 when true)
 bool IsTransientAppendFault(Exception fault); // optional, default false; see Transient append faults below
 Task WaitForAppendVisibilityAsync(string treeId, int shardIndex, CancellationToken cancellationToken); // optional, default completes at once
@@ -59,6 +60,14 @@ The call carries no watermark and must not move one. It is not a trim, it grants
 The default interface implementation is a no-op. That is correct rather than an omission for a backend whose trim deletes its storage outright: deletion *is* reclamation for the in-memory and Azure Table providers, so no dead bytes exist and there is nothing to evaluate. Only a backend that reclaims by rewriting - the file provider - overrides it.
 
 Because the evaluation is threshold-gated it is self-limiting, and so needs no frequency bound of its own: a compaction zeroes the partition's dead bytes, after which every further evaluation returns at the minimum-dead floor until new trims accumulate, and an evaluation that declines rewrites nothing.
+
+### Trimming in steps (`TrimStepEntries`)
+
+A garbage-collection pass reads how far every leaf has applied the log once, at its start, and over a backlog it can run for minutes. A leaf created meanwhile, for example when a shard splits, is not in what it read. Before each `TrimAsync` call the pass therefore asks again for the leaves that are new, and trims no further than they allow. A new leaf without a position yet keeps its partition for this pass; the next pass starts with that partition.
+
+`TrimStepEntries` is the most entries one `TrimAsync` call should cover, so that the question is asked often enough. Return a bound when a trim takes longer the more entries it deletes: the Azure Table provider returns `1000`. Below the bound the pass picks the size itself: it starts with 100 entries and aims at calls of about a second. The default, `int.MaxValue`, makes the whole trim one call. It suits a store that trims by writing one mark, such as the in-memory and file providers, and a provider that does not implement the member is trimmed as before.
+
+**What remains.** A leaf that is created, reads the log and stores a position, all while one call runs, can still be passed. Measured against a local Azurite on a busy machine, one call took 0.2 to 0.7 seconds at the median and 2 seconds at most, for appends of 1, 10 and 100 entries; real Azure Table Storage has not been measured. Before issue [#7008](https://github.com/NSTA1/Orleans.Lattice/issues/7008) was fixed the same window was the whole pass. No row of such a leaf is lost, because its rows are appended after its creation, but its checkpoint cannot advance and it can refuse to open again with `LeafProjectionStaleException` until an operator rebuilds it. During a rolling upgrade the passes of a silo on an older release still run without asking.
 
 ### Activation-time recovery (`ReconcileAsync`)
 
@@ -195,11 +204,21 @@ Nothing waits on a dead move coordinator. Once `QuiesceLease` has passed, the ne
 
 > **Finish a rolling upgrade before you move a partition.** The durable fence protects a move only when every silo understands it. A silo built before it (before issue #4525 was fixed) activates the source WAL grain without reading the fence, and a coordinator built before it flips without checking the fence. Either silo reopens the window in which an acknowledged append is lost. Older silos read a fenced pin without error and ignore the fence. If the registry singleton is hosted on an older silo, any registry write it makes drops the fence; the move then fails closed, because its renewal or its flip finds the fence gone. Start a WAL move only once every silo in the cluster runs a fence-aware build.
 
-`WalMoveOptions.Default` (a 30-second quiesce lease, 256-entry copy pages, and post-copy verification on) is fine for most moves. The copy page size is independent of the target's per-call append cap: each page is written to the target as appends of at most the target's `MaxAppendBatchEntries` (100 for the Azure Table provider), each one all-or-nothing, so an interrupted copy resumes past exactly the appends that landed. To tune `QuiesceLease` or `CopyPageSize` for a large partition, start from it - `WalMoveOptions.Default with { CopyPageSize = 1024 }` - rather than from `new WalMoveOptions { ... }`: an unset lease, page size or batch concurrency falls back to its default, but `VerifyAfterCopy` is a plain `bool` that such an initializer leaves `false`, which skips the check that the target tail matches the copied source range before the pin flips. Independently of that setting, a copy that cannot read the source up to the tail it quiesced aborts before the flip, so switching verification off never cuts over onto a target missing the end of the source.
+`WalMoveOptions.Default` (a 30-second quiesce lease, 256-entry copy pages, and post-copy verification on) is fine for most moves. The copy page size is independent of the target's per-call append cap: each page is written to the target as appends of at most the target's `MaxAppendBatchEntries` (100 for the Azure Table provider), each one all-or-nothing, so an interrupted copy resumes past exactly the appends that landed. What the resume relies on is checked first: see [A target that already holds records](#a-target-that-already-holds-records). To tune `QuiesceLease` or `CopyPageSize` for a large partition, start from it - `WalMoveOptions.Default with { CopyPageSize = 1024 }` - rather than from `new WalMoveOptions { ... }`: an unset lease, page size or batch concurrency falls back to its default, but `VerifyAfterCopy` is a plain `bool` that such an initializer leaves `false`, which skips the check that the target tail matches the copied source range before the pin flips. Independently of that setting, a copy that cannot read the source up to the tail it quiesced aborts before the flip, so switching verification off never cuts over onto a target missing the end of the source.
+
+### A target that already holds records
+
+A target holds records when an earlier attempt was interrupted, or when the partition lived there before. The copy resumes above the highest offset the target holds, so before it copies anything the move:
+
+1. runs the target provider's `ReconcileAsync`, which settles what an interrupted append left there;
+2. compares every record the target holds from the source's lowest offset upward with the source's, by offset and content;
+3. trims the target below the source's lowest offset.
+
+If the target holds a different record, one the source does not have, or lacks one below its highest offset, the move fails with `InvalidOperationException` that names the offset. The pin is not flipped and the source stays live. Such a record can be a write that failed while the partition lived on that provider: its caller got an error, the source has since given the offset to another write, and before issue [#7017](https://github.com/NSTA1/Orleans.Lattice/issues/7017) was fixed the move did not notice. To go on, move to a different provider key. To use the same target, discard its copy with `ReclaimMovedWalSourceAsync` for that key and move again once the partition's retained range starts above the target's highest offset. The check runs whatever `VerifyAfterCopy` says, and it reads the compared range from both providers, so moving back to a provider that kept its copy reads that copy once.
 
 ### Reverting and reclaiming
 
-Because a move only rewrites the pin, **reverting is just another move** back to the original key - the source still holds every entry, so the reverse move copies nothing new and flips the pin back:
+Because a move only rewrites the pin, **reverting is just another move** back to the original key - the source still holds every entry it had, so the reverse move copies only what was written since and flips the pin back:
 
 ```csharp verify
 var admin = grainFactory.GetGrain<ILatticeAdmin>("_lattice_admin");

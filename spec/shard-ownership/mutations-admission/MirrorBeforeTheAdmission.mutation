@@ -1,0 +1,12 @@
+# Pairs with RunningFoldAccepts.
+MODULE: MirrorBeforeTheAdmission
+TARGET: RunningFoldAccepts
+CLASS: Invariant
+SUMMARY: the donor mirrors although the survivor has admitted nothing
+PERTURBS: FoldAdmit
+
+--- FIND
+    /\ adm' = [adm EXCEPT ![d] = moves + 1]
+--- REPLACE
+    /\ adm' = adm
+--- END

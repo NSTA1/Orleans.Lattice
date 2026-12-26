@@ -1,0 +1,12 @@
+# Pairs with TypeOK. It shows that rows are checked against their domain.
+MODULE: WriteOutsideTheDomain
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a row gets a position past every bound
+PERTURBS: Write
+
+--- FIND
+{<<k, Len(log) + 1>>}
+--- REPLACE
+{<<k, MaxWrites + 1>>}
+--- END

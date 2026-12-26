@@ -1,0 +1,13 @@
+# Pairs with AcknowledgedKept. The key was deleted long ago. A batch prepares it, the donor is
+# frozen, and the batch aborts. The old row behind the survivor's seal is the key's value again.
+MODULE: AnyPrepareProtectsTheOldRow
+TARGET: AcknowledgedKept
+CLASS: Invariant
+SUMMARY: reproduces production before #6991 was fixed: a prepare on the donor protects an old row of the survivor
+BOUNDS: WasDeleted = TRUE
+
+--- FIND
+    /\ pend[src] => row[dst].at + 1 < Batch.at
+--- REPLACE
+    /\ ~pend[src] \* MUTATION: whatever the prepare writes
+--- END

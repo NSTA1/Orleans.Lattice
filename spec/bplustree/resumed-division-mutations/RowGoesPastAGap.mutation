@@ -1,0 +1,12 @@
+# Pairs with NoKeyBelowTheRange.
+MODULE: RowGoesPastAGap
+TARGET: NoKeyBelowTheRange
+CLASS: Invariant
+SUMMARY: the new half passes a row on to a leaf that begins above it
+BOUNDS: OldBuild = 2
+
+--- FIND
+ /\ start[next[l]] = end[l] THEN PassOn
+--- REPLACE
+ THEN PassOn
+--- END

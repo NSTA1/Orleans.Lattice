@@ -34,6 +34,10 @@ namespace Orleans.Lattice.Backup;
 /// instead of emitting a delta that a chain restore could not fold correctly.
 /// </para>
 /// <para>
+/// So does a change of a counter, set or map (issue #7106). Its record holds the change and not the
+/// value, and the artifact has no place for a change.
+/// </para>
+/// <para>
 /// An atomic write's prepared writes are never copied as ordinary data (issue
 /// #4589). They are staged by transaction through
 /// <see cref="IncrementalSagaStaging{TEntry}"/> and resolved against the capture's
@@ -136,11 +140,14 @@ internal sealed class IncrementalDeltaCollector : IWalSubscriptionHandler
     public bool FellOffLog { get; private set; }
 
     /// <summary>
-    /// <c>true</c> when a range delete surfaced in the delta window. A range delete
-    /// cannot be faithfully replayed from the uniform point-keyed entry artifact, so
-    /// the caller falls back to a fresh full backup instead of a delta.
+    /// <c>true</c> when a range delete, or a change of a CRDT value, surfaced in the delta
+    /// window. Neither can be faithfully replayed from the uniform point-keyed entry artifact,
+    /// so the caller falls back to a fresh full backup instead of a delta.
     /// </summary>
     public bool RequiresFullFallback { get; private set; }
+
+    /// <summary>What <see cref="RequiresFullFallback"/> was raised for.</summary>
+    public string? FullFallbackReason { get; private set; }
 
     /// <summary>
     /// <see langword="true"/> when the window holds a committed atomic write whose
@@ -204,7 +211,7 @@ internal sealed class IncrementalDeltaCollector : IWalSubscriptionHandler
             // replay effect depends on which keys are live at fold time.
             if (RangeIntersectsScope(mutation))
             {
-                RequiresFullFallback = true;
+                RequireFull("a range delete surfaced in the delta window");
             }
 
             return;
@@ -214,6 +221,13 @@ internal sealed class IncrementalDeltaCollector : IWalSubscriptionHandler
         {
             // An out-of-scope prepare still counts towards its batch's completeness.
             _staging.TryStage(mutation, entry.Partition, entry.Offset, emitted: null);
+            return;
+        }
+
+        // Before staging: a batch commits its changes later, but holds them the same way.
+        if (mutation.Kind == MutationKind.Set && (mutation.Value is null || mutation.Delta is not null))
+        {
+            RequireFull("a change of a counter, set or map surfaced in the delta window");
             return;
         }
 
@@ -255,6 +269,12 @@ internal sealed class IncrementalDeltaCollector : IWalSubscriptionHandler
         }
 
         Emit(write);
+    }
+
+    private void RequireFull(string reason)
+    {
+        RequiresFullFallback = true;
+        FullFallbackReason ??= reason;
     }
 
     private void Emit(CapturedWrite write)
@@ -389,7 +409,7 @@ internal sealed class IncrementalDeltaCollector : IWalSubscriptionHandler
                 yield return bytes;
             }
 
-            // A range delete in the window means the whole capture is abandoned for
+            // A record the artifact cannot hold means the whole capture is abandoned for
             // a full backup; stop draining and let the caller fall back.
             if (RequiresFullFallback)
             {

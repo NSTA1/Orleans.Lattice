@@ -1,0 +1,11 @@
+# Pairs with BirthLeafOpens.
+MODULE: MarkIsIgnored
+TARGET: BirthLeafOpens
+CLASS: Invariant
+SUMMARY: reproduces production before #7009 was fixed: a leaf that a trim passed before its birth refuses, although only older records are gone
+
+--- FIND
+OnlyOlderGone == row.ends # NoMark /\ tail <= row.ends + 1
+--- REPLACE
+OnlyOlderGone == FALSE \* MUTATION
+--- END

@@ -103,6 +103,7 @@ public partial class TreeMergeGrainTests
             Assert.That(state.State.SourcePhysicalTreeId, Is.EqualTo("source-physical"));
             Assert.That(state.State.TargetPhysicalTreeId, Is.EqualTo("target-physical"));
             Assert.That(state.State.SourcePhysicalShards, Is.EqualTo(new[] { 0, 4 }));
+            Assert.That(state.State.SourceShardMap?.Version, Is.EqualTo(2), "the map the shards were taken from is saved with them");
             Assert.That(CallsTo(registry, nameof(ILatticeRegistry.ResolveAsync)), Is.Zero);
             Assert.That(CallsTo(registry, nameof(ILatticeRegistry.GetShardMapAsync)), Is.Zero);
 

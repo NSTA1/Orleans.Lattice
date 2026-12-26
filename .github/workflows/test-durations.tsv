@@ -1,3 +1,13 @@
+# Rows raised for epic #6938 (2026-12-25), whose tests and models had outgrown
+# them; one leg planned at 65 minutes took more than 150. A raised row that is
+# not a formal-tlc* row is the median of its passing items in the last five green
+# runs of the epic's group pull requests: 51711831442, 51722323966, 51750379665,
+# 51777325810 and 51815400958. Those runs leave out the Coyote and chaos tests,
+# so an `all` row measured there is a lower bound: rows were only raised, never
+# lowered, and the Coyote and chaos rows are unchanged. The formal-tlc* rows the
+# epic changed are explained in the lattice section below. All other rows keep
+# the provenance that follows.
+#
 # Refreshed for the 10.4.0 release from measured CI runs (2026-11-21).
 # The formal-tlc* deterministic rows are the mean of four receipt-free
 # exhaustive runs (see the lattice section below). Every other row with a
@@ -97,7 +107,19 @@
 # mean prices that noise, it does not remove it. Estimates are planning
 # inputs, not runtime guarantees, and they decide only how work is
 # distributed, never what runs.
-lattice	formal-tlc	deterministic	15.90
+#
+# formal-tlc, formal-tlc-shard-ownership and the nine shards listed after it are
+# the exception (epic #6938). Pull-request runs check only the modules without a
+# receipt, so no single run measured these shards in full, and a narrowed run's
+# time must never be pasted here: the planner scales the full price itself. Each
+# is the sum of its cases' median times, from the epic's runs named in the header
+# for changed modules and from the nightly coverage.yml runs 50465820674,
+# 50607181183, 50751482595, 51031422315 and 51565001581 for the others, divided by
+# 3.92, the parallelism measured on three complete items. The nine shards' cases
+# were timed while most bases still ran apart from their mutations, so those
+# prices are upper bounds. The same nightly runs confirm the other formal-tlc* rows
+# within the noise named above.
+lattice	formal-tlc	deterministic	11.70
 lattice	formal-tlc-materialised-views	deterministic	3.70
 lattice	formal-tlc-view-fence	deterministic	0.20
 lattice	formal-tlc-view-horizon	deterministic	0.59
@@ -123,7 +145,16 @@ lattice	formal-tlc-scheduling	deterministic	48.03
 lattice	formal-tlc-scheduling-workload-b	deterministic	33.07
 lattice	formal-tlc-scheduling-shipping	deterministic	3.99
 lattice	formal-tlc-scheduling-shipping-variants	deterministic	14.47
-lattice	formal-tlc-shard-ownership	deterministic	4.53
+lattice	formal-tlc-shard-ownership	deterministic	9.40
+lattice	formal-tlc-shard-ownership-admission	deterministic	17.60
+lattice	formal-tlc-shard-ownership-range-delete	deterministic	21.50
+lattice	formal-tlc-shard-ownership-counter	deterministic	13.30
+lattice	formal-tlc-shard-ownership-counter-variants	deterministic	20.60
+lattice	formal-tlc-deferred-replay	deterministic	14.30
+lattice	formal-tlc-leaf-division	deterministic	11.90
+lattice	formal-tlc-wal-leaf-position	deterministic	19.50
+lattice	formal-tlc-wal-delete-order	deterministic	21.50
+lattice	formal-tlc-wal-two-phase-commit	deterministic	12.60
 lattice	formal-tlc-convergence	deterministic	5.24
 lattice	formal-tlc-replication-wal	deterministic	5.91
 lattice	formal-tlc-wal-durability	deterministic	16.27
@@ -161,17 +192,17 @@ lattice	formal-tlc-smoke	deterministic	0.25
 # orphan-slot flake (#5112); its lattice/rest item from that failed leg is
 # excluded. The earlier replacement came from green run 40588531777 (head
 # aa3fe4b6f24cf340c2a5cc5b6416e0c145c8b570), now superseded.
-lattice	bplustree	deterministic	17.72
+lattice	bplustree	deterministic	42.09
 # The lattice/rest (deterministic) row below is now the 10.4.0 refresh's
-# median (21 passing items, see the file header); the TRX history above
-# records the figures it replaces.
-lattice	rest	deterministic	6.94
+# median (21 passing items, see the file header), raised once more for epic
+# #6938; the TRX history above records the figures it replaces.
+lattice	rest	deterministic	8.17
 lattice	bplustree	chaos	5.07
-lattice	bplustree-grains	deterministic	6.04
+lattice	bplustree-grains	deterministic	11.70
 lattice	bplustree-chaos	chaos	3.5
 lattice	bplustree-chaos-predicate	chaos	2.63
-lattice	bplustree-publicapi	deterministic	1.66
-lattice	crdt-views-wal	deterministic	3.17
+lattice	bplustree-publicapi	deterministic	2.60
+lattice	crdt-views-wal	deterministic	3.75
 lattice	bplustree	coyote	0.84
 lattice	crdt-views-wal	chaos	0.37
 lattice	bplustree-state	deterministic	0.15
@@ -198,10 +229,10 @@ lattice	formal-tlc	chaos	0.0
 lattice	formal-tlc	coyote	0.0
 
 # -- lattice.api.mcp.repocontext, sharded (untiered: see crossTiers) ----------
-lattice.api.mcp.repocontext	capture	all	3.94
-lattice.api.mcp.repocontext	retrieval	all	4.32
-lattice.api.mcp.repocontext	rest	all	3.25
-lattice.api.mcp.repocontext	host	all	3.24
+lattice.api.mcp.repocontext	capture	all	5.26
+lattice.api.mcp.repocontext	retrieval	all	5.93
+lattice.api.mcp.repocontext	rest	all	3.86
+lattice.api.mcp.repocontext	host	all	3.89
 
 # -- other packages, unsharded -----------------------------------------------
 lattice.dashboards	-	all	6.29
@@ -210,56 +241,56 @@ lattice.dashboards	-	all	6.29
 # 41.43 and 26.59 in the release run) are split by each shard's share of
 # the release run's TRX test time.
 lattice.replication	chaos	all	6.5
-lattice.replication	cross	all	6.3
-lattice.replication	reaped-bootstrap	all	9.6
-lattice.replication	materialised	all	5.7
-lattice.replication	rest	all	13.3
+lattice.replication	cross	all	7.96
+lattice.replication	reaped-bootstrap	all	15.54
+lattice.replication	materialised	all	6.48
+lattice.replication	rest	all	14.07
 lattice.backup	chaos	all	2.4
-lattice.backup	lattice	all	7.2
-lattice.backup	rest	all	6.5
-lattice.storage.azuretable	-	all	1.92
-lattice.api.state	-	all	2.05
-lattice.api.backup	-	all	1.61
-lattice.api.state.grpc	-	all	1.12
-lattice.auth	-	all	1.78
+lattice.backup	lattice	all	14.11
+lattice.backup	rest	all	12.48
+lattice.storage.azuretable	-	all	2.37
+lattice.api.state	-	all	7.33
+lattice.api.backup	-	all	7.91
+lattice.api.state.grpc	-	all	1.64
+lattice.auth	-	all	3.06
 lattice.vector	-	all	0.62
-lattice.integration	-	all	0.61
-lattice.tenancy	-	all	1.75
-lattice.api.backup.grpc	-	all	0.25
-lattice.explorer	-	all	5.41
+lattice.integration	-	all	0.67
+lattice.tenancy	-	all	2.04
+lattice.api.backup.grpc	-	all	0.48
+lattice.explorer	-	all	5.56
 lattice.grainindex	-	all	0.52
 lattice.replication.grpc	-	all	0.64
-lattice.api.auth	-	all	0.28
-lattice.api.data	-	all	0.34
-lattice.api.data.grpc	-	all	0.56
+lattice.api.auth	-	all	0.59
+lattice.api.data	-	all	0.45
+lattice.api.data.grpc	-	all	0.93
 lattice.api.mcp	-	all	0.27
-lattice.api.tenantadmin.grpc	-	all	0.58
-lattice.membership	-	all	0.83
+lattice.api.tenantadmin.grpc	-	all	0.95
+lattice.membership	-	all	1.52
 lattice.membership.oidc	-	all	0.1
-lattice.schema	-	all	1.98
+lattice.schema	-	all	2.37
 lattice.api.abstractions	-	all	0.15
-lattice.api.auth.grpc	-	all	0.2
+lattice.api.auth.grpc	-	all	0.31
 lattice.api.mcp.repocontext.replication	-	all	0.05
 lattice.api.mcp.telemetry	-	all	0.08
 lattice.api.mcp.telemetry.azure	-	all	0.06
-lattice.api.replication.grpc	-	all	0.1
-lattice.api.schema.grpc	-	all	0.17
+lattice.api.replication.grpc	-	all	0.11
+lattice.api.schema.grpc	-	all	0.19
 lattice.api.telemetry	-	all	0.09
-lattice.api.telemetry.grpc	-	all	0.12
-lattice.api.tenantadmin	-	all	1.36
-lattice.api.treeadmin.grpc	-	all	0.27
+lattice.api.telemetry.grpc	-	all	0.14
+lattice.api.tenantadmin	-	all	2.68
+lattice.api.treeadmin.grpc	-	all	0.28
 lattice.backup.azureblob	-	all	0.12
 lattice.caching.azureblob	-	all	0.07
-lattice.explorer.entra.web	-	all	0.07
+lattice.explorer.entra.web	-	all	0.08
 lattice.membership.entra	-	all	0.05
 lattice.scaling	-	all	0.09
 lattice.storage.file	-	all	0.11
-lattice.api.replication	-	all	0.16
+lattice.api.replication	-	all	0.22
 lattice.api.schema	-	all	0.2
 lattice.api.treeadmin	-	all	0.3
 lattice.explorer.entra	-	all	0.06
-lattice.membership.entra.graph	-	all	0.04
-lattice.api.apps	-	all	0.36
-lattice.apps	-	all	0.71
-lattice.api.apps.grpc	-	all	0.09
+lattice.membership.entra.graph	-	all	0.05
+lattice.api.apps	-	all	0.54
+lattice.apps	-	all	0.95
+lattice.api.apps.grpc	-	all	0.10
 lattice.api.mcp.apps	-	all	0.07

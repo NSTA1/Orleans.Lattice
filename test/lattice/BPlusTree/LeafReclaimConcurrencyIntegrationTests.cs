@@ -811,7 +811,7 @@ public class LeafReclaimConcurrencyIntegrationTests
         var declaringGrain = _cluster.GrainFactory.GetGrain<IBPlusLeafGrain>(declaringLeaf.Id);
         await donorGrain.SetAsync(orphanKey, Encoding.UTF8.GetBytes("out-of-span"));
 
-        var onDonor = await donorGrain.GetAsync(orphanKey);
+        var onDonor = await LeafStoredRow.ReadAsync(donorGrain, orphanKey);
         var onDeclaring = await declaringGrain.GetAsync(orphanKey);
         var throughRouter = await router.GetAsync(orphanKey);
 

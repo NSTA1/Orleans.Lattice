@@ -134,6 +134,13 @@ serial turns here are those turns.
   deactivation but never for serial-turn exclusion, and every other
   always-interleave call passes straight through; neither is modelled.
   Production symbols: `ShardRootGrain.BeginBatchWrite`, `ShardRootGrain.EndBatchWrite`.
+- **Divisions that the shard root drives.** `ShardRootGrain.SerialExcludedCallsInFlight` counts them as
+  well, so a serial turn also waits for a running one. Reads by key do not: they run beside it (#6958).
+  Such a division also holds a requested deactivation back until it has ended. None of this is
+  modelled here. [`DivisionTurns`](../bplustree/DivisionTurnsRefinement.md) checks the waiting and
+  the reads, but not the deactivation.
+  Production symbols: `ShardRootGrain.SerialExcludedCallsInFlight`,
+  `ShardRootGrain.RunsBesideLeafDivision`, `ShardRootGrain.IssueDeactivationIfWritesDrained`.
 - **Refused runtime deactivation.** If the runtime refuses the deactivation
   request the fence is cleared and the activation stays up. The model issues it
   unconditionally.

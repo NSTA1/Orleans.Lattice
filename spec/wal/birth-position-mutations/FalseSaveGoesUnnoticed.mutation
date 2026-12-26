@@ -1,0 +1,14 @@
+# Pairs with BirthLeafOpens. It is #6999 again.
+MODULE: FalseSaveGoesUnnoticed
+TARGET: BirthLeafOpens
+CLASS: Invariant
+SUMMARY: a save that failed is taken for stored also by a silo of this build
+PERTURBS: FalseSave
+
+--- FIND
+    /\ spoiled' = TRUE
+    /\ rebuiltAt' = -1
+--- REPLACE
+    /\ spoiled' = spoiled \* MUTATION
+    /\ rebuiltAt' = -1
+--- END

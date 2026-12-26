@@ -158,6 +158,7 @@ internal static class TypeAliases
     // Adaptive shard splitting
     internal const string TreeShardSplitState = "ol.sss";
     internal const string ShardSplitInProgress = "ol.sip";
+    internal const string FoldAdmission = "ol.fad";
     internal const string ShardSplitPhase = "ol.sph";
     internal const string StaleShardRouting = "ol.ssr";
     internal const string ShardActivationTimeout = "ol.sat";
@@ -180,6 +181,7 @@ internal static class TypeAliases
     internal const string ShardConsolidationPhase = "ol.cnp";
     internal const string ShardConsolidationProgress = "ol.cnr";
     internal const string ShardConsolidationPlan = "ol.cnl";
+    internal const string ShardFoldNote = "ol.cnf";
 
     // Automatic over-split healing (the orchestrator that drives consolidation).
     internal const string ShardHealingOrchestratorState = "ol.hls";
@@ -821,6 +823,12 @@ internal static class TypeAliases
     internal const string UnresolvedReplayWorkEntry = "ol.urw";
 
     /// <summary>
+    /// Alias for the position a leaf snapshot names when its coverage passes a
+    /// recorded entry whose effect its rows do not hold. See issue #6964.
+    /// </summary>
+    internal const string UnappliedReplayRecord = "ol.urr";
+
+    /// <summary>
     /// Alias for one leaf's durable record of the keys a saga's terminal settled
     /// on it (issue #4545).
     /// </summary>
@@ -1052,6 +1060,12 @@ internal static class TypeAliases
     /// <summary>Alias for a tree's range-delete fence state.</summary>
     internal const string TreeRangeDeleteFenceState = "ol.xhd";
 
+    /// <summary>Alias for <c>SealedSlotDeletes</c>.</summary>
+    internal const string SealedSlotDeletes = "ol.xhm";
+
+    /// <summary>Alias for <c>TreeRangeDeleteWindow</c>.</summary>
+    internal const string TreeRangeDeleteWindow = "ol.xhv";
+
     /// <summary>Alias for the tree range-delete fence grain interface.</summary>
     internal const string ITreeRangeDeleteFenceGrain = "ol.xhg";
 
@@ -1071,4 +1085,13 @@ internal static class TypeAliases
 
     /// <summary>Alias for a shard root's three-valued answer to whether descent reaches a leaf (#5876).</summary>
     internal const string DescentVerdict = "ol.xdv";
+
+    /// <summary>Alias for a shard root's answer to where it passes a batch's slots (#6991).</summary>
+    internal const string SplitForwardReport = "ol.xsf";
+
+    /// <summary>Alias for a shard root's answer to a commit that carries values (#6991).</summary>
+    internal const string TxTerminalAnswer = "ol.xta";
+
+    /// <summary>Alias for what a leaf knew of open batches when it stamped a delete (#7006).</summary>
+    internal const string DeleteScope = "ol.xds";
 }

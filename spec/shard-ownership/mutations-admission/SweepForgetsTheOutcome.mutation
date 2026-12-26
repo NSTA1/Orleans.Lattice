@@ -1,0 +1,13 @@
+# Pairs with CommittedBatchSeen. The value still arrives before the batch is acknowledged, because
+# the donor names the survivor. Until then the key shows its old value beside the new ones.
+MODULE: SweepForgetsTheOutcome
+TARGET: CommittedBatchSeen
+CLASS: Invariant
+SUMMARY: the first copy counts a decided batch as settled at the destination and stores nothing
+PERTURBS: Sweep
+
+--- FIND
+            ELSE /\ row' = IF sg \in {"aborted", "gone"} THEN row ELSE [row EXCEPT ![dst] = Newer(@, Batch)]
+--- REPLACE
+            ELSE /\ row' = row
+--- END

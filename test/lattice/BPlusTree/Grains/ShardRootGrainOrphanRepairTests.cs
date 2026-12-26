@@ -454,6 +454,70 @@ public sealed partial class ShardRootGrainOrphanRepairTests
     }
 
     [Test]
+    public async Task A_copy_that_the_owner_may_only_pass_on_is_no_proof([Values] bool ownerIsDividing)
+    {
+        // Issue #7099. Leaf A answers for both keys, but either its range ends before them or it is
+        // dividing. In both states a leaf passes a read on, so the answer can be the orphan's own row.
+        var h = CreateHarness();
+        h.C.GetReclaimProbeAsync().Returns(_ => Task.FromResult(h.Probes[h.LeafC] with
+        {
+            LowKeyInclusive = ownerIsDividing ? "b" : "c",
+            SplitTargetSiblingId = ownerIsDividing ? GrainId.Create("leaf", "born") : null,
+        }));
+        h.C.GetAsync(Arg.Any<string>()).Returns(ValueFor("passed on"));
+        h.ChildIds.Clear();
+        h.ChildIds.AddRange([h.LeafA, h.LeafC]);
+        h.Separators[1] = "b";
+
+        var page = await RepairAsync(h);
+        var inspected = await InspectAsync(h);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(page.Findings[0].LeafId, Is.EqualTo(h.LeafB.ToString()));
+            Assert.That(page.Findings[0].Disposition, Is.EqualTo(OrphanedLeafDisposition.RefusedUnverifiedKeys));
+            Assert.That(page.Findings[0].UnverifiedKey, Is.EqualTo("b1"));
+            Assert.That(inspected.Findings[0], Is.EqualTo(page.Findings[0]));
+        });
+        await h.B.DidNotReceive().TryBeginOrphanRetirementAsync();
+    }
+
+    [Test]
+    public async Task An_orphan_behind_a_leaf_that_divides_into_another_one_is_refused()
+    {
+        // Issue #7099: the division has recorded the orphan as the leaf its new half goes in front of.
+        var h = CreateHarness();
+        h.SetProbe(h.LeafA, h.Probes[h.LeafA] with { SplitTargetSiblingId = GrainId.Create("leaf", "born") });
+
+        var page = await RepairAsync(h);
+
+        Assert.That(page.Findings.Single().Disposition, Is.EqualTo(OrphanedLeafDisposition.RefusedBlockingState));
+        await h.B.DidNotReceive().TryBeginOrphanRetirementAsync();
+    }
+
+    [Test]
+    public async Task A_division_that_starts_during_the_repair_leaves_the_orphan_in_place([Values] bool hasEnded)
+    {
+        // Issue #7099: the leaf that proved the copies divides after the proof and before the unsplice.
+        var h = CreateHarness();
+        h.B.TryBeginOrphanRetirementAsync().Returns(_ =>
+        {
+            h.SetProbe(h.LeafA, hasEnded
+                ? h.Probes[h.LeafA] with { HighKeyExclusive = "b2" }
+                : h.Probes[h.LeafA] with { SplitTargetSiblingId = GrainId.Create("leaf", "born") });
+            return Task.FromResult(true);
+        });
+
+        var page = await RepairAsync(h);
+
+        Assert.That(page.Findings.Single().Disposition, Is.EqualTo(OrphanedLeafDisposition.RefusedChainRace));
+        await h.B.Received(1).AbandonRetirementAsync();
+        await h.A.DidNotReceive().TryUnlinkSuccessorAsync(
+            Arg.Any<GrainId>(), Arg.Any<GrainId?>(), Arg.Any<string?>());
+        await h.B.DidNotReceive().ClearGrainStateAsync();
+    }
+
+    [Test]
     public async Task An_orphan_carrying_blocking_state_is_refused_without_being_enumerated()
     {
         // A split, seal or prepared transaction can resurrect rows the leaf

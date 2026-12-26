@@ -23,6 +23,12 @@
 > `scripts/run-cohort.ps1` in this folder. The ACI-era `scripts/40-ladder.ps1` and
 > its `-LocalBuild` / `-SkipBuild` switches that sections 10, 12, 13 and 19 cite no
 > longer exist either; the rung sweep is now `scripts/ladder.ps1` in this folder.
+>
+> **Figures (added later):** they were measured with `PipelinePhaseTwoCommits` on,
+> the default up to 10.6.0, which [can lose acknowledged
+> writes](../../docs/lattice.storage.azuretable/architecture.md#acknowledged-writes-lost-under-pipelining-issue-7016).
+> With the present default, off, a single append takes longer; with 16 appends
+> under way no difference was measured, on a local emulator, not on Azure.
 
 ## 1. Reproducibility
 
@@ -920,6 +926,7 @@ Reference for future cycles. Knobs are listed in the order an investigator typic
 > the library default for `WalMaxPendingBatches` was already 8 on that date (section 16
 > cites that ceiling), and it has since risen to 16, which the rig inherits. The
 > Saturation knobs table in this folder's `README.md` carries the current defaults.
+> `BENCH_PIPELINE_PHASE2` is off by default since the fix for issue #7016.
 
 | Knob | Default | What it bounds | When to turn |
 |---|---|---|---|
@@ -930,7 +937,7 @@ Reference for future cycles. Knobs are listed in the order an investigator typic
 | `BENCH_WAL_PARTITIONS` | 8 | WAL grain count per tree | Increase to widen the writer-side fan-out; pairs with `BENCH_FLUSH_CONCURRENCY`. |
 | `BENCH_WAL_MAX_PENDING_BATCHES` | 8 (bench), 1 (library default) | Per-WalShardGrain pipeline depth | Already G-026; raising lets each partition's flushes overlap against Tables. |
 | `BENCH_WAL_PHASE2_COALESCING_WINDOW_MS` | 5 | Phase-2 commit-batching window | Raise to coalesce more commits into one Tables transaction (helps throughput at the cost of latency). |
-| `BENCH_PIPELINE_PHASE2` | 1 (on) | Overlap phase 2 of batch N with phase 0+1 of batch N+1 | Leave on for throughput; switch off only as a diagnostic A/B. |
+| `BENCH_PIPELINE_PHASE2` | 1 (on) | Overlap phase 2 of batch N with phase 0+1 of batch N+1 | Leave off: on can lose acknowledged writes (issue #7016). Switch on only as a diagnostic A/B. |
 | `WalAppendDispatchTimeout` (lattice option) | 30s | Writer dispatch deadline (G-023) | Library-level cap; not a bench knob but firing of `wal.append_dispatch.timeouts` signals the writer thinks the shard is unresponsive. |
 | `WalFlushPreflightTimeout` (lattice option) | 5s | Shard-side preflight deadline (G-023) | Same. |
 | `ShardForwardTimeout` (lattice option) | 15s | Outbound shard-forward deadline (G-021) | Bounds parked forwards (not Orleans-rejected forwards). |

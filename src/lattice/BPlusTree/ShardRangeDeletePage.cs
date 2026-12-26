@@ -23,7 +23,7 @@ namespace Orleans.Lattice.BPlusTree;
 [Immutable]
 internal readonly record struct ShardRangeDeletePage
 {
-    /// <summary>Live entries tombstoned by this batch.</summary>
+    /// <summary>Live entries tombstoned by this batch, without those of slots that have moved away.</summary>
     [Id(0)] public int Deleted { get; init; }
 
     /// <summary>
@@ -34,4 +34,12 @@ internal readonly record struct ShardRangeDeletePage
     /// stall re-deleting the same leaves.
     /// </summary>
     [Id(1)] public string? ResumeFromInclusive { get; init; }
+
+    /// <summary>
+    /// The slots this batch met that a migration has frozen on this shard and not finished
+    /// moving, or <see langword="null"/> when there are none or the shard root runs an older
+    /// build (#6963). While the shard map still names this shard their owner, the delete is not
+    /// complete: the new owner may not have the tombstones.
+    /// </summary>
+    [Id(2)] public SealedSlotDeletes? FrozenSlots { get; init; }
 }

@@ -87,7 +87,10 @@ internal sealed partial class ShardRootGrain
         // only ever written by MarkLeavesMovedAwayAsync, which writes the
         // shard record in the same operation.
         if (moved.Count == 0 || recordedVsc != virtualShardCount)
+        {
+            await EndFoldAdmissionOfAsync(sortedSlots, virtualShardCount);
             return 0;
+        }
 
         var removed = 0;
         for (var i = 0; i < sortedSlots.Length; i++)
@@ -95,7 +98,11 @@ internal sealed partial class ShardRootGrain
             if (moved.ContainsKey(sortedSlots[i])) removed++;
         }
 
-        if (removed == 0) return 0;
+        if (removed == 0)
+        {
+            await EndFoldAdmissionOfAsync(sortedSlots, virtualShardCount);
+            return 0;
+        }
 
         // Keep the routing fence until every leaf has durably lifted its seal.
         // Removing it first loses the retry obligation if a leaf RPC fails:
@@ -112,6 +119,12 @@ internal sealed partial class ShardRootGrain
         if (remaining.Count == 0)
             state.State.MovedAwayVirtualShardCount = null;
 
+        // The fold that brings these slots needs no admission once they are not sealed (#6987).
+        var admission = state.State.FoldAdmission;
+        var endsAdmission = AdmitsAnyOf(sortedSlots, virtualShardCount);
+        if (endsAdmission)
+            state.State.FoldAdmission = null;
+
         try
         {
             await WriteShardStateAsync();
@@ -120,8 +133,12 @@ internal sealed partial class ShardRootGrain
         {
             state.State.MovedAwaySlots = moved;
             state.State.MovedAwayVirtualShardCount = recordedVsc;
+            state.State.FoldAdmission = admission;
             throw;
         }
+
+        _foldAdmissionEndUnfenced |= endsAdmission;
+        await FenceEndedFoldAdmissionAsync();
 
         logger.LogInformation(
             "Shard {ShardIndex} of tree {TreeId} reclaimed {SlotCount} virtual slot(s) across {LeafCount} leaf/leaves during consolidation.",
@@ -130,11 +147,28 @@ internal sealed partial class ShardRootGrain
         return removed;
     }
 
+    /// <summary>
+    /// Whether <see cref="AbortSplitAsync"/> has cleared the migration record in memory and not
+    /// yet in storage.
+    /// </summary>
+    private bool _abortUnsaved;
+
     /// <inheritdoc />
     public async Task AbortSplitAsync()
     {
         var sip = state.State.SplitInProgress;
-        if (sip is null) return;
+        if (sip is null)
+        {
+            // The caller repeats an abort whose write failed. Without this write the stored
+            // record would return with the next activation, and nothing would own it (#6981).
+            if (_abortUnsaved)
+            {
+                await WriteShardStateAsync();
+                _abortUnsaved = false;
+            }
+
+            return;
+        }
 
         // Past the freeze the donor's leaves have been sealed and the routing
         // map may already have flipped, so the operation is no longer
@@ -146,7 +180,9 @@ internal sealed partial class ShardRootGrain
 
         NoteStructuralRoutingChange(); // #5876
         state.State.SplitInProgress = null;
+        _abortUnsaved = true;
         await WriteShardStateAsync();
+        _abortUnsaved = false;
     }
 
     /// <summary>

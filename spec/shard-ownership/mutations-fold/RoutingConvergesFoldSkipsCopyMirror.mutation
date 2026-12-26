@@ -10,8 +10,8 @@ SUMMARY: a commit onto the logical row is not mirrored onto the alias target's o
 PERTURBS: MigCommit
 
 --- FIND
-    /\ cmap' = dst
+    /\ cmap' = Moved(cmap)
 --- REPLACE
 \* MUTATION: no mirror onto the alias target's own row.
-    /\ cmap' = IF ck = "copy" THEN dst ELSE cmap
+    /\ cmap' = IF ck = "copy" THEN Moved(cmap) ELSE cmap
 --- END

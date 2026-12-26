@@ -20,6 +20,7 @@ public sealed class LatticeWalGcBlockPinHoldTests
 {
     private const string Tree = "tree";
     private const string Leaf = "_lattice_materialiser_tree_leaf-1_0";
+    private const string OtherLeaf = "_lattice_materialiser_tree_leaf-2_0";
 
     private static HybridLogicalClock Hlc(long ticks) => new() { WallClockTicks = ticks, Counter = 0 };
 
@@ -75,6 +76,62 @@ public sealed class LatticeWalGcBlockPinHoldTests
             Assert.That(await RetainedAsync(provider), Is.EqualTo(new long[] { 1 }),
                 "the entry stamped above the uncovered leaf pin's frontier is kept");
         });
+    }
+
+    /// <summary>
+    /// Issue #7051: the leaf released the partition empty at clock 10, is open, wrote the entry stamped
+    /// 11 and reported a later clock. No snapshot holds the entry yet, so its pin still reads (10, -1).
+    /// Another leaf has passed both entries.
+    /// </summary>
+    [Test]
+    public async Task An_open_leafs_clock_does_not_trim_what_it_wrote_after_its_empty_pin([Values] bool anotherLeafHasPassedIt)
+    {
+        var provider = await SeededAsync();
+        var pins = new Dictionary<string, (HybridLogicalClock Clock, long Offset)> { [Leaf] = (Hlc(10), -1) };
+        if (anotherLeafHasPassedIt)
+            pins[OtherLeaf] = (Hlc(100), 1);
+        var gc = Gc(provider, await ReportedAsync(pins.Keys), pins);
+
+        await gc.RunOnceAsync(Tree);
+
+        Assert.That(await RetainedAsync(provider), Is.EqualTo(new long[] { 1 }));
+    }
+
+    [Test]
+    public async Task An_open_leaf_that_released_the_partition_again_does_not_hold_its_log()
+    {
+        var provider = await SeededAsync();
+        var pins = new Dictionary<string, (HybridLogicalClock Clock, long Offset)> { [Leaf] = (Hlc(50), -1), [OtherLeaf] = (Hlc(100), 1) };
+        var gc = Gc(provider, await ReportedAsync(pins.Keys), pins);
+
+        await gc.RunOnceAsync(Tree);
+
+        Assert.That(await RetainedAsync(provider), Is.Empty);
+    }
+
+    [Test]
+    public async Task An_open_leafs_empty_pin_holds_only_its_own_partition()
+    {
+        var provider = await SeededAsync();
+        var pins = new Dictionary<string, (HybridLogicalClock Clock, long Offset)>
+        {
+            ["_lattice_materialiser_tree_leaf-1_1"] = (Hlc(5), -1),
+            [OtherLeaf] = (Hlc(100), 1),
+        };
+        var gc = Gc(provider, await ReportedAsync(pins.Keys), pins, partitions: 2);
+
+        await gc.RunOnceAsync(Tree);
+
+        Assert.That(await RetainedAsync(provider), Is.Empty, "partition 0 is trimmed although partition 1 is held");
+    }
+
+    /// <summary>A registry in which every one of the leaves is open and has reported clock 100.</summary>
+    private static async Task<InMemoryWalCursorRegistry> ReportedAsync(IEnumerable<string> consumers)
+    {
+        var registry = new InMemoryWalCursorRegistry();
+        foreach (var consumer in consumers)
+            await registry.ReportCursorAsync(Tree, consumer, Hlc(100));
+        return registry;
     }
 
     [TestCase(10L, true, TestName = "The_leaf_pin_hold_age_ages_a_partition_whose_retention_a_leaf_pin_holds")]
@@ -149,21 +206,30 @@ public sealed class LatticeWalGcBlockPinHoldTests
         InMemoryWalCursorRegistry registry,
         TimeSpan? retention,
         HybridLogicalClock? pinFrontier = null,
-        TimeProvider? time = null)
-    {
+        TimeProvider? time = null) =>
         // By default the leaf's durable pin is the block pin seeded at birth: a Zero
         // frontier and the "-1" nothing-durably-applied offset.
+        Gc(provider, registry, new() { [Leaf] = (pinFrontier ?? HybridLogicalClock.Zero, -1) }, 1, retention, time);
+
+    private static LatticeWalGc Gc(
+        IWalStorageProvider provider,
+        InMemoryWalCursorRegistry registry,
+        Dictionary<string, (HybridLogicalClock Clock, long Offset)> pins,
+        int partitions = 1,
+        TimeSpan? retention = null,
+        TimeProvider? time = null)
+    {
         var pinGrain = Substitute.For<IWalMaterialiserPinGrain>();
         pinGrain.GetPinsAsync().Returns(Task.FromResult<IReadOnlyDictionary<string, HybridLogicalClock>>(
-            new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal) { [Leaf] = pinFrontier ?? HybridLogicalClock.Zero }));
+            pins.ToDictionary(p => p.Key, p => p.Value.Clock, StringComparer.Ordinal)));
         pinGrain.GetPinOffsetsAsync().Returns(Task.FromResult<IReadOnlyDictionary<string, long>>(
-            new Dictionary<string, long>(StringComparer.Ordinal) { [Leaf] = -1 }));
+            pins.ToDictionary(p => p.Key, p => p.Value.Offset, StringComparer.Ordinal)));
         var factory = Substitute.For<IGrainFactory>();
         factory.GetGrain<IWalMaterialiserPinGrain>(Arg.Any<string>()).Returns(pinGrain);
         var services = new ServiceCollection().AddSingleton(provider).AddSingleton(factory).BuildServiceProvider();
         var options = new LatticeOptions
         {
-            WalPartitions = 1,
+            WalPartitions = partitions,
             WalRetention = retention,
             WalDurabilityHoldCeilingBytes = 0,
         };

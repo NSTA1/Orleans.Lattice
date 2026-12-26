@@ -1,0 +1,15 @@
+# Pairs with OpenTokenIsRecorded. The reminder then has nothing left to close it by.
+MODULE: PlainForgetEarly
+TARGET: OpenTokenIsRecorded
+CLASS: Invariant
+SUMMARY: a plain intent is forgotten before every shard has closed its token
+PERTURBS: PlainForget
+BOUNDS: Grows = FALSE, MaxTakeovers = 1, WithOldFence = TRUE, WithReader = FALSE
+
+--- FIND
+    /\ \A s \in ishard[t] : t \in shut[s]
+
+--- REPLACE
+    \* MUTATION: the shards' closes are not awaited
+
+--- END

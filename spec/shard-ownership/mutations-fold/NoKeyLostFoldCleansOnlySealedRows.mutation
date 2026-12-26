@@ -1,0 +1,18 @@
+# Regression check for #6991. TombstoneRowsTheDonorReapedAsync looked only at
+# sealed rows. A row left on a shard that never owned the key is not sealed. The
+# key is deleted on its owner, compaction reaps the tombstone, and the owner is
+# then folded onto the shard with the row, which becomes the key's value.
+MODULE: NoKeyLostFoldCleansOnlySealedRows
+TARGET: NoKeyLost
+CLASS: Invariant
+SUMMARY: reproduces production before #6991 was fixed: a fold leaves a live row of the survivor that is not sealed, and a deleted key is back for good
+
+--- FIND
+DonorDeleted(k) ==
+    /\ mk = "fold"
+--- REPLACE
+\* MUTATION: only a sealed row is looked at.
+DonorDeleted(k) ==
+    /\ k \in sealed[dst]
+    /\ mk = "fold"
+--- END

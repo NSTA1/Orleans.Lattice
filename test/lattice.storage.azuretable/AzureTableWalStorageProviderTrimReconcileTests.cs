@@ -386,32 +386,22 @@ public partial class AzureTableWalStorageProviderTrimReconcileTests
     }
 
     [Test]
-    public async Task ReconcileAsync_rolls_back_an_orphan_above_a_gap()
+    public async Task ReconcileAsync_rolls_forward_an_orphan_above_a_gap([Values] bool candidateRowsElided)
     {
-        // Batches [0,1] and [4,5] are durable but [2,3] never landed, so the
-        // second batch sits above a gap. Rolling it forward would leave the
-        // producer's cursor above offsets that were never written, so it must
-        // be discarded. Paired with the roll-forward case above, this proves
-        // the planner discriminates on contiguity rather than salvaging or
-        // discarding everything.
+        // Batches [0,1] and [4,5] are durable but [2,3] never landed. The upper
+        // batch may have been confirmed, so it is kept and [2,3] stays a hole
+        // (issue #7017).
         var table = await CrashAfterPhaseOneAsync((0, 2), (4, 2));
 
-        var recovered = CreateProvider(table, o => o.EliminateCandidateRowOnHotPath = false);
+        var recovered = CreateProvider(table, o => o.EliminateCandidateRowOnHotPath = candidateRowsElided);
         await using var _ = recovered;
 
         await recovered.ReconcileAsync(TreeId, ShardIndex, CancellationToken.None);
 
-        Assert.That(
-            await recovered.GetHighestOffsetAsync(TreeId, ShardIndex, CancellationToken.None),
-            Is.EqualTo(1L),
-            "the tail may only advance across the contiguous prefix");
-
+        Assert.That(await recovered.GetHighestOffsetAsync(TreeId, ShardIndex, CancellationToken.None), Is.EqualTo(5L));
         var readable = await DrainAsync(recovered.ReadAsync(TreeId, ShardIndex, -1L, 100, CancellationToken.None));
-        Assert.That(
-            readable.Select(e => e.Offset),
-            Is.EqualTo(new[] { 0L, 1L }),
-            "the batch above the gap must be rolled back, not readable");
-        Assert.That(RowsWithPrefix(table, "C"), Is.Empty, "roll-back deletes the candidate row too");
+        Assert.That(readable.Select(e => e.Offset), Is.EqualTo(new[] { 0L, 1L, 4L, 5L }));
+        Assert.That(RowsWithPrefix(table, "C"), Is.Empty);
     }
 
     [Test]

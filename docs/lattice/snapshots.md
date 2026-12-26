@@ -107,7 +107,9 @@ await tree.SnapshotAsync("my-tree-compact", SnapshotMode.Offline,
   shard it was read from: a split leaves the keys it moved in place on the
   shard that gave them up - hidden there from reads - and those stale copies
   are left behind, so every key reaches the destination at its current value.
-  The shard map is captured when the snapshot starts.
+  The shard map is captured before anything is copied, once no shard split or
+  consolidation is running (see
+  [Splits, consolidations and reshards](#splits-consolidations-and-reshards)).
 - **Destination must not exist**: the destination tree ID must not already be
   registered in the tree registry (`InvalidOperationException` otherwise).
   Choose a new tree ID for each snapshot.
@@ -130,6 +132,35 @@ await tree.SnapshotAsync("my-tree-compact", SnapshotMode.Offline,
 - **Valid sizing overrides**: `maxLeafKeys`, when supplied, must be greater
   than 1 and `maxInternalChildren` greater than 2
   (`ArgumentOutOfRangeException` otherwise).
+
+## Splits, consolidations and reshards
+
+A snapshot copies by one shard map from start to end. A split or a consolidation
+that changed the map halfway would send later writes to a shard the copy does not
+see, so the two are kept apart ([#6995](https://github.com/NSTA1/Orleans.Lattice/issues/6995)):
+
+- **A snapshot waits for one that is already running.** `SnapshotAsync` returns at
+  once, as always; the snapshot then waits before it locks, mirrors or copies
+  anything. A split that copies a large shard can take many minutes. The snapshot
+  gives up after one hour, and `FailureReason` names the shard it waited for.
+- **None starts while a snapshot runs.** Automatic splits and consolidations pause.
+  A reshard is accepted, starts no split or consolidation of its own, and goes on
+  when the snapshot has ended. There is no limit on how long a snapshot that makes
+  progress may take, so take one of a very large tree when no reshard is urgent.
+- **Before it reports success, a snapshot checks that the map is still the one it
+  copied by.** It fails with a `FailureReason` if not. That can happen only while
+  some silos still run v10.6.0 or earlier: a split or consolidation that such a
+  silo starts does not look for a snapshot.
+
+If the snapshot's own coordinator runs on a v10.6.0 silo, it neither waits nor
+checks, and an online copy that met a split, a consolidation or a reshard can lack
+writes although it reported success. During a rolling upgrade, take snapshots only
+while none of them runs, or wait until every silo is upgraded.
+
+**After a failure**, the destination tree is still registered, empty or partly
+copied. Delete and purge it (`DeleteTreeAsync`, then `PurgeTreeAsync`), or choose
+another name, before you take the snapshot again: `SnapshotAsync` refuses a
+destination that already exists.
 
 ## Crash Safety
 

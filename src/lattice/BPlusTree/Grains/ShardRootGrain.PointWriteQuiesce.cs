@@ -147,7 +147,7 @@ internal sealed partial class ShardRootGrain
 
     /// <summary>
     /// Completed when no point write and no counted transaction-resolution call is
-    /// in flight.
+    /// in flight, and again when the last root-driven leaf division ends.
     /// </summary>
     private TaskCompletionSource? _pointWritesDrained;
 
@@ -181,10 +181,16 @@ internal sealed partial class ShardRootGrain
 
     /// <summary>
     /// The calls a serial turn waits out before it runs: point writes, counted
-    /// transaction resolutions, and root-driven leaf divisions (issue #5847).
+    /// transaction resolutions, and root-driven leaf divisions (issue #5847). By-key
+    /// reads do not wait for the divisions; see <see cref="RunsBesideLeafDivision"/>.
     /// </summary>
-    private bool SerialExcludedCallsInFlight =>
-        _interleavedPointWritesInFlight > 0 || _transactionResolutionsInFlight > 0 || _leafDivisionsInFlight > 0;
+    private bool SerialExcludedCallsInFlight => PointCallsInFlight || _leafDivisionsInFlight > 0;
+
+    /// <summary>
+    /// The part of <see cref="SerialExcludedCallsInFlight"/> every serial turn waits
+    /// out, a read that may run beside a leaf division included.
+    /// </summary>
+    private bool PointCallsInFlight => _interleavedPointWritesInFlight > 0 || _transactionResolutionsInFlight > 0;
 
     /// <summary>True once this activation has requested its own deactivation. Exposed for unit tests.</summary>
     internal bool DeactivationRequested => _deactivationRequested;
@@ -337,6 +343,7 @@ internal sealed partial class ShardRootGrain
     internal static bool IsTransactionResolutionMethod(string? methodName) => methodName switch
     {
         nameof(IShardRootGrain.GetSplitForwardTargetsAsync) => true,
+        nameof(IShardRootGrain.GetSplitForwardSlotsAsync) => true,
         nameof(IShardRootGrain.GetOriginalPrepareStampsAsync) => true,
         nameof(IShardRootGrain.AppendTxTerminalAsync) => true,
         _ => false,
@@ -426,10 +433,37 @@ internal sealed partial class ShardRootGrain
         }
     }
 
-    /// <summary>Wakes a serial turn waiting to run once no call it excludes is in flight.</summary>
+    /// <summary>
+    /// Whether <paramref name="request"/> is a serial read that need not wait for a
+    /// root-driven leaf division (issue #6958). Each looks keys up one by one, and the
+    /// leaf a division is taking a key from passes the lookup on to the leaf that has it
+    /// (issues #6951 and #6959), so none can miss an acknowledged row. In every other
+    /// respect such a read is a serial turn: it waits for point writes and transaction
+    /// resolutions, a run yields to it, and no write's division is taken while it runs.
+    /// <para>
+    /// The list is closed: a method that is not on it waits for divisions. Scans, counts
+    /// and statistics must stay off it while they can leave out a row that is moving
+    /// (issue #6966), and so must every call that changes data or topology.
+    /// </para>
+    /// </summary>
+    internal static bool RunsBesideLeafDivision(IInvokable request) =>
+        request.GetInterfaceType() == typeof(IShardRootGrain)
+        && request.GetMethodName() is nameof(IShardRootGrain.GetAsync)
+            or nameof(IShardRootGrain.ExistsAsync)
+            or nameof(IShardRootGrain.GetWithVersionAsync)
+            or nameof(IShardRootGrain.GetManyAsync)
+            or nameof(IShardRootGrain.GetRawEntryAsync)
+            or nameof(IShardRootGrain.GetRawEntriesAsync)
+            or nameof(IShardRootGrain.GetVisibleRawEntriesAsync);
+
+    /// <summary>
+    /// Wakes a waiting serial turn once it may be able to run. A read may as soon as the
+    /// point calls are done, so a division still in flight does not hold the wake back;
+    /// a turn that must also wait for the division looks again and waits on.
+    /// </summary>
     private void ReleaseSerialTurnDrainIfIdle()
     {
-        if (!SerialExcludedCallsInFlight && _pointWritesDrained is { } drained)
+        if (!PointCallsInFlight && _pointWritesDrained is { } drained)
         {
             _pointWritesDrained = null;
             drained.TrySetResult();
@@ -532,8 +566,8 @@ internal sealed partial class ShardRootGrain
     }
 
     /// <summary>
-    /// Runs a serial turn: holds back new point writes, waits for in-flight ones
-    /// to drain, then invokes.
+    /// Runs a serial turn: holds back new point writes, waits for in-flight ones, and
+    /// for root-driven leaf divisions unless it is a read that need not, then invokes.
     /// </summary>
     private Task InvokeSerialTurnAsync(IIncomingGrainCallContext context)
     {
@@ -550,7 +584,11 @@ internal sealed partial class ShardRootGrain
 
         if (SerialExcludedCallsInFlight)
         {
-            return InvokeSerialTurnAfterDrainAsync(context);
+            var besideDivision = RunsBesideLeafDivision(context.Request);
+            if (!besideDivision || PointCallsInFlight)
+            {
+                return InvokeSerialTurnAfterDrainAsync(context, besideDivision);
+            }
         }
 
         Task invocation;
@@ -573,7 +611,7 @@ internal sealed partial class ShardRootGrain
         return AwaitSerialTurnAsync(invocation);
     }
 
-    private async Task InvokeSerialTurnAfterDrainAsync(IIncomingGrainCallContext context)
+    private async Task InvokeSerialTurnAfterDrainAsync(IIncomingGrainCallContext context, bool besideDivision)
     {
         try
         {
@@ -581,10 +619,10 @@ internal sealed partial class ShardRootGrain
                 ? AwaitDiagnostics.Begin(
                     "shard.serial-drain-wait",
                     this.GetGrainId(),
-                    $"method={_serialTurnOwner} pointInFlight={_interleavedPointWritesInFlight}")
+                    $"method={_serialTurnOwner} pointInFlight={_interleavedPointWritesInFlight} divisionsInFlight={_leafDivisionsInFlight}")
                 : default)
             {
-                while (SerialExcludedCallsInFlight)
+                while (besideDivision ? PointCallsInFlight : SerialExcludedCallsInFlight)
                 {
                     _pointWritesDrained ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                     await _pointWritesDrained.Task;

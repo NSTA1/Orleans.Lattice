@@ -1,0 +1,14 @@
+# Pairs with DivisionEventuallyCompletes. Completion rests on some drain finishing: a stream of writes that each outlast the deadline declines every division (#5706).
+MODULE: DrainAlwaysExpires
+TARGET: DivisionEventuallyCompletes
+CLASS: Temporal
+SUMMARY: every division may give up on its drain, not only one
+PERTURBS: DrainExpires
+
+--- FIND
+    /\ ~declined
+    /\ drain[l] # {}
+--- REPLACE
+    \* MUTATION: no budget on expired drains
+    /\ drain[l] # {}
+--- END

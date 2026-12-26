@@ -1,0 +1,23 @@
+{
+  "mutations": "mutations",
+  "refinement": "Refinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 8,
+    "properties": 3,
+    "actions": 17,
+    "mutations": 27,
+    "behaviourRows": 26,
+    "distinctStates": 474139
+  },
+  "variants": {
+    "OldFirst": {
+      "distinctStates": 522191
+    },
+    "NewFirst": {
+      "distinctStates": 498727
+    }
+  }
+}

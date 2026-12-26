@@ -1,0 +1,14 @@
+# Pairs with NoRowIsLost. The leaf then drops them as rows above its range.
+MODULE: NarrowsWithoutTheMove
+TARGET: NoRowIsLost
+CLASS: Invariant
+SUMMARY: the range passes to the new leaf before the rows do
+PERTURBS: Narrow
+
+--- FIND
+    /\ moved
+    /\ own'
+--- REPLACE
+    /\ split # 0 \* MUTATION
+    /\ own'
+--- END

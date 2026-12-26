@@ -1,0 +1,16 @@
+# Pairs with EveryRowArrives.
+MODULE: DivisionDropsWhatIsLeft
+TARGET: EveryRowArrives
+CLASS: Invariant
+SUMMARY: the division ends before every row has moved, and drops the rest
+PERTURBS: EndDivision
+
+--- FIND
+    /\ \A k \in Upper : rows["A"][k] = 0
+    /\ div' = "ended"
+    /\ UNCHANGED <<rows, gone,
+--- REPLACE
+    /\ rows' = [rows EXCEPT !["A"] = [k \in Keys |-> IF k \in Upper THEN 0 ELSE rows["A"][k]]]
+    /\ div' = "ended"
+    /\ UNCHANGED <<gone,
+--- END

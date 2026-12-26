@@ -52,11 +52,23 @@ internal static class WalClockFloorCore
     /// <param name="record">The record about to be appended.</param>
     /// <param name="floor">The partition's current floor.</param>
     /// <param name="localClusterId">This cluster's id for the record's tree.</param>
+    /// <param name="keyStamp">
+    /// The stamp of the idempotency key the write was made under, if any. The leaf raises a CRDT
+    /// change above a newer row, so its record alone does not show that the key has expired.
+    /// </param>
     /// <returns><see langword="true"/> when the record may be assigned an offset.</returns>
-    public static bool IsAdmitted(in WalRecord record, HybridLogicalClock floor, string? localClusterId) =>
+    public static bool IsAdmitted(
+        in WalRecord record, HybridLogicalClock floor, string? localClusterId, HybridLogicalClock? keyStamp = null) =>
         floor == HybridLogicalClock.Zero
-        || record.Timestamp >= floor
+        || AskedStamp(in record, keyStamp) >= floor
         || !IsSubjectToFloor(in record, localClusterId);
+
+    /// <summary>The stamp <paramref name="record"/>'s caller asked for: the key's for a CRDT change, else the record's.</summary>
+    /// <param name="record">The record about to be appended.</param>
+    /// <param name="keyStamp">The stamp of the idempotency key in force, if any.</param>
+    /// <returns>The stamp the floor is compared with.</returns>
+    public static HybridLogicalClock AskedStamp(in WalRecord record, HybridLogicalClock? keyStamp) =>
+        record.Delta is not null && keyStamp is { } asked ? asked : record.Timestamp;
 
     /// <summary>
     /// The floor a partition aims for at wall-clock time <paramref name="nowUtcTicks"/>:

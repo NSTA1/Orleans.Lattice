@@ -276,9 +276,40 @@ internal sealed class ReplaySliceReader
     /// fault is observed. This does not introduce a deadline on background replay.
     /// </param>
     /// <returns>At most <see cref="Budget"/> entries, ascending by offset.</returns>
-    internal async Task<IReadOnlyList<CommitLogSliceEntry>> ReadSliceAsync(
+    internal Task<IReadOnlyList<CommitLogSliceEntry>> ReadSliceAsync(
         long fromExclusive,
         long toInclusive,
+        Action<Exception, int>? onNarrowed,
+        CancellationToken cancellationToken) =>
+        ReadBoundedAsync(
+            (budget, token) => !_filter.IsUnbounded
+                ? _coordinator.ReadSliceAsync(fromExclusive, toInclusive, budget, _filter, token)
+                : _coordinator.ReadSliceAsync(fromExclusive, toInclusive, budget, token),
+            fromExclusive,
+            onNarrowed,
+            cancellationToken);
+
+    /// <summary>
+    /// Reads one page of the settled records from <paramref name="fromInclusive"/> to
+    /// <paramref name="toInclusive"/> (<see cref="IWalShardGrain.ReadSettledAsync"/>, issue
+    /// #6979), under the same width, deadline and pressure accounting as
+    /// <see cref="ReadSliceAsync"/>.
+    /// </summary>
+    internal Task<WalShardPage> ReadSettledPageAsync(
+        IWalShardGrain shard,
+        long fromInclusive,
+        long toInclusive,
+        Action<Exception, int>? onNarrowed,
+        CancellationToken cancellationToken) =>
+        ReadBoundedAsync(
+            (budget, token) => shard.ReadSettledAsync(fromInclusive, toInclusive, budget, _filter, token).AsTask(),
+            fromInclusive - 1,
+            onNarrowed,
+            cancellationToken);
+
+    private async Task<T> ReadBoundedAsync<T>(
+        Func<int, CancellationToken, Task<T>> issue,
+        long fromExclusive,
         Action<Exception, int>? onNarrowed,
         CancellationToken cancellationToken)
     {
@@ -286,7 +317,7 @@ internal sealed class ReplaySliceReader
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            IReadOnlyList<CommitLogSliceEntry> slice;
+            T slice;
             var readStarted = System.Diagnostics.Stopwatch.GetTimestamp();
 
             // A starvation drive or a leaf replay bounds each read below the cluster response
@@ -310,22 +341,11 @@ internal sealed class ReplaySliceReader
                 // one call only (issue #5877), so the coordinator can record how
                 // far the reader has got; it is removed as soon as the call is
                 // issued, so no other call carries it.
-                Task<IReadOnlyList<CommitLogSliceEntry>> read;
+                Task<T> read;
                 var readerScope = _reader is null ? null : LeafReplayReaderContext.BeginScope(_reader, _stampedShard);
                 try
                 {
-                    read = !_filter.IsUnbounded
-                        ? _coordinator.ReadSliceAsync(
-                            fromExclusive,
-                            toInclusive,
-                            _budget,
-                            _filter,
-                            readToken)
-                        : _coordinator.ReadSliceAsync(
-                            fromExclusive,
-                            toInclusive,
-                            _budget,
-                            readToken);
+                    read = issue(_budget, readToken);
                 }
                 finally
                 {

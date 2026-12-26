@@ -78,6 +78,8 @@ concurrency:
     source: "src/lattice.api.abstractions/TreeAdmin/ILatticeTreeAdmin.cs#ReshardTreeAsync"
   - rule: "A shrink fold refuses a pair while either shard is the target of any in-flight migration and retries once that migration has finished."
     source: "src/lattice/BPlusTree/Grains/TreeShardConsolidationGrain.cs#TreeShardConsolidationGrain.ThrowIfMigrationTargetAsync"
+  - rule: "A grow starts no split and a shrink starts no fold while a snapshot of the same tree is in flight; the reshard resumes when it ends. A snapshot waits for splits and folds that were already running."
+    source: "src/lattice/BPlusTree/ShardMigrationResizeInterlock.cs#SnapshotHoldsShardMigrationsAsync"
   - rule: "A shrink fold defers releasing the donor's storage while a snapshot of or merge into the same tree is in flight."
     source: "src/lattice/BPlusTree/Grains/TreeShardConsolidationGrain.cs#TreeShardConsolidationGrain.FinaliseAsync"
   - rule: "A split or fold already in flight across an alias cutover abandons before committing its slot diff, so it does not apply the replaced tree's shard-index changes to the new copy's map."

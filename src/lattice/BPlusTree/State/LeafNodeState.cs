@@ -419,9 +419,12 @@ internal sealed class LeafNodeState : ILatticeBinaryPersistedState
     /// </para>
     /// <para>
     /// <see langword="null"/> or empty in the steady state: entries are struck
-    /// off the moment their work resolves (a terminal drains, a saga commits or
+    /// off when their work resolves (a terminal drains, a saga commits or
     /// aborts), so the list tracks outstanding sagas and undrained terminals,
-    /// never the replayed record count. <c>LatticeOptions.MaxDurableUnresolvedReplayWork</c>
+    /// never the replayed record count. An entry a stored snapshot claims past
+    /// without holding its effect is that effect's only other copy, so it stays,
+    /// applied, until a later snapshot holds it (issue #6964; see
+    /// <see cref="LeafSnapshotBlob.UnappliedReplayRecords"/>). <c>LatticeOptions.MaxDurableUnresolvedReplayWork</c>
     /// bounds the <b>deferred terminals</b>: past that bound a terminal is not
     /// recorded and the ceiling falls back to the pre-#2165 clamping behaviour
     /// for it, which is safe because pass 2 re-reads and drains it. A resident
@@ -542,4 +545,34 @@ internal sealed class LeafNodeState : ILatticeBinaryPersistedState
     /// which is a version-0 fold.
     /// </summary>
     [Id(33)] public int ProjectionHashVersion { get; set; }
+
+    /// <summary>
+    /// For a leaf born by a division (#7003): per WAL partition, the offset at or below which the
+    /// log holds nothing the leaf needs, so a replay with no checkpoint or snapshot to start from
+    /// starts there. It is where the birth pin stands, and the log is trimmed to that pin: a
+    /// replay from the log's start could store a snapshot below it, which the next trim passed.
+    /// <c>-1</c> when the partition was empty or the donor could not show it. An operator rebuild
+    /// that accepts the loss of a snapshot raises a known one to just below the oldest readable
+    /// offset. <see langword="null"/> on any other leaf, and after a write by a build that does
+    /// not know it: the replay then starts at the log's start.
+    /// </summary>
+    [Id(34)] public long[]? BirthReadPositions { get; set; }
+
+    /// <summary>
+    /// Whether an operator rebuild has vouched for <see cref="BirthReadPositions"/>: what the log
+    /// held above them then, the leaf needs, so it refuses to open once that is trimmed. A position
+    /// from a birth can lie below the oldest readable offset with nothing lost (#7008).
+    /// </summary>
+    [Id(35)] public bool BirthReadPositionsRebuilt { get; set; }
+
+    /// <summary>
+    /// Per WAL partition, the last offset the log had assigned when the first leaf of the shard was
+    /// born (#7009). That leaf logs every row it is given again, so all it needs lies above, and a log
+    /// whose oldest record is at most one above has lost none of it. A leaf born by a division takes
+    /// over its donor's value: it cannot need what its donor does not. That is lower than where the
+    /// log ended at its own birth, because rows and undecided batches it takes over can lie between.
+    /// <see langword="null"/> when it is not known: on a leaf born by a build that does not store it,
+    /// or written by one.
+    /// </summary>
+    [Id(36)] public long[]? LogEndsAtBirth { get; set; }
 }

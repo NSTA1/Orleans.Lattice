@@ -217,6 +217,7 @@ replication change feed. Its operations, described by behaviour:
 | Batch append | Appends a contiguous batch of captured records under a single grain hop and returns the dense per-input offsets in input order (the offset at position `i` is the one assigned to the record at position `i`). An empty batch returns an empty list and performs no provider work. The whole batch coalesces into one provider flush when under `WalMaxBatchEntries` / `WalMaxBatchBytes`; an over-budget batch cuts over across multiple flushes using the same in-flight cap as the single append. |
 | Page read | Reads a contiguous page from a starting offset, clamped to the durable gap-free prefix: no offset above a lower offset whose flush is still in flight, or whose abandoned flush may still land, is returned, so a cursor-advancing reader never skips a prefix hole a write can still fill. Returns the entries and the offset to resume from. A negative starting offset or a page size below one is refused with `ArgumentOutOfRangeException`; a read at or beyond the durable prefix returns an empty page that resumes from the requested offset. |
 | Filtered replay read | The leaf replay read (issue #3565). Examines at most the requested number of entries of an inclusive offset window, clamped like the page read to the durable gap-free prefix, and returns those the reader's `WalKeyFilter` does not exclude, plus the last examined entry routing-only (key and kind, no payload) when it is excluded. The resume offset therefore still moves past everything examined, and an empty page still means an empty window. The grain re-applies the rule to whatever the storage provider yields, so no excluded payload crosses the grain boundary. Validates its arguments like the page read. |
+| Settled read | For an opening leaf only ([#6979](https://github.com/NSTA1/Orleans.Lattice/issues/6979)). Returns the stored records at or above a starting offset, filtered like the replay read, and leaves out every record of an append that is still in flight or whose abandoned flush may still land. It can therefore return records above a lower offset that is still open, so nothing it returns may move a read position. |
 | Next offset | Returns the offset the next append will use. |
 | Readable head | Returns the head a reader may resume from: one past the highest offset a read would expose. Lower than the next offset while a flush is in flight, while an abandoned flush may still land, or while a trailing hole sits above every stored entry (issue #4621). |
 | Trim watermark | Returns the partition's trim watermark when a reader may trust it, otherwise `null`. See [Abandoned flushes, holes and the trim watermark](#abandoned-flushes-holes-and-the-trim-watermark). |
@@ -329,7 +330,8 @@ write per write - and because a too-low durable pin only ever retains
 pass the GC consults the durable pins and lowers its HLC trim floor for any
 materialiser consumer that is **missing** from the in-memory registry
 (a consumer that is present has a fresher in-memory cursor already
-folded into that floor; one
+folded into that floor, except in a partition where its pin says that it holds
+nothing durable, see [below](#an-open-leaf-with-unsaved-writes); one
 registered only with a `Zero` block-pin-only cursor contributed nothing
 to it, so it is treated as missing). The checkpoint offsets the pins
 record are used for every leaf, present or not: they form the durable
@@ -343,6 +345,19 @@ shape most exposed to this hazard, `AddAzureTableWalStorage` and
 `AddFileWalStorage` automatically wire the cursor registry and WAL GC
 seams (both idempotent) so durable storage never ships without the
 durable floor.
+
+#### An open leaf with unsaved writes
+
+A leaf reports its clock before it saves the snapshot that holds its latest writes.
+If it held nothing in a partition until then, its pin there has a frontier and the
+offset `-1`, and the records of its first writes in that partition are their only
+durable copy until the save succeeds. The GC therefore trims the partition no further
+than that frontier, however far the leaf's in-memory cursor is (issue #7051). The
+frontier is below the stamp of every write that was still under way when the leaf
+published it, because the leaf does not hold that write's row yet. A leaf
+that still holds nothing there moves its frontier on with every report, so it does not
+keep the log. While the snapshot saves of a leaf that does hold something fail, the
+partition's log grows.
 
 Two cold-path **retention barriers** turn the durable pin from a
 best-effort mirror into an authoritative trim floor, so a write-once
@@ -805,6 +820,22 @@ shared cold replay. Cold ownership ends on completion or actual activation-lifet
 cancellation, with continuation, prefix-banking and teardown completion
 premises; a permanently hung uncancelled owner has no residency guarantee.
 
+
+**Records above an open append.** The log acknowledges each flush on its own, but a
+reader is shown only the offsets below the oldest flush that is still in flight or that
+was abandoned and may still land. A leaf that restarts behind a slow append may own
+acknowledged records above it. After reading a partition to its readable head, an opening
+leaf therefore also reads the settled records above that head, through the same filters,
+before it answers. It waits for nothing, so an append whose outcome never becomes known
+cannot keep a leaf shut. Its checkpoint, its trim pin and the position a division hands on
+all stay below the open append, because that append can still land there; the leaf reads the
+same records again later, as it does its own live writes. If the open append may hold a
+record of this leaf, the coverage-lag timer reads it once it has landed. A partition counts
+as never written only when its *next* offset is 0: a readable head of 0 can hide records
+behind a first append that is still open. Up to and including v10.6.0 a leaf opened at the readable head,
+so it could miss its own acknowledged writes and deletes while an earlier append was slow.
+During a rolling upgrade a leaf does so still when its log partition runs on an older silo
+([#6979](https://github.com/NSTA1/Orleans.Lattice/issues/6979)).
 
 When a leaf grain activates, it rebuilds its in-memory projection by
 replaying the WAL through a per-partition replay coordinator, seeding the
@@ -1985,9 +2016,31 @@ appends, the range delete opens an **intent** at the tree's range-delete fence g
 which records the range and a deadline (the silo's response timeout less a margin),
 opens a range-scoped marker on every shard root, and hands out the tree's current
 range-delete generation. Every shard's walk is stamped with it, so the close's one
-re-claim per partition fences every walk at once. The intent closes when every walk
-has returned; a per-tree reminder closes one whose deadline passed, so a fan-out
-whose caller died is closed all the same. A walk rejected after a close re-stamps
+re-claim per partition fences every walk at once. The delete returns once every
+walk has, and reports that to the fence without waiting for the close, which only lets
+leaves re-arm. The fence closes the intents of deletes that have ended **together**,
+with one generation raise and one re-claim per partition: once no delete has ended for
+250 ms and none is still walking, or at most 2 s after the first of them ended (or as
+soon as 16 have). A per-tree reminder closes an intent whose deadline passed, so a
+fan-out whose caller died, or an intent whose fence was lost before it closed it, is
+closed all the same. Two limits follow. A range delete that starts while a close is
+running waits for that close. And in an unbroken stream of deletes over one range some
+marker is always open, so the leaves in that range keep advancing by replay until the
+stream pauses.
+
+**A burst of range deletes writes each shard's marker once.** Rather than a marker per
+delete, the first delete of a burst opens one token over the whole key range on every
+shard, and each delete then records its own range, and later its close, in the fence's row
+only: a **range-delete window** ([`RangeDeleteWindowIdleTimeout`](configuration.md#rangedeletewindowidletimeout)).
+When a leaf asks to advance, its shard root reads its own marker and then the fence's row,
+and holds the leaf only if a delete still open overlaps it. If the row is missing, cannot be
+read or does not name the token, the token stands and every leaf holds, so a shard root or
+a fence on a build without the window is slower and never unsafe. A delete is handed the
+generation only once the token is open on every shard it fans out to, including one a split
+or a reshard added during the burst. When no delete has used the window for the idle
+timeout, each shard takes its closes, each over its own range, in one write.
+
+A walk rejected after a close re-stamps
 only while its **own** intent is still open, and otherwise goes on unstamped. The
 intent is marked closing, durably, before the close's first re-claim, and the open
 check is answered by the same non-reentrant grain, so it can never hand out the
@@ -2063,7 +2116,9 @@ and below the heads. So a new leaf never starts reading higher than that: per WA
 partition, an appended leaf applies the lower of the birth hint and the old rightmost
 leaf's checkpoint, read in the same step that narrows it, and a split sibling the lower
 of the heads and its donor's checkpoint, read before the division's intent is persisted
-([#5752](https://github.com/NSTA1/Orleans.Lattice/issues/5752)), and a bulk load's leaves
+([#5752](https://github.com/NSTA1/Orleans.Lattice/issues/5752)), where a donor that was
+born just before and has not read a partition yet counts the position its own birth gave it
+([#7042](https://github.com/NSTA1/Orleans.Lattice/issues/7042)), and a bulk load's leaves
 the lower of the birth hint and the lowest checkpoint of the leaves of the root the load
 replaced, each read in the same call that copies that leaf's rows into the loaded tree
 ([#5766](https://github.com/NSTA1/Orleans.Lattice/issues/5766)); a load that replaced no

@@ -1,0 +1,17 @@
+# Pairs with AckedWriteDurable, and reproduces the trim half of issue #6979. An append in
+# flight holds down the point a reader is shown. A leaf that restarts then finishes its
+# replay below it, with an empty projection, although an acknowledged write of its own
+# lies above. Its saved clock turns the empty release into leave to trim that write.
+MODULE: AckedWriteDurableEmptyReleaseBelowInFlight
+TARGET: AckedWriteDurable
+CLASS: Invariant
+SUMMARY: an activation that has read as far as it is shown publishes an empty release
+PERTURBS: PublishPin
+BOUNDS: MaxFaults = 0, WithRebuild = TRUE, WithActivationLoss = FALSE, WithAbandonedFlush = FALSE
+
+--- FIND
+          ELSE IF cache[l] = {} /\ Cur(l) < 0 /\ ProvenEmpty(l)
+--- REPLACE
+\* MUTATION: the readable end stands for the end of the log.
+          ELSE IF cache[l] = {} /\ Cur(l) < 0 /\ ~RebuildOpen(l) /\ ReadFrom(l) >= Watermark
+--- END

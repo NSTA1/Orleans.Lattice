@@ -1,0 +1,14 @@
+# Pairs with EveryRowArrives.
+MODULE: LeafIsReadAndNotCopied
+TARGET: EveryRowArrives
+CLASS: Invariant
+SUMMARY: the last copy reads a leaf and stores nothing
+PERTURBS: ReadLeaf
+
+--- FIND
+    /\ surv' = [k \in Keys |-> Import(k, rows[cur][k])]
+
+--- REPLACE
+    /\ surv' = surv
+
+--- END

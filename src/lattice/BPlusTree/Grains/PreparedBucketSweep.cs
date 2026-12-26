@@ -61,6 +61,7 @@ internal static class PreparedBucketSweep
     /// <param name="sortedSlots">The sorted virtual slots included in the sweep.</param>
     /// <param name="target">The destination shard receiving prepared buckets and decided backstops.</param>
     /// <param name="virtualShardCount">The number of virtual slots in the routing map.</param>
+    /// <param name="foldOperationId">The shard fold the replayed prepares name (issue #6987), if any.</param>
     internal static async Task RunAsync(
         IGrainFactory grainFactory,
         string decisionTreeId,
@@ -69,7 +70,8 @@ internal static class PreparedBucketSweep
         int[] sortedSlots,
         int virtualShardCount,
         PreparedBucketSweepProgress progress,
-        bool carryOriginalStamps = false)
+        bool carryOriginalStamps = false,
+        string? foldOperationId = null)
     {
         ArgumentNullException.ThrowIfNull(grainFactory);
         ArgumentNullException.ThrowIfNull(decisionTreeId);
@@ -145,6 +147,7 @@ internal static class PreparedBucketSweep
                         committedValues = new Dictionary<string, byte[]>(1) { [snapshot.Key] = snapshot.Value };
                     using (LatticeOriginalPrepareStampContext.With(
                         carryOriginalStamps ? OriginalStamps([snapshot]) : null))
+                    using (LatticeTerminalDeleteContext.With(Deletes([snapshot])))
                     {
                         await target.AppendTxTerminalAsync(snapshot.TransactionId, committed: true, committedValues);
                     }
@@ -163,7 +166,10 @@ internal static class PreparedBucketSweep
                 // as a participant via RecordAffectedLeafIfPreparedAsync,
                 // so any saga broadcast that runs AFTER this point
                 // will reach destination.
-                await ReplayPreparedSnapshotAsync(target, snapshot, decisionTreeId, carryOriginalStamps);
+                using (LatticeFoldOperationContext.With(foldOperationId))
+                {
+                    await ReplayPreparedSnapshotAsync(target, snapshot, decisionTreeId, carryOriginalStamps);
+                }
                 progress.Replayed++;
 
                 // Install the destination-side shadow marker for
@@ -266,6 +272,7 @@ internal static class PreparedBucketSweep
                 }
                 using (LatticeOriginalPrepareStampContext.With(
                     committed && carryOriginalStamps ? OriginalStamps(perTxSnapshots[txid]) : null))
+                using (LatticeTerminalDeleteContext.With(committed ? Deletes(perTxSnapshots[txid]) : null))
                 {
                     await target.AppendTxTerminalAsync(txid, committed, committedValues);
                 }
@@ -293,7 +300,23 @@ internal static class PreparedBucketSweep
             : null;
 
     /// <summary>
-    /// The original stamp of each marked, live-valued snapshot, keyed by key, or
+    /// The keys that <paramref name="snapshots"/> delete, for the terminal that settles them on the
+    /// target (issue #6990), or <see langword="null"/>.
+    /// </summary>
+    private static Dictionary<string, bool>? Deletes(IEnumerable<PendingMutationSnapshot> snapshots)
+    {
+        Dictionary<string, bool>? deletes = null;
+        foreach (var snapshot in snapshots)
+        {
+            if (snapshot.IsTombstone)
+                (deletes ??= new Dictionary<string, bool>(StringComparer.Ordinal))[snapshot.Key] = false;
+        }
+
+        return deletes;
+    }
+
+    /// <summary>
+    /// The original stamp of each marked snapshot of a value or a delete, keyed by key, or
     /// <see langword="null"/> when none is marked. An unmarked snapshot's stamp
     /// may be a forwarding destination's own clock rather than the prepare's,
     /// so it is never carried (issue #4522).
@@ -303,7 +326,7 @@ internal static class PreparedBucketSweep
         Dictionary<string, HybridLogicalClock>? stamps = null;
         foreach (var snapshot in snapshots)
         {
-            if (snapshot.StampIsOriginal && !snapshot.IsTombstone && snapshot.Value is not null)
+            if (snapshot.StampIsOriginal && (snapshot.IsTombstone || snapshot.Value is not null))
                 (stamps ??= new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal))[snapshot.Key] = snapshot.Timestamp;
         }
 

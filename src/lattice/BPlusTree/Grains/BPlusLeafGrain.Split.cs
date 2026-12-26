@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using Orleans.Lattice.Primitives;
 
@@ -167,7 +168,9 @@ internal sealed partial class BPlusLeafGrain
             // already split this leaf and removed our overflow's
             // entries to the sibling, leaving Cache.Count back under
             // the threshold; in that case we have nothing to do.
-            if (!IsLeafOverCapacity(maxLeafKeys, maxLeafBytes))
+            // An activation whose projection a rebuild has discarded holds at most what a
+            // drive put back, so it never divides (issue #6994); its successor does.
+            if (_projectionDiscarded || !IsLeafOverCapacity(maxLeafKeys, maxLeafBytes))
             {
                 RecordSplitAttempt(LatticeMetrics.LeafSplitAlreadyUnderCapacity);
                 return null;
@@ -247,6 +250,35 @@ internal sealed partial class BPlusLeafGrain
     /// terminating rather than because the limit is expected to bind.
     /// </summary>
     private const int MaxByteOverflowSplitsPerPass = 8;
+
+    /// <summary>Whether this attempt at the opening has read every partition of the log to the head it found (issue #7042).</summary>
+    private bool _openingHasRead;
+
+    /// <summary>Whether a capture left this leaf over its byte limit because it could not divide yet.</summary>
+    private bool _divisionPutOff;
+
+    private bool IsReadingToOpen => _replayBarrierArmed && !_replayBarrierSatisfied && !_openingHasRead;
+
+    /// <summary>
+    /// Divides a leaf that a capture found over its byte limit while the opening was still reading (issue #7042). It
+    /// takes one more capture, as that is the seam which divides, up to <see cref="MaxByteOverflowSplitsPerPass"/>
+    /// times. Called before the leaf answers anything, so no write and no timer is needed. Best effort: if it fails,
+    /// the next capture divides the leaf.
+    /// </summary>
+    private async Task DividePutOffLeafAsync()
+    {
+        if (!_divisionPutOff)
+        {
+            return;
+        }
+
+        _divisionPutOff = false;
+        var options = await GetOptionsAsync();
+        if (IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
+        {
+            await TryCaptureSnapshotForAdvisoryAsync();
+        }
+    }
 
     /// <summary>
     /// Divides a leaf that is over the <see cref="LatticeOptions.MaxLeafBytes"/>
@@ -381,6 +413,21 @@ internal sealed partial class BPlusLeafGrain
 
         if (maxLeafBytes <= 0 || Cache.StateBytes <= maxLeafBytes)
         {
+            return false;
+        }
+
+        // A capture taken mid-replay can find a range delete recorded but not yet
+        // applied. The sibling would start reading past it, so the rows it covers would
+        // stay live there (issue #6964). The replay applies it before it ends, and the
+        // next capture divides the leaf.
+        // Nor may a leaf divide before its opening has read every partition (issue #7042).
+        // It has no position in one it has not begun, and both halves would take the head
+        // of the log there: a record below it would be read by neither. The capture goes
+        // on undivided, in segments, so an opening that is cut off keeps what it has read,
+        // and DividePutOffLeafAsync divides the leaf once everything is read.
+        if (HasUnappliedRangeDelete() || IsReadingToOpen)
+        {
+            _divisionPutOff = true;
             return false;
         }
 
@@ -554,6 +601,14 @@ internal sealed partial class BPlusLeafGrain
             if (!HasInterruptedSplit)
             {
                 return HasUnlinkedSplit ? UnlinkedSplitResult() : null;
+            }
+
+            // The rows to move are gone from this activation (issue #6994). The leaf still
+            // declares its whole range, so the caller's own write lands here and is replayed
+            // by the activation that resumes the division.
+            if (_projectionDiscarded)
+            {
+                return null;
             }
 
             var recovered = await CompleteSplitAsync();
@@ -1024,6 +1079,11 @@ internal sealed partial class BPlusLeafGrain
             return await CompleteSplitAsync(null);
         }
 
+        if (await IsDonorStillDividingAsync())
+        {
+            return null;
+        }
+
         // Only the median key is needed to pivot the split. Asking the cache's
         // ordered key view for it looks free - it reads as a projection over an
         // in-memory dictionary - but Keys calls HydrateAll() first, so placing
@@ -1102,6 +1162,14 @@ internal sealed partial class BPlusLeafGrain
             }
         }
 
+        // Issue #6972: the row takes the prepares this division moves, and has a size limit.
+        _divisionAwaitsPrepares = DivisionAwaitsPrepares(splitKey);
+        if (_divisionAwaitsPrepares)
+        {
+            RecordSplitAttempt(LatticeMetrics.LeafSplitCommitsInFlight);
+            return null;
+        }
+
         // Snapshot the WAL head per partition before the split's
         // intent is persisted. Under multi-partition replay every
         // partition has its own offset space, so the sibling's per-
@@ -1110,6 +1178,7 @@ internal sealed partial class BPlusLeafGrain
         var treeId = state.State.TreeId;
         long[]? walHeadsAtSplit = null;
         long[]? closeHeads = null;
+        long[]? readFrom = null;
         if (!string.IsNullOrEmpty(treeId))
         {
             // #5837, rule D: armed before the heads, so every own moved-key record
@@ -1151,10 +1220,11 @@ internal sealed partial class BPlusLeafGrain
             // checkpoint (issue #5756), which a record of the range it keeps would
             // otherwise be skipped by in the same way; where it has a frontier, that
             // advance is a no-op.
+            readFrom = ProvenReadPositions(HeadsAsCheckpoints(walHeadsAtSplit));
             walHeadsAtSplit = CapAtOwnReadFrontier(HeadsAsCheckpoints(walHeadsAtSplit));
             if (cut is not null && cutView is not null)
             {
-                UpliftSplitHintsFromCut(walHeadsAtSplit, cut, cutReader, await cutView);
+                UpliftSplitHintsFromCut(walHeadsAtSplit, cut, cutReader, await cutView, readFrom);
             }
         }
 
@@ -1215,6 +1285,7 @@ internal sealed partial class BPlusLeafGrain
             new KeyValuePair<string, object?>(LatticeMetrics.TagTree, MetricTreeId),
             LatticeTenantLabel.ForTree(state.State.TreeId ?? string.Empty));
         _splitCloseHeads = closeHeads;
+        _splitReadPositions = readFrom;
         return await CompleteSplitAsync(walHeadsAtSplit);
     }
 
@@ -1290,7 +1361,7 @@ internal sealed partial class BPlusLeafGrain
     /// raised while a hand-off is open on the leaf, or when the view shows a donor close
     /// the cut's reader did not carry.
     /// </summary>
-    private void UpliftSplitHintsFromCut(long[] hints, WalSplitCut[] cut, WalAppendStamp reader, LiveAdvanceHandOff? view)
+    private void UpliftSplitHintsFromCut(long[] hints, WalSplitCut[] cut, WalAppendStamp reader, LiveAdvanceHandOff? view, long[]? readFrom = null)
     {
         if (!IsCutUsable(view, in reader, out var handOff) || hints.Length != cut.Length)
         {
@@ -1307,6 +1378,8 @@ internal sealed partial class BPlusLeafGrain
             if (raised >= 0)
             {
                 hints[p] = Math.Max(hints[p], raised);
+                if (readFrom is not null)
+                    readFrom[p] = hints[p];
             }
         }
     }
@@ -1369,8 +1442,9 @@ internal sealed partial class BPlusLeafGrain
             // tree's WAL trim (#3094). There the sibling keeps the head, as in
             // 10.2.0: the residue of #5752 is a record of the moved range another
             // author appended after such a leaf activated, which the live advance
-            // closes once it keeps frontiers current.
-            var frontier = GetCurrentCheckpointForPartition(p);
+            // closes once it keeps frontiers current. A leaf born by a division knows
+            // where to start before it has read anything (issue #7042).
+            var frontier = ReadFrontierOrBirthHint(p, capped.Length);
             capped[p] = frontier < 0 ? heads[p] : Math.Min(heads[p], frontier);
         }
 
@@ -1428,6 +1502,8 @@ internal sealed partial class BPlusLeafGrain
         // division has none, and its donor closes by rule R.
         var closeHeads = _splitCloseHeads;
         _splitCloseHeads = null;
+        var readFrom = _splitReadPositions;
+        _splitReadPositions = null;
         using var routingMutation = EnterLeafRoutingMutation();
         _warmCacheTopologyChanged = true;
         // Register this completion as in flight for as long as this call is
@@ -1494,6 +1570,9 @@ internal sealed partial class BPlusLeafGrain
             NextSibling = oldNextId,
             PrevSibling = context.GrainId,
 
+            // #6944: the parent that links the sibling is almost always this leaf's own.
+            ParentId = state.State.ParentId,
+
             // The moved-away seal rides the existing round-trip rather than a call
             // of its own, and it is armed here - before the transfer loop below
             // makes any migrated row visible on the sibling - for exactly the
@@ -1515,12 +1594,15 @@ internal sealed partial class BPlusLeafGrain
             // sibling's projection checkpoint start life in agreement.
             WalHeadsAtBirth = resolvedHeads,
             AwaitsBirthHint = resolvedHeads is not null,
+            ReadPositionsAtBirth = HoldsUndecidedWorkFrom(splitKey) ? null : readFrom,
+            LogEndsAtBirth = state.State.LogEndsAtBirth,
 
             // The donor's applied-terminal witnesses for the moved keys (issue
             // #4545), adopted before any migrated row or shadow marker reaches the
             // sibling, so a delayed marker for a saga whose terminal the donor
             // already applied to one of those keys is recognised there too.
             TerminalWitnesses = CollectTerminalWitnessesForSibling(splitKey),
+            BatchesOpenElsewhere = BatchesOpenElsewhereFrom(splitKey),
         };
 
         // Epic #5605, member 2: the split's hand-off marker opens on the sibling
@@ -1556,6 +1638,11 @@ internal sealed partial class BPlusLeafGrain
         // any donor rows, so a crash cannot strand a transferred batch.
         if (state.State.NextSibling != siblingId)
         {
+            if (walHeadsAtSplit is null)
+            {
+                await LiftSealsLiftedSinceBirthAsync(newLeaf);
+            }
+
             var previousNext = state.State.NextSibling;
             state.State.NextSibling = siblingId;
             try
@@ -1573,8 +1660,11 @@ internal sealed partial class BPlusLeafGrain
         }
 
         // Reverse traversal must not expose an unborn sibling either. The
-        // fixup is idempotent on recovery and still precedes every transfer.
-        if (oldNextId is { } oldNext)
+        // fixup is idempotent on recovery and still precedes every transfer. A resumed
+        // division can meet a sibling that has divided since: the leaf before the old
+        // successor is then that sibling's own new half, which has set this link (#7084).
+        if (oldNextId is { } oldNext
+            && (walHeadsAtSplit is not null || await newLeaf.GetNextSiblingAsync() is not { } behindSibling || behindSibling == oldNext))
         {
             using (AwaitDiagnostics.Begin("leaf.split.set-prev", context.GrainId, splitDiag))
             {
@@ -1616,6 +1706,10 @@ internal sealed partial class BPlusLeafGrain
         // being persisted, in which a key existed on both leaves - so batching
         // changes how many such windows occur, not what state they leave
         // behind.
+        // Only the rows of the leaf's own range (issue #7040): the new sibling's range ends where
+        // this one's did, and nothing would drop a row above it there.
+        await DropRowsAboveRangeAsync();
+        var transferEnd = oldNextId is not null ? donorPreSplitHigh : null;
         var transferOptions = await GetOptionsAsync();
         var batchBoundaries = Cache.GetTransferBatchBoundariesWithoutHydrating(
             splitKey, transferOptions.LeafHydrationResidentBytes);
@@ -1623,9 +1717,9 @@ internal sealed partial class BPlusLeafGrain
         var batchStart = splitKey;
         for (var boundary = 0; boundary <= batchBoundaries.Count; boundary++)
         {
-            var batchEndExclusive = boundary < batchBoundaries.Count
-                ? batchBoundaries[boundary]
-                : null;
+            var isLastBatch = boundary == batchBoundaries.Count
+                || (transferEnd is not null && string.CompareOrdinal(batchBoundaries[boundary], transferEnd) >= 0);
+            var batchEndExclusive = isLastBatch ? transferEnd : batchBoundaries[boundary];
 
             // Materialised into a dictionary before any mutation: EnumerateRange
             // hands back a live view over the backing dictionary, and RemoveEntry
@@ -1671,7 +1765,7 @@ internal sealed partial class BPlusLeafGrain
                     "leaf.split.merge-batch", context.GrainId, AwaitDiagnostics.Enabled ? splitDiag + " rows=" + batch.Count : null))
                 {
                     await WalFenceSeamRetry.RunAsync(
-                        () => SplitTransferScope.RunAsync(() => newLeaf.MergeEntriesAsync(batch)), WalFenceSeamRetry.CallerLeaf, state.State.TreeId);
+                        () => HandOverAsync(newLeaf, batch, transferOptions.LeafHydrationResidentBytes), WalFenceSeamRetry.CallerLeaf, state.State.TreeId);
                 }
 
                 // Drop the batch from the donor before reading the next one, so
@@ -1704,12 +1798,12 @@ internal sealed partial class BPlusLeafGrain
                 BumpLocalRevision();
             }
 
-            if (batchEndExclusive is null)
+            if (isLastBatch)
             {
                 break;
             }
 
-            batchStart = batchEndExclusive;
+            batchStart = batchEndExclusive!;
         }
 
         // Per-partition projection-checkpoint hints on the sibling, applied
@@ -1738,7 +1832,7 @@ internal sealed partial class BPlusLeafGrain
         while (true)
         {
             Dictionary<string, LwwValue<byte[]>>? stragglers = null;
-            foreach (var (key, lww) in Cache.EnumerateRange(splitKey, null))
+            foreach (var (key, lww) in Cache.EnumerateRange(splitKey, transferEnd))
             {
                 (stragglers ??= new Dictionary<string, LwwValue<byte[]>>())[key] = lww;
             }
@@ -1753,13 +1847,15 @@ internal sealed partial class BPlusLeafGrain
             {
                 await TransferShadowMarkersToSiblingAsync(newLeaf, stragglers.Keys);
                 await WalFenceSeamRetry.RunAsync(
-                    () => SplitTransferScope.RunAsync(() => newLeaf.MergeEntriesAsync(stragglers)), WalFenceSeamRetry.CallerLeaf, state.State.TreeId);
+                    () => HandOverAsync(newLeaf, stragglers, transferOptions.LeafHydrationResidentBytes), WalFenceSeamRetry.CallerLeaf, state.State.TreeId);
             }
             RemoveTransferredRows(stragglers);
             BumpLocalRevision();
         }
 
-        state.State.HighKeyExclusive = splitKey;
+        SetHighKeyExclusive(splitKey);
+        _lastDivided = Stopwatch.GetTimestamp();
+        RecordPreparesOutsideSpan();
         state.State.OldNextSibling = null;
         state.State.SplitInFlight = false;
 
@@ -1780,14 +1876,22 @@ internal sealed partial class BPlusLeafGrain
         // terminal is re-routed to the sibling, which records the witness itself;
         // what was recorded before is re-sent now, before any write can persist
         // the narrowed span. The sibling adopts it as a union and makes it
-        // durable in its own sidecar before this call returns.
+        // durable in its own sidecar before this call returns. Not the moved-away
+        // seal again: the sibling has it since its birth, this leaf's own cannot
+        // change while the split holds the gate, and a merge may have lifted it on
+        // the sibling since (issue #7101).
         var movedWitnesses = CollectTerminalWitnessesForSibling(splitKey);
         if (HasWitnessNotIn(movedWitnesses, siblingInit.TerminalWitnesses))
         {
             using (LatticeNewLeafIntentContext.BeginScope(siblingId))
             using (AwaitDiagnostics.Begin("leaf.split.reinit-sibling", context.GrainId, splitDiag))
             {
-                await newLeaf.InitializeSiblingAsync(siblingInit with { TerminalWitnesses = movedWitnesses });
+                await newLeaf.InitializeSiblingAsync(siblingInit with
+                {
+                    TerminalWitnesses = movedWitnesses,
+                    MovedAwaySlots = null,
+                    MovedAwayVirtualShardCount = null,
+                });
             }
         }
 
@@ -1861,6 +1965,24 @@ internal sealed partial class BPlusLeafGrain
             ChildIsLeaf = true,
             Donor = context.GrainId,
         };
+    }
+
+    /// <summary>
+    /// Lifts on the new sibling of a resumed split every moved-away slot this leaf no longer has. A
+    /// merge can have lifted it here while the split was interrupted (issue #7101). It cannot reach
+    /// the sibling, which the chain does not name yet, so this leaf's own seal is the right one.
+    /// </summary>
+    private Task LiftSealsLiftedSinceBirthAsync(IBPlusLeafGrain newLeaf)
+    {
+        // Kept when the last slot is lifted, so a leaf without it has never had a seal to pass on.
+        if (state.State.MovedAwayVirtualShardCount is not { } virtualShardCount)
+        {
+            return Task.CompletedTask;
+        }
+
+        var current = state.State.MovedAwaySlots ?? [];
+        return newLeaf.UnmarkSlotsMovedAwayAsync(
+            [.. Enumerable.Range(0, virtualShardCount).Where(slot => Array.BinarySearch(current, slot) < 0)], virtualShardCount);
     }
 
     /// <summary>

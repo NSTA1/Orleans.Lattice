@@ -1,0 +1,16 @@
+# Pairs with DivisionEventuallyCompletes. Only a leaf with nothing to divide or link may retire its request.
+MODULE: RunRetiresRequestWithWork
+TARGET: DivisionEventuallyCompletes
+CLASS: Temporal
+SUMMARY: a run retires the request of a leaf that is still over capacity
+PERTURBS: RunFindsNothing
+
+--- FIND
+    /\ ~GateHeld(l)
+    /\ ~HasWork(l)
+
+--- REPLACE
+    /\ ~GateHeld(l)
+    \* MUTATION: the leaf's size is not checked
+
+--- END

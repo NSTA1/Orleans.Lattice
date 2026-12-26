@@ -1,0 +1,12 @@
+# Pairs with NoLiveKeyIsDeleted.
+MODULE: AnswerIsIgnored
+TARGET: NoLiveKeyIsDeleted
+CLASS: Invariant
+SUMMARY: a key is deleted although the leaf that is asked holds it
+BOUNDS: Gap = TRUE
+
+--- FIND
+ELSE IF v >= 2 \/ surv[k]
+--- REPLACE
+ELSE IF surv[k]
+--- END

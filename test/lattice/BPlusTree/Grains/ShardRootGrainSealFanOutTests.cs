@@ -34,6 +34,12 @@ public class ShardRootGrainSealFanOutTests
         public required Func<List<int>> MarkedLeafIndices { get; init; }
         public required Func<List<int>> UnmarkedLeafIndices { get; init; }
         public required Func<int> PeakConcurrentMarks { get; init; }
+
+        /// <summary>The index of the leaf behind each leaf, or null. A test may link a leaf later.</summary>
+        public required int?[] Next { get; init; }
+
+        /// <summary>Runs when a leaf's seal is lifted, with its index.</summary>
+        public Action<int>? OnUnmark { get; set; }
     }
 
     /// <summary>
@@ -60,6 +66,8 @@ public class ShardRootGrainSealFanOutTests
         var markedLock = new object();
         var inFlight = 0;
         var peak = 0;
+        var next = Enumerable.Range(1, leafCount).Select(i => i < leafCount ? (int?)i : null).ToArray();
+        Harness? harness = null;
 
         for (var i = 0; i < leafCount; i++)
         {
@@ -89,11 +97,11 @@ public class ShardRootGrainSealFanOutTests
                 .Returns(_ =>
                 {
                     lock (markedLock) unmarked.Add(index);
+                    harness?.OnUnmark?.Invoke(index);
                     return Task.CompletedTask;
                 });
 
-            var next = index + 1 < leafCount ? (GrainId?)ids[index + 1] : null;
-            leaf.GetNextSiblingAsync().Returns(Task.FromResult(next));
+            leaf.GetNextSiblingAsync().Returns(_ => Task.FromResult(next[index] is { } behind ? (GrainId?)ids[behind] : null));
             leaf.GetPrevSiblingAsync().Returns(Task.FromResult((GrainId?)null));
             factory.GetGrain<IBPlusLeafGrain>(ids[index]).Returns(leaf);
         }
@@ -101,8 +109,9 @@ public class ShardRootGrainSealFanOutTests
         var optionsResolver = TestOptionsResolver.Create(
             baseOptions: new LatticeOptions(), shardCount: 1, factory: factory);
 
-        return new Harness
+        return harness = new Harness
         {
+            Next = next,
             Grain = new ShardRootGrain(context, state, factory, optionsResolver,
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<ShardRootGrain>.Instance,
                 TestMutationObservers.NoObservers()),
@@ -256,5 +265,28 @@ public class ShardRootGrainSealFanOutTests
                 "the consolidation inverse shares the fan-out helper and must " +
                 "reach every leaf too");
         });
+    }
+
+    [Test]
+    public async Task A_leaf_born_after_the_chain_was_listed_is_unsealed_too()
+    {
+        // Issue #7101. Leaf 1 had begun to divide into leaf 3, and leaf 3 divides into leaf 4 in turn.
+        // Each is named in the chain only once the leaf before it has ended its division.
+        var h = CreateChain(leafCount: 5, perLeafDelay: TimeSpan.Zero);
+        h.State.State.MovedAwaySlots[1] = 1;
+        h.State.State.MovedAwayVirtualShardCount = 16;
+        h.Next[2] = null;
+        h.OnUnmark = index =>
+        {
+            if (index is 1 or 3)
+            {
+                h.Next[index] = index == 1 ? 3 : 4;
+                h.Next[index == 1 ? 3 : 4] = 2;
+            }
+        };
+
+        await h.Grain.ReclaimSlotsAsync([1], virtualShardCount: 16);
+
+        Assert.That(h.UnmarkedLeafIndices(), Is.EquivalentTo(new[] { 0, 1, 2, 3, 4 }), "each leaf once");
     }
 }

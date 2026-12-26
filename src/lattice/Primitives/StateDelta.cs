@@ -56,6 +56,15 @@ internal sealed record StateDelta
     /// </summary>
     [Id(5)] public LeafDeliveryCursor DeliveryCursor { get; init; }
 
+    /// <summary>
+    /// The key at and above which the leaf's declared range ends, or
+    /// <see langword="null"/> when it has no upper bound or a build that does not send
+    /// one answered. Set only on a cache refresh, in the same turn as the rows. A cache
+    /// asked for a key past it must pass a miss on, because the read may have been routed
+    /// by a parent that does not yet know a newer leaf (issue #6977).
+    /// </summary>
+    [Id(6)] public string? HighKeyExclusive { get; init; }
+
     /// <summary><c>true</c> if there were no changes to send.</summary>
     public bool IsEmpty => Entries.Count == 0;
 }

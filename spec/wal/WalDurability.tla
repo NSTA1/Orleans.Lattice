@@ -73,7 +73,16 @@ WithCrossSiloMove == FALSE
 \* budget.
 WithAbandonedFlush == TRUE
 
+\* Whether an operator may rebuild a leaf's projection (Rebuild, issue #6961).
+\* Off in the base, whose liveness check it would put past the TLC budget; the
+\* Rebuild variant turns it on and checks the safety properties.
+WithRebuild == FALSE
+
 NoSnap == -2
+
+\* The anchor of an activation whose projection a rebuild has discarded: it
+\* started from nothing that it still holds (issue #6961).
+Discarded == -2
 
 Max(S) == CHOOSE x \in S : \A y \in S : y <= x
 Min(S) == CHOOSE x \in S : \A y \in S : x <= y
@@ -121,6 +130,7 @@ Min(S) == CHOOSE x \in S : \A y \in S : x <= y
 (*  anchor[l] the checkpoint this activation started from: the snapshot's   *)
 (*            coverage it rehydrated, or the stored checkpoint on a cold   *)
 (*            start. The activation may hold this belief before persisting.*)
+(*            Discarded once a rebuild has emptied the activation.          *)
 (*  clk[l]    whether the leaf's persisted clock is past Zero (it has      *)
 (*            durably recorded applying a write).                          *)
 (*  cov[l]    the snapshot coverage this activation has recorded from a    *)
@@ -196,7 +206,7 @@ TypeOK ==
    /\ rp \in [Leaves -> Pos]
    /\ stCp \in [Leaves -> Pos]
    /\ durCp \in [Leaves -> Pos]
-   /\ anchor \in [Leaves -> Pos]
+   /\ anchor \in [Leaves -> Pos \cup {Discarded}]
    /\ clk \in [Leaves -> BOOLEAN]
    /\ cov \in [Leaves -> Pos \cup {NoSnap}]
    /\ snapCov \in [Leaves -> Pos \cup {NoSnap}]
@@ -244,6 +254,10 @@ Watermark == Min({next, RecoveredNext} \cup inflight \cup (orphans \ hidden))
 Owned(l) == {o \in acked : Owner[o] = l}
 
 Cur(l) == IF rp[l] > stCp[l] THEN rp[l] ELSE stCp[l]
+
+\* The leaf's activation lives on after a rebuild has emptied its projection
+\* (issue #6961): its rows prove nothing about the log.
+RebuildOpen(l) == up[l] /\ anchor[l] = Discarded
 
 \* What a recovery of l from durable state alone rebuilds: the snapshot's
 \* rows, then the readable WAL past the snapshot's coverage (or the whole
@@ -646,11 +660,15 @@ PersistFail(l) ==
 (* a kept capture (#3440): a failed or declined capture records nothing.   *)
 (* Production matches it since #4451 was fixed: an unanchored cache claims *)
 (* only what its cold rebuild has re-read (BuildUnanchoredCoverage), and   *)
-(* an anchored one its checkpoint.                                         *)
+(* an anchored one its checkpoint. An activation a rebuild has emptied     *)
+(* captures nothing (issue #6961): a drive may have taken its read         *)
+(* position to the head of the log, but it re-read only what a trimmed log *)
+(* still holds, and the snapshot it would replace may hold the rest.       *)
 (***************************************************************************)
 Capture(l) ==
     /\ up[l]
     /\ ~stale[l]
+    /\ ~RebuildOpen(l)
     /\ Cur(l) >= 0
     /\ rp[l] >= 0
     /\ rp[l] >= snapCov[l]
@@ -701,6 +719,12 @@ CaptureFail(l) ==
 (***************************************************************************)
 ClockLive(l) == clk[l] \/ cache[l] # {}
 
+\* Whether an empty projection shows that the leaf owns no row: no rebuild has
+\* emptied it (issue #6961), and the log has never been given an offset. Having
+\* read as far as a reader is shown is not enough. An append in flight holds that
+\* point down, and an acknowledged write may lie above it (issue #6979).
+ProvenEmpty(l) == ~RebuildOpen(l) /\ next = 0
+
 NeverWrittenRelease(l) ==
     IF cov[l] < 0 THEN -1 ELSE IF cov[l] < stCp[l] THEN cov[l] ELSE stCp[l]
 
@@ -717,7 +741,7 @@ PublishPin(l) ==
     /\ LET safe == IF stCp[l] < cov[l] THEN stCp[l] ELSE cov[l]
        IN IF ~ClockLive(l)
           THEN MergePin(l, "zero", NeverWrittenRelease(l))
-          ELSE IF cache[l] = {} /\ Cur(l) < 0
+          ELSE IF cache[l] = {} /\ Cur(l) < 0 /\ ProvenEmpty(l)
                THEN MergePin(l, "clock", -1)
                ELSE IF safe < 0
                     THEN MergePin(l, "zero", -1)
@@ -770,6 +794,60 @@ LeafStop(l) ==
     /\ UNCHANGED walVars
     /\ UNCHANGED <<durCp, anchor, clk, snapCov, snapRows, stale>>
     /\ UNCHANGED pinVars
+
+(***************************************************************************)
+(* Rebuild(l) / RebuildPersisted(l) / RebuildEnded(l): the operator        *)
+(* rebuilds a leaf's projection (RebuildProjectionFromWalAsync, issue      *)
+(* #6961). Rebuild empties the projection and resets every checkpoint in   *)
+(* memory, and keeps the snapshot, the clock and the recorded coverage.    *)
+(* It then waits for its own write of the reset row (RebuildPersisted),    *)
+(* and the activation ends whether that write lands or fails               *)
+(* (RebuildEnded). Between the two the activation is alive: writes reach   *)
+(* it, a starvation drive reads the log for it and persists a checkpoint,  *)
+(* and it publishes pins. No read does, because a leaf's reads never       *)
+(* interleave with a rebuild. The leaf's writes to its row are serialised, *)
+(* so the reset lands before any checkpoint a drive persists after it. The *)
+(* clock is counted as persisted from the first step: it is in the row     *)
+(* that is being written, and counting it early only lets the leaf publish *)
+(* more. An operator action, not a fault, enabled only under WithRebuild.  *)
+(***************************************************************************)
+Rebuild(l) ==
+    /\ WithRebuild
+    /\ up[l]
+    /\ ~stale[l]
+    /\ ~RebuildOpen(l)
+    /\ cache' = [cache EXCEPT ![l] = {}]
+    /\ rp' = [rp EXCEPT ![l] = -1]
+    /\ stCp' = [stCp EXCEPT ![l] = -1]
+    /\ anchor' = [anchor EXCEPT ![l] = Discarded]
+    /\ clk' = [clk EXCEPT ![l] = ClockLive(l)]
+    /\ UNCHANGED walVars
+    /\ UNCHANGED <<up, durCp, cov, snapCov, snapRows, stale, replayRequested>>
+    /\ UNCHANGED pinVars
+    /\ UNCHANGED faults
+
+RebuildPersisted(l) ==
+    /\ RebuildOpen(l)
+    /\ stCp[l] = -1
+    /\ durCp' = [durCp EXCEPT ![l] = -1]
+    /\ UNCHANGED walVars
+    /\ UNCHANGED <<up, cache, rp, stCp, anchor, clk, cov, snapCov, snapRows, stale, replayRequested>>
+    /\ UNCHANGED pinVars
+    /\ UNCHANGED faults
+
+RebuildEnded(l) ==
+    /\ RebuildOpen(l)
+    /\ up' = [up EXCEPT ![l] = FALSE]
+    /\ replayRequested' = [replayRequested EXCEPT ![l] = FALSE]
+    /\ cache' = [cache EXCEPT ![l] = {}]
+    /\ rp' = [rp EXCEPT ![l] = -1]
+    /\ stCp' = [stCp EXCEPT ![l] = durCp[l]]
+    /\ anchor' = [anchor EXCEPT ![l] = -1]
+    /\ cov' = [cov EXCEPT ![l] = NoSnap]
+    /\ UNCHANGED walVars
+    /\ UNCHANGED <<durCp, clk, snapCov, snapRows, stale>>
+    /\ UNCHANGED pinVars
+    /\ UNCHANGED faults
 
 (***************************************************************************)
 (* Activate(l): a stopped leaf activates. If it has a durable snapshot it   *)
@@ -1090,6 +1168,9 @@ Next ==
     \/ \E l \in Leaves : PublishPin(l)
     \/ GcTrim
     \/ \E l \in Leaves : LeafStop(l)
+    \/ \E l \in Leaves : Rebuild(l)
+    \/ \E l \in Leaves : RebuildPersisted(l)
+    \/ \E l \in Leaves : RebuildEnded(l)
     \/ \E l \in Leaves : Activate(l)
     \/ \E l \in Leaves : ActivateLoadFail(l)
     \/ \E l \in Leaves : ActivateRowless(l)
@@ -1148,10 +1229,11 @@ TrimCoveredBySnapshot ==
 \* has silently lost a write it has read past. The single carve-out is a write
 \* a purge deleted (issue #4700): the leaf's own purge marker is the commit
 \* point, and recovery re-creating that leaf empty is the intended outcome. A
-\* leaf the purge never reached keeps every write.
+\* leaf the purge never reached keeps every write. An activation a rebuild has
+\* emptied is outside it: no read reaches one (issue #6961).
 ReadPositionHonest ==
     \A l \in Leaves : \A o \in Owned(l) \ deleted :
-        (up[l] /\ o <= rp[l]) => o \in cache[l]
+        (up[l] /\ ~RebuildOpen(l) /\ o <= rp[l]) => o \in cache[l]
 
 \* No entry ever becomes readable below a reader's position: every readable
 \* entry a leaf owns at or below its read position is in its projection,
@@ -1211,9 +1293,12 @@ RecoveryNeverFallsOffLog ==
 
 \* The activation's belief about its persisted checkpoint (state.State) is
 \* either what storage holds or the anchor it started from. A failed persist
-\* must not leave it claiming an advance storage never recorded (#4017).
+\* must not leave it claiming an advance storage never recorded (#4017). A
+\* rebuild resets the belief before storage follows, which claims nothing.
 PersistedBeliefHonest ==
-    \A l \in Leaves : up[l] => stCp[l] \in {durCp[l], anchor[l]}
+    \A l \in Leaves : up[l] =>
+        \/ stCp[l] \in {durCp[l], anchor[l]}
+        \/ RebuildOpen(l) /\ stCp[l] = -1
 
 \* Every trim entitlement the pin store has published is backed by durable
 \* snapshot coverage: a published offset is at or below the leaf's coverage,

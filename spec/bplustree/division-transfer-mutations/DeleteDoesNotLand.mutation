@@ -1,0 +1,12 @@
+# Pairs with NothingIsLost.
+MODULE: DeleteDoesNotLand
+TARGET: NothingIsLost
+CLASS: Invariant
+SUMMARY: a delete is logged and leaves the row
+PERTURBS: LandDelete
+
+--- FIND
+    /\ row' = Merge(row, Tomb(call[i].ts))
+--- REPLACE
+    /\ row' = row
+--- END

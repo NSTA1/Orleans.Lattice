@@ -477,6 +477,18 @@ the first is fatal:
    blinds this trigger; that path is guarded separately against the
    leaf's durable checkpoint with the same boundary, and a trim past it
    surfaces `LeafProjectionStaleException` without consulting the policy.
+   A leaf born by a division does not replay the whole window: it stores
+   the log position it was born at, and starts there until a checkpoint or
+   snapshot says more. Its rows are appended again above that position, so
+   the log may be trimmed up to it. A row that holds a CRDT value is
+   appended with its kind and the last delete under it, so that the leaf
+   joins it with the changes it has read before it. After a projection rebuild that finds
+   no usable snapshot, a leaf also refuses to open if the log is
+   trimmed past the point the rebuild could still read, before the leaf has
+   stored a new checkpoint. Rebuild it again to accept what is gone.
+   The classifier runs before the replay reads anything. Two later checks
+   and one exception are described under
+   [Records missing from the log](#records-missing-from-the-log).
 2. **Replay budget.** The gap `walHead[p] - checkpoint[p]`
    exceeds `LatticeOptions.MaxLeafReplayEntries` (default `10 000`).
    This is a **cost** signal, not a loss signal, and the gap is not the
@@ -992,7 +1004,21 @@ is bounded by `MaxDurableUnresolvedReplayWork` (default `1 024`); past
 that bound the flush falls back to holding the checkpoint below the
 deferred entry until the second pass applies it. An unresolved prepare
 is always recorded (issue #2183), because nothing drains a prepare whose
-saga never terminates.
+saga never terminates. A retried batch logs the same prepare again; the
+ledger keeps only the newest per batch and key (issue #7020).
+
+A prepare the leaf appended itself is in the WAL but not yet in the
+ledger, so the checkpoint stops below its record until the saga ends or a
+replay records it. A leaf that stops declaring the key, because it
+divides, records the prepare in the write that narrows it: a replay skips
+a key the leaf does not declare, and the leaf that now declares it never
+held the prepare (issue #6972).
+
+A snapshot captured while such a record is unapplied claims the
+checkpoint without holding the record's effect, so it names the record.
+The leaf keeps the record until a later snapshot holds the effect, and an
+activation applies a recorded entry below the snapshot's coverage only if
+the snapshot names it (issue #6964).
 
 Steady-state activations are unaffected: a single-slice replay with no
 deferred terminals still flushes exactly once at the end of the first
@@ -1121,6 +1147,14 @@ retries it. Pair the rebuild
 with a digest re-poll after replay stabilises to confirm the
 projection converged.
 
+A leaf that is being divided is rebuilt once the division has ended: the
+division still has to read the rows it moves. The rebuild waits for it for at
+most `LatticeOptions.LeafReplayBarrierWaitBudget`, then refuses without having
+changed the leaf. `RebuildLeafProjectionAsync` retries that refusal with backoff
+before it reports it. Up to and including v10.6.0 the rebuild did not wait, and
+about half of the leaf's rows could be lost for good
+([#6994](https://github.com/NSTA1/Orleans.Lattice/issues/6994)).
+
 Error surface:
 
 | Condition | Exception |
@@ -1129,6 +1163,7 @@ Error surface:
 | Tree id starts with the reserved system prefix `_lattice_` | `LatticeReservedTreeNamespaceException` (an `InvalidOperationException` subclass) |
 | `cancellationToken` was already cancelled | `OperationCanceledException` |
 | An access gate is configured and does not authorise the caller for whole-tree admin | `LatticeAuthorizationDeniedException` |
+| A division of a leaf did not end within the wait, on every retry | `LatticeSaturatedException` (retry later; leaves already rebuilt stay rebuilt) |
 | A leaf's snapshot load throws, so the rebuild cannot tell an unreachable snapshot from an unreadable one | `InvalidOperationException` (retry once the store answers) |
 
 ### An unreadable leaf snapshot
@@ -1197,6 +1232,46 @@ shard to accept the loss. The rebuild drops the record along with the
 snapshot it describes, so the next activation rebuilds from the WAL
 that survives. Clearing a leaf (tree deletion, a merge) drops the
 record with the rest of its row.
+
+### Records missing from the log
+
+A leaf that needs log records which have been trimmed refuses to open
+with `LeafProjectionStaleException`, and stores nothing it read
+([#7009](https://github.com/NSTA1/Orleans.Lattice/issues/7009)). The
+message names the leaf, the partition and the missing offsets. Besides
+the check at the start of an activation, two cases are found later:
+
+- **The log was trimmed while the leaf was reading it.** The leaf checks
+  again before it stores a checkpoint or snapshot, and after its last read.
+- **The snapshot lost its claim on a partition.** The leaf's row records
+  that a snapshot once covered the partition, but the stored snapshot says
+  it covers nothing there, and the start of the log is gone.
+
+Up to and including v10.6.0 such a leaf could open without an error and
+report the missing rows as absent. A leaf already in this state refuses
+after an upgrade. Nothing lists these leaves before they are opened: the
+first call that reaches one fails.
+
+**What to do.** Restore the tree from a backup or a peer to get the
+records back. Or call `ILattice.RebuildLeafProjectionAsync` for the
+leaf's shard to accept the loss: the leaf then opens with what its
+snapshot and the log still hold. The rebuild cannot bring the missing
+records back. It logs a warning with the offsets it accepted when a
+readable snapshot ends below the oldest record.
+
+**A trim that lost nothing.** The first leaf of a new shard stores where
+each log partition ended when it was born, and leaves divided off it take
+that over. If only records from before that point are gone, none of them
+belonged to the shard. The leaf opens from the oldest record left and logs
+a warning with its position, the oldest record and the end at its birth. A
+leaf created by v10.6.0 or earlier has no such mark and refuses.
+
+**A leaf without a snapshot** reads the log from the start. The silo keeps log
+pages in memory, so the leaf can be given records that a trim has already
+removed. While it stands below the oldest record of a log partition, neither its
+row nor its snapshot names a position there; the other partitions are stored as
+usual. A read that is interrupted there starts again, and does not make the leaf
+refuse later.
 
 ### A lost leaf state row
 

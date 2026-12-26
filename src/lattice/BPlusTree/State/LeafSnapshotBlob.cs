@@ -340,6 +340,71 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     [Id(9)] public LeafSnapshotSegmentRange[]? PendingSegmentRetirements { get; set; }
 
     /// <summary>
+    /// The WAL records this snapshot claims past in
+    /// <see cref="SnapshotOffsetsByPartition"/> although <see cref="Rows"/> do not
+    /// hold their effect: the unapplied entries of the leaf's
+    /// <see cref="LeafNodeState.UnresolvedReplayWork"/> when the rows were copied
+    /// (issue #6964). Their payloads stay in the leaf's row, so an entry of that
+    /// list at or below the coverage is still owed exactly when it is named here.
+    /// <para>
+    /// Empty when the rows hold everything the coverage claims.
+    /// <see langword="null"/> when the snapshot was written or stored by a silo
+    /// that predates the member, which reads as "not known": every recorded entry
+    /// is then applied again, as before the member existed.
+    /// </para>
+    /// </summary>
+    [Id(10)] public UnappliedReplayRecord[]? UnappliedReplayRecords { get; set; }
+
+    /// <summary>
+    /// Set by the snapshot store on every blob it returns, to tell the leaf that the
+    /// silo hosting the store keeps <see cref="UnappliedReplayRecords"/> (issue
+    /// #6964). A store on an older silo drops the member and cannot set this.
+    /// </summary>
+    [Id(11)] public bool StoreKeepsUnappliedReplayRecords { get; set; }
+
+    /// <summary>
+    /// The newest delete under each CRDT row that is live again (issue #7021), by key, or
+    /// <see langword="null"/> for none. A store on a silo that predates the member drops it, and
+    /// <see cref="DeletesUnknownUpTo"/> with it.
+    /// </summary>
+    [Id(12)] public Dictionary<string, HybridLogicalClock>? DeletesUnderRows { get; set; }
+
+    /// <summary>
+    /// Rows stamped up to here may stand on a delete that <see cref="DeletesUnderRows"/> does not
+    /// name; zero when it names them all. <see langword="null"/> from a build that does not record
+    /// them, so none is known.
+    /// </summary>
+    [Id(13)] public HybridLogicalClock? DeletesUnknownUpTo { get; set; }
+
+    /// <summary>
+    /// The rows the leaf had only from another shard's records (issue #7052), or <see langword="null"/>
+    /// for none, as in nearly every snapshot. That shard's range deletes, read later, still remove them.
+    /// </summary>
+    [Id(14)] public string[]? RowsOfOtherShards { get; set; }
+
+    /// <summary>
+    /// The stamp of the newest copy each CRDT row contains that a shard split, a merge or a resize sent
+    /// (issue #7036), or <see langword="null"/> for none. An older copy that is read later, or arrives
+    /// late, is not joined with the row.
+    /// </summary>
+    [Id(15)] public Dictionary<string, HybridLogicalClock>? CopiesUnderRows { get; set; }
+
+    /// <summary>
+    /// Per log partition, the highest offset of a prepare with a stamp from elsewhere that the leaf
+    /// had taken in (issue #7006), or <see langword="null"/> for none. Its later deletes record it, for a
+    /// reader that has the log without this snapshot. See <see cref="DeleteScope.CarriedPreparesUpTo"/>.
+    /// </summary>
+    [Id(16)] public long[]? CarriedPreparesUpTo { get; set; }
+
+    /// <summary>
+    /// The atomic batches that were open on another leaf when their keys moved here, and had not ended
+    /// here yet (issue #7043), or <see langword="null"/> for none, as in nearly every snapshot. A range
+    /// delete logged after an opening from it leaves such a key alone if it has no value, so that what
+    /// the batch brings later stays.
+    /// </summary>
+    [Id(17)] public Dictionary<string, Guid[]>? BatchesOpenElsewhere { get; set; }
+
+    /// <summary>
     /// <see langword="true"/> when this blob is a segmented manifest whose rows
     /// live in separate segment grains rather than inline.
     /// <para>

@@ -197,6 +197,29 @@ internal sealed class WalCommitLogReader(IGrainFactory grainFactory) : ICommitLo
     }
 
     /// <inheritdoc />
+    public async Task<WalSplitCut> GetReplayCutAsync(
+        string treeId,
+        int shardIndex,
+        WalAppendStamp reader,
+        string? lowInclusive,
+        string? highExclusive,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(treeId);
+        ArgumentOutOfRangeException.ThrowIfNegative(shardIndex);
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            return await grainFactory.GetGrain<IWalShardGrain>($"{treeId}/{shardIndex}")
+                .GetSplitCutAsync(reader, lowInclusive, highExclusive, cancellationToken);
+        }
+        catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
+        {
+            return new WalSplitCut(await GetHeadOffsetAsync(treeId, shardIndex, cancellationToken), -1, -1);
+        }
+    }
+
+    /// <inheritdoc />
     public Task RefreshTrimWatermarkAsync(
         string treeId,
         int shardIndex,

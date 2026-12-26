@@ -170,4 +170,36 @@ internal readonly record struct SiblingInitialization
     /// it at once.
     /// </summary>
     [Id(14)] public bool AwaitsBirthHint { get; init; }
+
+    /// <summary>
+    /// The donor's parent internal node (#6944), or <see langword="null"/> when the donor
+    /// has none, for a leaf no split bears, and from a build that does not send it. The
+    /// sibling persists it with its birth, so the parent's link, which re-parents the
+    /// sibling to itself, finds nothing to write. When the donor was re-parented in
+    /// between, that call corrects the sibling as before. Until that call the sibling
+    /// publishes no digest: its parent does not own it yet and would drop the publish.
+    /// </summary>
+    [Id(15)] public GrainId? ParentId { get; init; }
+
+    /// <summary>
+    /// Where the sibling may start to read each WAL partition while nothing it stores says more
+    /// (#7003): see <see cref="State.LeafNodeState.BirthReadPositions"/>, which it becomes.
+    /// <see langword="null"/> when the donor cannot show it, from a resumed division, a bulk
+    /// load, and a build that does not send it.
+    /// </summary>
+    [Id(16)] public long[]? ReadPositionsAtBirth { get; init; }
+
+    /// <summary>
+    /// The donor's <see cref="State.LeafNodeState.LogEndsAtBirth"/> (#7009). The donor needs nothing the
+    /// log holds at or below it, so neither does a leaf that takes over some of its keys.
+    /// <see langword="null"/> when the donor does not know it.
+    /// </summary>
+    [Id(17)] public long[]? LogEndsAtBirth { get; init; }
+
+    /// <summary>
+    /// The atomic batches that are open on another leaf on moved keys, as far as the donor holds no marker
+    /// for them (issue #7043), or <see langword="null"/> for none. The new leaf's range deletes leave such
+    /// a key alone if it has no value. An older silo skips the member.
+    /// </summary>
+    [Id(18)] public Dictionary<string, Guid[]>? BatchesOpenElsewhere { get; init; }
 }

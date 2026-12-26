@@ -1,0 +1,16 @@
+# Pairs with NoKeyLost. The map has changed, and the coordinator has not heard
+# so. A client writes a key on the survivor that the donor never held, or no
+# longer holds. The repeated swap finds a live row without a row on the donor.
+MODULE: NoKeyLostFoldRepeatedSwapCleansEveryRow
+TARGET: NoKeyLost
+CLASS: Invariant
+SUMMARY: a swap that runs again takes a new write on the survivor for a left-over row and deletes it
+PERTURBS: SwapAgain
+
+--- FIND
+                  ELSE IF k \in sealed[dst] THEN Drained(k)
+                  ELSE LWW(row[dst][k], row[src][k])]]
+--- REPLACE
+\* MUTATION: the repeated swap looks at every live row.
+                  ELSE Drained(k)]]
+--- END

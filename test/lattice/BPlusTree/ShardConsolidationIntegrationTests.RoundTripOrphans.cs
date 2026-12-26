@@ -1,5 +1,6 @@
 using System.Text;
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
 
@@ -60,6 +61,27 @@ public partial class ShardConsolidationIntegrationTests
         return (treeId, tree, newShard, expected.Keys.First(k => map.Resolve(k) == newShard));
     }
 
+    /// <summary>
+    /// Fills the tree with rows that are two hours old. A row whose delete has been reaped is older
+    /// than the grace period, and a younger one may be a batch's value (issue #7001).
+    /// </summary>
+    private async Task<Dictionary<string, byte[]>> PopulateTwoHoursAgoAsync(string treeId, string prefix, int count)
+    {
+        var stamp = new HybridLogicalClock { WallClockTicks = DateTime.UtcNow.AddHours(-2).Ticks };
+        var values = Enumerable.Range(0, count).ToDictionary(i => $"{prefix}-{i:D5}", i => Encoding.UTF8.GetBytes($"value-{i}"));
+        var map = await GetMapAsync(treeId);
+        using (LatticeAccessGateContext.EnterSystemOrigin())
+        {
+            foreach (var shard in values.GroupBy(v => map.Resolve(v.Key)))
+            {
+                await _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{treeId}/{shard.Key}").MergeManyAsync(
+                    shard.ToDictionary(v => v.Key, v => LwwValue<byte[]>.Create(v.Value, stamp)), isCrossShardMigration: false);
+            }
+        }
+
+        return values;
+    }
+
     private async Task FoldEveryShardBackOntoZeroAsync(string treeId, int highestShard)
     {
         for (var donor = highestShard; donor > 0; donor--)
@@ -73,7 +95,7 @@ public partial class ShardConsolidationIntegrationTests
     {
         var treeId = $"cons-orphan-{Guid.NewGuid():N}";
         var tree = await _fixture.CreateTreeAsync(treeId);
-        var expected = await PopulateAsync(tree, "orphan", 250);
+        var expected = await PopulateTwoHoursAgoAsync(treeId, "orphan", 250);
 
         var split = _cluster.GrainFactory.GetGrain<ITreeShardSplitGrain>($"{treeId}/0");
         await split.SplitAsync(sourceShardIndex: 0);

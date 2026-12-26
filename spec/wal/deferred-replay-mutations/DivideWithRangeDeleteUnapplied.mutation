@@ -1,0 +1,13 @@
+# Pairs with SiblingHonorsRangeDelete. The sibling takes a row the delete covers and starts reading
+# past the delete, so the deleted row stays live for good.
+MODULE: DivideWithRangeDeleteUnapplied
+TARGET: SiblingHonorsRangeDelete
+CLASS: Invariant
+SUMMARY: a capture divides the leaf while a range delete is unapplied
+PERTURBS: DivideAtCapture
+
+--- FIND
+    /\ MayDivide
+--- REPLACE
+    /\ TRUE \* MUTATION: an unapplied range delete does not hold the division back
+--- END

@@ -1,0 +1,14 @@
+# Pairs with ReadNotOlderThanAcknowledged. The new leaf never gets it.
+MODULE: SettledValueStaysAtTheDonor
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: reproduces production before #7041 was fixed: a batch value that waited for its log write is stored without looking again whether the leaf still declares the key
+PERTURBS: SettleLands
+
+--- FIND
+    /\ IF phase = "narrowed"
+       THEN bst' = "forward" /\ UNCHANGED <<drow, acked>>
+--- REPLACE
+    /\ IF FALSE \* MUTATION
+       THEN bst' = "forward" /\ UNCHANGED <<drow, acked>>
+--- END

@@ -11,7 +11,7 @@ and the transaction registry retires what it knows. It is the deliverable of
 It is one area indexed in [`spec/README.md`](../README.md), which describes the
 layout every module follows, how to run TLC and why TLC runs in CI. This README
 covers only what is particular to shard ownership. The area is specified by
-six modules. Its core is **two modules**, and the seam between them is part of
+several modules. Its core is **two modules**, and the seam between them is part of
 what this README documents. A third, `ShardOwnershipCrdt`, checks the same
 ownership moves for a CRDT-mode key, whose copies must be joined rather than
 overwritten (see
@@ -24,7 +24,18 @@ from, and that the fold of an aliased tree commits onto the logical tree's row
 (see [`RefinementFold.md`](RefinementFold.md)). A sixth, `ShardOwnershipReuse`,
 checks the reuse of a purged tree's id against routers that still hold the
 purged tree's map, or the default map they resolved while the id had no row
-(see [`RefinementReuse.md`](RefinementReuse.md)).
+(see [`RefinementReuse.md`](RefinementReuse.md)). A seventh,
+`ShardOwnershipRangeDelete`, checks a range delete, which no shard ever refuses,
+and what clients write after it while the slot moves twice
+(see [`RefinementRangeDelete.md`](RefinementRangeDelete.md)). An eighth,
+`ShardOwnershipAdmission`, checks an atomic batch whose key a fold moves back onto a
+shard that has the slot sealed, and that a commit still delivers its values when their
+slot has moved on (see [`RefinementAdmission.md`](RefinementAdmission.md)). A ninth,
+`ShardOwnershipCounter`, checks a counter that is increased and deleted while it moves:
+no copy and no opening may bring a deleted amount back (see
+[`RefinementCounter.md`](RefinementCounter.md)). A tenth, `FoldComparison`,
+checks the clean-up at the end of a fold while a leaf of the retiring shard divides (see
+[`RefinementFoldComparison.md`](RefinementFoldComparison.md)).
 
 ## Files
 
@@ -50,7 +61,7 @@ purged tree's map, or the default map they resolved while the id had no row
 | [`ShardOwnershipCutover.manifest.json`](ShardOwnershipCutover.manifest.json) | Its manifest. |
 | [`mutations-cutover/`](mutations-cutover/) | Its mutation catalogue. |
 | [`RefinementCutover.md`](RefinementCutover.md) | Its refinement note. |
-| [`ShardOwnershipFold.tla`](ShardOwnershipFold.tla) | Fold: a slot a split moved away and a shard fold moves back, onto a survivor that still holds the slot sealed and still holds its old rows, with the fold's sweep, reclaim, cancel and retirement, the registry row its coordinator is keyed by, a saga, a later write or delete, and tombstone compaction. |
+| [`ShardOwnershipFold.tla`](ShardOwnershipFold.tla) | Fold: a slot a split moved away and a shard fold moves back, onto a survivor that still holds the slot sealed and still holds its old rows, with the fold's sweep, reclaim, cancel and retirement, the registry row its coordinator is keyed by, a saga that sets or deletes, a later write or delete, and tombstone compaction. Also a fold the other way, and the rows a batch leaves on a shard that owns none of its keys, across one fold or the second of two. |
 | [`ShardOwnershipFold.cfg`](ShardOwnershipFold.cfg) | Its TLC model. |
 | [`ShardOwnershipFold.manifest.json`](ShardOwnershipFold.manifest.json) | Its manifest. |
 | [`mutations-fold/`](mutations-fold/) | Its mutation catalogue. |
@@ -60,6 +71,38 @@ purged tree's map, or the default map they resolved while the id had no row
 | [`ShardOwnershipReuse.manifest.json`](ShardOwnershipReuse.manifest.json) | Its manifest. |
 | [`mutations-reuse/`](mutations-reuse/) | Its mutation catalogue. |
 | [`RefinementReuse.md`](RefinementReuse.md) | Its refinement note. |
+| [`ShardOwnershipRangeDelete.tla`](ShardOwnershipRangeDelete.tla) | Range delete: one key whose slot a split or a fold moves and a split then moves on, with one range delete, client writes and deletes, compaction, a restart of the fold's survivor, leaves that read another shard's records, a write whose stamp sorts below a delete that came before it, an atomic batch of another cluster, and a fold that is given up. |
+| [`ShardOwnershipRangeDelete.cfg`](ShardOwnershipRangeDelete.cfg) | Its TLC model. |
+| [`ShardOwnershipRangeDelete.Batch.cfg`](ShardOwnershipRangeDelete.Batch.cfg) | A variant: one of the writes is an atomic batch that another cluster has sent. |
+| [`ShardOwnershipRangeDelete.manifest.json`](ShardOwnershipRangeDelete.manifest.json) | Its manifest. |
+| [`mutations-range-delete/`](mutations-range-delete/) | Its mutation catalogue. |
+| [`RefinementRangeDelete.md`](RefinementRangeDelete.md) | Its refinement note. |
+| [`ShardOwnershipCounter.tla`](ShardOwnershipCounter.tla) | Counter: one counter that a split or a merge moves, and a merge may bring back, with increases, deletes of the key and range deletes, repeated copies, and what a leaf holds after an opening from any snapshot or from the whole log. |
+| [`ShardOwnershipCounter.cfg`](ShardOwnershipCounter.cfg) | Its TLC model. |
+| [`ShardOwnershipCounter.Overlap.cfg`](ShardOwnershipCounter.Overlap.cfg) | A variant: other steps run while an increase is being logged. |
+| [`ShardOwnershipCounter.GivenUp.cfg`](ShardOwnershipCounter.GivenUp.cfg) | A variant: four calls, and a copy pass that is given up, so that its copy arrives at any time. |
+| [`ShardOwnershipCounter.Snapshot.cfg`](ShardOwnershipCounter.Snapshot.cfg) | A variant: four calls, and a stored snapshot that gets old. |
+| [`ShardOwnershipCounter.Range.cfg`](ShardOwnershipCounter.Range.cfg), [`ShardOwnershipCounter.RangeLagging.cfg`](ShardOwnershipCounter.RangeLagging.cfg) | Variants: with a range delete, and with clocks that lag as well. |
+| [`ShardOwnershipCounter.WayBack.cfg`](ShardOwnershipCounter.WayBack.cfg) | A variant: a merge brings the counter back. |
+| [`ShardOwnershipCounter.ThereAgain.cfg`](ShardOwnershipCounter.ThereAgain.cfg) | A variant: it then leaves once more, as a plain copy. |
+| [`ShardOwnershipCounter.GivenBack.cfg`](ShardOwnershipCounter.GivenBack.cfg) | A variant: a merge gives back a row that a range delete had removed, beside an old snapshot. |
+| [`ShardOwnershipCounter.Divided.cfg`](ShardOwnershipCounter.Divided.cfg), [`ShardOwnershipCounter.DividedOpens.cfg`](ShardOwnershipCounter.DividedOpens.cfg), [`ShardOwnershipCounter.DividedBack.cfg`](ShardOwnershipCounter.DividedBack.cfg) | Variants: the counter's leaf divides, beside a copy pass that is given up, with an opening after it, and with the way back. |
+| [`ShardOwnershipCounter.manifest.json`](ShardOwnershipCounter.manifest.json) | Its manifest. |
+| [`mutations-counter/`](mutations-counter/) | Its mutation catalogue. |
+| [`RefinementCounter.md`](RefinementCounter.md) | Its refinement note. |
+| [`ShardOwnershipAdmission.tla`](ShardOwnershipAdmission.tla) | Admission: one key and three shards. A fold's survivor has the key's slot sealed and takes the prepares that this fold's donor forwards by name, with late forwards, a fold that is given up, silos that go back to an older build, lost prepares, compaction, and a commit whose values follow their slot. |
+| [`ShardOwnershipAdmission.cfg`](ShardOwnershipAdmission.cfg) | Its TLC model. |
+| [`ShardOwnershipAdmission.ThreeMoves.cfg`](ShardOwnershipAdmission.ThreeMoves.cfg) | Three migrations, also starting with a key that was deleted long ago. Safety only. |
+| [`ShardOwnershipAdmission.WithoutStamps.cfg`](ShardOwnershipAdmission.WithoutStamps.cfg) | A batch whose prepares do not carry their original stamp, also on a key that was deleted long ago. Safety only. |
+| [`ShardOwnershipAdmission.manifest.json`](ShardOwnershipAdmission.manifest.json) | Its manifest. |
+| [`mutations-admission/`](mutations-admission/) | Its mutation catalogue. |
+| [`RefinementAdmission.md`](RefinementAdmission.md) | Its refinement note. |
+| [`FoldComparison.tla`](FoldComparison.tla) | The clean-up at the end of a fold while a leaf of the donor divides: how far the two shards are compared, and which leaf is asked before a key is deleted. |
+| [`FoldComparison.cfg`](FoldComparison.cfg) | Its TLC model. |
+| [`FoldComparison.Gap.cfg`](FoldComparison.Gap.cfg) | A variant: the donor's chain does not name the new leaf, as v10.6.0 can have left it. |
+| [`FoldComparison.manifest.json`](FoldComparison.manifest.json) | Its manifest. |
+| [`mutations-fold-comparison/`](mutations-fold-comparison/) | Its mutation catalogue. |
+| [`RefinementFoldComparison.md`](RefinementFoldComparison.md) | Its refinement note. |
 | `README.md` | This file. |
 
 ## Two modules and the seam between them
@@ -271,7 +314,8 @@ Each loses no behaviour the instance can distinguish.
   fold's drain resolves those rows by last-writer-wins, and a row whose key the
   donor no longer holds is tombstoned before the survivor reclaims the slot
   (#5130); tombstone compaction (`Compact`) and a later delete give it a key to
-  lose.
+  lose. The split may instead leave both keys where they are, and the fold may run
+  onto its new shard, which the batch's terminal has reached before (#6991).
 
 Each module modelled the **intended** design while production had an open
 defect, with a mutation that reproduced production. Every such defect is now
@@ -301,8 +345,25 @@ them with their issues.
 | `AtomicAcrossCutover` | invariant | cutover | No reader, fresh or stale, is served a copy holding a saga's batch on one key and not the other, across a shadow-cutover restore and its revert (#4689). |
 | `CommittedBatchOnBoundCopy` | invariant | cutover | Once committed, a saga holds prepared buckets only on its bound copy: every copy it re-bound away from was discarded. |
 | `SagaSettles` | liveness | cutover | A saga settles however a restore and its revert interleave with it. |
+| `NoStrayRows` | invariant | fold | No shard keeps a live row in view of a key it neither owns nor is being given. |
 | `MigrationCompletes` | liveness | fold | A split or a fold that opened its window finishes. |
 | `SeededInMap` | invariant | reuse | No shard outside the registration's map holds a root: a routed call a re-created tree's shard refuses seeds nothing (#6903). |
+| `NoOldValue` | invariant | range delete | What the owner shows is the newest client write, never an older value. |
+| `ScanShowsNoOldValue` | invariant | fold, range delete | A scan never shows an older value of a key, nor a deleted key. The fold module allows two exceptions, both for a deleted key: a row that an older build left on a shard that does not own it, and a value that a commit sent to the survivor while a fold is copying (#7002). The range-delete module leaves out what a batch shows while a fold runs (#7069). |
+| `WriteKept` | invariant | range delete | An acknowledged write is there, unless the range delete may have come after it. |
+| `DeletedKeyGone` | invariant | range delete | Once the range delete is acknowledged, a key written before it is gone for good, by key and from every scan, but for what a batch shows in a scan while a fold runs (#7069). |
+| `CountedOnce` | invariant | range delete | A key nobody else touched is counted once, if no migration but an unfinished split touches its slot meanwhile (#6984). |
+| `DeleteSettles` | liveness | range delete | The range delete ends, however the slot moves. |
+| `RunningFoldAccepts` | invariant | admission | A running fold never refuses a prepare that its donor forwards by name, or that its first copy brings. |
+| `CommittedBatchSeen` | invariant | admission | From its decision on, a committed batch is seen on the key, unless a leaf has lost the prepare. |
+| `AcknowledgedKept` | invariant | admission | The newest acknowledged version is what the owner shows, for good. |
+| `NothingLeftInView` | invariant | admission | A shard that neither owns the slot nor is being given it shows nothing of the key. |
+| `AdmissionEnds` | invariant | admission | No admission outlives its fold, but for one that a coordinator of an older build left. |
+| `MoveEnds`, `BatchEnds` | liveness | admission | A split or a fold ends, and so does a batch, also while a fold moves its key. |
+| `NoLiveKeyIsDeleted` | invariant | comparison | A fold deletes no key that the donor holds a row or a prepare for, also while the donor's leaf divides. |
+| `EveryRowArrives` | invariant | comparison | When the donor retires, the survivor has each of its rows. |
+| `ForgottenKeysGo` | invariant | comparison | The survivor's old copy of a key goes if the donor has deleted the key and forgotten the delete. |
+| `MergeEnds` | liveness | comparison | The fold ends. |
 
 Every liveness property can fail on a protocol defect under the fairness the
 spec asserts, shown by a mutation that leaves that fairness intact. Many of
@@ -339,13 +400,26 @@ resize, one saga writing `k1` and `k2`, and one later write of `k2`; the
 ownership module adds one reshard and one refused flip, the retention module one
 delayed forward, one mask toggle at a time, one retirement and one reactivation.
 The fold module fixes one copy, the same two shards and keys, one split, one
-fold back with one cancel, one saga, one later write or delete of `k2`, and
+fold with one cancel, one saga, one later write or delete of a key, and
 tombstone compaction; `UniqueOwner`, `NoKeyLost`, `NoResurrection`,
 `AtomicOnOwner`, `OwnerMonotonic`, `SagaCompletes` and `RoutingConverges` are
-checked there across the round trip. The reuse module fixes one tree id, the
+checked there across the round trip, with `ScanShowsNoOldValue` and `NoStrayRows`. The reuse module fixes one tree id, the
 same two shards and keys, every routing map over them, and three registrations
 or lineage moves: enough for a purge and a re-creation followed by a second one
-or a lineage move.
+or a lineage move. The range-delete module fixes one key, three shards, two
+migrations, one range delete and four client writes or deletes, the first of
+which made the key, with room for one more whose stamp sorts just below the delete's. With a batch
+among them it has three. The counter module fixes one
+counter, two shards, three calls, one opening that goes on and three copies, or four for
+the way there and back. With a range delete, a pass that is given up or a snapshot that gets
+old, it has four calls, two copy passes and no opening that goes on. A run with both a given-up
+pass and an old snapshot was made once, in CI: 1,179,003 distinct states, clean. A larger one, with
+a range delete as well, reached the time limit without a violation and proves nothing. Where other
+steps run while an increase is being logged (`Overlap`), it has three calls and two copy passes.
+Where the counter leaves once more after it has come back (`ThereAgain`), it has four calls, five
+copies and no opening that goes on. What a merge gives back after a range delete (`GivenBack`) has
+four calls, one copy pass and an old snapshot. Where the counter's leaf divides (`Divided`,
+`DividedOpens`, `DividedBack`), it has three calls, and three, two or four copies.
 
 ## Defects this area found
 
@@ -375,6 +449,34 @@ standing mutation. The refinement notes record which are fixed.
 | #6083 | Automatic healing keyed its folds by the physical copy an aliased tree resolves to, so each fold committed onto the copy's own registry row and the logical map kept routing the folded slots to the retired donor (found in a deployment after a shadow-cutover restore, outside this area, which did not then model which row a fold commits onto; fixed) | `UniqueOwnerFoldKeyedByAliasTarget` |
 | #6089 | The #6083 fix committed every fold onto the logical row only, so a router addressed by the alias target's own id - a view maintainer bound to the physical copy - kept routing the folded slots to the retired donor (found in the same deployment; fixed) | `RoutingConvergesFoldSkipsCopyMirror` |
 | #6903 | A router still holding a purged tree's map, or the default map it resolved while the id had no row, had writes acknowledged on shards the re-created tree's map never reads, because reusing the id lifts the purged shards' tombstones (found by an intermittent integration test, outside this area, which did not then model the reuse of a purged id; fixed) | `UniqueOwnerReuseNoIncarnationCheck`, `NoKeyLostReuseShardAdmitsStaleRouter` |
+| #6974 | The new owner compacted a tombstone before the source's finish sent its old row again, and the deleted key came back (found while designing the range-delete module; fixed) | `CompactionBeforeTheFinish` |
+| #6976 | In a fold, a range delete's tombstone on the survivor refused every later import, so a key written again was lost (found while designing the range-delete module; fixed) | `SurvivorKeepsItsTombstone`, `DeletedCopyIsNotRepaired` |
+| #6978 | A fold's survivor that restarted before the map moved dropped the rows it had been given (found while designing the range-delete module; fixed) | `RestartDropsTheCopies` |
+| #7032 | A leaf of a split's new shard that opened again applied the source's range delete as its own, and refused every later copy of a key written again (found by the upgrade test; the module had no such opening; fixed) | `AnotherShardsDeleteRemovesOwnRows` |
+| #7052 | A leaf applied another shard's range delete to rows its own shard had logged, and so removed a write acknowledged after the delete whose stamp was lower (found by a test run; the module had one clock; fixed) | `AnotherShardsDeleteRemovesOwnRows` |
+| #7036 | A deleted amount of a counter came back when a leaf that a shard split or merge had moved it to read its log again. Two ways in were found by the counter module, a copy between two visits of one range delete and a copy that a newer one overtakes; the others by tests, before the module (fixed) | `DeleteUnderTheRowIsForgotten`, `OtherShardsChangeIsJoined`, `OldCopyIsReadAsNew`, `CopyBetweenTwoVisitsCounts`, `OvertakenCopyIsJoined` |
+| #7061 | A deleted amount came back when an old copy arrived late, after the counter had been increased on its new shard (found by the counter module; fixed) | `ArrivedCopyIsNotChecked` |
+| #7065 | A key came back after a range delete: a batch of another cluster, passed on during a split, counted as the new shard's own write and refused the delete's tombstone (found by reading; fixed) | `PassedOnBatchCountsAsOwn` |
+| #7067 | A late tombstone passed on across two overlapping splits removes a write that came after the range delete with a lower stamp (known, not fixed) | none; the model leaves the order out |
+| #7069 | A key deleted during a merge came back for good if a batch on it committed after the merge: the survivor had refused the delete over the range delete's own tombstone, and the repair gave back only values (found by the range-delete module; fixed). Until the repair a scan can still show it (known, not fixed) | `NewerDeleteIsNotGivenBack` |
+| #7071 | After a merge's map change a key showed an older value than the one acknowledged last, until the merge copied once more: a batch had put its value over the survivor's tombstone before the repair looked for it (found by the range-delete module; fixed) | `BatchHidesTheTombstone` |
+| #7038 | A deleted amount came back when a copy of it was still being logged (found by the counter module in the first fix of #7038; fixed) | `LateCopyIsJoined` |
+| #7049 | A counter that was deleted after a split comes back when a merge returns it to the shard that still holds its old row (found by a test run; open, the module checks a fix) | `SealedRowIsJoined` |
+| #7050 | A counter that was deleted on its new shard before the last copy arrived came back (found by a test run; fixed) | `OldCopyIsJoined` |
+| #7077 | A deleted amount came back on a leaf that had the counter only as a plain copy and read an older record that had been logged as joined (found by a rig; the counter module had the check only as part of the assumed fix of #7049; fixed) | `JoinedCopyOfTheOldShardIsNotChecked`, `JoinedCopyOfItsOwnIsNotChecked` |
+| #7079 | A deleted amount came back after a split and a merge back, if the leaf had opened in between and had to read its log again later (found by the counter module; fixed) | `PassedOverIsNotNoted`, `PassingTakesNoStamp` |
+| #7080 | A merge gives the new shard a row back that a range delete had removed there. A leaf that had read the last increase from the log kept the row with the larger bytes of the two, and the other amounts were gone until the merge's last copy (found by the counter module; the fault in a leaf division is in [`spec/bplustree/`](../bplustree/README.md#defects-this-specification-found); fixed) | `GivenBackRowIsNotJoined` |
+| #7088 | A leaf that a division bore did not know that a row was a counter, nor which copy from the other shard it contained, and refused newer copies (found by a leaf test; no order is known in which an amount is lost; fixed) | `DivisionKeepsKindAndCopyBack`, `DivisionKeepsTheCopyBack`, `CopyInTheRowIsNotLogged`, `DivisionForgetsTheCopy` |
+| #7098 | A fold deleted acknowledged keys while a leaf of the donor was dividing: it took the range the leaf declares for the one its answer covers, and asked only the leaf that the parent names. A first repair missed a prepare that stays on the old leaf (found by a test and in a review; the module shows what each rule of the repair is for; never released; fixed) | `DividingLeafIsNotNoticed`, `ComparesToTheDeclaredEnd`, `PreparesAreAskedForLater`, `FirstHalfAnswers` |
+| #7053 | A range delete is undone by a copy that is joined shortly before the delete arrives (found by the counter module; open, the module leaves it out) | `RangeDeleteUnderAJoinedCopy` |
+| #6981 | During a fold, or after one that was given up, a scan showed a deleted key, because the delete had not reached the survivor's copy (found by the range-delete module; fixed) | `DeleteNotMirrored`, `RangeDeleteNotMirrored`, `RepeatedWalkNotMirrored`, `GivenUpCopiesStayOpen` |
+| #6984 | A range delete can count a key on both shards of a fold, on neither shard at the end of a split, and twice if its slot moves twice meanwhile (found by the range-delete module; documented, not fixed) | none: `CountedOnce` does not claim it |
+| #6990 | A key that an atomic batch deleted came back as an empty row when its leaf had lost the prepare (found by reading, outside this area, whose batches then only set keys; fixed) | `NoKeyLostFoldFallbackForgetsDelete`, `AtomicOnOwnerFoldSweepForgetsDeletes` |
+| #6991 | An atomic batch left rows on a shard that owned none of its keys. Scans showed them, and a later fold onto that shard made them the keys' values (found by reading, outside this area, which then assumed that a shard stores only what it owns; fixed, but a scan can show a row an older build left until a fold removes it) | `NoStrayRowsFoldWholeBatchToNonOwner`, `ScanShowsNoOldValueFoldBatchLeavesStrays`, `NoKeyLostFoldCleansOnlySealedRows`, `NoKeyLostFoldSecondMergeKeepsNewerRow`, `NoKeyLostFoldAnyPrepareProtectsTheOldRow` |
+| #6987 | An atomic batch on a key failed for as long as a fold moved the key back onto a shard that has its slot sealed (found by the fold module; fixed) | `SealRefusesEveryPrepare` |
+| #6991 | A commit that reached a shard after its slot had moved on did not deliver its value to the new owner (found by the admission module; fixed) | `RetiredShardNamesNoTarget`, `FrozenShardNamesNoTarget` |
+| #6991 | A prepare on the donor protected an old row of the survivor, and a deleted key came back if the batch aborted (found by the fold module; fixed) | `AnyPrepareProtectsTheOldRow`, `NoKeyLostFoldAnyPrepareProtectsTheOldRow` |
+| #7001 | The clean-up of a fold judges a row by its age and mark, and errs for a batch's row in three rare cases (found while the admission module was written; fixed for batches that are open for less than an hour; the rest is #7023) | `SealedRowGoesAtAnyAge`, `PrepareWithoutItsStampProtectsEveryRow` |
 
 #4445 (a late forwarded orphan read past the terminal) was fixed elsewhere
 (#4461); its mutation is `NoResurrectionLatePrepareActivationMemory`, and the
@@ -392,6 +494,25 @@ java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCrdt.c
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipCutover.cfg ShardOwnershipCutover.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipFold.cfg ShardOwnershipFold.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipReuse.cfg ShardOwnershipReuse.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipRangeDelete.cfg ShardOwnershipRangeDelete.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipRangeDelete.Batch.cfg ShardOwnershipRangeDelete.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipAdmission.cfg ShardOwnershipAdmission.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipAdmission.ThreeMoves.cfg ShardOwnershipAdmission.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipAdmission.WithoutStamps.cfg ShardOwnershipAdmission.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.cfg ShardOwnershipCounter.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.Overlap.cfg ShardOwnershipCounter.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.GivenUp.cfg ShardOwnershipCounter.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.Snapshot.cfg ShardOwnershipCounter.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.Range.cfg ShardOwnershipCounter.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.RangeLagging.cfg ShardOwnershipCounter.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.WayBack.cfg ShardOwnershipCounter.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.ThereAgain.cfg ShardOwnershipCounter.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.GivenBack.cfg ShardOwnershipCounter.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.Divided.cfg ShardOwnershipCounter.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.DividedOpens.cfg ShardOwnershipCounter.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounter.DividedBack.cfg ShardOwnershipCounter.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config FoldComparison.cfg FoldComparison.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config FoldComparison.Gap.cfg FoldComparison.tla
 ```
 
 `-lncheck final` defers the liveness check to the end of the search, which is
@@ -411,8 +532,11 @@ ShardOwnership:          100,666 distinct states, depth 26, clean, 1 min 32 s
 ShardOwnershipRetention: 142,980 distinct states, depth 24, clean, 1 min 18 s
 ShardOwnershipCrdt:        1,573 distinct states, depth 11, clean, 2 s
 ShardOwnershipCutover:     2,088 distinct states, depth 15, clean, 1 s
-ShardOwnershipFold:        4,128 distinct states, depth 23, clean, 3 s
+ShardOwnershipFold:      403,217 distinct states, clean, 131 s (in CI)
 ShardOwnershipReuse:         151 distinct states, depth 7, clean, 1 s
+ShardOwnershipAdmission: 2,000,815 distinct states, clean, 10 min 42 s (in CI)
+  ThreeMoves:         19,852,479 distinct states, clean, 9 min 19 s (in CI)
+  WithoutStamps:       2,114,106 distinct states, clean, 51 s (in CI)
 ```
 
 The current specifications are model-checked in CI by
@@ -431,5 +555,9 @@ TLC's own state counts.
 | `ShardOwnershipRetention` | 7 | 4 | 27 | 36 | 36 | 142,980 |
 | `ShardOwnershipCrdt` | 2 | 0 | 10 | 10 | 10 | 1,573 |
 | `ShardOwnershipCutover` | 3 | 1 | 14 | 15 | 16 | 2,088 |
-| `ShardOwnershipFold` | 6 | 3 | 16 | 20 | 23 | 4,128 |
+| `ShardOwnershipFold` | 8 | 3 | 18 | 31 | 27 | 403,217 |
 | `ShardOwnershipReuse` | 4 | 0 | 6 | 9 | 8 | 151 |
+| `ShardOwnershipRangeDelete` | 6 | 1 | 22 | 33 | 27 | 1,348,031 |
+| `ShardOwnershipCounter` | 7 | 1 | 21 | 42 | 27 | 116,183 |
+| `ShardOwnershipAdmission` | 6 | 2 | 26 | 38 | 32 | 2,000,815 |
+| `FoldComparison` | 4 | 1 | 13 | 26 | 16 | 13,961 |

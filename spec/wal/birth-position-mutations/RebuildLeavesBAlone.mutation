@@ -1,0 +1,11 @@
+# Pairs with RebuildRepairs. The log is trimmed past it already, so the rebuilt leaf refuses again.
+MODULE: RebuildLeavesBAlone
+TARGET: RebuildRepairs
+CLASS: Invariant
+SUMMARY: a rebuild without a snapshot marks the birth position but does not raise it
+
+--- FIND
+RaisedB == IF row.b < 0 /\ tail = 0 THEN WholeLog ELSE Max(row.b, tail - 1)
+--- REPLACE
+RaisedB == row.b \* MUTATION
+--- END

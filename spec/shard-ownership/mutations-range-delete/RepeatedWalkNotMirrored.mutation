@@ -1,0 +1,13 @@
+# Pairs with DeletedKeyGone. The first walk tombstoned the key on the donor and could not send
+# it. The repeat finds nothing to delete, sends nothing, and the survivor keeps its copy.
+MODULE: RepeatedWalkNotMirrored
+TARGET: DeletedKeyGone
+CLASS: Invariant
+SUMMARY: a repeated walk sends only the tombstones it wrote itself
+PERTURBS: Walk
+
+--- FIND
+[] x = 2 /\ mirrors /\ sent -> Import(2, mine)
+--- REPLACE
+[] x = 2 /\ mirrors /\ sent /\ hit -> Import(2, mine)
+--- END

@@ -1,0 +1,31 @@
+# Pairs with DivisionEnds.
+MODULE: CrashLosesTheIntent
+TARGET: DivisionEnds
+CLASS: Temporal
+SUMMARY: a lost silo takes the stored intent with it
+PERTURBS: Crash
+
+--- FIND
+Crash ==
+    /\ act = "up"
+    /\ faults < MaxFaults
+    /\ act' = "down"
+    /\ cache' = {}
+    /\ lock' = "nobody"
+    /\ step' = "none"
+    /\ sent' = {}
+    /\ faults' = faults + 1
+    /\ UNCHANGED <<row, stored,
+--- REPLACE
+Crash ==
+    /\ act = "up"
+    /\ faults < MaxFaults
+    /\ act' = "down"
+    /\ cache' = {}
+    /\ lock' = "nobody"
+    /\ step' = "none"
+    /\ sent' = {}
+    /\ faults' = faults + 1
+    /\ intent' = FALSE
+    /\ UNCHANGED <<narrowed, stored,
+--- END

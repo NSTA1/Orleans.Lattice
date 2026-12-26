@@ -1,0 +1,12 @@
+# Pairs with EveryRowArrives.
+MODULE: FirstCopyCounts
+TARGET: EveryRowArrives
+CLASS: Invariant
+SUMMARY: a stray row counts as confirmed by the first copy that was read, although a newer delete came after it
+PERTURBS: ReadLeaf
+
+--- FIND
+THEN Max(copied[k], rows[cur][k]) ELSE 0]
+--- REPLACE
+THEN (IF copied[k] = 0 THEN rows[cur][k] ELSE copied[k]) ELSE 0]
+--- END

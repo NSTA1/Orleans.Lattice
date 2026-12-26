@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 
@@ -85,6 +86,10 @@ internal sealed partial class ShardRootGrain
             throw new InvalidOperationException(
                 $"Shard {MyShardIndex} cannot be a migration source while a snapshot bootstrap is draining into the tree.");
 
+        // The name is for this shard's record, not for the calls it makes below.
+        var foldOperationId = LatticeFoldOperationContext.Current;
+        using var unnamed = LatticeFoldOperationContext.With(null);
+
         await PrepareForOperationAsync();
 
         var existing = state.State.SplitInProgress;
@@ -95,6 +100,26 @@ internal sealed partial class ShardRootGrain
             // reaching this shard.
             if (existing.Phase == ShardSplitPhase.BeginShadowWrite || existing.Phase == ShardSplitPhase.Drain)
             {
+                // The record may have lost the fold's name on an earlier version (issue #6987).
+                if (foldOperationId is not null && existing.OperationId != foldOperationId)
+                {
+                    var renamed = existing with { OperationId = foldOperationId };
+                    NoteStructuralRoutingChange(); // #5876
+                    state.State.SplitInProgress = renamed;
+                    try
+                    {
+                        await WriteShardStateAsync();
+                    }
+                    catch
+                    {
+                        NoteStructuralRoutingChange(); // #5876
+                        state.State.SplitInProgress = existing;
+                        throw;
+                    }
+
+                    existing = renamed;
+                }
+
                 // Epic #5605, member 2: a re-asserted window re-opens its marker,
                 // which also opens one a migration begun with the gate closed lacks.
                 await OpenMigrationHandOffAsync(existing);
@@ -141,6 +166,7 @@ internal sealed partial class ShardRootGrain
             ShadowTargetShardIndex = targetShardIndex,
             MovedSlots = sorted,
             VirtualShardCount = virtualShardCount,
+            OperationId = foldOperationId,
         };
         await WriteShardStateAsync();
 
@@ -229,6 +255,9 @@ internal sealed partial class ShardRootGrain
     /// on moved slots (because at that point the source has stopped
     /// accepting new mirrored work).
     /// </para>
+    /// <para>
+    /// (b) lets the prepares of an admitted shard fold through (issue #6987).
+    /// </para>
     /// </summary>
     private void ThrowIfRejectedForKey(string key)
     {
@@ -246,7 +275,7 @@ internal sealed partial class ShardRootGrain
         if (moved.Count > 0 && state.State.MovedAwayVirtualShardCount is { } vsc)
         {
             var slot = ShardMap.GetVirtualSlot(key, vsc);
-            if (moved.TryGetValue(slot, out var target))
+            if (moved.TryGetValue(slot, out var target) && !IsAdmittedFoldPrepare(key, slot, vsc))
                 throw new StaleShardRoutingException(MyShardIndex, target, slot);
         }
     }
@@ -307,6 +336,54 @@ internal sealed partial class ShardRootGrain
 
         foreach (var key in entries.Keys)
             ThrowIfRejectedForKey(key);
+    }
+
+    /// <summary>
+    /// Passes on the tombstones another shard's finalise drain brought for slots this shard has
+    /// itself given away since, or is giving away (#6963). That drain can carry a range delete
+    /// the source took after its last drain before the flip, and nothing else would take it
+    /// further. Awaited, so the drain is not finished before the slot's owner has it.
+    /// </summary>
+    /// <remarks>
+    /// <b>Tombstones only.</b> The drain sends every live row again too, and by then the slot's
+    /// owner may have deleted and compacted it, so a live row passed on could come back; a
+    /// tombstone cannot bring anything back. A live row needs no forwarding: it reached this
+    /// shard before the flip, so this shard's own migration took it along.
+    /// <para>
+    /// <b>Only for a finalise drain, so it cannot loop or deadlock.</b> The source's migration
+    /// record names this shard until the drain ends, and no fold starts on a shard so named.
+    /// The slots this shard gives away therefore go to shards that have not given them back.
+    /// An import of a fold's earlier drains, which may come from the very shard the slot was
+    /// given to, never gets here: a fold's survivor reclaims the slots before it finalises.
+    /// </para>
+    /// </remarks>
+    private async Task ForwardLateTombstonesAsync(Dictionary<string, LwwValue<byte[]>> entries)
+    {
+        if (state.State.SplitInProgress is null && state.State.MovedAwaySlots.Count == 0)
+            return;
+
+        Dictionary<IShardRootGrain, Dictionary<string, LwwValue<byte[]>>>? byOwner = null;
+        foreach (var (key, row) in entries)
+        {
+            if (row.IsTombstone && TryResolveSplitShadowTarget(key) is { } owner)
+            {
+                byOwner ??= [];
+                if (!byOwner.TryGetValue(owner, out var batch))
+                {
+                    byOwner[owner] = batch = [];
+                }
+
+                batch[key] = row;
+            }
+        }
+
+        if (byOwner is null)
+            return;
+
+        foreach (var (owner, batch) in byOwner)
+        {
+            await ForwardWithDeadlineAsync(() => owner.MergeManyAsync(batch, isCrossShardMigration: true));
+        }
     }
 
     /// <summary>
@@ -413,7 +490,8 @@ internal sealed partial class ShardRootGrain
     /// is null but <c>MovedAwaySlots</c> records the slot's post-split owner
     /// (closes the Reject -> Complete race where the split state is cleared
     /// and <c>MovedAwaySlots</c> populated between the local mutation and
-    /// this helper).</description></item>
+    /// this helper). A prepare of a shard fold this shard has admitted stays
+    /// here instead: the owner is the donor that sent it (issue #6987).</description></item>
     /// </list>
     /// </summary>
     private IShardRootGrain? TryResolveSplitShadowTarget(string key)
@@ -439,7 +517,8 @@ internal sealed partial class ShardRootGrain
         {
             var movedSlot = ShardMap.GetVirtualSlot(key, movedVsc);
             if (state.State.MovedAwaySlots.TryGetValue(movedSlot, out var newOwner)
-                && newOwner != MyShardIndex)
+                && newOwner != MyShardIndex
+                && !IsAdmittedFoldPrepare(key, movedSlot, movedVsc))
             {
                 targetShardIndex = newOwner;
             }
@@ -467,13 +546,12 @@ internal sealed partial class ShardRootGrain
     /// shard-map swap surfacing the pre-saga value indefinitely (a saga
     /// atomic-visibility violation across the migrating slot).
     /// <para>
-    /// <b>Coverage</b>: this helper handles live values only. Tombstone
-    /// forwarding for <c>DeleteAsync</c>/<c>DeleteRangeAsync</c> is performed
-    /// by the comprehensive cleanup phase of the split coordinator after the
-    /// shard map swap; until cleanup completes, deleted-during-shadow keys
-    /// may transiently appear live on the target shard. The split's
-    /// <c>IsCompleteAsync</c> contract returns <c>true</c> only after cleanup
-    /// has run, so callers waiting on completion always see a consistent state.
+    /// <b>Coverage</b>: <c>DeleteAsync</c> mirrors its tombstone through
+    /// <see cref="ForwardLocalDeleteToShadowIfNeededAsync"/> and
+    /// <c>DeleteRangeAsync</c> mirrors its own through
+    /// <see cref="MirrorRangeDeleteToFoldSurvivorAsync"/>, both only in a fold.
+    /// A split's target is outside the shard map until the swap and gets the
+    /// tombstones from the coordinator's drains.
     /// </para>
     /// <para>
     /// <b>Race</b>: a concurrent write between this read-back and the forward
@@ -551,9 +629,9 @@ internal sealed partial class ShardRootGrain
             using (LatticeOriginalPrepareStampContext.With(originalStamps))
             {
                 if (expiresAtTicks > 0L)
-                    await ForwardWithDeadlineAsync(() => target.SetAsync(key, value, expiresAtTicks));
+                    await ForwardPrepareAsync(() => target.SetAsync(key, value, expiresAtTicks));
                 else
-                    await ForwardWithDeadlineAsync(() => target.SetAsync(key, value));
+                    await ForwardPrepareAsync(() => target.SetAsync(key, value));
             }
 
             // Install the destination-side shadow marker for this in-flight
@@ -634,7 +712,8 @@ internal sealed partial class ShardRootGrain
     /// shard with a non-expiring copy after the split commits. Decided by node
     /// TYPE so a corrupt RootIsLeaf flag over an internal root (issue 899)
     /// descends instead of blind-casting the internal root to IBPlusLeafGrain.
-    /// A deleted or missing key is left to the cleanup phase.
+    /// A deleted key's tombstone is forwarded like any row (#6981). A missing
+    /// key is left to the cleanup phase.
     /// </summary>
     private async Task ForwardCommittedEntryToSplitTargetAsync(IShardRootGrain target, string key)
     {
@@ -643,7 +722,10 @@ internal sealed partial class ShardRootGrain
             : await TraverseToLeafAsync(key);
         var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
         var raw = await leaf.GetRawEntryAsync(key);
-        if (raw is null || raw.Value.IsTombstone) return; // deleted/missing - handled by cleanup phase.
+        // Missing: the split's final drain, which runs once the source refuses the slot,
+        // carries what this forward did not. Unlike a resize mirror, it is not the only
+        // carrier, so a missing row does not fail the write.
+        if (raw is null) return;
 
         await ForwardWithDeadlineAsync(() =>
             target.MergeManyAsync(new Dictionary<string, LwwValue<byte[]>>(1) { [key] = raw.Value.ToLwwValue() }, isCrossShardMigration: true));
@@ -686,24 +768,26 @@ internal sealed partial class ShardRootGrain
     /// has been applied.
     /// </para>
     /// <para>
-    /// Non-prepared deletes are intentionally NOT forwarded here: tombstone
-    /// convergence for non-saga deletes is restored by the split
-    /// coordinator's comprehensive cleanup phase after the swap (see the
-    /// Coverage note on <see cref="ForwardLocalWriteToShadowIfNeededAsync"/>).
-    /// Only a saga prepare can produce the cross-key atomic-visibility
-    /// violation, so only the saga prepare path needs the marker.
+    /// A plain delete forwards the tombstone it left in a fold (#6981). A fold's survivor
+    /// is in the shard map while the fold runs, and a scan merges the rows of
+    /// every shard by stamp, so the copy the fold has already made there would
+    /// show the deleted key until the last drain. Forwarded also when the
+    /// delete found nothing: it may repeat one whose forward failed. Only a
+    /// saga prepare can produce the cross-key atomic-visibility violation, so
+    /// only the saga prepare path needs the marker.
     /// </para>
     /// </summary>
     private async Task ForwardLocalDeleteToShadowIfNeededAsync(string key)
     {
-        // Only a saga prepare-phase delete can tear a cross-key atomic
-        // batch; non-prepared deletes converge via the coordinator cleanup
-        // phase and must not be forwarded here.
-        if (!LatticePreparedContext.Current || LatticeTransactionContext.Current == Guid.Empty)
-            return;
-
         var target = TryResolveSplitShadowTarget(key);
         if (target is null) return;
+
+        if (!LatticePreparedContext.Current || LatticeTransactionContext.Current == Guid.Empty)
+        {
+            if (state.State.SplitInProgress is not { } migration || await IsFoldAsync(migration))
+                await ForwardCommittedEntryToSplitTargetAsync(target, key);
+            return;
+        }
 
         var shadowTxId = LatticeTransactionContext.Current;
         var (originalStamps, markerStamps) = await ResolveOriginalPrepareStampAsync(key, shadowTxId);
@@ -718,13 +802,120 @@ internal sealed partial class ShardRootGrain
         using (LatticeOriginalPrepareStampContext.WithoutPreparedRoute())
         using (LatticeOriginalPrepareStampContext.With(originalStamps))
         {
-            await ForwardWithDeadlineAsync(() => target.DeleteAsync(key));
+            await ForwardPrepareAsync(() => target.DeleteAsync(key));
         }
         // The marker carries the marked P as on the write path (issue #4545).
         using (LatticeOriginalPrepareStampContext.WithoutPreparedRoute())
         using (LatticeOriginalPrepareStampContext.With(markerStamps))
         {
             await ForwardWithDeadlineAsync(() => target.MarkSagaShadowAsync(shadowTxId, new[] { key }));
+        }
+    }
+
+    /// <summary>
+    /// Forwards a saga's prepare to the migration target. While the migration runs it marks the
+    /// target's refusal, so that the router pauses before it retries: a fresh shard map still
+    /// names this shard, and each retry logs a prepare here again (#6981).
+    /// </summary>
+    private async Task ForwardPrepareAsync(Func<Task> forward)
+    {
+        // The survivor of a fold takes the prepare into a sealed slot only for the fold it
+        // names (issue #6987).
+        var foldOperationId = state.State.SplitInProgress?.OperationId;
+        try
+        {
+            await ForwardWithDeadlineAsync(async () =>
+            {
+                using var fold = LatticeFoldOperationContext.With(foldOperationId);
+                await forward();
+            });
+        }
+        catch (StaleShardRoutingException refusal)
+        {
+            refusal.IsForwardRefusal = state.State.SplitInProgress is not null;
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// The last migration <see cref="IsFoldAsync"/> resolved, known by its slot array, which
+    /// stays the same object while the migration changes phase.
+    /// </summary>
+    private (int[] MovedSlots, bool IsFold)? _resolvedMigrationKind;
+
+    /// <summary>
+    /// Whether <paramref name="migration"/> moves its slots to a shard that is in the shard map
+    /// already, so that scans read the copies it makes there. The record does not say, so the
+    /// map is read once per migration and activation. A map that cannot be read answers
+    /// <see langword="true"/>: a mirrored tombstone is never wrong, only unnecessary. So does a
+    /// system tree, whose own shards may be serving the map.
+    /// </summary>
+    private async ValueTask<bool> IsFoldAsync(ShardSplitInProgress migration)
+    {
+        if (_resolvedMigrationKind is { } resolved && ReferenceEquals(resolved.MovedSlots, migration.MovedSlots))
+            return resolved.IsFold;
+        if (TreeId.StartsWith(LatticeConstants.SystemTreePrefix, StringComparison.Ordinal))
+            return true;
+
+        ShardMap? map;
+        try
+        {
+            map = await grainFactory.GetLatticeRegistry().GetShardMapAsync(TreeId);
+        }
+        catch (Exception ex)
+        {
+            logger.LogDebug(ex,
+                "Shard {ShardIndex} of tree {TreeId} could not read the shard map; it mirrors its deletes to shard {Target}.",
+                MyShardIndex, TreeId, migration.ShadowTargetShardIndex);
+            return true;
+        }
+
+        if (map is null)
+            return true;
+
+        var isFold = ShardConsolidationPlanner.CountOwnedSlots(map, migration.ShadowTargetShardIndex) > 0;
+        _resolvedMigrationKind = (migration.MovedSlots, isFold);
+        return isFold;
+    }
+
+    /// <summary>
+    /// Mirrors the tombstones a range delete has left on <paramref name="leaf"/> to a fold's
+    /// survivor, in batches of <see cref="LatticeOptions.ConsolidationDrainBatchSize"/> (#6981). The delete walks the survivor itself, but the fold can
+    /// copy a live row there after that walk and before this shard's, and scans would show the
+    /// key until the last drain.
+    /// <para>
+    /// Sends every tombstone of the range in the folding slots, not only those of this call: a
+    /// retried page finds nothing left to delete on a leaf whose first mirror failed. Slots the
+    /// leaf reported as sealed are left out; the caller walks their new owner (#6963).
+    /// </para>
+    /// </summary>
+    private async Task MirrorRangeDeleteToFoldSurvivorAsync(
+        IBPlusLeafGrain leaf, string startInclusive, string endExclusive, SealedSlotDeletes? sealedSlots)
+    {
+        if (state.State.SplitInProgress is not { } migration
+            || migration.ShadowTargetShardIndex == MyShardIndex
+            || !await IsFoldAsync(migration))
+        {
+            return;
+        }
+
+        var slots = migration.MovedSlots;
+        if (sealedSlots is not null && sealedSlots.VirtualShardCount == migration.VirtualShardCount)
+        {
+            slots = [.. slots.Except(sealedSlots.Slots)];
+        }
+
+        var page = await leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), slots, migration.VirtualShardCount);
+        var tombstones = page.Delta.Entries.Where(entry => entry.Value.IsTombstone
+            && string.CompareOrdinal(entry.Key, startInclusive) >= 0
+            && string.CompareOrdinal(entry.Key, endExclusive) < 0);
+        var survivor = grainFactory.GetGrain<IShardRootGrain>($"{TreeId}/{migration.ShadowTargetShardIndex}");
+        var batchSize = (await GetOptionsAsync()).ConsolidationDrainBatchSize;
+        if (batchSize <= 0) batchSize = LatticeOptions.DefaultConsolidationDrainBatchSize;
+        foreach (var rows in tombstones.Chunk(batchSize))
+        {
+            var batch = rows.ToDictionary(StringComparer.Ordinal);
+            await ForwardWithDeadlineAsync(() => survivor.MergeManyAsync(batch, isCrossShardMigration: true));
         }
     }
 
@@ -875,6 +1066,13 @@ internal sealed partial class ShardRootGrain
     /// concurrency, so the turn now costs roughly the chain walk plus the
     /// slowest batch rather than the sum of every write.
     /// </para>
+    /// <para>
+    /// A leaf can divide between the discovery and its apply, and its new leaf is
+    /// born with a copy of the seal the apply then changes (issue #7101). The apply
+    /// waits for a running division, so the leaf names that new leaf afterwards:
+    /// each leaf is asked for its successor again, and one that is not on the list
+    /// is applied to as well. A leaf born later copies the changed seal.
+    /// </para>
     /// </summary>
     private async Task<int> FanOutOverLeafChainAsync(
         GrainId firstLeafId,
@@ -887,10 +1085,12 @@ internal sealed partial class ShardRootGrain
         // successor is only known once that leaf has been read - but each hop
         // is a cheap sibling-pointer read rather than a persisting write.
         var leafIds = new List<GrainId>();
+        var known = new HashSet<GrainId>();
         var cursor = firstLeafId;
         while (true)
         {
             leafIds.Add(cursor);
+            known.Add(cursor);
             walk.RecordLeafVisited();
             var next = await grainFactory.GetGrain<IBPlusLeafGrain>(cursor).GetNextSiblingAsync();
             if (next is null)
@@ -900,18 +1100,33 @@ internal sealed partial class ShardRootGrain
 
         // Phase 2: apply to every leaf with bounded concurrency. Still inside
         // this turn, so the whole installation remains unobservable; only its
-        // duration changes.
-        for (var offset = 0; offset < leafIds.Count; offset += LeafFanOutConcurrency)
+        // duration changes. The list grows by the leaves born since phase 1.
+        for (var offset = 0; offset < leafIds.Count;)
         {
             var batch = Math.Min(LeafFanOutConcurrency, leafIds.Count - offset);
-            var pending = new Task[batch];
+            var pending = new Task<GrainId?>[batch];
             for (var i = 0; i < batch; i++)
-                pending[i] = apply(grainFactory.GetGrain<IBPlusLeafGrain>(leafIds[offset + i]));
-            await Task.WhenAll(pending);
+                pending[i] = ApplyAndGetNextSiblingAsync(grainFactory.GetGrain<IBPlusLeafGrain>(leafIds[offset + i]), apply);
+            offset += batch;
+
+            foreach (var next in await Task.WhenAll(pending))
+            {
+                if (next is { } nextId && known.Add(nextId))
+                {
+                    leafIds.Add(nextId);
+                    walk.RecordLeafVisited();
+                }
+            }
         }
 
         walk.ReportIfSlow(logger, context.GrainId);
         return leafIds.Count;
+    }
+
+    private static async Task<GrainId?> ApplyAndGetNextSiblingAsync(IBPlusLeafGrain leaf, Func<IBPlusLeafGrain, Task> apply)
+    {
+        await apply(leaf);
+        return await leaf.GetNextSiblingAsync();
     }
 
     /// <summary>

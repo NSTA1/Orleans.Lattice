@@ -87,12 +87,14 @@ internal sealed partial class BPlusLeafGrain
     /// the flush ceiling may advance past it. Consulted by both clamp sites -
     /// <c>TryFlushRecoveredCeilingAsync</c>'s deferred-offset bound and
     /// <see cref="MinUnresolvedPrepareOffsetForPartition"/>'s prepare bound -
-    /// so the two can never disagree about which offsets are covered.
+    /// so the two can never disagree about which offsets are covered. A prepare that a
+    /// newer one repeats counts as recorded (issue #7020).
     /// </summary>
     internal bool IsUnresolvedReplayWorkRecorded(int partition, long offset) =>
-        _durableReplayWorkIndex is null
+        _repeatedPrepares?.Contains((partition, offset)) == true
+        || (_durableReplayWorkIndex is null
             ? state.State.UnresolvedReplayWork is { Count: > 0 } && DurableReplayWorkIndex().Contains((partition, offset))
-            : _durableReplayWorkIndex.Contains((partition, offset));
+            : _durableReplayWorkIndex.Contains((partition, offset)));
 
     /// <summary>
     /// Records one piece of unresolved replay work durably, returning
@@ -149,12 +151,18 @@ internal sealed partial class BPlusLeafGrain
         if (index.Contains((partition, offset)))
             return true;
 
+        // An applied entry that only waits for a snapshot takes no slot, so it cannot
+        // clamp the checkpoint (issue #6964). The list as a whole is still bounded, at
+        // twice the cap, for a leaf whose every capture fails.
         var work = state.State.UnresolvedReplayWork ??= [];
-        if (work.Count >= cap && !RefusalWouldFreezePartition(consumedBelowOffset, windowStartCheckpoint))
+        var unapplied = work.Count - (_replayWorkAwaitingSnapshot?.Count ?? 0);
+        if ((unapplied >= cap || work.Count >= 2L * cap)
+            && !RefusalWouldFreezePartition(consumedBelowOffset, windowStartCheckpoint))
             return false;
 
         work.Add(new UnresolvedReplayWorkEntry(partition, offset, mutation));
         index.Add((partition, offset));
+        (_replayWorkNotInStoredRow ??= []).Add((partition, offset));
         return true;
     }
 
@@ -278,7 +286,7 @@ internal sealed partial class BPlusLeafGrain
     /// decision aged out reads Indeterminate yet may be committed, so
     /// discarding it loses an acknowledged write.
     /// The growth is bounded by the count of genuinely
-    /// unresolved prepares, is observable, and resolves the instant each saga
+    /// unresolved prepares, one per batch and key (issue #7020), is observable, and resolves the instant each saga
     /// terminates through <see cref="ResolveUnresolvedReplayWorkForTransaction"/>.
     /// That is strictly preferable to the alternative it replaces, which is
     /// silent permanent write loss.
@@ -319,7 +327,11 @@ internal sealed partial class BPlusLeafGrain
             return;
 
         var work = state.State.UnresolvedReplayWork ??= [];
-        work.Add(new UnresolvedReplayWorkEntry(partition, offset, mutation));
+        var entry = new UnresolvedReplayWorkEntry(partition, offset, mutation);
+        if (thresholdCap <= 0 || !ReplaceRepeatedPrepare(work, entry))
+            work.Add(entry);
+        (_replayWorkNotInStoredRow ??= []).Add((partition, offset));
+        ResumeDivisionThatAwaitedPrepares();
 
         if (thresholdCap > 0 && work.Count >= thresholdCap)
         {
@@ -362,7 +374,8 @@ internal sealed partial class BPlusLeafGrain
     /// Strikes the record for (<paramref name="partition"/>,
     /// <paramref name="offset"/>) off the ledger once its work has actually
     /// been applied - a deferred terminal draining in pass 2. Ignores an
-    /// offset that was never recorded.
+    /// offset that was never recorded. An entry a snapshot may claim past stays
+    /// until a snapshot holds its effect; see <see cref="KeepUntilSnapshotHoldsEffect"/>.
     /// </summary>
     private void ResolveUnresolvedReplayWork(int partition, long offset)
     {
@@ -374,6 +387,8 @@ internal sealed partial class BPlusLeafGrain
         {
             if (work[i].Partition != partition || work[i].Offset != offset)
                 continue;
+            if (work[i].Mutation.Kind != MutationKind.TxAbort && KeepUntilSnapshotHoldsEffect(work[i]))
+                return;
             work.RemoveAt(i);
             _durableReplayWorkIndex?.Remove((partition, offset));
             return;
@@ -386,9 +401,12 @@ internal sealed partial class BPlusLeafGrain
     /// <c>RemovePendingTxOffsetsForTransaction</c>, so a committed or aborted
     /// saga releases its durable footprint at exactly the moment it releases
     /// its in-memory clamp. A saga whose per-key prepares hashed across several
-    /// WAL partitions has one record per partition; all of them go.
+    /// WAL partitions has one record per partition; all of them go. A committed
+    /// saga's record a snapshot may claim past stays until a snapshot holds the
+    /// committed row (<see cref="KeepUntilSnapshotHoldsEffect"/>); an aborted one
+    /// changed no row, so nothing is owed.
     /// </summary>
-    private void ResolveUnresolvedReplayWorkForTransaction(Guid transactionId)
+    private void ResolveUnresolvedReplayWorkForTransaction(Guid transactionId, bool committed)
     {
         var work = state.State.UnresolvedReplayWork;
         if (work is null || work.Count == 0 || transactionId == Guid.Empty)
@@ -397,6 +415,10 @@ internal sealed partial class BPlusLeafGrain
         for (var i = work.Count - 1; i >= 0; i--)
         {
             if (work[i].Mutation.TransactionId != transactionId)
+                continue;
+            if (committed
+                ? KeepUntilSnapshotHoldsEffect(work[i])
+                : _replayWorkAwaitingSnapshot?.Contains((work[i].Partition, work[i].Offset)) == true)
                 continue;
             _durableReplayWorkIndex?.Remove((work[i].Partition, work[i].Offset));
             work.RemoveAt(i);
@@ -450,6 +472,13 @@ internal sealed partial class BPlusLeafGrain
         List<UnresolvedReplayWorkEntry>? kept = null;
         foreach (var entry in ordered)
         {
+            if (_replayWorkAwaitingSnapshot?.Contains((entry.Partition, entry.Offset)) == true)
+            {
+                // Applied by this activation already; it waits for a snapshot.
+                (kept ??= []).Add(entry);
+                continue;
+            }
+
             if (entry.Partition < 0 || entry.Partition >= partitionCount)
             {
                 // The tree's partition count shrank under this leaf. The record
@@ -460,15 +489,31 @@ internal sealed partial class BPlusLeafGrain
                 continue;
             }
 
-            var checkpoint = checkpointOverride ?? GetPersistedCheckpointForPartition(entry.Partition);
+            // The pending checkpoint, not the persisted one: a drive need not read every
+            // partition again, and may fail, so an entry the checkpoint has passed is kept
+            // (issue #6972). Dropping it saved that checkpoint without it.
+            var checkpoint = Math.Max(
+                checkpointOverride ?? GetCurrentCheckpointForPartition(entry.Partition),
+                BirthReadPosition(entry.Partition, partitionCount) ?? -1);
             // A cold rebuild re-reads the WAL, but its narrowed live span
             // excludes prepares retained by a donor before its split. Keep
-            // those checkpointed payloads until their terminal reaches the
-            // new owner; the range-filtered read cannot reconstruct them.
+            // those payloads until their terminal reaches the new owner,
+            // wherever the checkpoint stands (issue #6972); the range-filtered
+            // read cannot reconstruct them.
             var retainedMovedPrepare = entry.Mutation.IsPrepared
-                && !DeclaresKey(entry.Mutation.Key)
-                && entry.Offset <= GetPersistedCheckpointForPartition(entry.Partition);
-            if (entry.Offset > checkpoint && !retainedMovedPrepare)
+                && !DeclaresKey(entry.Mutation.Key);
+            // An entry a stored snapshot may claim past is kept whatever the
+            // checkpoint says (issue #6964): a projection rebuild resets the
+            // checkpoint, but the log may already be trimmed behind that snapshot.
+            // One only offered counts too (issue #7004), since its save may still
+            // land; the entry is then read again as well, which changes nothing.
+            // So does what a snapshot taken during a cold rebuild would claim before
+            // the rebuild has read that far again (issue #7019).
+            if (entry.Offset > checkpoint && !retainedMovedPrepare
+                && !MayBeClaimedBySnapshot(entry.Partition, entry.Offset)
+                && !(checkpointOverride == -1L && entry.Offset <= Math.Max(
+                    UnanchoredCoverageFor(entry.Partition),
+                    ColdReplayFrontierForPartition(entry.Partition))))
                 continue; // Replay re-reads it; the WAL stays the single source.
 
             (kept ??= []).Add(entry);
@@ -487,7 +532,276 @@ internal sealed partial class BPlusLeafGrain
             }
         }
 
+        // Without the ledger a prepare is protected by its offset alone, so none may count as recorded.
+        if (kept is { Count: > 1 } && _options?.MaxDurableUnresolvedReplayWork > 0)
+            DropRepeatedPrepares(kept);
+
         state.State.UnresolvedReplayWork = kept;
+        _durableReplayWorkIndex = null;
+    }
+
+    // Issue #6964. A snapshot claims the checkpoint, and the checkpoint passes an
+    // entry of the ledger as soon as it is recorded, so a snapshot captured before
+    // the entry is applied claims an effect its rows do not hold. Until a later
+    // snapshot holds it, the entry in the leaf's row is that effect's only other
+    // copy: dropping it when the effect lands in memory lost acknowledged saga
+    // writes, and undid range deletes, on the next activation.
+
+    /// <summary>
+    /// Entries of the ledger whose effect this activation has applied, kept because a
+    /// stored snapshot may claim past them without holding it.
+    /// </summary>
+    private HashSet<(int Partition, long Offset)>? _replayWorkAwaitingSnapshot;
+
+    /// <summary>
+    /// The highest offset per partition any capture of this activation may have made
+    /// durable: a capture that failed with a fault may still have landed.
+    /// </summary>
+    private long[]? _offeredSnapshotCoverage;
+
+    /// <summary>
+    /// Whether the snapshot store keeps <see cref="LeafSnapshotBlob.UnappliedReplayRecords"/>,
+    /// or <see langword="null"/> until it has said so. A store on a silo that predates the
+    /// member drops it, so a crash between the snapshot that holds an entry's effect and the
+    /// row write that drops the entry has it applied again over rows that may be newer. Only an
+    /// entry that cannot undo a newer row is kept there; the others are struck when applied,
+    /// as before. See <see cref="IsHarmlessToApplyAgain"/>.
+    /// </summary>
+    private bool? _storeKeepsUnappliedReplayRecords;
+
+    /// <summary>
+    /// Entries this activation added since its last confirmed row write. A crash loses them, so
+    /// no snapshot may claim past one of them, even one that names it as missing.
+    /// </summary>
+    private HashSet<(int Partition, long Offset)>? _replayWorkNotInStoredRow;
+
+    /// <summary>The same, for the entries a row write now in flight carries.</summary>
+    private HashSet<(int Partition, long Offset)>? _replayWorkInRowWrite;
+
+    private void BeginStoringReplayWork() =>
+        (_replayWorkInRowWrite, _replayWorkNotInStoredRow) = (_replayWorkNotInStoredRow, null);
+
+    /// <summary>Settles the row write in flight: only a confirmed write stores the entries it carried.</summary>
+    private void EndStoringReplayWork(bool stored)
+    {
+        if (!stored && _replayWorkInRowWrite is { } lost)
+        {
+            lost.UnionWith(_replayWorkNotInStoredRow ?? []);
+            _replayWorkNotInStoredRow = lost;
+        }
+
+        _replayWorkInRowWrite = null;
+    }
+
+    /// <summary>
+    /// Writes the row before a capture when this activation holds entries the stored row lacks,
+    /// so the claim need not wait for the next checkpoint write, which an idle leaf may never
+    /// make. When the write fails, <see cref="HoldClaimBelowUnstoredReplayWork"/> holds the
+    /// claim back instead.
+    /// </summary>
+    private async Task StoreReplayWorkBeforeCaptureAsync()
+    {
+        if (_replayWorkNotInStoredRow is null && _replayWorkInRowWrite is null)
+            return;
+
+        try
+        {
+            await PersistAsync();
+        }
+        catch (Exception ex) when (ex is not Orleans.Storage.InconsistentStateException)
+        {
+            ResolveLogger()?.LogWarning(ex,
+                "Leaf {GrainId}: could not store its deferred replay work before a snapshot; the snapshot claims less.",
+                context.GrainId);
+        }
+    }
+
+    /// <summary>
+    /// Lowers a snapshot's claim below every unapplied entry the stored row does not hold. The
+    /// snapshot would name such an entry as missing, but after a crash nothing could supply it.
+    /// </summary>
+    private void HoldClaimBelowUnstoredReplayWork(long[] coverage)
+    {
+        if (_replayWorkNotInStoredRow is null && _replayWorkInRowWrite is null)
+            return;
+
+        foreach (var entry in state.State.UnresolvedReplayWork ?? [])
+        {
+            var key = (entry.Partition, entry.Offset);
+            if (entry.Partition >= 0 && entry.Partition < coverage.Length
+                && (_replayWorkNotInStoredRow?.Contains(key) == true || _replayWorkInRowWrite?.Contains(key) == true)
+                && _replayWorkAwaitingSnapshot?.Contains(key) != true)
+                coverage[entry.Partition] = Math.Min(coverage[entry.Partition], entry.Offset - 1);
+        }
+    }
+
+    /// <summary>Whether the ledger holds an entry this activation has not applied.</summary>
+    private bool HasUnappliedReplayWork =>
+        state.State.UnresolvedReplayWork is { } work && work.Count > (_replayWorkAwaitingSnapshot?.Count ?? 0);
+
+    /// <summary>Whether the ledger holds a range delete this activation has not applied.</summary>
+    private bool HasUnappliedRangeDelete()
+    {
+        if (!HasUnappliedReplayWork)
+            return false;
+
+        foreach (var entry in state.State.UnresolvedReplayWork!)
+        {
+            if (entry.Mutation.Kind == MutationKind.DeleteRange
+                && _replayWorkAwaitingSnapshot?.Contains((entry.Partition, entry.Offset)) != true)
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Whether an applied entry waits for a snapshot, so a capture is worth making.</summary>
+    private bool HasReplayWorkAwaitingSnapshot => _replayWorkAwaitingSnapshot is { Count: > 0 };
+
+    /// <summary>
+    /// Decides, as the effect of a recorded entry lands, whether the entry must stay:
+    /// <see langword="true"/> when a snapshot that may be stored claims past it.
+    /// </summary>
+    private bool KeepUntilSnapshotHoldsEffect(in UnresolvedReplayWorkEntry entry)
+    {
+        // The effect of a prepare whose key moved lies in the leaf that declares it, which
+        // stored it before this leaf settled the prepare; no snapshot of this leaf will hold it.
+        if (entry.Mutation.IsPrepared && !DeclaresKey(entry.Mutation.Key))
+            return false;
+
+        if (!MayBeClaimedBySnapshot(entry.Partition, entry.Offset)
+            || (_storeKeepsUnappliedReplayRecords == false && !IsHarmlessToApplyAgain(entry.Mutation)))
+            return false;
+
+        (_replayWorkAwaitingSnapshot ??= []).Add((entry.Partition, entry.Offset));
+        return true;
+    }
+
+    /// <summary>
+    /// Whether applying a record over rows newer than it changes nothing: a range delete and a
+    /// last-writer-wins prepare that carries its original stamp are merged at their own stamps,
+    /// and a commit drains only the prepares kept with it. A prepare without that stamp is
+    /// drained at a fresh one, which can beat a newer migrated row.
+    /// </summary>
+    private static bool IsHarmlessToApplyAgain(in LatticeMutation mutation) =>
+        mutation.IsPrepared
+            ? mutation.PrepareStampOriginal && mutation.Mode == LatticeMergeMode.LwwRegister
+            : mutation.Kind is MutationKind.DeleteRange or MutationKind.TxCommit;
+
+    private bool MayBeClaimedBySnapshot(int partition, long offset) =>
+        offset <= DurableSnapshotCoverageForPartition(partition)
+        || (_offeredSnapshotCoverage is { } offered && partition < offered.Length && offset <= offered[partition]);
+
+    /// <summary>
+    /// The entries a capture claiming <paramref name="coverage"/> must name as missing
+    /// from its rows. Called in the turn that copies the rows.
+    /// </summary>
+    private UnappliedReplayRecord[] CollectUnappliedReplayRecords(long[] coverage)
+    {
+        if (!HasUnappliedReplayWork)
+            return [];
+
+        var missing = new List<UnappliedReplayRecord>();
+        foreach (var entry in state.State.UnresolvedReplayWork!)
+        {
+            if (entry.Partition >= 0 && entry.Partition < coverage.Length
+                && entry.Offset <= coverage[entry.Partition]
+                && _replayWorkAwaitingSnapshot?.Contains((entry.Partition, entry.Offset)) != true)
+                missing.Add(new UnappliedReplayRecord(entry.Partition, entry.Offset));
+        }
+
+        return [.. missing];
+    }
+
+    /// <summary>Raises <see cref="_offeredSnapshotCoverage"/> and returns what it was.</summary>
+    private long[]? OfferSnapshotCoverage(long[] coverage)
+    {
+        var before = _offeredSnapshotCoverage;
+        var offered = (long[])coverage.Clone();
+        for (var p = 0; before is not null && p < Math.Min(offered.Length, before.Length); p++)
+            offered[p] = Math.Max(offered[p], before[p]);
+        _offeredSnapshotCoverage = offered;
+        return before;
+    }
+
+    /// <summary>
+    /// Drops from the ledger the entries whose effect a stored snapshot now holds. The row
+    /// loses them in the next ordinary write, so a crash before it leaves them, and the
+    /// snapshot, which does not name them, says they are not owed.
+    /// </summary>
+    private void ReleaseReplayWorkHeldBySnapshot((int Partition, long Offset)[]? held)
+    {
+        foreach (var entry in held ?? [])
+            StrikeAwaitingReplayWork(entry);
+    }
+
+    /// <summary>
+    /// Settles a capture the store declined: nothing it claimed became durable, so an
+    /// entry only that claim passed owes nothing and is struck.
+    /// </summary>
+    private void WithdrawSnapshotOffer(long[]? before)
+    {
+        _offeredSnapshotCoverage = before;
+        foreach (var entry in _replayWorkAwaitingSnapshot?.ToArray() ?? [])
+        {
+            if (!MayBeClaimedBySnapshot(entry.Partition, entry.Offset))
+                StrikeAwaitingReplayWork(entry);
+        }
+    }
+
+    private void StrikeAwaitingReplayWork((int Partition, long Offset) entry)
+    {
+        if (_replayWorkAwaitingSnapshot?.Remove(entry) != true)
+            return;
+
+        state.State.UnresolvedReplayWork?.RemoveAll(w => w.Partition == entry.Partition && w.Offset == entry.Offset);
+        _durableReplayWorkIndex?.Remove(entry);
+    }
+
+    /// <summary>
+    /// Asks the store, once a capture that matters to the ledger is kept, whether it keeps
+    /// <see cref="LeafSnapshotBlob.UnappliedReplayRecords"/>; when it does not, keeps only
+    /// the entries that are safe without it. A fault leaves the answer open and the entries in place.
+    /// </summary>
+    private async Task LearnWhetherStoreKeepsUnappliedReplayRecordsAsync(
+        ILeafSnapshotStorageGrain store, CancellationToken cancellationToken)
+    {
+        try
+        {
+            _storeKeepsUnappliedReplayRecords =
+                (await store.LoadAsync(cancellationToken))?.StoreKeepsUnappliedReplayRecords == true;
+        }
+        catch (Exception ex)
+        {
+            ResolveLogger()?.LogDebug(ex, "Leaf {GrainId}: could not read back the stored snapshot.", context.GrainId);
+            return;
+        }
+
+        if (_storeKeepsUnappliedReplayRecords == true || !HasReplayWorkAwaitingSnapshot)
+            return;
+
+        foreach (var entry in state.State.UnresolvedReplayWork?.ToArray() ?? [])
+        {
+            if (!IsHarmlessToApplyAgain(entry.Mutation))
+                StrikeAwaitingReplayWork((entry.Partition, entry.Offset));
+        }
+    }
+
+    /// <summary>
+    /// Reconciles the ledger with a snapshot this activation has just loaded into its empty
+    /// cache: an entry the snapshot claims past and does not name is already in its rows, so it
+    /// is dropped rather than applied again over rows that may be newer.
+    /// </summary>
+    private void AdoptUnappliedReplayRecords(LeafSnapshotBlob blob)
+    {
+        _storeKeepsUnappliedReplayRecords = blob.StoreKeepsUnappliedReplayRecords;
+        if (blob.UnappliedReplayRecords is not { } missing || state.State.UnresolvedReplayWork is not { Count: > 0 } work)
+            return;
+
+        var coverage = blob.SnapshotOffsetsByPartition is { Length: > 0 } offsets ? offsets : [blob.ScalarOffsetOrSentinel()];
+        work.RemoveAll(entry => entry.Partition >= 0 && entry.Partition < coverage.Length
+            && entry.Offset <= coverage[entry.Partition]
+            && !missing.Contains(new UnappliedReplayRecord(entry.Partition, entry.Offset)));
         _durableReplayWorkIndex = null;
     }
 }

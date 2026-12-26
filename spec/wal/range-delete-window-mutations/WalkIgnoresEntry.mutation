@@ -1,0 +1,14 @@
+# Pairs with HandOffBound. The entry check is what makes one re-claim fence every walk.
+MODULE: WalkIgnoresEntry
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: the WAL shard allocates a stamped record below its entry
+PERTURBS: WalkAllocates
+
+--- FIND
+    /\ stamp[d] >= entry
+
+--- REPLACE
+    \* MUTATION: the entry is not checked
+
+--- END

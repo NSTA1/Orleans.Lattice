@@ -46,20 +46,20 @@ public partial class AzureTableWalStorageProviderTests
     }
 
     [Test]
-    public void PlanReconciliation_committed_batch_reanchors_contiguity_for_later_orphans()
+    public void PlanReconciliation_an_uncommitted_orphan_that_overlaps_a_committed_batch_above_it_rolls_back()
     {
-        // [15,19] is an uncommitted orphan above a gap, so it rolls
-        // back; the committed [20,24] re-anchors contiguity, so the
-        // uncommitted [25,29] after it rolls forward.
+        // The committed batch wins; taking the lower one too would make offsets
+        // readable twice. It need not be the next one: [12,30] is compared with
+        // every committed batch above it.
         var plan = AzureTableWalStorageProvider.PlanReconciliation(
             currentTail: 9L,
-            orphansAscending: new[] { Orphan(15L, 19L), Committed(20L, 24L), Orphan(25L, 29L) });
+            orphansAscending: new[] { Orphan(12L, 30L), Orphan(15L, 16L), Committed(20L, 24L), Orphan(25L, 29L) });
 
         Assert.Multiple(() =>
         {
             Assert.That(plan.ResultingTail, Is.EqualTo(29L));
-            Assert.That(plan.RollForward.Select(o => o.StartOffset), Is.EqualTo(new[] { 20L, 25L }));
-            Assert.That(plan.RollBack.Select(o => o.StartOffset), Is.EqualTo(new[] { 15L }));
+            Assert.That(plan.RollForward.Select(o => o.StartOffset), Is.EqualTo(new[] { 15L, 20L, 25L }));
+            Assert.That(plan.RollBack.Select(o => o.StartOffset), Is.EqualTo(new[] { 12L }));
         });
     }
 

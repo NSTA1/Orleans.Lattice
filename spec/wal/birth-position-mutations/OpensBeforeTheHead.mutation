@@ -1,0 +1,12 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: OpensBeforeTheHead
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: a leaf opens before it has read to the head
+PERTURBS: OpeningEnds
+
+--- FIND
+    /\ rp + 1 >= head
+--- REPLACE
+    \* MUTATION: it does not wait
+--- END

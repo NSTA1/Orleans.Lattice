@@ -1,0 +1,13 @@
+# Pairs with ConfirmedKept.
+MODULE: LateRowsReplaceOthers
+TARGET: ConfirmedKept
+CLASS: Invariant
+SUMMARY: rows that are stored late replace those that another batch has stored there since
+PERTURBS: RowsStoredLate
+
+--- FIND
+    /\ ph[w] = "late"
+    /\ rows[start[w]] = None
+--- REPLACE
+    /\ ph[w] = "late" \* MUTATION
+--- END

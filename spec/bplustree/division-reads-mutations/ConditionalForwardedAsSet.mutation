@@ -1,0 +1,18 @@
+# Pairs with ConditionalDecidesOnCurrentRow. This is #6951's lost data: the acknowledged value moved, the donor found nothing, and the set replaced it.
+MODULE: ConditionalForwardedAsSet
+TARGET: ConditionalDecidesOnCurrentRow
+CLASS: Invariant
+SUMMARY: the donor decides on its own rows during the division and then forwards an unconditional set
+PERTURBS: ConditionalAtDonor
+
+--- FIND
+    /\ phase \in {"idle", "narrowed"} \/ Live(drow)
+    /\ IF phase = "narrowed"
+       THEN cst' = "sibling" /\ UNCHANGED <<cseen, cfloor>>
+
+--- REPLACE
+    \* MUTATION: the donor neither waits for the division nor asks who covers the key
+    /\ IF FALSE
+       THEN cst' = "sibling" /\ UNCHANGED <<cseen, cfloor>>
+
+--- END

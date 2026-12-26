@@ -1,0 +1,12 @@
+# Pairs with AcknowledgedIsKept. This is v10.6.0 (#7051).
+MODULE: WritesInFlightIgnored
+TARGET: AcknowledgedIsKept
+CLASS: Invariant
+SUMMARY: an empty report names the clock, also above a write that has a stamp and is in no row yet
+PERTURBS: Report
+
+--- FIND
+Max(@, BelowWritesInFlight)
+--- REPLACE
+Max(@, clock)
+--- END

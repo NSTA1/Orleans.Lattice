@@ -1,0 +1,12 @@
+# Pairs with ForgottenKeysGo.
+MODULE: AbsentKeyIsKept
+TARGET: ForgottenKeysGo
+CLASS: Invariant
+SUMMARY: no leaf holds the key, and it stays all the same
+PERTURBS: ReadForKey
+
+--- FIND
+IF Stays(k, l, v) THEN surv ELSE [surv EXCEPT ![k] = Settled(k, v)]
+--- REPLACE
+surv
+--- END

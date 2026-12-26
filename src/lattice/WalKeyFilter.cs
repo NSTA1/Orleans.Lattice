@@ -68,7 +68,9 @@ public readonly record struct WalKeyFilter
     /// intersected with the virtual slots <paramref name="shardMap"/> routes to
     /// <paramref name="shardIndex"/>. When the map routes every slot to that
     /// shard the shard axis constrains nothing, so the filter carries no shard
-    /// constraint and is unbounded if the range is.
+    /// constraint and is unbounded if the range is. A slot that a fold in its last copy is moving
+    /// to that shard counts as owned (issue #6978), because the filter cannot see which shard a
+    /// record was logged for and the reader decides by that.
     /// </summary>
     /// <param name="lowKeyInclusive">Inclusive low bound, or <see langword="null"/> for no lower bound.</param>
     /// <param name="highKeyExclusive">Exclusive high bound, or <see langword="null"/> for no upper bound.</param>
@@ -91,7 +93,7 @@ public readonly record struct WalKeyFilter
         var owned = 0;
         for (var slot = 0; slot < slots.Length; slot++)
         {
-            if (slots[slot] == shardIndex)
+            if (slots[slot] == shardIndex || shardMap.IsFoldingInto(slot, shardIndex))
             {
                 bits[slot >> 6] |= 1UL << (slot & 63);
                 owned++;

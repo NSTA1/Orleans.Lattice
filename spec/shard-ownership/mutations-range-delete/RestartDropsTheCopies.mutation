@@ -1,0 +1,12 @@
+# Pairs with WriteKept. This is #6978: the map still names the donor, so replay skips the copies.
+MODULE: RestartDropsTheCopies
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: a restarted survivor drops the rows it was given
+PERTURBS: SurvivorRestarts
+
+--- FIND
+LET forgets == phase[1] \in {"none", "shadow"}
+--- REPLACE
+LET forgets == TRUE
+--- END

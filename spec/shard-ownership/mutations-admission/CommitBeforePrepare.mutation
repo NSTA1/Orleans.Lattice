@@ -1,0 +1,15 @@
+# Pairs with CommittedBatchSeen.
+MODULE: CommitBeforePrepare
+TARGET: CommittedBatchSeen
+CLASS: Invariant
+SUMMARY: the batch commits before the key is prepared
+PERTURBS: Commit
+
+--- FIND
+    /\ sg = "exec"
+    /\ prepped
+
+--- REPLACE
+    /\ sg = "exec"
+
+--- END

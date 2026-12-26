@@ -1,0 +1,15 @@
+# Pairs with CommittedBatchSeen. The survivor then keeps a late prepare for itself, although it has
+# given the slot on.
+MODULE: AdmissionOutlivesTheReclaim
+TARGET: CommittedBatchSeen
+CLASS: Invariant
+SUMMARY: the reclaim lifts the seal and leaves the admission
+PERTURBS: Reclaim
+
+--- FIND
+    /\ adm' = [adm EXCEPT ![dst] = 0]
+    /\ left' = left \ {dst}
+--- REPLACE
+    /\ left' = left \cup {dst} \* MUTATION: the admission stays, and AdmissionEnds is told so
+    /\ UNCHANGED adm
+--- END

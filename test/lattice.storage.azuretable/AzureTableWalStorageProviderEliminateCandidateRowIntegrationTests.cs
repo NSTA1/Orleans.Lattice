@@ -362,12 +362,10 @@ public class AzureTableWalStorageProviderEliminateCandidateRowIntegrationTests
     }
 
     [Test]
-    public async Task ReconcileAsync_in_D_mode_rolls_back_an_orphan_with_a_gap_below_it()
+    public async Task ReconcileAsync_in_D_mode_rolls_forward_an_orphan_with_a_gap_below_it()
     {
-        // Failure path: a D-mode orphan that is not contiguous with
-        // TAIL must be rolled back - entry rows deleted, TAIL
-        // unchanged. The recovery decision must not depend on
-        // whether a C-row was present.
+        // The batch may have been confirmed (issue #7017), so the gap below it
+        // stays a hole and TAIL moves past it.
         var sut = CreateProvider(_tableName, eliminateCandidateRow: true);
 
         await sut.AppendBatchAsync(TreeId, 0, new[] { Entry(0), Entry(1) }, CancellationToken.None);
@@ -375,26 +373,24 @@ public class AzureTableWalStorageProviderEliminateCandidateRowIntegrationTests
 
         await sut.ReconcileAsync(TreeId, 0, CancellationToken.None);
 
-        Assert.That(await sut.GetHighestOffsetAsync(TreeId, 0, CancellationToken.None), Is.EqualTo(1L),
-            "TAIL must not advance over a gap, irrespective of D-mode discovery");
-        Assert.That(await CountEntryRowsAsync(TreeId, 0, startOffset: 10L), Is.Zero,
-            "Rolled-back D-mode orphan entry rows must be deleted even when no C-row existed");
+        Assert.That(await sut.GetHighestOffsetAsync(TreeId, 0, CancellationToken.None), Is.EqualTo(14L));
+        Assert.That(await CountEntryRowsAsync(TreeId, 0, startOffset: 10L), Is.EqualTo(5));
     }
 
     [Test]
-    public async Task ReconcileAsync_in_D_mode_rolls_back_orphan_after_first_contiguity_break()
+    public async Task ReconcileAsync_in_D_mode_rolls_back_only_an_orphan_that_overlaps_one_already_taken()
     {
         var sut = CreateProvider(_tableName, eliminateCandidateRow: true);
 
         await sut.AppendBatchAsync(TreeId, 0, new[] { Entry(0), Entry(1) }, CancellationToken.None);
         await SynthesiseDModeOrphanBatchAsync(TreeId, 0, startOffset: 2L, entryCount: 3);
-        await SynthesiseDModeOrphanBatchAsync(TreeId, 0, startOffset: 20L, entryCount: 3);
+        await SynthesiseDModeOrphanBatchAsync(TreeId, 0, startOffset: 4L, entryCount: 3);
 
         await sut.ReconcileAsync(TreeId, 0, CancellationToken.None);
 
         Assert.That(await sut.GetHighestOffsetAsync(TreeId, 0, CancellationToken.None), Is.EqualTo(4L));
         Assert.That(await CountEntryRowsAsync(TreeId, 0, startOffset: 2L), Is.EqualTo(3));
-        Assert.That(await CountEntryRowsAsync(TreeId, 0, startOffset: 20L), Is.Zero);
+        Assert.That(await CountEntryRowsAsync(TreeId, 0, startOffset: 4L), Is.Zero);
     }
 
     [Test]
@@ -470,21 +466,11 @@ public class AzureTableWalStorageProviderEliminateCandidateRowIntegrationTests
     }
 
     [Test]
-    public async Task ReconcileAsync_in_legacy_mode_does_not_see_a_D_mode_orphan_pins_downgrade_footgun()
+    public async Task ReconcileAsync_in_legacy_mode_recovers_an_orphan_without_a_candidate_row()
     {
-        // Pins the downgrade-is-not-safe property: the
-        // batch-partition discovery scan is gated on
-        // EliminateCandidateRowOnHotPath in ReconcileAsync, so a
-        // silo running with the flag *off* recovers only legacy
-        // (C-row-bearing) orphans. A D-mode orphan written by a
-        // previous flag-on activation is invisible to it.
-        //
-        // This is the load-bearing rationale for keeping the flag
-        // opt-in and for not removing the legacy code path: a
-        // downgrade (flag-on -> flag-off) must be performed only
-        // after a clean drain. If the gating is ever made
-        // unconditional (so the partition scan always runs), flip
-        // this assertion to EqualTo(2L).
+        // The partition scan runs in both modes (issue #7017): a candidate row can
+        // be missing because its write failed or because the batch was appended
+        // with the flag on.
         var sut = CreateProvider(_tableName, eliminateCandidateRow: false);
         await sut.GetHighestOffsetAsync(TreeId, 0, CancellationToken.None);
 
@@ -492,12 +478,7 @@ public class AzureTableWalStorageProviderEliminateCandidateRowIntegrationTests
 
         await sut.ReconcileAsync(TreeId, 0, CancellationToken.None);
 
-        Assert.That(await sut.GetHighestOffsetAsync(TreeId, 0, CancellationToken.None), Is.EqualTo(-1L),
-            "Legacy-mode reconciler does not perform the batch-partition scan and therefore cannot see a D-mode orphan");
-
-        // The orphan entry rows are still on disk - they have not
-        // been rolled back. A future activation with the flag on
-        // would still recover them.
+        Assert.That(await sut.GetHighestOffsetAsync(TreeId, 0, CancellationToken.None), Is.EqualTo(2L));
         Assert.That(await CountEntryRowsAsync(TreeId, 0, startOffset: 0L), Is.EqualTo(3));
     }
 

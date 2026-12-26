@@ -44,6 +44,10 @@ public partial class LeafCacheGrainTests
                 migrated.AddRange(call.Arg<Dictionary<string, LwwValue<byte[]>>>().Keys);
                 return Task.FromResult<SplitResult?>(null);
             });
+
+        // The donor asks the sibling for a key it no longer holds (issue #6951). Answering
+        // absent leaves a read of the donor showing whether it still holds the row.
+        sibling.GetAsync(Arg.Any<string>()).Returns((byte[]?)null);
         return sibling;
     }
 

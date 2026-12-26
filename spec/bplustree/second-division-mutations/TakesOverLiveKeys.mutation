@@ -1,0 +1,13 @@
+# Pairs with NoRowIsLost.
+MODULE: TakesOverLiveKeys
+TARGET: NoRowIsLost
+CLASS: Invariant
+SUMMARY: the leaf takes over a leaf that still holds a key that is not deleted
+PERTURBS: TakeOver
+
+--- FIND
+    /\ \A k \in Keys : own[k] = Neighbour => k \in gone
+
+--- REPLACE
+
+--- END

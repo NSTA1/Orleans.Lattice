@@ -1,0 +1,12 @@
+# Pairs with AcknowledgedKept. An owner that has lost its prepare has nothing to store.
+MODULE: PlanForgetsTheValue
+TARGET: AcknowledgedKept
+CLASS: Invariant
+SUMMARY: the batch sends no shard a value
+PERTURBS: Announce
+
+--- FIND
+val |-> plan.val \cup Receivers]
+--- REPLACE
+val |-> plan.val]
+--- END

@@ -9,7 +9,9 @@ namespace Orleans.Lattice;
 /// has observed at least one key whose ordinal comparison is
 /// <c>&gt;= endExclusive</c> - i.e. all subsequent leaves in the chain
 /// are guaranteed to lie strictly beyond the delete range and do not need
-/// to be walked.
+/// to be walked. A leaf that is dividing at a key inside the range reports
+/// <c>false</c> whatever keys it holds, because rows it has already moved are on
+/// the next leaf.
 /// </para>
 /// <para>
 /// The shard-root coordinator uses <see cref="PastRange"/> to
@@ -26,7 +28,10 @@ namespace Orleans.Lattice;
 [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
 public readonly record struct RangeDeleteResult
 {
-    /// <summary>The number of live entries tombstoned by this operation.</summary>
+    /// <summary>
+    /// The number of live entries tombstoned by this operation, without those of virtual slots
+    /// that have moved to another shard: that shard counts the same keys (#6963).
+    /// </summary>
     [Id(0)] public int Deleted { get; init; }
 
     /// <summary>
@@ -60,4 +65,10 @@ public readonly record struct RangeDeleteResult
     /// </para>
     /// </summary>
     [Id(3)] internal BPlusTree.SplitResult? Split { get; init; }
+
+    /// <summary>
+    /// The sealed slots this delete met, with the rows it tombstoned in them, or
+    /// <see langword="null"/> when it met none or the leaf runs an older build (#6963).
+    /// </summary>
+    [Id(4)] internal BPlusTree.SealedSlotDeletes? SealedSlots { get; init; }
 }

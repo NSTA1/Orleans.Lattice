@@ -1,0 +1,16 @@
+# Pairs with QuietLeafComesBackUnder. With no further write, nothing would divide the leaf.
+MODULE: WatchdogRetiresWithWork
+TARGET: QuietLeafComesBackUnder
+CLASS: Temporal
+SUMMARY: the watchdog retires a request while the leaf is still over capacity
+PERTURBS: WatchdogRetires
+
+--- FIND
+    /\ run[l] \in {"none", "parked"}
+    /\ ~HasWork(l)
+
+--- REPLACE
+    /\ run[l] \in {"none", "parked"}
+    \* MUTATION: the leaf's size is not checked
+
+--- END

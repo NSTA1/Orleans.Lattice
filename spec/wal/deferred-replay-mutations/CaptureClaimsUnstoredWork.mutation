@@ -1,0 +1,18 @@
+# Pairs with AcknowledgedWorkRecoverable. This is #6964 with its first fix only: the snapshot
+# names the record as missing, no stored row holds it yet, and a crash leaves it nowhere.
+MODULE: CaptureClaimsUnstoredWork
+TARGET: AcknowledgedWorkRecoverable
+CLASS: Invariant
+SUMMARY: a snapshot claims past a record that only this activation holds
+PERTURBS: Capture
+
+--- FIND
+    /\ Claim # snap.cov \/ waiting # {}
+    /\ snap' = Offer
+    /\ claimed' = [q \in Parts |-> Max(claimed[q], Claim[q])]
+--- REPLACE
+    \* MUTATION: the claim is not held below what the stored row lacks.
+    /\ rp # snap.cov \/ waiting # {}
+    /\ snap' = [cov |-> rp, rows |-> rows, names |-> IF StoreKeepsNames THEN Unapplied ELSE Unknown, exists |-> TRUE]
+    /\ claimed' = [q \in Parts |-> Max(claimed[q], rp[q])]
+--- END

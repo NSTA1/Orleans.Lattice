@@ -1,4 +1,8 @@
+using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.State;
+using Orleans.Runtime;
+using Orleans.Storage;
 using Orleans.TestingHost;
 using System.Text;
 
@@ -112,6 +116,61 @@ public class ShardSplitTreeResizeIntegrationTests
         var copy = _cluster.GrainFactory.GetGrain<ILattice>(destinationId);
         await AssertTreeHoldsExactlyAsync(copy, expected, "in the offline snapshot");
         await AssertTreeHoldsExactlyAsync(tree, expected, "in the source after the offline snapshot");
+    }
+
+    /// <summary>
+    /// Regression for issue #6969. An earlier version could save a split, open
+    /// its record on the source shard, and fail before it registered anything that
+    /// would resume it. The row it left is written here as that version wrote it.
+    /// The refused resize restarts the split, so a caller that only retries the
+    /// resize gets it once the split has finished, with every key in place.
+    /// </summary>
+    [Test]
+    public async Task A_resize_refused_by_a_split_an_earlier_version_left_stuck_is_accepted_on_a_retry()
+    {
+        var treeId = $"split-stuck-{Guid.NewGuid():N}";
+        var tree = await _fixture.CreateTreeAsync(treeId);
+        var expected = new Dictionary<string, string>();
+        for (var i = 0; i < 200; i++)
+        {
+            expected[$"key-{i:D4}"] = $"value-{i}";
+            await tree.SetAsync($"key-{i:D4}", Encoding.UTF8.GetBytes($"value-{i}"));
+        }
+
+        var map = (await tree.GetRoutingAsync()).Map;
+        var owned = Enumerable.Range(0, map.Slots.Length).Where(s => map.Slots[s] == 0).ToArray();
+        var moved = owned[(owned.Length / 2)..];
+        var target = await _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
+            .AllocateNextShardIndexAsync(treeId, FourShardClusterFixture.TestShardCount - 1);
+        await _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{treeId}/0")
+            .BeginSplitAsync(target, moved, map.Slots.Length);
+        var split = _cluster.GrainFactory.GetGrain<ITreeShardSplitGrain>($"{treeId}/0");
+        var silo = (InProcessSiloHandle)_cluster.Primary!;
+        await silo.SiloHost.Services.GetRequiredKeyedService<IGrainStorage>(LatticeOptions.StorageProviderName)
+            .WriteStateAsync("tree-shard-split", split.GetGrainId(), new GrainState<TreeShardSplitState>(new TreeShardSplitState
+            {
+                InProgress = true,
+                Phase = ShardSplitPhase.BeginShadowWrite,
+                OperationId = "stuck",
+                SourceShardIndex = 0,
+                TargetShardIndex = target,
+                MovedSlots = [.. moved],
+                OriginalShardMap = map,
+                PhysicalTreeId = treeId,
+            }));
+
+        var resize = _cluster.GrainFactory.GetGrain<ITreeResizeGrain>(treeId);
+        var refusal = Assert.ThrowsAsync<InvalidOperationException>(() => resize.ResizeAsync(64, 64));
+        Assert.That(ShardMigrationResizeInterlock.IsMigrationInProgressRefusal(refusal!), Is.True, refusal!.Message);
+
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(60);
+        while (!await split.IsIdleAsync() && DateTime.UtcNow < deadline)
+            await Task.Delay(100);
+        Assert.That(await split.IsIdleAsync(), Is.True, "Nothing resumed the stuck split.");
+
+        await resize.ResizeAsync(64, 64);
+        await resize.RunResizePassAsync();
+        await AssertTreeHoldsExactlyAsync(tree, expected, "after the split finished and the resize was retried");
     }
 
     /// <summary>

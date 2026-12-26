@@ -4,6 +4,7 @@ using NSubstitute.ExceptionExtensions;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.Serialization;
 
@@ -342,5 +343,48 @@ public sealed class ShardRootGrainDeleteSplitLinkTests
 
         Assert.That(page.Deleted, Is.EqualTo(3));
         await h.Root.DidNotReceive().AcceptSplitAsync(Arg.Any<string>(), Arg.Any<GrainId>());
+    }
+
+    private static SealedSlotDeletes Sealed(int[] slots, int[] deleted) =>
+        new() { VirtualShardCount = 8, Slots = slots, Deleted = deleted };
+
+    [Test]
+    public async Task A_leaf_whose_only_deleted_rows_have_moved_away_is_still_marked_for_compaction()
+    {
+        var h = CreateHarness();
+        h.Left.DeleteRangeAsync("a", "c", Arg.Any<LatticePredicateNode?>())
+            .Returns(Task.FromResult(new RangeDeleteResult { Deleted = 0, PastRange = true, SealedSlots = Sealed([1], [2]) }));
+
+        var page = await h.Grain.DeleteRangeBoundedAsync("a", "c");
+
+        Assert.That(page.Deleted, Is.Zero, "the slots' owner counts those keys");
+        Assert.That(page.FrozenSlots, Is.Null, "no migration is in progress, so the map has changed already");
+        Assert.That((await h.Grain.GetDirtyLeavesSinceLastCompactionAsync()).DirtyLeaves, Does.Contain(LeftId));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task A_page_reports_only_the_slots_a_migration_has_frozen_and_not_finished_moving(bool frozen)
+    {
+        var h = CreateHarness();
+        h.State.State.SplitInProgress = new ShardSplitInProgress
+        {
+            Phase = frozen ? ShardSplitPhase.Reject : ShardSplitPhase.Swap,
+            ShadowTargetShardIndex = 1,
+            MovedSlots = [1, 3],
+            VirtualShardCount = 8,
+        };
+
+        // Slot 5 left with an earlier migration.
+        h.Left.DeleteRangeAsync("a", "c", Arg.Any<LatticePredicateNode?>())
+            .Returns(Task.FromResult(new RangeDeleteResult { Deleted = 4, PastRange = true, SealedSlots = Sealed([1, 5], [2, 7]) }));
+        h.Left.GetDeltaSinceForSlotsAndNextSiblingAsync(Arg.Any<VersionVector>(), Arg.Any<int[]>(), Arg.Any<int>())
+            .Returns(new LeafDeltaPage { Delta = new StateDelta { Entries = [], Version = new VersionVector() } });
+
+        var page = await h.Grain.DeleteRangeBoundedAsync("a", "c");
+
+        Assert.That(page.Deleted, Is.EqualTo(4));
+        Assert.That(page.FrozenSlots?.Slots, frozen ? Is.EqualTo(new[] { 1 }) : Is.Null);
+        Assert.That(page.FrozenSlots?.Deleted, frozen ? Is.EqualTo(new[] { 2 }) : Is.Null);
     }
 }

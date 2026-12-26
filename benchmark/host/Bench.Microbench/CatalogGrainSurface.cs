@@ -264,6 +264,8 @@ internal sealed class CatalogGrainSurface
 
         public Task<int> AllocateNextShardIndexAsync(string treeId, int currentMaxFromMap) => throw NotDriven();
 
+        public Task NoteFoldAsync(string treeId, int donorShardIndex, int? survivorShardIndex) => throw NotDriven();
+
         public Task<WalPlacementPin> GetWalPlacementAsync(string treeId) => throw NotDriven();
 
         public Task<WalPlacementPin> UpdateWalPlacementAsync(

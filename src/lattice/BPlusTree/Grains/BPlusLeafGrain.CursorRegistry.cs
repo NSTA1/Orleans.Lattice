@@ -246,13 +246,14 @@ internal sealed partial class BPlusLeafGrain
         else
         {
             var partitionsWithLiveData = WithUnreplayedPartitionsLive(ComputePartitionsWithLiveData(partitionCount));
+            var emptyClock = ClockBelowWritesInFlight(clock);
             var partitionsWithEmptyWal = await ComputeEmptyWalPartitionsAsync(
                 partitionCount, partitionsWithLiveData, treeId);
             for (var partition = 0; partition < partitionCount; partition++)
             {
                 var consumerId = BuildConsumerId(idBase, partition, partitionCount);
                 var (frontier, offset) = ResolveDurablePinForPartition(
-                    partition, clock, partitionsWithLiveData, partitionsWithEmptyWal);
+                    partition, clock, emptyClock, partitionsWithLiveData, partitionsWithEmptyWal);
                 reporter.NoteDurableMaterialiserFrontier(
                     treeId, consumerId, frontier, offset);
             }
@@ -451,6 +452,7 @@ internal sealed partial class BPlusLeafGrain
         await PersistKeptSnapshotCoverageMarkerAsync();
 
         var partitionsWithLiveData = WithUnreplayedPartitionsLive(ComputePartitionsWithLiveData(partitionCount));
+        var emptyClock = ClockBelowWritesInFlight(clock);
         if (neverWritten && !HasNeverWrittenScannedThroughPartition(partitionCount, partitionsWithLiveData))
         {
             return 0;
@@ -464,7 +466,7 @@ internal sealed partial class BPlusLeafGrain
         {
             var consumerId = BuildConsumerId(idBase, partition, partitionCount);
             var (frontier, offset) = ResolveDurablePinForPartition(
-                partition, clock, partitionsWithLiveData, partitionsWithEmptyWal,
+                partition, clock, emptyClock, partitionsWithLiveData, partitionsWithEmptyWal,
                 releaseNeverWrittenScannedThrough: true);
             reports[partition] = new MaterialiserPinReport(consumerId, frontier, offset);
 
@@ -842,13 +844,14 @@ internal sealed partial class BPlusLeafGrain
         var options = await GetOptionsAsync();
         var partitionCount = Math.Max(1, options.WalPartitions);
         var partitionsWithLiveData = WithUnreplayedPartitionsLive(ComputePartitionsWithLiveData(partitionCount));
+        var emptyClock = ClockBelowWritesInFlight(clock);
         var partitionsWithEmptyWal = await ComputeEmptyWalPartitionsAsync(
             partitionCount, partitionsWithLiveData, treeId);
         for (var partition = 0; partition < partitionCount; partition++)
         {
             var consumerId = BuildConsumerId(idBase, partition, partitionCount);
             var (frontier, offset) = ResolveDurablePinForPartition(
-                partition, clock, partitionsWithLiveData, partitionsWithEmptyWal);
+                partition, clock, emptyClock, partitionsWithLiveData, partitionsWithEmptyWal);
             reporter.NoteDurableMaterialiserFrontier(
                 treeId, consumerId, frontier, offset);
         }
@@ -1046,6 +1049,11 @@ internal sealed partial class BPlusLeafGrain
     /// branch tree-wide to be safe.
     /// </para>
     /// <para>
+    /// <b>A pin that cannot be stored fails the birth (issue #7008).</b> Repeating
+    /// the birth writes it again. A division then stays open and is resumed, and the
+    /// donor keeps its rows until it is.
+    /// </para>
+    /// <para>
     /// A head of <c>0</c> or less is not a usable checkpoint offset and falls
     /// back to the sentinel, mirroring the <c>donorHead &gt; 0</c> guard
     /// <c>CompleteSplitAsync</c> applies to the same array. The root/bulk-load
@@ -1090,9 +1098,19 @@ internal sealed partial class BPlusLeafGrain
             reports[partition] = new MaterialiserPinReport(consumerId, HybridLogicalClock.Zero, offset);
         }
 
-        await reporter.SeedDurableMaterialiserBlockManyAsync(
-            treeId, reports, CancellationToken.None);
+        _birthPinOwed = true;
+        if (!await reporter.SeedDurableMaterialiserBlockManyAsync(treeId, reports, CancellationToken.None))
+        {
+            throw new TimeoutException(
+                $"Leaf {context.GrainId} of tree '{treeId}' could not store its birth pins, so the WAL could be trimmed past it. "
+                + "The leaf is not put into use; the write that created it may be retried (issue #7008).");
+        }
+
+        _birthPinOwed = false;
     }
+
+    /// <summary>Whether this activation bound the leaf but has not stored its birth pins (issue #7008).</summary>
+    private bool _birthPinOwed;
 
     /// <summary>
     /// Deregisters every one of this leaf's materialiser cursors - the death
@@ -1260,10 +1278,12 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Whether this activation's WAL replay has latched: completed, retired, or
-    /// never required. Until then the cache does not show every row the leaf owns.
+    /// never required. Until then the cache does not show every row the leaf owns,
+    /// and after a projection rebuild has emptied it, it never does again
+    /// (issue #6961).
     /// </summary>
     private bool IsReplayLatched
-        => _replayBarrierSatisfied || _replayBarrierRetired || !_replayBarrierArmed;
+        => (_replayBarrierSatisfied || _replayBarrierRetired || !_replayBarrierArmed) && !_projectionDiscarded;
 
     /// <summary>
     /// Treats every partition as holding live rows until this activation's replay
@@ -1274,12 +1294,22 @@ internal sealed partial class BPlusLeafGrain
     /// real frontier with no offset, which licenses the WAL GC to trim writes the
     /// leaf owns and has not replayed. Treated as live, the partition keeps its
     /// block pin unless its WAL is proven empty, and is released by the first
-    /// publish after the replay latches.
+    /// publish after the replay latches. The same holds for the activation a
+    /// projection rebuild has emptied (issue #6961): the pin store keeps the
+    /// maximum, so an empty release published on its way out would lift the block
+    /// of a leaf whose rows only the log holds, before the next activation has
+    /// replayed them. A partition this leaf still owes a read above an open append
+    /// (<see cref="OwesReadAboveGap(int)"/>, issue #6979) is treated the same way.
     /// </summary>
     private bool[] WithUnreplayedPartitionsLive(bool[] partitionsWithLiveData)
     {
         if (IsReplayLatched)
         {
+            for (var p = 0; p < partitionsWithLiveData.Length; p++)
+            {
+                partitionsWithLiveData[p] |= OwesReadAboveGap(p);
+            }
+
             return partitionsWithLiveData;
         }
 
@@ -1340,8 +1370,9 @@ internal sealed partial class BPlusLeafGrain
     private bool[]? _partitionWalKnownNonEmpty;
 
     /// <summary>
-    /// Resolves which WAL partitions are <b>empty</b> (head offset <c>0</c>,
-    /// i.e. no entry was ever appended) among those that would otherwise
+    /// Resolves which WAL partitions are <b>empty</b> (next offset <c>0</c>,
+    /// i.e. no entry was ever appended; a readable head of <c>0</c> alone may hide
+    /// records stored behind a first append that is still open, issue #6979) among those that would otherwise
     /// publish a permanent block pin, or <c>null</c> when no partition is in
     /// that state and the probe can be skipped entirely.
     /// <para>
@@ -1393,6 +1424,13 @@ internal sealed partial class BPlusLeafGrain
         try
         {
             heads = await CaptureWalHeadsByPartitionAsync(treeId);
+            for (var p = 0; p < heads.Length; p++)
+            {
+                if (heads[p] == 0)
+                {
+                    heads[p] = await grainFactory.GetGrain<IWalShardGrain>($"{treeId}/{p}").GetNextSequenceAsync(CancellationToken.None);
+                }
+            }
         }
         catch (Exception)
         {
@@ -1506,7 +1544,7 @@ internal sealed partial class BPlusLeafGrain
     /// </para>
     /// </summary>
     private (HybridLogicalClock Frontier, long Offset) ResolveDurablePinForPartition(
-        int partition, HybridLogicalClock clock, bool[] partitionsWithLiveData,
+        int partition, HybridLogicalClock clock, HybridLogicalClock emptyClock, bool[] partitionsWithLiveData,
         bool[]? partitionsWithEmptyWal = null,
         bool releaseNeverWrittenScannedThrough = false)
     {
@@ -1524,6 +1562,8 @@ internal sealed partial class BPlusLeafGrain
                 && partitionsWithEmptyWal[partition],
             releaseNeverWrittenScannedThrough && clock <= HybridLogicalClock.Zero);
 
-        return (decision.HasZeroFrontier ? HybridLogicalClock.Zero : clock, decision.Offset);
+        // A release without an offset promises that whatever the leaf writes here is
+        // stamped above it, so it carries the clock from before the writes in flight.
+        return (decision.HasZeroFrontier ? HybridLogicalClock.Zero : decision.Offset < 0 ? emptyClock : clock, decision.Offset);
     }
 }

@@ -1,0 +1,12 @@
+# Pairs with NoTwoLeavesStartAtOneKey. A leaf can hold rows above its range.
+MODULE: ChoosesItsOwnEnd
+TARGET: NoTwoLeavesStartAtOneKey
+CLASS: Invariant
+SUMMARY: a division takes a split key that is not inside the range of the leaf
+PERTURBS: Choose
+
+--- FIND
+    /\ s \in Mine \ {1}
+--- REPLACE
+    /\ s \in Keys \ {1} \* MUTATION
+--- END

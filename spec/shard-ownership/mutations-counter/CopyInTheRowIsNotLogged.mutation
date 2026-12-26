@@ -1,0 +1,13 @@
+# Pairs with DivisionHandsOnTheCopy. The open leaf is right, and forgets it when it opens again.
+MODULE: CopyInTheRowIsNotLogged
+TARGET: DivisionHandsOnTheCopy
+CLASS: Action
+SUMMARY: the new leaf does not log which copy the row contains
+PERTURBS: Divide
+BOUNDS: MaxCalls = 2, MaxCopies = 2, MaxOpens = 0, Divides = 2
+
+--- FIND
+<<whole, again>>
+--- REPLACE
+<<whole>>
+--- END

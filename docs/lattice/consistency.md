@@ -53,8 +53,8 @@ either the full effect of a saga or none of it, never a partial view.
 | `GetWithVersionAsync` | **Linearizable** | Returns the value along with its authoritative HLC version for use in CAS loops. Bypasses the read cache. |
 | `ExistsAsync` | **Linearizable** under default `CacheTtl = TimeSpan.Zero`; **eventually consistent** when `CacheTtl > 0` | Same dual classification as `GetAsync`. |
 | `SetAsync` (with or without TTL) | **Linearizable** | The write is durably persisted before the call returns. Continues to hold across shard splits, resize, and reshard - topology changes are retried transparently (see below). |
-| `SetIfVersionAsync` | **Linearizable CAS** | Atomic compare-and-set against the HLC version returned by `GetWithVersionAsync`. |
-| `GetOrSetAsync` | **Linearizable** | No read-then-write race. |
+| `SetIfVersionAsync` | **Linearizable CAS**, except beside an undecided atomic batch | Atomic compare-and-set against the HLC version returned by `GetWithVersionAsync`. With `HybridLogicalClock.Zero` it can overwrite a confirmed value while an atomic batch on the same key is undecided; see [the warning below](#create-only-writes-beside-an-atomic-batch). |
+| `GetOrSetAsync` | **Linearizable**, except beside an undecided atomic batch | No read-then-write race with other single-key writes. It can overwrite a confirmed value while an atomic batch on the same key is undecided; see [the warning below](#create-only-writes-beside-an-atomic-batch). |
 | `DeleteAsync` | **Linearizable** | The deletion is visible to subsequent reads under the same guarantee as any other write. |
 
 Single-key operations transparently retry on any topology-change
@@ -66,6 +66,17 @@ keeps changing for that whole budget, in which case the library's
 internal stale-routing exception surfaces rather than a silently wrong
 result.
 
+### Create-only writes beside an atomic batch
+
+`GetOrSetAsync`, and `SetIfVersionAsync` with `HybridLogicalClock.Zero`, write only
+when a key is absent. While an atomic batch that writes the same key is undecided,
+both take the key for absent, even if it has a confirmed value. They then overwrite
+that value for good. If the batch commits, its value for the key is overwritten too.
+
+> **Warning:** Do not use these two calls on a key that an atomic batch may be
+> writing at that moment. `SetIfVersionAsync` with a version that a read returned
+> does not overwrite anything then: it returns `false`.
+
 ---
 
 ## Batch operations
@@ -73,9 +84,9 @@ result.
 | Operation | Guarantee | Notes |
 |-----------|-----------|-------|
 | `GetManyAsync` | **Per-key linearizable** (default `CacheTtl`); **per-key eventually consistent** (`CacheTtl > 0`) | **Atomic visibility tree-wide**: a concurrent `SetManyAtomicAsync` is observed either entirely or not at all across the requested key set. The batch is *not* a global snapshot across non-saga keys - two unrelated keys may reflect different real-time points. When the transaction registry is unreachable and a requested key carries a prepared saga mutation, the call throws the retryable `LatticeTransactionOutcomeUnavailableException` rather than risk a torn result. |
-| `SetManyAsync` | **Per-key linearizable, batch non-atomic** | Each key is written under its own linearization point. A partial failure leaves the batch half-applied with no rollback, and because the fan-out fails fast without cancelling its siblings, writes for other keys may still be in flight when the exception is thrown - the half-applied state is settled only once those branches finish, so re-read rather than assume. The same holds when `LatticeOptions.SetManyFanOutBudget` (30 seconds by default; `Timeout.InfiniteTimeSpan` disables it) expires: the call is refused with `LatticeSaturatedException` while the outstanding branches run to completion. An opt-in finite `LatticeOptions.SetManyEnvelopeBudget` (unbounded by default) behaves the same way and additionally covers a single-shard batch, which the fan-out budget does not bound. |
+| `SetManyAsync` | **Per-key linearizable, batch non-atomic** | Each key is written under its own linearization point. A partial failure leaves the batch half-applied with no rollback, and because the fan-out fails fast without cancelling its siblings, writes for other keys may still be in flight when the exception is thrown - the half-applied state is settled only once those branches finish, so re-read rather than assume. The same holds when `LatticeOptions.SetManyFanOutBudget` (30 seconds by default; `Timeout.InfiniteTimeSpan` disables it) expires: the call is refused with `LatticeSaturatedException` while the outstanding branches run to completion. An opt-in finite `LatticeOptions.SetManyEnvelopeBudget` (unbounded by default) behaves the same way and additionally covers a single-shard batch, which the fan-out budget does not bound. A batch that is acknowledged after the call sent it again, because a shard had moved, has no such branch left: the call waits for the refused attempt to end first. |
 | `SetManyAtomicAsync` | **Per-key linearizable, batch atomic, atomic-visible tree-wide, atomic-visible across clusters** | All-or-nothing: on success every key holds its new value; on failure every key holds its pre-saga value. **A concurrent reader observes the saga atomically** - the post-decision visibility flip is a single tree-wide point. The atomic-visibility guarantee extends across every cluster the tree replicates to. See [Atomic Writes](atomic-writes.md). |
-| `DeleteRangeAsync` | **Strongly consistent** | Every key in the range is tombstoned. Robust against sparse multi-shard distributions. The call's single stamp is ticked past the highest clock of every leaf the range covers, so the delete sorts above every row and every prepared saga write already on those leaves - including a saga decided before the delete was issued - wherever a leaf's clock stands against the routing silo's wall time ([#4530](https://github.com/NSTA1/Orleans.Lattice/issues/4530)). For resumable or crash-safe range deletes use `OpenDeleteRangeCursorAsync` instead. |
+| `DeleteRangeAsync` | **Strongly consistent** | Every key in the range is tombstoned. Robust against sparse multi-shard distributions. The call's single stamp is ticked past the highest clock of every leaf the range covers, so the delete sorts above every row and every prepared saga write already on those leaves - including a saga decided before the delete was issued - wherever a leaf's clock stands against the routing silo's wall time ([#4530](https://github.com/NSTA1/Orleans.Lattice/issues/4530)). A key an adaptive split moves before or during the call is deleted too: the call checks its shard map against the registry before it stamps and after it has walked, and walks whatever moved again under the same stamp, so a write made after the delete took effect survives. While a split or fold is handing over slots the range has keys in, the call waits for the new map and walks the new owner before it returns ([#6963](https://github.com/NSTA1/Orleans.Lattice/issues/6963)). If the map is still changing when its budget for that runs out, the call throws `TimeoutException`; part of the range may then be deleted, and repeating the call is safe ([#6962](https://github.com/NSTA1/Orleans.Lattice/issues/6962)). For resumable or crash-safe range deletes use `OpenDeleteRangeCursorAsync` instead. |
 | `CountAsync` | **Strongly consistent, atomic-visible tree-wide** | Exact live key count under the topology snapshot the call observes. A concurrent `SetManyAtomicAsync` is observed atomically (included entirely or excluded entirely). Throws `InvalidOperationException` if topology changes outrun the retry budget (`LatticeOptions.MaxScanRetries`, default 3), or `LatticeTransactionOutcomeUnavailableException` if the transaction registry stays unreachable while a counted key carries a prepared saga mutation (see [When the registry cannot be reached](atomic-writes.md#when-the-registry-cannot-be-reached-latticetransactionoutcomeunavailableexception)). |
 | `CountPerShardAsync` | **Strongly consistent, atomic-visible tree-wide** | Per-shard counts are topology-consistent with the observed shard layout. Same atomic-visibility guarantee as `CountAsync`. |
 
@@ -95,11 +106,17 @@ result.
 
 `ScanEntriesAsync` opens a cursor on every physical shard. A shard can hold a row
 for a key whose slot it does not own: an atomic write that overlaps an online reshard
-writes its committed values into every split shard that might be receiving them.
+writes its committed values into every split shard that is about to receive them.
 When several shards return a row for the same key, the scan takes the value from the
 shard its map routes the key to, the same shard a point read asks, rather than
 whichever copy it merged first. Which keys a scan returns, and their order, do not
 depend on this choice.
+
+There is one known limit. An atomic write of v10.6.0 or earlier could leave a row on a
+shard that never owned its key. If that key is deleted later, reads by key are correct,
+but a scan can still return the key with the old value until a shard merge removes the
+row. This version no longer leaves such rows behind
+([#6991](https://github.com/NSTA1/Orleans.Lattice/issues/6991)).
 
 ### Retry exhaustion
 
@@ -185,8 +202,15 @@ reshaped by an adaptive split (which moves slots to a shard numbered from
 shard consolidation, or an installed app's `virtualShardCount`. A shard that
 gives up a slot keeps its own, now out-of-date, copy of that slot's keys, so
 the copy keeps an entry only when the map routes its key to the shard it was
-read from. The map is captured when the copy starts; the autonomic split
-monitor starts no split while a snapshot or resize is in flight.
+read from. The map is captured before anything is copied, and does not change
+until the copy ends: a snapshot first waits for a shard split or consolidation
+that is already running, and none starts while a snapshot or resize is in flight,
+whether the split monitor, shard healing or a reshard asks for it. A snapshot
+whose map changed all the same fails instead of reporting success; only a silo on
+v10.6.0 or earlier can cause that. A snapshot that such a silo runs itself has no
+such check, and an online one can then lack writes
+([#6995](https://github.com/NSTA1/Orleans.Lattice/issues/6995); see
+[Snapshots](snapshots.md#splits-consolidations-and-reshards)).
 
 ---
 
@@ -206,7 +230,7 @@ across multiple grain calls:
 
 | Read path | Atomic visibility |
 |-----------|-------------------|
-| `GetAsync`, `ExistsAsync`, `GetWithVersionAsync`, `GetOrSetAsync`, `SetIfVersionAsync` | Per-key linearizable; an in-flight saga's writes stay invisible until the saga commits, at which point all of its keys flip atomically. Until then a read sees each key's pre-saga value, while `GetOrSetAsync` and `SetIfVersionAsync` treat a key carrying a pending saga write as absent. When the transaction registry reports a saga's outcome as indeterminate (for example a decision that aged out of `TxDecisionRetention`), `GetAsync`, `ExistsAsync` and `GetWithVersionAsync` read the key as absent rather than at either value; when the registry cannot be reached they throw the retryable `LatticeTransactionOutcomeUnavailableException`. |
+| `GetAsync`, `ExistsAsync`, `GetWithVersionAsync`, `GetOrSetAsync`, `SetIfVersionAsync` | Per-key linearizable; an in-flight saga's writes stay invisible until the saga commits, at which point all of its keys flip atomically. Until then a read sees each key's pre-saga value, while `GetOrSetAsync` and `SetIfVersionAsync` treat a key carrying a pending saga write as absent, and can then overwrite its confirmed value (see [the warning above](#create-only-writes-beside-an-atomic-batch)). When the transaction registry reports a saga's outcome as indeterminate (for example a decision that aged out of `TxDecisionRetention`), `GetAsync`, `ExistsAsync` and `GetWithVersionAsync` read the key as absent rather than at either value; when the registry cannot be reached they throw the retryable `LatticeTransactionOutcomeUnavailableException`. |
 | `GetManyAsync`, `CountAsync`, `CountPerShardAsync` | Tree-wide for the call. |
 | `ScanKeysAsync`, `ScanEntriesAsync` | Tree-wide for each uninterrupted underlying enumeration; a transparent reconnect after an enumeration abort, or a resume after a stalled page fill, resumes under a freshly captured saga-decision view. |
 | Durable key/entry cursor (point-in-time mode) | Tree-wide for the lifetime of the cursor. |
@@ -378,6 +402,31 @@ and is bounded end to end by the hard stall ceiling. Reading the baseline's WAL
 head before freezing is not a safe way to shorten it further: a leaf whose own
 head had already moved past that point when it froze would bake later writes
 into the baseline, and the folds cannot be rewound.
+
+A range delete that **fails or times out** may have deleted part of its range,
+and may delete more of it later: what it had already logged is applied to the
+rest of the range when a leaf next recovers. Repeat the call to finish it. A
+write newer than the failed call is never removed.
+
+A key **written again after a range delete** keeps that write, also when a
+reshard to fewer shards is folding the key's shard into another one at the time
+([#6976](https://github.com/NSTA1/Orleans.Lattice/issues/6976)), and also when the
+silo that takes the write has a clock behind the one that stamped the range delete
+([#7052](https://github.com/NSTA1/Orleans.Lattice/issues/7052)). The same holds for
+an atomic write that commits after the range delete has passed. Two narrow cases
+remain. In one, during such a fold, a single-key delete is still on its way to the
+other shard when the range delete walks it, and the silo that takes the later write
+has a clock behind the one that stamped the range delete. The later write can then
+sort below the range delete, and the key stays deleted. In the other, a silo whose
+clock is behind takes the later write, and a shard split or merge then copies the
+key to a shard that the range delete has already visited. The value can be read
+there, but is gone once its leaf opens again, unless the key is written once more
+([#7057](https://github.com/NSTA1/Orleans.Lattice/issues/7057)).
+
+While a shard split or merge is moving keys, the **number a range delete
+returns** can be wrong for the keys it moves: some may be counted twice or not at
+all. The keys are deleted correctly
+([#6984](https://github.com/NSTA1/Orleans.Lattice/issues/6984)).
 
 For a range delete that must be **resumable or crash-safe across a process
 restart**, use `OpenDeleteRangeCursorAsync`; see

@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees.
+MODULE: RecordIsNotStored
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a record is acknowledged and not stored
+PERTURBS: StoreRecord
+
+--- FIND
+    /\ wal' = Append(wal, i)
+--- REPLACE
+    /\ wal' = wal \* MUTATION
+--- END

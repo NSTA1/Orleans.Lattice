@@ -1,0 +1,11 @@
+# Pairs with OpenLeafIsWhole. A rebuild leaves the pin high while the log still holds records below it.
+MODULE: StartsAtThePin
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: an opening starts at the leaf's pin, if that is higher
+
+--- FIND
+StartAt == IF Start2 >= 0 THEN StartAbove(Start2) ELSE Start2
+--- REPLACE
+StartAt == Max(pin, IF Start2 >= 0 THEN StartAbove(Start2) ELSE Start2) \* MUTATION
+--- END

@@ -1,0 +1,12 @@
+# Pairs with EveryRowArrives.
+MODULE: EarlyComparisonNotesNothing
+TARGET: EveryRowArrives
+CLASS: Invariant
+SUMMARY: the comparison in the middle of the walk does not note the tombstones that refused a copy
+PERTURBS: CompareEarly
+
+--- FIND
+    /\ CompareTo(Reach)
+--- REPLACE
+    /\ upTo' = Reach /\ UNCHANGED <<cand, refused>>
+--- END

@@ -475,6 +475,34 @@ internal sealed partial class ShardRootGrain
         return pendingTerminal;
     }
 
+    /// <inheritdoc />
+    public async Task<TxTerminalAnswer> AppendTxTerminalAsync(
+        Guid transactionId,
+        IReadOnlyDictionary<string, byte[]> committedValues,
+        int virtualShardCount,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(committedValues);
+
+        var isStored = !state.State.IsRetired;
+        var terminal = await AppendTxTerminalAsync(
+            transactionId, committed: true, committedValues, cancellationToken, inlineWalAppend: false);
+
+        Dictionary<int, int>? slotTargets = null;
+        if (state.State.SplitInProgress is not null || state.State.MovedAwaySlots.Count > 0)
+        {
+            var slots = new HashSet<int>();
+            foreach (var key in committedValues.Keys)
+                slots.Add(ShardMap.GetVirtualSlot(key, virtualShardCount));
+            var report = await GetSplitForwardSlotsAsync([.. slots], virtualShardCount)
+                ?? throw new InvalidOperationException(
+                    $"Shard {MyShardIndex} of tree '{TreeId}' cannot say where the slots of a batch's keys went: its records do not count {virtualShardCount} virtual shards.");
+            slotTargets = report.SlotTargets;
+        }
+
+        return new TxTerminalAnswer { Terminal = terminal, IsStored = isStored, SlotTargets = slotTargets };
+    }
+
     /// <summary>
     /// Walks this shard's leaf chain and collects every leaf grain
     /// reference into a list. The chain walk itself is sequential
@@ -678,6 +706,10 @@ internal sealed partial class ShardRootGrain
         // pending-flip path).
         Dictionary<GrainId, Dictionary<string, byte[]>?>? leafTargets = null;
 
+        // Each leaf is told of its own deletes only (issue #6990).
+        var deletes = committed ? LatticeTerminalDeleteContext.Current : null;
+        Dictionary<GrainId, Dictionary<string, bool>>? leafDeletes = null;
+
         if (trackedAffected is { Count: > 0 })
         {
             leafTargets = new Dictionary<GrainId, Dictionary<string, byte[]>?>(trackedAffected.Count);
@@ -727,6 +759,20 @@ internal sealed partial class ShardRootGrain
                 }
 
                 bucket[kvp.Key] = kvp.Value;
+                if (deletes?.ContainsKey(kvp.Key) == true)
+                    AddLeafDelete(ref leafDeletes, leafId, kvp.Key, hasPlaceholder: true);
+            }
+        }
+
+        if (deletes is not null && state.State.RootNodeId is { } rootNodeId)
+        {
+            foreach (var (key, hasPlaceholder) in deletes)
+            {
+                if (hasPlaceholder || committedValues?.ContainsKey(key) == true)
+                    continue;
+                var leafId = RootIsLeafTyped ? rootNodeId : await TraverseToLeafAsync(key);
+                (leafTargets ??= []).TryAdd(leafId, null);
+                AddLeafDelete(ref leafDeletes, leafId, key, hasPlaceholder: false);
             }
         }
 
@@ -754,9 +800,21 @@ internal sealed partial class ShardRootGrain
         {
             var leaf = ResolveLeafGrain(kvp.Key);
             IReadOnlyDictionary<string, byte[]>? subset = kvp.Value;
+            using var deleteScope = deletes is null
+                ? null
+                : LatticeTerminalDeleteContext.With(leafDeletes?.GetValueOrDefault(kvp.Key));
             pending[idx++] = TimedApplyTxTerminalAsync(leaf, transactionId, committed, subset);
         }
         await Task.WhenAll(pending);
+    }
+
+    private static void AddLeafDelete(
+        ref Dictionary<GrainId, Dictionary<string, bool>>? leafDeletes, GrainId leafId, string key, bool hasPlaceholder)
+    {
+        leafDeletes ??= [];
+        if (!leafDeletes.TryGetValue(leafId, out var own))
+            leafDeletes[leafId] = own = new Dictionary<string, bool>(StringComparer.Ordinal);
+        own[key] = hasPlaceholder;
     }
 
     /// <summary>
@@ -823,7 +881,40 @@ internal sealed partial class ShardRootGrain
     /// their per-leaf <c>_recentlyTerminal</c> dedup.
     /// </para>
     /// </remarks>
-    public Task<List<int>> GetSplitForwardTargetsAsync()
+    public Task<List<int>> GetSplitForwardTargetsAsync() => Task.FromResult(SplitForwardTargets());
+
+    /// <inheritdoc />
+    public Task<SplitForwardReport?> GetSplitForwardSlotsAsync(int[] slots, int virtualShardCount)
+    {
+        ArgumentNullException.ThrowIfNull(slots);
+
+        var sip = state.State.SplitInProgress;
+        var moved = state.State.MovedAwaySlots;
+        if ((sip is not null && sip.VirtualShardCount != virtualShardCount)
+            || (moved.Count > 0 && state.State.MovedAwayVirtualShardCount != virtualShardCount))
+        {
+            return Task.FromResult<SplitForwardReport?>(null);
+        }
+
+        // The precedence of TryResolveSplitShadowTarget: the running migration first.
+        Dictionary<int, int>? slotTargets = null;
+        foreach (var slot in slots)
+        {
+            var target = sip is not null && sip.IsMovedSlot(slot)
+                ? sip.ShadowTargetShardIndex
+                : moved.TryGetValue(slot, out var newOwner) ? newOwner : MyShardIndex;
+            if (target != MyShardIndex)
+                (slotTargets ??= [])[slot] = target;
+        }
+
+        return Task.FromResult<SplitForwardReport?>(new SplitForwardReport
+        {
+            Targets = SplitForwardTargets(),
+            SlotTargets = slotTargets,
+        });
+    }
+
+    private List<int> SplitForwardTargets()
     {
         HashSet<int>? targets = null;
 
@@ -845,10 +936,10 @@ internal sealed partial class ShardRootGrain
         }
 
         if (targets is null || targets.Count == 0)
-            return Task.FromResult(new List<int>());
+            return [];
 
         var list = new List<int>(targets);
         list.Sort();
-        return Task.FromResult(list);
+        return list;
     }
 }

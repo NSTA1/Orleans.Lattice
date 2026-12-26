@@ -1,0 +1,11 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: MarkIsOneTooHigh
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: a trim that took the first record after the birth counts as harmless
+
+--- FIND
+OnlyOlderGone == row.ends # NoMark /\ tail <= row.ends + 1
+--- REPLACE
+OnlyOlderGone == row.ends # NoMark /\ tail <= row.ends + 2 \* MUTATION
+--- END

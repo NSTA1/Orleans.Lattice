@@ -1,0 +1,15 @@
+# Pairs with AcknowledgedKeyNeverAbsent. The read reached the leaf that holds the row, so nothing else can find it.
+MODULE: RightLeafAnswersAbsent
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: the leaf to the right refuses a read that the inner node's division routed through the donor
+PERTURBS: ReadAtRight
+
+--- FIND
+    /\ Answer(IF rkey = "past" THEN 1 ELSE 0)
+
+--- REPLACE
+    \* MUTATION: a read that was passed on finds nothing
+    /\ Answer(0)
+
+--- END

@@ -23,18 +23,21 @@ public enum TreeOrphanedLeafDisposition
     Repairable = 1,
 
     /// <summary>
-    /// At least one key the leaf holds was not shown to be readable by descent, so
-    /// unsplicing it could lose data.
+    /// At least one key the leaf holds was not shown to be among the own rows of the
+    /// leaf that owns the key, so unsplicing it could lose data.
     /// </summary>
     RefusedUnverifiedKeys = 2,
 
     /// <summary>The leaf holds more keys than the verification budget allows.</summary>
     RefusedKeyCountExceeded = 3,
 
-    /// <summary>The leaf or its shard is in a state that blocks structural change.</summary>
+    /// <summary>
+    /// The leaf or its predecessor is in a state that blocks structural change, or no
+    /// reachable leaf covers its key range, so it still takes reads and writes.
+    /// </summary>
     RefusedBlockingState = 4,
 
-    /// <summary>The sibling chain changed under the walk, so the verdict is stale.</summary>
+    /// <summary>The sibling chain changed, or a leaf began to divide, so the verdict is stale.</summary>
     RefusedChainRace = 5,
 
     /// <summary>

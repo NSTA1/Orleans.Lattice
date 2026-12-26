@@ -271,9 +271,10 @@ public class LatticeOptions
     public long MaxLeafBytes { get; set; } = DefaultMaxLeafBytes;
 
     /// <summary>
-    /// Whether a point write that leaves a leaf over capacity (<c>MaxLeafKeys</c>
-    /// or <see cref="MaxLeafBytes"/>) under concurrent load is acknowledged before
-    /// the leaf divides (default <see langword="true"/>; issue #5847).
+    /// Whether a point write under concurrent load that leaves a leaf over capacity
+    /// (<c>MaxLeafKeys</c> or <see cref="MaxLeafBytes"/>) is acknowledged before the
+    /// leaf divides (default <see langword="true"/>; issue #5847). For batch writes
+    /// see <see cref="AsyncBatchLeafSplitCompletion"/>.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -282,23 +283,31 @@ public class LatticeOptions
     /// hand-off marker, transfers the upper half of the rows and closes the
     /// marker - several storage round trips. Run inline, all of them land on the
     /// latency of the one write that happened to tip the leaf over, which is
-    /// what lifts insert p99 on a growing tree.
+    /// what lifts write p99 on a growing tree.
     /// </para>
     /// <para>
-    /// When <see langword="true"/>, a point write that does so offers the
-    /// division to its shard root; a batch write still divides inline, since a
-    /// pending division holds serial operations off and a batch write never did.
-    /// If the shard root has
-    /// another write in flight it takes the
-    /// division, and the write is acknowledged at once; the shard root then has
-    /// the leaf divide and links the new sibling, exactly as it links a division
-    /// a write returns. Every serial operation on that shard root - reads, scans,
-    /// counts, statistics and every topology change - waits for the pending
-    /// division as it waited for the write that divided inline, so nothing a
-    /// client observes through the tree changes. A lone writer, or a write while
-    /// a serial operation or a deactivation is in progress, still divides inline.
+    /// When <see langword="true"/>, such a write offers the division to its shard
+    /// root, which takes it only while it has another write in flight, a batch
+    /// write included. The write is acknowledged at once; the shard
+    /// root then has the leaf divide and links the new sibling, exactly as it links
+    /// a division a write returns. Every serial operation on that shard root except
+    /// a by-key read - scans, counts, statistics, conditional writes and every
+    /// topology change - waits for a division the shard root is running, as it
+    /// waited for a point write that divided inline, so no such operation sees that
+    /// division half-done. By-key reads run beside it, and the leaf answers them
+    /// correctly (#6958). No operation waits for a batch write that divides inline
+    /// (#6951). The wait is bounded
+    /// (issue #6942): the shard root lets a waiting serial operation run between
+    /// divisions, and holds only a few divisions at a time.
+    /// </para>
+    /// <para>
+    /// A write still divides inline when it is a lone point writer, while a serial
+    /// operation or a deactivation is in progress, while the shard root holds as
+    /// many divisions as it will, or when it finds its leaf at twice either
+    /// capacity bound. Merges and typed CRDT writes always do: the shard root runs
+    /// both as serial operations, during which it takes no division.
     /// One division is in flight per leaf at a time; further over-capacity writes
-    /// while it runs return at once. A division that declines to start (commits
+    /// while it is pending return at once, short of that twice-capacity bound. A division that declines to start (commits
     /// admitted before the heads did not drain, or another turn holds the split
     /// gate) or that the shard root loses is re-requested by the leaf after a
     /// short back-off, and a leaf that activates with a division it had not
@@ -316,6 +325,60 @@ public class LatticeOptions
 
     /// <summary>Default value for <see cref="AsyncLeafSplitCompletion"/> (<see langword="true"/>).</summary>
     public const bool DefaultAsyncLeafSplitCompletion = true;
+
+    /// <summary>
+    /// Whether a batch write that leaves a leaf over capacity is acknowledged before
+    /// the leaf divides too (default <see langword="false"/>; issue #6942). Has no
+    /// effect while <see cref="AsyncLeafSplitCompletion"/> is <see langword="false"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// When <see langword="false"/>, a batch write divides its leaf before it returns.
+    /// No operation waits for that division.
+    /// </para>
+    /// <para>
+    /// When <see langword="true"/>, the batch write offers the division to its shard
+    /// root as <see cref="AsyncLeafSplitCompletion"/> describes, and a lone batch
+    /// writer's is taken too. Batch writes are faster, and every serial operation on
+    /// the shard root except a by-key read then waits for the division, within the
+    /// bounds described there. Calls queued behind such an operation wait with it,
+    /// by-key reads included, so on a shard kept busy by batch inserts reads, point
+    /// writes and atomic writes slow down. Turn it on for a tree whose load is mostly
+    /// batch inserts and whose other callers tolerate that.
+    /// </para>
+    /// </remarks>
+    public bool AsyncBatchLeafSplitCompletion { get; set; } = DefaultAsyncBatchLeafSplitCompletion;
+
+    /// <summary>Default value for <see cref="AsyncBatchLeafSplitCompletion"/> (<see langword="false"/>).</summary>
+    public const bool DefaultAsyncBatchLeafSplitCompletion = false;
+
+    /// <summary>
+    /// How long a tree's range-delete window outlives the last range delete that used it
+    /// (issue #6941). Set to <see cref="TimeSpan.Zero"/> to open no window. The value is
+    /// checked about once a minute.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// Before a range delete appends anything, every shard of the tree must hold the leaves
+    /// it can reach on the replay-based checkpoint advance. Without a window, each delete
+    /// writes a marker on every shard and closes it again: two writes per shard per delete.
+    /// With one, the first delete of a burst writes one marker per shard over the whole key
+    /// range, and each delete then records its own range in the tree's range-delete fence
+    /// row only. A shard root reads that row for a leaf that asks to advance, and holds the
+    /// leaves an open delete overlaps, as before. When the window ends, each shard takes the
+    /// window's closes in one write.
+    /// </para>
+    /// <para>
+    /// A longer window spares more marker writes to deletes that are further apart. While
+    /// one is open, each checkpoint tick of an active leaf may cost its shard root one more
+    /// storage read, and a shard root on a build that predates the window holds every leaf
+    /// on the replay-based advance, which is slower and never unsafe.
+    /// </para>
+    /// </remarks>
+    public TimeSpan RangeDeleteWindowIdleTimeout { get; set; } = DefaultRangeDeleteWindowIdleTimeout;
+
+    /// <summary>Default value for <see cref="RangeDeleteWindowIdleTimeout"/> (5 minutes).</summary>
+    public static readonly TimeSpan DefaultRangeDeleteWindowIdleTimeout = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// Minimum interval between consecutive out-of-cycle compaction passes
@@ -409,11 +472,13 @@ public class LatticeOptions
     public int CompactionLeafBatchSize { get; set; } = DefaultCompactionLeafBatchSize;
 
     /// <summary>
-    /// Coalescing window (in milliseconds) for shard-root dirty-leaf marks.
+    /// How soon (in milliseconds) a shard root persists its dirty-leaf marks after the
+    /// first delete that follows a quiet spell.
     /// Every routed <c>Delete</c> stamps the destination leaf into an
-    /// in-memory pending-marks map; a grain timer on the shard root drains
-    /// the map and calls <c>WriteStateAsync</c> exactly once per interval,
-    /// regardless of how many distinct leaves were dirtied. Snapshot reads from
+    /// in-memory pending-marks map; a grain timer on the shard root ticks at this
+    /// interval and persists the pending marks with one <c>WriteStateAsync</c>,
+    /// regardless of how many distinct leaves were dirtied. While deletes keep
+    /// arriving, <see cref="DirtyLeafStreamFlushIntervalMs"/> spaces those writes out. Snapshot reads from
     /// the compaction coordinator (<c>GetDirtyLeavesSinceLastCompactionAsync</c>)
     /// read the in-memory marks directly rather than flushing them first; drain
     /// calls (<c>ClearDirtyLeavesUpToAsync</c>) and clean deactivation flush pending
@@ -423,10 +488,26 @@ public class LatticeOptions
     /// signal against eliminating the per-Delete storage write from the
     /// shard-root hot path. Set to <c>0</c> to disable timer coalescing: every
     /// first-call-per-leaf-per-window starts a best-effort flush immediately,
-    /// without awaiting it on the write path.
+    /// without awaiting it on the write path, and
+    /// <see cref="DirtyLeafStreamFlushIntervalMs"/> has no effect.
     /// </para>
     /// </summary>
     public int DirtyLeafFlushIntervalMs { get; set; } = DefaultDirtyLeafFlushIntervalMs;
+
+    /// <summary>
+    /// The least time (in milliseconds) between two writes of a shard root's dirty-leaf
+    /// marks while deletes keep arriving. The first delete after a quiet spell of this length
+    /// is still persisted within <see cref="DirtyLeafFlushIntervalMs"/>.
+    /// <para>
+    /// Only an unclean stop loses a mark, and what it costs is space, never data: the leaf
+    /// keeps its tombstones until a compaction pass finds the shard's dirty set empty and
+    /// walks every leaf, or until the leaf is deleted from again. A larger value writes the
+    /// shard root less often during a stream of deletes and lets such a stop lose more marks.
+    /// Default <c>5000 ms</c>. Set to <c>0</c> or less to write once per
+    /// <see cref="DirtyLeafFlushIntervalMs"/> instead.
+    /// </para>
+    /// </summary>
+    public int DirtyLeafStreamFlushIntervalMs { get; set; } = DefaultDirtyLeafStreamFlushIntervalMs;
 
     /// <summary>
     /// Number of leaf caches each shard root pre-warms when
@@ -626,6 +707,9 @@ public class LatticeOptions
     /// per window, removing the per-Delete storage write from the hot path.
     /// </summary>
     public const int DefaultDirtyLeafFlushIntervalMs = 50;
+
+    /// <summary>Default value for <see cref="DirtyLeafStreamFlushIntervalMs"/> (5 s).</summary>
+    public const int DefaultDirtyLeafStreamFlushIntervalMs = 5_000;
 
     /// <summary>
     /// Default value for <see cref="LeafCachePreWarmCount"/> (<c>8</c>).
@@ -1779,7 +1863,9 @@ public class LatticeOptions
     /// single pass-1 drain slot bank forward progress instead of replaying the
     /// identical range on every activation. The records are struck off as the
     /// work resolves, so in the steady state the list is empty and this bound
-    /// is never approached.
+    /// is never approached. A record a stored snapshot already claims past stays
+    /// until a snapshot holds its effect (issue #6964); it takes no slot of this
+    /// bound, and the list as a whole stops accepting deferred terminals at twice it.
     /// </para>
     /// <para>
     /// The bound exists for the pathological case only: a stream of sagas
@@ -1794,7 +1880,8 @@ public class LatticeOptions
     /// never dropped at the bound (issue #2183). Nothing drains a prepare whose
     /// saga never terminates, so dropping one would pin the flush ceiling at
     /// <c>(prepare - 1)</c> permanently and the leaf would bank no durable
-    /// forward progress at all. Past the bound the row is therefore allowed to
+    /// forward progress at all. A retried batch's newest prepare for a key replaces
+    /// the earlier ones (issue #7020). Past the bound the row is therefore allowed to
     /// grow, and the crossing is reported through
     /// <see cref="LatticeMetrics.LeafUnresolvedPrepareLedgerBeyondCap"/> plus a
     /// once-per-activation warning rather than by capping.
@@ -4119,10 +4206,11 @@ public class LatticeOptions
     /// interleave, so a replay parked indefinitely - for example waiting for a
     /// per-silo replay permit - used to park the request waiting on it and every
     /// request queued behind it for the life of the activation (issue #6447). The
-    /// budget bounds each wait. A replay still pending after
+    /// budget bounds each wait. A replay that has read and applied nothing for
     /// <c>4</c> budgets is treated as parked: the request whose budget fires
-    /// cancels it, and the next request arms a fresh one. Replay application is
-    /// idempotent, so an abandoned attempt costs only repeated work.
+    /// cancels it, and the next request arms a fresh one, which starts once the
+    /// cancelled one has ended. If that takes <c>4</c> more budgets, the leaf ends
+    /// its activation and opens in a new one (issue #7004).
     /// </para>
     /// <para>
     /// Must be positive. There is no supported way to switch the bound off,
@@ -4893,6 +4981,14 @@ public class LatticeOptions
     /// surfaces as <see cref="LatticeSaturatedException"/> with source
     /// <see cref="LatticeSaturationSource.AtomicWriteSaga"/> and leaves the
     /// saga resumable on the caller's retry with the same operation id.
+    /// </para>
+    /// <para>
+    /// <b>It also bounds the wait before a batch is sent again.</b> When a
+    /// shard refuses its part because the shard has moved or is not ready, the
+    /// call sends the whole batch again, but only once every branch of the
+    /// refused attempt has ended (issue #7093). If they do not end within what
+    /// is left of this budget, the call is refused. Each attempt has the full
+    /// budget.
     /// </para>
     /// <para>
     /// <see cref="System.Threading.Timeout.InfiniteTimeSpan"/> means every

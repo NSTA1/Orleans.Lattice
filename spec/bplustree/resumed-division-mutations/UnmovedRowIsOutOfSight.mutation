@@ -1,0 +1,12 @@
+# Pairs with AcknowledgedIsFound. What the property leaves out.
+MODULE: UnmovedRowIsOutOfSight
+TARGET: AcknowledgedIsFound
+CLASS: Invariant
+SUMMARY: a half that v10.6.0 has left has divided, and a row that has not moved yet is not found
+BOUNDS: OldBuild = 1
+
+--- FIND
+OutOfSight(k) == \E l \in InUse : Born(l) /\ k \in Unmoved(l) /\ HalfHasDivided(l)
+--- REPLACE
+OutOfSight(k) == FALSE
+--- END

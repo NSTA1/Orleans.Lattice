@@ -1,0 +1,16 @@
+# Pairs with AcknowledgedWorkRecoverable. A committed prepare is needed until a snapshot holds its row.
+MODULE: CommitReleasesPrepare
+TARGET: AcknowledgedWorkRecoverable
+CLASS: Invariant
+SUMMARY: a saga's commit lets the log drop its prepare
+PERTURBS: CommitArrives
+
+--- FIND
+    /\ arrived' = TRUE
+    /\ UNCHANGED <<memVars, row, snap, forgotten, late, old, tail, sib,
+--- REPLACE
+    /\ arrived' = TRUE
+    \* MUTATION: the decision trims the partition of the prepare.
+    /\ tail' = [tail EXCEPT !["b"] = Max(@, 1)]
+    /\ UNCHANGED <<memVars, row, snap, forgotten, late, old, sib,
+--- END

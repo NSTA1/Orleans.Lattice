@@ -5,14 +5,15 @@ using Orleans.Runtime;
 namespace Orleans.Lattice.Tests.Compatibility;
 
 /// <summary>
-/// Wire compatibility with <c>lattice</c> 10.2.0 (epic #5605): every grain
-/// interface method that release shipped still exists here with the same name,
-/// parameter types and return type, so a 10.2.0 silo in a mixed-version cluster
-/// can call every method it knows. New behaviour arrives only through new methods.
+/// Wire compatibility with <c>lattice</c> 10.2.0 (epic #5605) and 10.6.0 (epic #6938):
+/// every grain interface method those releases shipped still exists here with the same
+/// name, parameter types and return type, so a silo of either release in a mixed-version
+/// cluster can call every method it knows. New behaviour arrives only through new methods.
 /// </summary>
 /// <remarks>
-/// The baseline, <c>GrainInterfaces.lattice-v10.2.0.txt</c> beside this file, was
-/// generated from the tagged build. The only methods absent today are the ones
+/// The baselines, <c>GrainInterfaces.lattice-v*.txt</c> beside this file, were
+/// generated from the tagged builds. Nothing 10.6.0 shipped is absent today. The only
+/// 10.2.0 methods absent today are the ones
 /// #5217 removed deliberately because 10.2.0 never calls them (their calls were
 /// elided before that release), listed in <see cref="RemovedByIssue5217"/>, and
 /// the ones #5216 removed once a release that no longer calls them (10.3) had
@@ -48,9 +49,9 @@ public sealed class GrainInterfaceCompatibilityTests
         "Orleans.Lattice.BPlusTree.IShardRootGrain::MarkLeavesMovedAwayAsync(System.Int32[],System.Int32)->System.Threading.Tasks.Task`1[System.Int32]",
     };
 
-    private static IReadOnlyList<string> Baseline()
+    private static IReadOnlyList<string> Baseline(string version = "10.2.0")
     {
-        var path = Path.Combine(HygieneRepository.FindRepoRoot(), "test", "lattice", "Compatibility", "GrainInterfaces.lattice-v10.2.0.txt");
+        var path = Path.Combine(HygieneRepository.FindRepoRoot(), "test", "lattice", "Compatibility", $"GrainInterfaces.lattice-v{version}.txt");
         return File.ReadAllLines(path)
             .Where(static l => l.Length > 0 && !l.StartsWith('#'))
             .ToList();
@@ -102,11 +103,31 @@ public sealed class GrainInterfaceCompatibilityTests
         return type.FullName ?? type.Name;
     }
 
-    [Test]
-    public void The_baseline_is_the_whole_shipped_surface()
+    [TestCase("10.2.0", 600)]
+    [TestCase("10.6.0", 700)]
+    public void The_baseline_is_the_whole_shipped_surface(string version, int moreThan)
     {
-        Assert.That(Baseline(), Has.Count.GreaterThan(600),
-            "vacuousness guard: the 10.2.0 baseline must list the shipped grain interfaces");
+        Assert.That(Baseline(version), Has.Count.GreaterThan(moreThan),
+            $"vacuousness guard: the {version} baseline must list the shipped grain interfaces");
+    }
+
+    [Test]
+    public void Every_lattice_10_6_0_grain_interface_method_still_exists_with_its_signature()
+    {
+        var missing = Baseline("10.6.0").Except(Current(), StringComparer.Ordinal).ToList();
+
+        Assert.That(missing, Is.Empty,
+            "A grain interface method shipped in lattice 10.6.0 is gone or changed signature; a 10.6.0 silo in a "
+            + "mixed-version cluster would call it and fail. Add new behaviour through new methods instead:"
+            + Environment.NewLine + string.Join(Environment.NewLine, missing));
+    }
+
+    [Test]
+    public void The_10_6_0_baseline_holds_the_methods_10_2_0_never_shipped()
+    {
+        Assert.That(Baseline("10.6.0").Except(Baseline(), StringComparer.Ordinal),
+            Has.Some.StartsWith("Orleans.Lattice.BPlusTree.IShardRootGrain::OpenHandOffMarkerAsync("),
+            "the hand-off marker methods shipped after 10.2.0, so only this baseline guards them");
     }
 
     [Test]

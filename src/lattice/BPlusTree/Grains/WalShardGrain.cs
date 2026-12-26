@@ -785,6 +785,7 @@ internal sealed partial class WalShardGrain(
         EnsureInternalOrigin(LatticeOperation.Write);
         EnsureInitialized();
         ThrowIfMoveFenced();
+        var keyStamp = CallerKeyStamp();
 
         // Phase A horizontal-scaling diagnostic: stamp the wall-clock
         // entry timestamp so we can attribute caller-visible append
@@ -901,7 +902,7 @@ internal sealed partial class WalShardGrain(
             {
                 fenced = true;
             }
-            else if (!WalClockFloorCore.IsAdmitted(in entry, _floor, _localClusterId))
+            else if (!WalClockFloorCore.IsAdmitted(in entry, _floor, _localClusterId, keyStamp))
             {
                 // Issue #4586: the floor check and the offset assignment are one
                 // atomic step under the gate, exactly as a floor publication
@@ -978,7 +979,7 @@ internal sealed partial class WalShardGrain(
         if (refusedBelow != HybridLogicalClock.Zero)
         {
             ReturnSegment(segment);
-            throw RefuseBelowFloor(entry.Timestamp, refusedBelow, 1);
+            throw RefuseBelowFloor(WalClockFloorCore.AskedStamp(in entry, keyStamp), refusedBelow, 1);
         }
         if (TShape.Stamped && fenceOutcome == WalAppendFenceOutcome.UnloadedGeneration && !generationLoadTried && !stamp.IsBulkSeed)
         {
@@ -1123,6 +1124,7 @@ internal sealed partial class WalShardGrain(
         EnsureInternalOrigin(LatticeOperation.Write);
         EnsureInitialized();
         ThrowIfMoveFenced();
+        var keyStamp = CallerKeyStamp();
 
         if (entries.Count == 0)
         {
@@ -1298,7 +1300,7 @@ internal sealed partial class WalShardGrain(
                     {
                         fenced = true;
                     }
-                    else if (_floor != admittedAgainst && !IsBatchRemainderAdmitted(entries, i))
+                    else if (_floor != admittedAgainst && !IsBatchRemainderAdmitted(entries, i, keyStamp))
                     {
                         // Issue #4586: the remainder of the batch is checked against
                         // the floor in force when its next offset is assigned, and
@@ -1459,7 +1461,7 @@ internal sealed partial class WalShardGrain(
                     {
                         ReturnSegment(segments[j]);
                     }
-                    throw RefuseBelowFloor(FirstRefusedStamp(entries, i), refusedBelow, count - i);
+                    throw RefuseBelowFloor(FirstRefusedStamp(entries, i, keyStamp), refusedBelow, count - i);
                 }
                 if (kickFlush)
                 {
@@ -1866,11 +1868,22 @@ internal sealed partial class WalShardGrain(
         // entry surface on this page.
         var durableTail = DurableContiguousTailOffset();
         var upperInclusive = Math.Min(toSequenceInclusive, durableTail - 1);
-        if (fromSequence > upperInclusive)
-        {
-            return WalShardPage.Empty(fromSequence);
-        }
+        return fromSequence > upperInclusive
+            ? WalShardPage.Empty(fromSequence)
+            : await ReadFilteredWindowAsync(fromSequence, upperInclusive, maxEntries, filter, cancellationToken);
+    }
 
+    /// <summary>
+    /// The filtered read of <c>[<paramref name="fromSequence"/>, <paramref name="upperInclusive"/>]</c>,
+    /// a window the caller has bounded to settled offsets.
+    /// </summary>
+    private async ValueTask<WalShardPage> ReadFilteredWindowAsync(
+        long fromSequence,
+        long upperInclusive,
+        int maxEntries,
+        WalKeyFilter filter,
+        CancellationToken cancellationToken)
+    {
         if (TryReadFilteredFromCache(fromSequence, upperInclusive, maxEntries, filter, out var cachedPage))
         {
             return cachedPage;
@@ -1896,8 +1909,7 @@ internal sealed partial class WalShardGrain(
                     _treeId, _shardIndex, fromSequence - 1, upperInclusive, maxEntries, filter, cancellationToken)
                 .ConfigureAwait(true))
             {
-                if (walEntry.Offset > upperInclusive
-                    || !WalShippingWatermark.IsOffsetExposable(walEntry.Offset, durableTail))
+                if (walEntry.Offset > upperInclusive)
                 {
                     break;
                 }
@@ -2850,12 +2862,20 @@ internal sealed partial class WalShardGrain(
                 faultedByFailure = slot.FaultedByFailure;
                 if (!faultedByFailure)
                 {
+                    // Issue #6979: one step. An acknowledged record is always at or below
+                    // the highest stored offset and in no open window, which is what lets
+                    // an opening leaf find it above an earlier append that is still open.
+                    _highestStored = Math.Max(_highestStored, slot.EndOffsetExclusive - 1);
+                    if (node.List is not null)
+                    {
+                        _inFlight.Remove(node);
+                    }
+
                     for (var i = 0; i < slot.Acks.Count; i++)
                     {
                         slot.Acks[i].TrySetResult(offsets[i]);
                     }
 
-                    _highestStored = Math.Max(_highestStored, slot.EndOffsetExclusive - 1);
                     if (readCacheBatch is not null)
                     {
                         PublishToReadCacheLocked(readCacheBatch, readCacheBytes);
@@ -2865,11 +2885,8 @@ internal sealed partial class WalShardGrain(
             if (!faultedByFailure)
             {
                 Trace($"flush.ok    [{slot.StartOffset},{slot.EndOffsetExclusive}) -> set {slot.Acks.Count} TCS results");
-                // Success path's terminal lifecycle stamp. The slot is
-                // about to be removed by the outer finally; a slot
-                // observed at AcksApplied has fully discharged its
-                // contract and any subsequent wedge is in the outer
-                // remove-from-_inFlight finally region.
+                // Success path's terminal lifecycle stamp. The slot left
+                // the chain with its acks.
                 slot.Stage = WalFlushStage.AcksApplied;
                 slot.StageStartedTicks = Stopwatch.GetTimestamp();
             }
@@ -2903,7 +2920,8 @@ internal sealed partial class WalShardGrain(
             // Always remove our slot from the chain when our provider
             // call settles, even if a predecessor's failure handler
             // already faulted our acks. The chain is the durable record
-            // of "what is still in motion against the provider".
+            // of "what is still in motion against the provider". A slot
+            // that applied its acks was removed with them.
             //
             // Recycle the per-flush lists into the per-grain pool only
             // when the failure latch is clear - in the failure path,

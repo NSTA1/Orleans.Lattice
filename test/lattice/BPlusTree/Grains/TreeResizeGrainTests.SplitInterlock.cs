@@ -38,6 +38,20 @@ public partial class TreeResizeGrainTests
     }
 
     [Test]
+    public async Task InitiateResize_refuses_while_a_fold_whose_donor_has_left_the_map_is_in_flight()
+    {
+        var (grain, _, _, grainFactory, _) = CreateGrain();
+        var registry = grainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
+        var entry = await registry.GetEntryAsync(TreeId);
+        registry.GetEntryAsync(TreeId).Returns(Task.FromResult<TreeRegistryEntry?>(entry! with { NextShardIndex = 9 }));
+        grainFactory.GetGrain<IShardRootGrain>($"{TreeId}/9").IsSplittingAsync().Returns(Task.FromResult(true));
+
+        var ex = Assert.ThrowsAsync<InvalidOperationException>(() => grain.InitiateResizeStateAsync(256, 64));
+
+        Assert.That(ex!.Message, Does.Contain("split or consolidation is in progress on shard 9"));
+    }
+
+    [Test]
     public async Task InitiateResize_refused_by_a_split_keeps_a_completed_predecessor_undoable()
     {
         var (grain, state, _, grainFactory, _) = CreateGrain();

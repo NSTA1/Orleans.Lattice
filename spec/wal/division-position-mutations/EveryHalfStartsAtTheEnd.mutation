@@ -1,0 +1,11 @@
+# Pairs with NewHalfSkipsNothing. The rule before #5752.
+MODULE: EveryHalfStartsAtTheEnd
+TARGET: NewHalfSkipsNothing
+CLASS: Invariant
+SUMMARY: every new half starts at the end of the log
+
+--- FIND
+Tells(l, p) == IF Known(l, p) < 0 THEN head[p] - 1 ELSE Min(head[p] - 1, Known(l, p))
+--- REPLACE
+Tells(l, p) == head[p] - 1
+--- END

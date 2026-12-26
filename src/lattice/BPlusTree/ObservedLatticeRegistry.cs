@@ -301,6 +301,13 @@ internal static class ObservedLatticeRegistry
                 MethodTag(nameof(ReassignSlotsAsync)));
 
         /// <inheritdoc />
+        public Task NoteFoldAsync(string treeId, int donorShardIndex, int? survivorShardIndex) =>
+            Observe(
+                Stopwatch.GetTimestamp(),
+                Inner.NoteFoldAsync(treeId, donorShardIndex, survivorShardIndex),
+                MethodTag(nameof(NoteFoldAsync)));
+
+        /// <inheritdoc />
         public Task<int> AllocateNextShardIndexAsync(string treeId, int currentMaxFromMap) =>
             Observe(
                 Stopwatch.GetTimestamp(),

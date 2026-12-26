@@ -482,15 +482,17 @@ internal sealed partial class BPlusLeafGrain
     private void StoreAdmittedEntry(
         string key,
         in LwwValue<byte[]> value,
-        ref Dictionary<string, LwwValue<byte[]>>? stranded)
+        ref Dictionary<string, LwwValue<byte[]>>? stranded,
+        bool isMerge = false)
     {
+        var settled = isMerge ? value : SettledAgainstDeletes(key, value);
         if (HasDeclaredSpan && TryResolveSpanForwardTarget(key, out _, out _))
         {
-            (stranded ??= new Dictionary<string, LwwValue<byte[]>>())[key] = value;
+            (stranded ??= new Dictionary<string, LwwValue<byte[]>>())[key] = settled;
             return;
         }
 
-        StoreEntry(key, value);
+        StoreEntry(key, settled);
     }
 
     /// <summary>

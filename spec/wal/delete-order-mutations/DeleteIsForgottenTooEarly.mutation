@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees.
+MODULE: DeleteIsForgottenTooEarly
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: the leaf forgets a delete while an older write is still being logged
+PERTURBS: Forget
+
+--- FIND
+    /\ \A i \in Calls : InFlight(i) => \A d \in recent : call[i].ts > d.ts
+--- REPLACE
+    \* MUTATION
+--- END

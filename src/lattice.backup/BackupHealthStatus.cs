@@ -26,8 +26,9 @@ public enum BackupHealthStatus
     /// <summary>
     /// The manifest is present but the backup is not fully resolvable: at least one
     /// referenced artifact is missing or uncommitted, or at least one artifact's
-    /// content no longer matches its recorded hash. The backup should not be relied
-    /// on as a restore point until the fault is investigated.
+    /// content no longer matches its recorded hash. Or it is an increment taken by
+    /// v10.6.0 or earlier that lacks changes of counters, sets or maps. The backup
+    /// should not be relied on as a restore point until the fault is investigated.
     /// </summary>
     Warning = 2,
 

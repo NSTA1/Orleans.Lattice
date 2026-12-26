@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -1077,17 +1078,17 @@ internal sealed partial class ShardRootGrain(
                 // copy kept its existing one.
                 var result = await TraverseForGetOrSetAsync(key, value, routing);
 
-                // If the key was already live, no write occurred - return existing value.
-                if (result.ExistingValue is not null)
-                {
-                    return result.ExistingValue;
-                }
-
-                // A write occurred - propagate any split.
+                // Propagate any split, whether or not a write occurred.
                 var splitResult = result.Split;
                 while (splitResult is not null)
                 {
                     splitResult = await PromoteRootAsync(splitResult);
+                }
+
+                // If the key was already live, no write occurred - return existing value.
+                if (result.ExistingValue is not null)
+                {
+                    return result.ExistingValue;
                 }
 
                 // shadow-forward the write to the split target if applicable.
@@ -1152,16 +1153,16 @@ internal sealed partial class ShardRootGrain(
                 // not leak a phantom value onto the destination.
                 var result = await TraverseForSetIfVersionAsync(key, value, expectedVersion, routing);
 
-                if (!result.Success)
-                {
-                    return false;
-                }
-
-                // A write occurred - propagate any split.
+                // Propagate any split, whether or not a write occurred.
                 var splitResult = result.Split;
                 while (splitResult is not null)
                 {
                     splitResult = await PromoteRootAsync(splitResult);
+                }
+
+                if (!result.Success)
+                {
+                    return false;
                 }
 
                 // shadow-forward the write to the split target if applicable.
@@ -2203,9 +2204,7 @@ internal sealed partial class ShardRootGrain(
                 // Shadow-forward the prepared tombstone to the split
                 // destination and install the destination-side shadow marker
                 // (issue 1117 - the delete flavour of the PR 1115 write fix).
-                // Non-prepared deletes remain deferred to the split
-                // coordinator's cleanup phase; only a saga prepare needs the
-                // marker to close the mid-saga atomic-visibility torn read.
+                // A plain delete forwards its tombstone, without a marker (#6981).
                 await ForwardLocalDeleteToShadowIfNeededAsync(key);
                 // For online resize, tombstones MUST be forwarded - the
                 // destination tree becomes authoritative at swap, so a tombstone
@@ -2213,7 +2212,8 @@ internal sealed partial class ShardRootGrain(
                 // mirror ships the tombstone row at this copy's own stamp (issue
                 // #4522). This differs from the adaptive-split path, where
                 // post-swap cleanup restores convergence within one tree.
-                await MirrorAppliedWritesAsync(MirroredKey(key), key, static (t, s) => t.DeleteAsync(s));
+                // A delete that found nothing to delete stored no tombstone.
+                await MirrorAppliedWritesAsync(MirroredKey(key), key, static (t, s) => t.DeleteAsync(s), rowsWritten: result);
                 return result;
             }
             catch (WalRoutingGenerationStaleException routingStale)
@@ -2357,10 +2357,9 @@ internal sealed partial class ShardRootGrain(
         EnsureInternalOrigin(LatticeOperation.RangeDelete);
         ThrowIfShuttingDown();
         if (!await PrepareForReadAsync()) return new ShardRangeDeletePage();
-        // range deletes do not currently shadow-forward tombstones - see
-        // ForwardLocalWriteToShadowIfNeededAsync XML doc. The cleanup phase of
-        // the split coordinator restores convergence by re-tombstoning moved-slot entries on T after the swap. No explicit reject check is performed
-        // here because the LatticeGrain has already routed the range delete
+        // The tombstones are mirrored to a fold's survivor leaf by leaf below; a split's
+        // target gets them from the coordinator's drains. No explicit reject check is
+        // performed here because the LatticeGrain has already routed the range delete
         // to the correct shard via the current ShardMap.
         // The affected-record count is the number of entries actually tombstoned,
         // known only once the leaf-chain walk completes, so the operation is
@@ -2401,6 +2400,8 @@ internal sealed partial class ShardRootGrain(
         // exact tombstone closure - replication apply then reproduces it
         // without re-evaluating the predicate.
         var totalDeleted = 0;
+        var totalWritten = 0;
+        SortedDictionary<int, int>? frozenSlots = null;
         List<string>? matchedKeys = predicate is null ? null : [];
         // Work bound (issue 1956). Releasing this non-reentrant shard between
         // batches does NOT weaken any documented guarantee: LatticeGrain
@@ -2411,6 +2412,7 @@ internal sealed partial class ShardRootGrain(
         // walk was an implementation artifact, not a contract.
         scan.Phase = ScanPagePhase.LeafWalk;
         string? resumeFrom = null;
+        ExceptionDispatchInfo? mirrorFault = null;
         // The lowest key the walk has not yet covered: where a re-route off a
         // reclaim-retired leaf descends again (issue #5182).
         var seekKey = startInclusive;
@@ -2437,7 +2439,7 @@ internal sealed partial class ShardRootGrain(
                         ? await leafGrain.DeleteRangeAndNextSiblingStampedAsync(
                             startInclusive, endExclusive, predicate, WalRoutingStamp.ForTreeRangeDelete(fenced.Generation))
                         : await leafGrain.DeleteRangeAndNextSiblingAsync(startInclusive, endExclusive, predicate);
-                    if (ticket is null && page.Result.Deleted > 0)
+                    if (ticket is null && (page.Result.Deleted > 0 || page.Result.SealedSlots is { TotalDeleted: > 0 }))
                     {
                         RecordUnfencedRangeDeleteAppend(fencedWalk
                             ? LatticeMetrics.UnstampedSourceRangeDeletePastIntent
@@ -2479,8 +2481,11 @@ internal sealed partial class ShardRootGrain(
 
             var result = page.Result;
             totalDeleted += result.Deleted;
+            var written = result.Deleted + (result.SealedSlots?.TotalDeleted ?? 0);
+            totalWritten += written;
+            AddFrozenSlots(result.SealedSlots, ref frozenSlots);
             scan.Budget.RecordLeafVisited();
-            if (result.Deleted > 0)
+            if (written > 0)
                 await MarkLeafDirtyAsync(leafId);
             if (matchedKeys is not null && result.MatchedKeys is { Count: > 0 })
                 matchedKeys.AddRange(result.MatchedKeys);
@@ -2490,6 +2495,20 @@ internal sealed partial class ShardRootGrain(
             // across a rolling upgrade.
             if (result.Split is { } rangeSplit)
                 await LinkSplitAsync(rangeSplit);
+
+            if (mirrorFault is null && state.State.SplitInProgress is not null)
+            {
+                try
+                {
+                    await MirrorRangeDeleteToFoldSurvivorAsync(leafGrain, startInclusive, endExclusive, result.SealedSlots);
+                }
+                catch (Exception ex)
+                {
+                    // Raised once the notification below is out: a repeated predicate delete
+                    // no longer matches these keys, so it would never publish them.
+                    mirrorFault = ExceptionDispatchInfo.Capture(ex);
+                }
+            }
 
             if (result.PastRange)
                 break;
@@ -2501,22 +2520,22 @@ internal sealed partial class ShardRootGrain(
             // where the next leaf begins. When a leaf declares no high bound
             // there is no safe key to resume from, so the walk continues rather
             // than risk truncating - the same "only stop where you can resume"
-            // rule the read-path bound follows.
-            if (scan.Budget.ShouldYield())
-            {
-                var bounds = page.KeyRange;
-                if (bounds.HighKeyExclusive is { } high
-                    && string.CompareOrdinal(high, startInclusive) > 0
-                    && string.CompareOrdinal(high, endExclusive) < 0)
-                {
-                    resumeFrom = high;
-                    break;
-                }
-            }
-
+            // rule the read-path bound follows. A leaf that is dividing is not a
+            // stopping point either: its high bound still covers rows that have
+            // moved to the sibling it links (#6968).
             var nextSibling = page.NextSibling;
             if (nextSibling is null)
                 break;
+
+            if (scan.Budget.ShouldYield()
+                && page.KeyRange.HighKeyExclusive is { } high
+                && string.CompareOrdinal(high, startInclusive) > 0
+                && string.CompareOrdinal(high, endExclusive) < 0
+                && await BoundedLeafWalk.CanStopBeforeAsync(grainFactory, nextSibling.Value, high))
+            {
+                resumeFrom = high;
+                break;
+            }
 
             leafId = nextSibling.Value;
         }
@@ -2538,8 +2557,39 @@ internal sealed partial class ShardRootGrain(
         // tombstone being idempotent. A cheaper walk is not worth trading a
         // loud retry for a silent divergence.
         await PublishDeleteRangeAsync(startInclusive, endExclusive, matchedKeys);
-        RecordRecordsWritten(totalDeleted);
-        return new ShardRangeDeletePage { Deleted = totalDeleted, ResumeFromInclusive = resumeFrom };
+        RecordRecordsWritten(totalWritten);
+        mirrorFault?.Throw();
+        return new ShardRangeDeletePage
+        {
+            Deleted = totalDeleted,
+            ResumeFromInclusive = resumeFrom,
+            FrozenSlots = SealedSlotDeletes.From(state.State.SplitInProgress?.VirtualShardCount ?? 0, frozenSlots),
+        };
+    }
+
+    /// <summary>
+    /// Adds the slots of <paramref name="reported"/> that the migration in progress has frozen
+    /// on this shard (#6963). A slot of an earlier migration is not one: the shard map changed
+    /// before that migration completed, so a caller that checks the map sees it moved.
+    /// </summary>
+    private void AddFrozenSlots(SealedSlotDeletes? reported, ref SortedDictionary<int, int>? frozenSlots)
+    {
+        if (reported is null
+            || state.State.SplitInProgress is not { Phase: ShardSplitPhase.Reject } migration
+            || migration.VirtualShardCount != reported.VirtualShardCount)
+        {
+            return;
+        }
+
+        for (var i = 0; i < reported.Slots.Length; i++)
+        {
+            var slot = reported.Slots[i];
+            if (migration.IsMovedSlot(slot))
+            {
+                frozenSlots ??= [];
+                frozenSlots[slot] = frozenSlots.GetValueOrDefault(slot) + reported.Deleted[i];
+            }
+        }
     }
 
     /// <inheritdoc />
@@ -2651,6 +2701,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new ShardCountPage { Count = 0 });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(CountBoundedAsync));
         return GuardScanPageAsync(scan, CountBoundedCoreAsync(startInclusive, endExclusive, scan));
     }
@@ -2696,6 +2747,7 @@ internal sealed partial class ShardRootGrain(
         // it judges each leaf by its declared bounds.
         var chain = ScanChainCursor.Forward();
         var countChain = default(CountChainBounds);
+        var afterDividing = false;
         while (true)
         {
             StandDownIfCeilingFired(scan, currentId);
@@ -2717,7 +2769,7 @@ internal sealed partial class ShardRootGrain(
                 }
                 link = page.Link;
                 trusted = chain.TrustsBounds(link.KeyRange);
-                if (chain.TryClaimWarning())
+                if (chain.TryClaimWarning() && !afterDividing)
                     WarnScanChainRegression(scan, currentId, watermark);
             }
             else
@@ -2728,7 +2780,7 @@ internal sealed partial class ShardRootGrain(
                 trusted = countChain.Admit(link.KeyRange);
                 if (trusted)
                     leafCount = page.Count;
-                else
+                else if (!afterDividing)
                     WarnScanChainRegression(scan, currentId, watermark);
             }
             total += leafCount;
@@ -2764,8 +2816,10 @@ internal sealed partial class ShardRootGrain(
             // has already counted, which - unlike a range delete, where a
             // repeated tombstone is idempotent - would double-count and never
             // terminate.
+            // A dividing leaf has answered for its new sibling too (#6966).
             var next = link.NextSibling;
-            if (next is null) break;
+            if (next is null || link.AnsweredToTheEnd) break;
+            afterDividing = link.Dividing;
 
             var boundary = bounds is { } trustedBounds
                 ? ResumeKeyFrom(trustedBounds, startInclusive, endExclusive)
@@ -2850,6 +2904,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new ShardAnyPage { Found = false });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(AnyBoundedAsync));
         return GuardScanPageAsync(scan, AnyBoundedCoreAsync(resumeFromInclusive, scan));
     }
@@ -2903,7 +2958,10 @@ internal sealed partial class ShardRootGrain(
                     scan,
                     new ShardAnyPage { Found = false, ResumeFromInclusive = boundary });
 
-                if (scan.Budget.ShouldYield())
+                // Not on a leaf that is dividing (#6968): the resumed probe would skip
+                // its new sibling, and could call a shard that holds keys empty.
+                if (scan.Budget.ShouldYield()
+                    && await BoundedLeafWalk.CanStopBeforeAsync(grainFactory, next.Value, boundary))
                 {
                     return new ShardAnyPage { Found = false, ResumeFromInclusive = boundary };
                 }
@@ -2950,6 +3008,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new ShardCountWithMovedAwayPage { Count = 0 });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(CountWithMovedAwayBoundedAsync));
         return GuardScanPageAsync(scan, CountWithMovedAwayBoundedCoreAsync(resumeFromInclusive, scan));
     }
@@ -2983,6 +3042,7 @@ internal sealed partial class ShardRootGrain(
         // Orphan leaves must not contribute (issue 6199); see CountBoundedCoreAsync.
         var chain = ScanChainCursor.Forward();
         var countChain = default(CountChainBounds);
+        var afterDividing = false;
         while (true)
         {
             StandDownIfCeilingFired(scan, currentId);
@@ -3007,7 +3067,7 @@ internal sealed partial class ShardRootGrain(
                 }
                 link = page.Link;
                 trusted = chain.TrustsBounds(link.KeyRange);
-                if (chain.TryClaimWarning())
+                if (chain.TryClaimWarning() && !afterDividing)
                     WarnScanChainRegression(scan, currentId, watermark);
             }
             else
@@ -3018,13 +3078,15 @@ internal sealed partial class ShardRootGrain(
                 trusted = countChain.Admit(link.KeyRange);
                 if (trusted)
                     total += page.Count;
-                else
+                else if (!afterDividing)
                     WarnScanChainRegression(scan, currentId, watermark);
             }
             scan.Budget.RecordLeafVisited();
 
+            // A dividing leaf has answered for its new sibling too (#6966).
             var next = link.NextSibling;
-            if (next is null) break;
+            if (next is null || link.AnsweredToTheEnd) break;
+            afterDividing = link.Dividing;
 
             var boundary = trusted ? ResumeKeyFrom(link.KeyRange, resumeFromInclusive, null) : null;
             if (boundary is not null)
@@ -3086,6 +3148,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new ShardCountPage { Count = 0 });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(CountForSlotsBoundedAsync));
         return GuardScanPageAsync(
             scan,
@@ -3119,6 +3182,7 @@ internal sealed partial class ShardRootGrain(
         var currentId = leafId.Value;
         // Orphan leaves must not contribute (issue 6199); see CountBoundedCoreAsync.
         var chain = ScanChainCursor.Forward();
+        var afterDividing = false;
         while (true)
         {
             StandDownIfCeilingFired(scan, currentId);
@@ -3145,7 +3209,7 @@ internal sealed partial class ShardRootGrain(
             // regressed leaf's bounds steer neither termination nor resume.
             var link = page.Link;
             var trusted = chain.TrustsBounds(link.KeyRange);
-            if (chain.TryClaimWarning())
+            if (chain.TryClaimWarning() && !afterDividing)
                 WarnScanChainRegression(scan, currentId, watermark);
             var bounds = link.KeyRange;
 
@@ -3160,8 +3224,10 @@ internal sealed partial class ShardRootGrain(
                 break;
             }
 
+            // A dividing leaf has answered for its new sibling too (#6966).
             var next = link.NextSibling;
-            if (next is null) break;
+            if (next is null || link.AnsweredToTheEnd) break;
+            afterDividing = link.Dividing;
 
             var boundary = trusted ? ResumeKeyFrom(bounds, startInclusive, endExclusive) : null;
             if (boundary is not null)
@@ -3301,9 +3367,8 @@ internal sealed partial class ShardRootGrain(
     /// <summary>
     /// Resolves and caches this tree's options once the shard has a root.
     /// The synchronous readers of the cache - the leaf-retirement retry
-    /// deadline, the dirty-leaf flush interval, optimistic point reads - fall
-    /// back to defaults while it is empty, so a per-tree override would be
-    /// silently ignored. The seed above no longer resolves before it runs,
+    /// deadline, optimistic point reads - fall back to defaults while it is
+    /// empty, so a per-tree override would be silently ignored. The seed above no longer resolves before it runs,
     /// because a resolve of a purged id refuses (issue #4219); once the shard
     /// has a root the tree is registered, so the resolve here is safe.
     /// </summary>
@@ -3852,6 +3917,8 @@ internal sealed partial class ShardRootGrain(
 
         if (!isCrossShardMigration)
             await ForwardMergedRowsToSplitShadowIfNeededAsync(entries.Keys);
+        else if (LatticeFinaliseDrainContext.IsActive)
+            await ForwardLateTombstonesAsync(entries);
 
         // Await forwardTask at the end - surfaces any forward failure to the
         // caller. Without this await, the forward would only be observed
@@ -4245,6 +4312,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new KeysPage { Keys = [], HasMore = false });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedKeysBatchAsync));
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG scan-keys-page-enter] tree={TreeId} start={startInclusive ?? "-"} end={endExclusive ?? "-"} size={pageSize} cont={continuationToken ?? "-"} resume={resumeFromKey ?? "-"}");
@@ -4357,9 +4425,11 @@ internal sealed partial class ShardRootGrain(
         HashSet<int>? movedSet = null;
         var chain = ScanChainCursor.Forward();
         scan.Phase = ScanPagePhase.LeafWalk;
+        (GrainId Leaf, long ReadStarted)? previous = null;
         while (keys.Count < pageSize)
         {
             StandDownIfCeilingFired(scan, leafId);
+            var readStarted = Stopwatch.GetTimestamp();
             var leafGrain = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
             // Pass continuationToken as afterExclusive so the leaf filters
             // at the source - avoids transferring keys that would be
@@ -4399,7 +4469,7 @@ internal sealed partial class ShardRootGrain(
 #endif
 
             if (chain.TryClaimWarning())
-                WarnScanChainRegression(scan, leafId, chain.Watermark);
+                await ReportScanChainRegressionAsync(scan, previous, leafId, chain.Watermark);
 
             if (keys.Count >= pageSize)
                 break;
@@ -4425,7 +4495,7 @@ internal sealed partial class ShardRootGrain(
             {
                 bounds = null;
                 if (chain.TryClaimWarning())
-                    WarnScanChainRegression(scan, leafId, chain.Watermark);
+                    await ReportScanChainRegressionAsync(scan, previous, leafId, chain.Watermark);
             }
 
             if (bounds is { } outOfRange && ForwardWalkLeftRange(outOfRange, endExclusive))
@@ -4474,6 +4544,7 @@ internal sealed partial class ShardRootGrain(
             // Guard: a next-sibling pointer must stay at leaf level. If it
             // crosses onto an internal node, re-descend to that subtree's
             // leftmost leaf rather than blind-casting it (issue 899).
+            previous = (leafId, readStarted);
             leafId = await DescendToLeafAsync(nextSibling.Value, rightmost: false);
         }
 
@@ -4495,6 +4566,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new KeysPage { Keys = [], HasMore = false });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedKeysBatchReverseAsync));
         return GuardScanPageAsync(
             scan,
@@ -4541,19 +4613,56 @@ internal sealed partial class ShardRootGrain(
         leafId = await DescendToLeafAsync(leafId, rightmost: true);
         if (!state.State.RootIsLeaf && seekKey is not null)
             leafId = await AlignScanLandingLeafAsync(leafId, seekKey, forward: false);
+        else
+            leafId = await FollowToChainEndAsync(leafId);
         var keys = BeginScanPageRows<string>(scan, pageSize);
         HashSet<int>? movedSet = null;
         var chain = ScanChainCursor.Reverse();
         scan.Phase = ScanPagePhase.LeafWalk;
+        ReverseStep? right = null;
         while (keys.Count < pageSize)
         {
             StandDownIfCeilingFired(scan, leafId);
+            var step = new ReverseStep(leafId, keys.Count, chain, Stopwatch.GetTimestamp(), right);
             var leafGrain = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
+
+            // With nothing checked yet, a page cut off while this leaf is being read would
+            // hand back no rows, and the next attempt would get no further. So check what
+            // the page holds first; that happens once per page at most.
+            if (right is not null && scan.ProvenRows is 0 && keys.Count > 0)
+            {
+                if (ReviseReverseWalk(keys, ref chain, ref step, await leafGrain.GetKeyRangeAndPrevSiblingAsync()) is { } early)
+                {
+                    (leafId, right) = early;
+                    continue;
+                }
+
+                right = step.Right;
+                scan.ProvenRows = keys.Count;
+            }
+
             // Pass the effective upper boundary as beforeExclusive so the leaf
             // filters at the source - avoids transferring keys that would be
             // discarded here.
             var leafKeys = await ReadLeafKeysAsync(scan, leafId, leafGrain, startInclusive, endExclusive, afterExclusive: null, beforeExclusive: effectiveBefore, predicate: predicate);
             scan.Budget.RecordLeafVisited();
+
+            // Reached by a back pointer: the leaf to the right may have been read while this
+            // one was still moving rows to it (#6966).
+            LeafPrevChainLink? prevLink = null;
+            if (right is not null)
+            {
+                prevLink = await leafGrain.GetKeyRangeAndPrevSiblingAsync();
+                if (ReviseReverseWalk(keys, ref chain, ref step, prevLink.Value) is { } revised)
+                {
+                    (leafId, right) = revised;
+                    continue;
+                }
+
+                right = step.Right;
+                scan.ProvenRows = keys.Count;
+            }
+
             chain.BeginLeaf();
 
             // Walk the leaf's keys in reverse order.
@@ -4577,16 +4686,29 @@ internal sealed partial class ShardRootGrain(
             if (chain.TryClaimWarning())
                 WarnScanChainRegression(scan, leafId, chain.Watermark);
 
-            if (keys.Count >= pageSize)
-                break;
-
+            var full = keys.Count >= pageSize;
             var spent = scan.Budget.ShouldYield();
+
+            // Before the page ends here, the same question about this leaf and the one to
+            // its left. A leaf the walk descended to needs none: a parent links a new leaf
+            // only once it has all its rows.
+            if (right is not null
+                && (full || spent || ReverseWalkLeftRange(prevLink!.Value.KeyRange, startInclusive))
+                && await FindIncompleteReverseEndAsync(step, prevLink!.Value.PrevSibling) is { } instead)
+            {
+                keys.RemoveRange(step.RowsBefore, keys.Count - step.RowsBefore);
+                chain = step.ChainBefore;
+                leafId = instead;
+                continue;
+            }
+
+            if (full)
+                break;
             // A bounded or spent walk reads the leaf's bounds and its left-sibling
             // pointer together in one leaf turn, so continuing past this leaf
             // costs no further call.
-            var prevLink = startInclusive is not null || spent
-                ? await leafGrain.GetKeyRangeAndPrevSiblingAsync()
-                : (LeafPrevChainLink?)null;
+            if (startInclusive is not null || spent)
+                prevLink ??= await leafGrain.GetKeyRangeAndPrevSiblingAsync();
             var bounds = prevLink is { } readLink ? readLink.KeyRange : (LeafKeyRange?)null;
 
             // See the forward variant: a chain-regressed leaf's bounds must not
@@ -4638,6 +4760,7 @@ internal sealed partial class ShardRootGrain(
             // Guard: a prev-sibling pointer must stay at leaf level. If it
             // crosses onto an internal node, re-descend to that subtree's
             // rightmost leaf rather than blind-casting it (issue 899).
+            right = step;
             leafId = await DescendToLeafAsync(prevSibling.Value, rightmost: true);
         }
 
@@ -4659,6 +4782,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new EntriesPage { Entries = [], HasMore = false });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedEntriesBatchAsync));
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG scan-entries-page-enter] tree={TreeId} start={startInclusive ?? "-"} end={endExclusive ?? "-"} size={pageSize} cont={continuationToken ?? "-"} resume={resumeFromKey ?? "-"}");
@@ -4718,9 +4842,11 @@ internal sealed partial class ShardRootGrain(
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG scan-entries-seek] tree={TreeId} seek={seekKey ?? "-"} effectiveStart={effectiveStart ?? "-"} leaf={leafId}");
 #endif
+        (GrainId Leaf, long ReadStarted)? previous = null;
         while (entries.Count < pageSize)
         {
             StandDownIfCeilingFired(scan, leafId);
+            var readStarted = Stopwatch.GetTimestamp();
             var leafGrain = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
             // Pass continuationToken as afterExclusive so the leaf filters
             // at the source - avoids serializing byte[] values that would be
@@ -4761,7 +4887,7 @@ internal sealed partial class ShardRootGrain(
 #endif
 
             if (chain.TryClaimWarning())
-                WarnScanChainRegression(scan, leafId, chain.Watermark);
+                await ReportScanChainRegressionAsync(scan, previous, leafId, chain.Watermark);
 
             if (entries.Count >= pageSize)
                 break;
@@ -4783,7 +4909,7 @@ internal sealed partial class ShardRootGrain(
             {
                 bounds = null;
                 if (chain.TryClaimWarning())
-                    WarnScanChainRegression(scan, leafId, chain.Watermark);
+                    await ReportScanChainRegressionAsync(scan, previous, leafId, chain.Watermark);
             }
 
             if (bounds is { } outOfRange && ForwardWalkLeftRange(outOfRange, endExclusive))
@@ -4825,6 +4951,7 @@ internal sealed partial class ShardRootGrain(
 
             // Guard: keep the forward walk at leaf level across internal
             // boundaries (issue 899).
+            previous = (leafId, readStarted);
             leafId = await DescendToLeafAsync(nextSibling.Value, rightmost: false);
         }
 
@@ -4846,6 +4973,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new EntriesPage { Entries = [], HasMore = false });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedEntriesBatchReverseAsync));
         return GuardScanPageAsync(
             scan,
@@ -4891,16 +5019,53 @@ internal sealed partial class ShardRootGrain(
         leafId = await DescendToLeafAsync(leafId, rightmost: true);
         if (!state.State.RootIsLeaf && seekKey is not null)
             leafId = await AlignScanLandingLeafAsync(leafId, seekKey, forward: false);
+        else
+            leafId = await FollowToChainEndAsync(leafId);
         scan.Phase = ScanPagePhase.LeafWalk;
+        ReverseStep? right = null;
         while (entries.Count < pageSize)
         {
             StandDownIfCeilingFired(scan, leafId);
+            var step = new ReverseStep(leafId, entries.Count, chain, Stopwatch.GetTimestamp(), right);
             var leafGrain = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
+
+            // With nothing checked yet, a page cut off while this leaf is being read would
+            // hand back no rows, and the next attempt would get no further. So check what
+            // the page holds first; that happens once per page at most.
+            if (right is not null && scan.ProvenRows is 0 && entries.Count > 0)
+            {
+                if (ReviseReverseWalk(entries, ref chain, ref step, await leafGrain.GetKeyRangeAndPrevSiblingAsync()) is { } early)
+                {
+                    (leafId, right) = early;
+                    continue;
+                }
+
+                right = step.Right;
+                scan.ProvenRows = entries.Count;
+            }
+
             // Pass continuationToken as beforeExclusive so the leaf filters
             // at the source - avoids serializing byte[] values that would be
             // discarded here.
             var leafEntries = await ReadLeafEntriesAsync(scan, leafId, leafGrain, startInclusive, endExclusive, afterExclusive: null, beforeExclusive: effectiveBefore, predicate: predicate);
             scan.Budget.RecordLeafVisited();
+
+            // Reached by a back pointer: the leaf to the right may have been read while this
+            // one was still moving rows to it (#6966).
+            LeafPrevChainLink? prevLink = null;
+            if (right is not null)
+            {
+                prevLink = await leafGrain.GetKeyRangeAndPrevSiblingAsync();
+                if (ReviseReverseWalk(entries, ref chain, ref step, prevLink.Value) is { } revised)
+                {
+                    (leafId, right) = revised;
+                    continue;
+                }
+
+                right = step.Right;
+                scan.ProvenRows = entries.Count;
+            }
+
             chain.BeginLeaf();
 
             for (int i = leafEntries.Count - 1; i >= 0; i--)
@@ -4923,16 +5088,29 @@ internal sealed partial class ShardRootGrain(
             if (chain.TryClaimWarning())
                 WarnScanChainRegression(scan, leafId, chain.Watermark);
 
-            if (entries.Count >= pageSize)
-                break;
-
+            var full = entries.Count >= pageSize;
             var spent = scan.Budget.ShouldYield();
+
+            // Before the page ends here, the same question about this leaf and the one to
+            // its left. A leaf the walk descended to needs none: a parent links a new leaf
+            // only once it has all its rows.
+            if (right is not null
+                && (full || spent || ReverseWalkLeftRange(prevLink!.Value.KeyRange, startInclusive))
+                && await FindIncompleteReverseEndAsync(step, prevLink!.Value.PrevSibling) is { } instead)
+            {
+                entries.RemoveRange(step.RowsBefore, entries.Count - step.RowsBefore);
+                chain = step.ChainBefore;
+                leafId = instead;
+                continue;
+            }
+
+            if (full)
+                break;
             // A bounded or spent walk reads the leaf's bounds and its left-sibling
             // pointer together in one leaf turn, so continuing past this leaf
             // costs no further call.
-            var prevLink = startInclusive is not null || spent
-                ? await leafGrain.GetKeyRangeAndPrevSiblingAsync()
-                : (LeafPrevChainLink?)null;
+            if (startInclusive is not null || spent)
+                prevLink ??= await leafGrain.GetKeyRangeAndPrevSiblingAsync();
             var bounds = prevLink is { } readLink ? readLink.KeyRange : (LeafKeyRange?)null;
 
             // See GetSortedKeysBatchCoreAsync: a chain-regressed leaf's bounds
@@ -4983,6 +5161,7 @@ internal sealed partial class ShardRootGrain(
 
             // Guard: keep the reverse walk at leaf level across internal
             // boundaries (issue 899).
+            right = step;
             leafId = await DescendToLeafAsync(prevSibling.Value, rightmost: true);
         }
 
@@ -5007,6 +5186,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new KeysPage { Keys = [], HasMore = false });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedKeysBatchForSlotsAsync));
         return GuardScanPageAsync(
             scan,
@@ -5061,9 +5241,11 @@ internal sealed partial class ShardRootGrain(
         if (!state.State.RootIsLeaf && seekKey is not null)
             leafId = await AlignScanLandingLeafAsync(leafId, seekKey, forward: true);
         scan.Phase = ScanPagePhase.LeafWalk;
+        (GrainId Leaf, long ReadStarted)? previous = null;
         while (keys.Count < pageSize)
         {
             StandDownIfCeilingFired(scan, leafId);
+            var readStarted = Stopwatch.GetTimestamp();
             var leafGrain = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
             var leafKeys = await ReadLeafKeysAsync(scan, leafId, leafGrain, effectiveStart, endExclusive, afterExclusive: continuationToken, beforeExclusive: null, predicate: predicate);
             scan.Budget.RecordLeafVisited();
@@ -5085,7 +5267,7 @@ internal sealed partial class ShardRootGrain(
             }
 
             if (chain.TryClaimWarning())
-                WarnScanChainRegression(scan, leafId, chain.Watermark);
+                await ReportScanChainRegressionAsync(scan, previous, leafId, chain.Watermark);
 
             if (keys.Count >= pageSize) break;
 
@@ -5103,7 +5285,7 @@ internal sealed partial class ShardRootGrain(
             {
                 bounds = null;
                 if (chain.TryClaimWarning())
-                    WarnScanChainRegression(scan, leafId, chain.Watermark);
+                    await ReportScanChainRegressionAsync(scan, previous, leafId, chain.Watermark);
             }
 
             if (bounds is { } outOfRange && ForwardWalkLeftRange(outOfRange, endExclusive))
@@ -5131,6 +5313,7 @@ internal sealed partial class ShardRootGrain(
 
             // Guard: keep the walk at leaf level across internal boundaries
             // (issue 899).
+            previous = (leafId, readStarted);
             leafId = await DescendToLeafAsync(nextSibling.Value, rightmost: false);
         }
 
@@ -5150,6 +5333,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         if (IsRetiredForRangeRead) return Task.FromResult(new EntriesPage { Entries = [], HasMore = false });
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedEntriesBatchForSlotsAsync));
         return GuardScanPageAsync(
             scan,
@@ -5204,9 +5388,11 @@ internal sealed partial class ShardRootGrain(
         if (!state.State.RootIsLeaf && seekKey is not null)
             leafId = await AlignScanLandingLeafAsync(leafId, seekKey, forward: true);
         scan.Phase = ScanPagePhase.LeafWalk;
+        (GrainId Leaf, long ReadStarted)? previous = null;
         while (entries.Count < pageSize)
         {
             StandDownIfCeilingFired(scan, leafId);
+            var readStarted = Stopwatch.GetTimestamp();
             var leafGrain = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
             var leafEntries = await ReadLeafEntriesAsync(scan, leafId, leafGrain, effectiveStart, endExclusive, afterExclusive: continuationToken, beforeExclusive: null, predicate: predicate);
             scan.Budget.RecordLeafVisited();
@@ -5225,7 +5411,7 @@ internal sealed partial class ShardRootGrain(
             }
 
             if (chain.TryClaimWarning())
-                WarnScanChainRegression(scan, leafId, chain.Watermark);
+                await ReportScanChainRegressionAsync(scan, previous, leafId, chain.Watermark);
 
             if (entries.Count >= pageSize) break;
 
@@ -5243,7 +5429,7 @@ internal sealed partial class ShardRootGrain(
             {
                 bounds = null;
                 if (chain.TryClaimWarning())
-                    WarnScanChainRegression(scan, leafId, chain.Watermark);
+                    await ReportScanChainRegressionAsync(scan, previous, leafId, chain.Watermark);
             }
 
             if (bounds is { } outOfRange && ForwardWalkLeftRange(outOfRange, endExclusive))
@@ -5269,6 +5455,7 @@ internal sealed partial class ShardRootGrain(
 
             // Guard: keep the walk at leaf level across internal boundaries
             // (issue 899).
+            previous = (leafId, readStarted);
             leafId = await DescendToLeafAsync(nextSibling.Value, rightmost: false);
         }
 

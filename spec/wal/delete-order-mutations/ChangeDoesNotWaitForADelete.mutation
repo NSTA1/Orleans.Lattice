@@ -1,0 +1,13 @@
+# Pairs with OpeningAgrees.
+MODULE: ChangeDoesNotWaitForADelete
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: reproduces production before #7022 was fixed: a counter changed while its delete is being logged is added to the amount the delete is about to remove
+PERTURBS: BeginChange
+
+--- FIND
+    /\ n < MaxCalls
+    /\ BeingLogged("count") = {}
+--- REPLACE
+    /\ n < MaxCalls \* MUTATION
+--- END

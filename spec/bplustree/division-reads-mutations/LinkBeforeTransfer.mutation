@@ -1,0 +1,17 @@
+# Pairs with AcknowledgedKeyNeverAbsent. A read would then start at a leaf that does not hold the row yet.
+MODULE: LinkBeforeTransfer
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: the parent routes the key to the sibling before the division completes
+PERTURBS: Link
+
+--- FIND
+    /\ durable = "narrowed"
+    /\ ~linked
+
+--- REPLACE
+    \* MUTATION: the division need not be complete
+    /\ born
+    /\ ~linked
+
+--- END

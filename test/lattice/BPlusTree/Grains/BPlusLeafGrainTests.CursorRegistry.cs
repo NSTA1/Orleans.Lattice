@@ -28,7 +28,7 @@ public partial class BPlusLeafGrainTests
         IServiceProvider? servicesOverride = null,
         int walPartitions = 1)
     {
-        reporter ??= Substitute.For<ILeafCursorReporter>();
+        reporter ??= TestLeafCursorReporter.Create();
 
         IServiceProvider? services;
         if (servicesOverride is not null)

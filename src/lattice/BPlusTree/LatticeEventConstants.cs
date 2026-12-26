@@ -292,6 +292,27 @@ public static class LatticeEventConstants
     internal const string ForwardedPrepareRequestContextKey = "ol.prep.fwd";
 
     /// <summary>
+    /// Orleans <c>RequestContext</c> key that names the shard fold a call belongs to, by its
+    /// operation id (issue #6987). Internal - set through <see cref="LatticeFoldOperationContext"/>,
+    /// and stripped from external clients.
+    /// </summary>
+    internal const string FoldOperationRequestContextKey = "ol.prep.fold";
+
+    /// <summary>
+    /// Orleans <c>RequestContext</c> key marking the calls of a split's or fold's finalise
+    /// drain (#6963). Internal - set through <see cref="LatticeFinaliseDrainContext"/>, and
+    /// stripped from external clients.
+    /// </summary>
+    internal const string FinaliseDrainRequestContextKey = "ol.mig.fin";
+
+    /// <summary>
+    /// Orleans <c>RequestContext</c> key marking a shard root's leaf reads for a scan or count
+    /// that understands a dividing leaf's wider answer (#6966). Internal - set through
+    /// <see cref="LatticeDividingReadContext"/>, and stripped from external clients.
+    /// </summary>
+    internal const string DividingReadRequestContextKey = "ol.scan.div";
+
+    /// <summary>
     /// <see cref="Orleans.Runtime.RequestContext"/> key carrying a create intent
     /// for one leaf: the string form of the leaf's grain id. A leaf whose state row
     /// is missing writes a first row only under an intent naming it, so a leaf whose
@@ -327,6 +348,13 @@ public static class LatticeEventConstants
     /// external clients.
     /// </summary>
     internal const string OriginalPrepareStampsRequestContextKey = "ol.prep.stamp";
+
+    /// <summary>
+    /// Orleans <c>RequestContext</c> key naming the keys of a committed saga that are deletes,
+    /// beside the terminal's committed values (issue #6990). Internal - set through
+    /// <see cref="LatticeTerminalDeleteContext"/>, and stripped from external clients.
+    /// </summary>
+    internal const string TerminalDeletesRequestContextKey = "ol.term.del";
 
     /// <summary>
     /// <see cref="Orleans.Runtime.RequestContext"/> key that marks a whole-row

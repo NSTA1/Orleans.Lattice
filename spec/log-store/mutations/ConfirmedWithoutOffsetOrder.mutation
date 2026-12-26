@@ -1,0 +1,23 @@
+# Pairs with ConfirmedKept. A higher batch moves TAIL past a lower one, which is then confirmed
+# and fails, and is deleted below TAIL.
+MODULE: ConfirmedWithoutOffsetOrder
+TARGET: ConfirmedKept
+CLASS: Invariant
+SUMMARY: the same rule, and the batches are committed in the order they arrive
+
+--- FIND
+SaysStored(w) == IF silo[w] \in OldSilos THEN OldSaysStored(w) ELSE ph[w] = "committed"
+--- REPLACE
+SaysStored(w) ==  \* MUTATION: only its rows and those of every lower offset, and none has failed
+    /\ ph[w] \in {"queued", "committed"}
+    /\ failed[silo[w]] = {}
+    /\ \A o \in 0..(start[w] - 1) :
+        \E v \in Writes : /\ start[v] <= o /\ o <= End(v)
+                          /\ v \in Committed \/ (v \in Queued(silo[w]) /\ rows[start[v]] = v)
+--- END
+
+--- FIND
+SaysFailed(w) == IF silo[w] \in OldSilos THEN OldSaysFailed(w) ELSE ph[w] \in {"refused", "norows", "late"}
+--- REPLACE
+SaysFailed(w) == ph[w] \in {"refused", "norows", "late"} \/ (ph[w] = "queued" /\ failed[silo[w]] # {})
+--- END

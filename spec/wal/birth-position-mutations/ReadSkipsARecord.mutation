@@ -1,0 +1,12 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: ReadSkipsARecord
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: an opening passes a record without applying it
+PERTURBS: Read
+
+--- FIND
+    /\ cache' = cache \cup ({NextLeft} \cap mine \cap (tail..(MaxOff - 1)))
+--- REPLACE
+    /\ cache' = cache \* MUTATION
+--- END

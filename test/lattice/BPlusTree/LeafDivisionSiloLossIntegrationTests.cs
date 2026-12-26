@@ -63,6 +63,9 @@ public sealed class LeafDivisionSiloLossIntegrationTests
 
         /// <summary>The division complete, its parent seeding the new sibling.</summary>
         BeforeLink,
+
+        /// <summary>The donor narrowed in memory, and nothing it writes after that persisted.</summary>
+        BeforeNarrowPersisted,
     }
 
     [OneTimeSetUp]
@@ -164,6 +167,50 @@ public sealed class LeafDivisionSiloLossIntegrationTests
     }
 
     /// <summary>
+    /// A donor narrows in memory before the narrowed range is persisted, and from then on it
+    /// forwards a write of a moved key to the sibling. A donor lost before that persist
+    /// restarts on the whole range, resumes the division and sends its rows again. It must
+    /// not bring back a value older than the forwarded write (issue #6951): it replays the
+    /// sibling's record from the shared log.
+    /// </summary>
+    [Test]
+    public async Task A_write_forwarded_before_the_narrowed_range_is_persisted_survives_the_donors_loss()
+    {
+        var treeName = $"division-loss-forwarded-{Guid.NewGuid():N}";
+        var newer = Encoding.UTF8.GetBytes("newer");
+        var index = 0;
+        var (acknowledged, leavesBefore) = await AcknowledgeWithDivisionHeldThenKillAsync(
+            treeName, LossPoint.BeforeNarrowPersisted, laterDivision: true,
+            async (lattice, written) =>
+            {
+                index = written - 1;
+                await lattice.SetAsync(Key(index), newer).WaitAsync(AcknowledgedBudget);
+            });
+
+        var second = await DeployAsync();
+        try
+        {
+            var lattice = second.Client.GetGrain<ILattice>(treeName);
+            var shard = second.Client.GetGrain<IShardRootGrain>($"{treeName}/0");
+            Assert.That(await lattice.GetAsync(Key(index)), Is.EqualTo(newer), "read as soon as the donor is back");
+            await TestPoll.UntilAsync(
+                async () => (await ChainAsync(second, shard)).Count > leavesBefore
+                    && (await LeafChainTiling.FindBreaksAsync(second.Client, shard)).Count == 0,
+                "the interrupted division to link",
+                timeout: ConvergenceTimeout);
+            for (var i = 0; i < acknowledged; i++)
+            {
+                Assert.That(await lattice.GetAsync(Key(i)), Is.EqualTo(i == index ? newer : Value(i)), $"{Key(i)}, once the division is linked");
+            }
+        }
+        finally
+        {
+            await second.StopAllSilosAsync();
+            await second.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// Fills a one-shard tree's rightmost leaf to capacity - after one division has
     /// linked, for a later division - holds a companion write in flight so the shard
     /// root takes the next division off its write, holds that division at
@@ -172,7 +219,7 @@ public sealed class LeafDivisionSiloLossIntegrationTests
     /// leaves the chain held before the held division.
     /// </summary>
     private static async Task<(int Acknowledged, int LeavesBefore)> AcknowledgeWithDivisionHeldThenKillAsync(
-        string treeName, LossPoint point, bool laterDivision)
+        string treeName, LossPoint point, bool laterDivision, Func<ILattice, int, Task>? beforeLoss = null)
     {
         var first = await DeployAsync();
         try
@@ -219,6 +266,10 @@ public sealed class LeafDivisionSiloLossIntegrationTests
             Assert.That(await Task.WhenAny(trigger, Task.Delay(AcknowledgedBudget)) == trigger, Is.True,
                 "precondition: the triggering write must be acknowledged while the shard root's drive of its division is held");
             await trigger;
+            if (beforeLoss is not null)
+            {
+                await beforeLoss(lattice, written);
+            }
 
             // Lost with the drive still held: nothing in memory survives. The held calls
             // fault rather than proceed, and so does any retry of them, so the durable
@@ -279,7 +330,7 @@ public sealed class LeafDivisionSiloLossIntegrationTests
             siloBuilder.AddLattice((silo, name) =>
                 silo.Services.AddKeyedSingleton<Orleans.Storage.IGrainStorage>(
                     name,
-                    (_, _) => new ProcessScopeMemoryGrainStorage()));
+                    (_, _) => new NarrowPersistHoldingStorage(new ProcessScopeMemoryGrainStorage())));
             siloBuilder.AddWalStorage(_ => SharedWal);
             siloBuilder.UseInMemoryReminderService();
             siloBuilder.Services.AddSingleton<IOutgoingGrainCallFilter, DivisionHoldFilter>();
@@ -357,6 +408,39 @@ public sealed class LeafDivisionSiloLossIntegrationTests
         {
             _entered.TrySetResult();
             return _release.Task;
+        }
+
+        /// <summary>
+        /// Holds every write of the donor's row from the first that carries the narrowed
+        /// range, until the silo is lost.
+        /// </summary>
+        internal static Task HoldNarrowedAsync(GrainId grainId, object? state)
+        {
+            if (_point != LossPoint.BeforeNarrowPersisted
+                || grainId != _donor
+                || (Volatile.Read(ref _armed) == 0 && Volatile.Read(ref _failing) == 0)
+                || state is not LeafNodeState { SplitInFlight: false, UnlinkedSplitSiblingId: not null })
+            {
+                return Task.CompletedTask;
+            }
+
+            return HoldAsync();
+        }
+    }
+
+    /// <summary>Passes each write through <see cref="DivisionHold.HoldNarrowedAsync"/>.</summary>
+    private sealed class NarrowPersistHoldingStorage(ProcessScopeMemoryGrainStorage inner) : Orleans.Storage.IGrainStorage
+    {
+        public Task ReadStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState) =>
+            inner.ReadStateAsync(stateName, grainId, grainState);
+
+        public Task ClearStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState) =>
+            inner.ClearStateAsync(stateName, grainId, grainState);
+
+        public async Task WriteStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
+        {
+            await DivisionHold.HoldNarrowedAsync(grainId, grainState.State);
+            await inner.WriteStateAsync(stateName, grainId, grainState);
         }
     }
 

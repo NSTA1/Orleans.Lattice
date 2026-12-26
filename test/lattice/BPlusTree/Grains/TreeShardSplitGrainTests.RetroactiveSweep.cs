@@ -57,6 +57,8 @@ public partial class TreeShardSplitGrainTests
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("split", $"{TreeId}/{sourceShardIndex}"));
+        // The start arms the phase timer, which resolves ITimerRegistry from ActivationServices.
+        context.ActivationServices.GetService(typeof(ITimerRegistry)).Returns(Substitute.For<ITimerRegistry>());
 
         var grainFactory = factory ?? Substitute.For<IGrainFactory>();
         var reminderRegistry = Substitute.For<IReminderRegistry>();

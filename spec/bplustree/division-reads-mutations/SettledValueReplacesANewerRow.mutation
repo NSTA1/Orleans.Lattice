@@ -1,0 +1,12 @@
+# Pairs with ReadNotOlderThanAcknowledged.
+MODULE: SettledValueReplacesANewerRow
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: the sibling stores a batch value over a newer row
+PERTURBS: SettleForwarded
+
+--- FIND
+       ELSE /\ srow' = Max2(srow, bver)
+--- REPLACE
+       ELSE /\ srow' = bver \* MUTATION
+--- END

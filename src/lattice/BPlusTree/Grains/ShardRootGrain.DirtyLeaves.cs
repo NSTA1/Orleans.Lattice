@@ -21,20 +21,24 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 //     sets a dirty flag, and arms a coalescing flush timer. The Delete
 //     hot path returns immediately - no storage write is performed.
 //   * The flush timer drains the dirty flag and persists the state in
-//     one WriteStateAsync per coalescing window
-//     (`LatticeOptions.DirtyLeafFlushIntervalMs`, default 50 ms),
-//     regardless of how many distinct leaves were dirtied. This removes
-//     the only hot-path shard-root storage write that the U9h audit
-//     classified as racing concurrent SetManyAsync turns.
+//     one WriteStateAsync, regardless of how many distinct leaves were
+//     dirtied. This removes the only hot-path shard-root storage write
+//     that the U9h audit classified as racing concurrent SetManyAsync
+//     turns. The first mark after a quiet spell is flushed at the next
+//     tick (`LatticeOptions.DirtyLeafFlushIntervalMs`, default 50 ms);
+//     while marks keep arriving, flushes are at least
+//     `LatticeOptions.DirtyLeafStreamFlushIntervalMs` apart (#6945).
 //   * `ClearDirtyLeavesUpToAsync` always writes (it is admin path) and
 //     therefore implicitly flushes pending in-memory marks in the same
 //     persist call.
 //   * `OnDeactivateAsync` performs a final flush so clean shutdown does
-//     not lose pending marks. A silo crash that loses an in-memory mark
-//     causes that leaf to be visited by the legacy chain-walk fallback
-//     on the next compaction pass (the snapshot will appear empty on
-//     re-activation), so the loss bound is one missed leaf per crashed
-//     activation per dirty-window - bounded and self-healing.
+//     not lose pending marks. A silo crash loses the marks made since the
+//     last flush. The chain-walk fallback finds those leaves again, but it
+//     runs only on a pass that finds the shard's dirty set empty: while
+//     other marks survive or keep arriving, a leaf whose mark was lost
+//     keeps its tombstones until it is deleted from again. That holds
+//     space for longer and never returns wrong data, but it is why an
+//     isolated mark is flushed promptly and only a stream waits longer.
 //
 // Wire compatibility.
 //   * Legacy ShardRootState rounds-trips with an empty dictionary and
@@ -82,6 +86,22 @@ internal sealed partial class ShardRootGrain
     /// so a long-quiescent shard pays only the timer-tick scheduler cost.
     /// </summary>
     private IDisposable? _dirtyFlushTimer;
+
+    /// <summary>
+    /// When this activation last persisted dirty marks, as a
+    /// <see cref="DirtyFlushClock"/> timestamp; <see langword="null"/> until it has.
+    /// </summary>
+    private long? _dirtyLastFlushed;
+
+    /// <summary>
+    /// The options that pace the dirty-mark flushes. An activation that finds its shard already
+    /// rooted can serve deletes before anything resolves its options, so they are then read from
+    /// configuration, which carries the same values: neither interval is structural.
+    /// </summary>
+    private LatticeOptions DirtyFlushOptions => _cachedOptions ?? optionsResolver.GetConfiguredOptions(TreeId);
+
+    /// <summary>The clock that spaces the dirty-mark flushes of a stream. A test seam.</summary>
+    internal TimeProvider DirtyFlushClock { get; set; } = TimeProvider.System;
 
     /// <summary>
     /// Consecutive failed dirty-mark flushes on this activation. Reset by any flush
@@ -157,8 +177,7 @@ internal sealed partial class ShardRootGrain
         if (_dirtyFlushTimer is not null) return;
         if (_dirtyFlushSuspended) return;
 
-        var intervalMs = _cachedOptions?.DirtyLeafFlushIntervalMs
-            ?? LatticeOptions.DefaultDirtyLeafFlushIntervalMs;
+        var intervalMs = DirtyFlushOptions.DirtyLeafFlushIntervalMs;
         if (intervalMs <= 0)
         {
             // Coalescing disabled: fall back to a synchronous best-effort
@@ -187,7 +206,7 @@ internal sealed partial class ShardRootGrain
 
     private async Task OnDirtyFlushTimerTickAsync(CancellationToken cancellationToken)
     {
-        if (!_dirtyMarksPendingFlush) return;
+        if (!_dirtyMarksPendingFlush || IsWithinDirtyStreamInterval()) return;
         try
         {
             await FlushPendingDirtyMarksAsync();
@@ -207,14 +226,27 @@ internal sealed partial class ShardRootGrain
             }
 
             // Give up for this activation rather than retrying a permanent fault
-            // forever (issue 2419). The marks stay in memory - the coordinator
-            // reads them from there - and the chain-walk fallback re-discovers
-            // them, so suspending costs a colder rediscovery, never correctness.
+            // forever (issue 2419). The marks stay in memory, where the
+            // coordinator reads them, so suspending costs only their survival of
+            // a crash, never correctness.
             _dirtyFlushSuspended = true;
             _dirtyFlushTimer?.Dispose();
             _dirtyFlushTimer = null;
             ReportFlushRetriesSuspended("dirty-leaves", ex);
         }
+    }
+
+    /// <summary>
+    /// Whether the last flush is too recent for the timer to write again (#6945). Only a
+    /// flush that landed counts, so a failed one is retried at the next tick, and a mark made
+    /// after a quiet spell is never held back.
+    /// </summary>
+    private bool IsWithinDirtyStreamInterval()
+    {
+        if (_dirtyLastFlushed is not { } last) return false;
+
+        var intervalMs = DirtyFlushOptions.DirtyLeafStreamFlushIntervalMs;
+        return intervalMs > 0 && DirtyFlushClock.GetElapsedTime(last).TotalMilliseconds < intervalMs;
     }
 
     /// <summary>
@@ -233,6 +265,7 @@ internal sealed partial class ShardRootGrain
         try
         {
             await WriteShardStateAsync();
+            _dirtyLastFlushed = DirtyFlushClock.GetTimestamp();
         }
         catch
         {
@@ -269,7 +302,7 @@ internal sealed partial class ShardRootGrain
         catch (Exception ex)
         {
             logger.LogWarning(ex,
-                "Final dirty-leaf flush failed for shard {ShardKey} during deactivation; pending marks will be re-discovered by chain-walk fallback on next pass.",
+                "Final dirty-leaf flush failed for shard {ShardKey} during deactivation; pending marks are lost, and the chain-walk fallback finds those leaves on the first pass that sees the shard's dirty set empty.",
                 context.GrainId.Key.ToString());
         }
     }

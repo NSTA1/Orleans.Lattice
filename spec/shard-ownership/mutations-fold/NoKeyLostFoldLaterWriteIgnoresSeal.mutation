@@ -8,9 +8,9 @@ SUMMARY: a write through a stale map lands on a shard whose seal should refuse i
 PERTURBS: LaterOp
 
 --- FIND
-       IN /\ ~Refused(s, k2)
-          /\ row' = [x \in Shards |-> [k \in Keys |->
+       IN /\ ~Refused(s, k)
+          /\ row' = [x \in Shards |-> [j \in Keys |->
 --- REPLACE
 \* MUTATION: the seal does not refuse the write.
-       IN /\ row' = [x \in Shards |-> [k \in Keys |->
+       IN /\ row' = [x \in Shards |-> [j \in Keys |->
 --- END

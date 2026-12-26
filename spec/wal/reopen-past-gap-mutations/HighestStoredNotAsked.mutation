@@ -1,0 +1,12 @@
+# Pairs with OpenLeafServesPromised. It takes the readable end for the end of what is stored.
+MODULE: HighestStoredNotAsked
+TARGET: OpenLeafServesPromised
+CLASS: Invariant
+SUMMARY: the leaf does not ask for the highest stored offset
+PERTURBS: TakeCut
+
+--- FIND
+    /\ cutHigh' = high
+--- REPLACE
+    /\ cutHigh' = ReadableEnd - 1 \* MUTATION: the readable end stands for both
+--- END

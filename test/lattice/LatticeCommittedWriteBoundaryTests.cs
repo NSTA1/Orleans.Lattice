@@ -16,6 +16,7 @@ public class LatticeCommittedWriteBoundaryTests
         LatticeEventConstants.TransactionIdRequestContextKey,
         LatticeEventConstants.PreparedRequestContextKey,
         LatticeEventConstants.ForwardedPrepareRequestContextKey,
+        LatticeEventConstants.FoldOperationRequestContextKey,
         LatticeEventConstants.AtomicBatchRequestContextKey,
         LatticeEventConstants.AtomicShardCountRequestContextKey,
         LatticeEventConstants.DeltaRequestContextKey,

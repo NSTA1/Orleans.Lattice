@@ -1,0 +1,12 @@
+# Pairs with CommittedBatchSeen.
+MODULE: AbortAfterCommit
+TARGET: CommittedBatchSeen
+CLASS: Invariant
+SUMMARY: an abort overturns nothing but reports a commit
+PERTURBS: Abort
+
+--- FIND
+    /\ sg' = "aborted"
+--- REPLACE
+    /\ sg' = "committed"
+--- END

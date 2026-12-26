@@ -1,0 +1,16 @@
+# Pairs with OneAnswer.
+MODULE: ConfirmForgetsTheFailure
+TARGET: OneAnswer
+CLASS: Invariant
+SUMMARY: a batch is confirmed after its caller was told that it failed
+PERTURBS: Confirm
+
+--- FIND
+    /\ Unanswered(w)
+    /\ SaysStored(w)
+    /\ conf' =
+--- REPLACE
+    /\ ph[w] # "new" /\ w \notin conf \* MUTATION
+    /\ SaysStored(w)
+    /\ conf' =
+--- END

@@ -212,6 +212,19 @@ internal sealed partial class BPlusLeafGrain
 
     void ILeafProjection.Apply(in LatticeMutation mutation)
     {
+        NoteWhoseRecord(mutation);
+        try
+        {
+            ApplyRecord(mutation);
+        }
+        finally
+        {
+            _appliesOtherShardsRecord = false;
+        }
+    }
+
+    private void ApplyRecord(in LatticeMutation mutation)
+    {
         switch (mutation.Kind)
         {
             case MutationKind.Set:
@@ -488,16 +501,24 @@ internal sealed partial class BPlusLeafGrain
     /// uncovered and returns them, or <see langword="null"/> when there are none; partitions now
     /// covered leave the hinted set. The caller persists the rest and restores the held advances
     /// as pending (<see cref="RestoreHeldHints"/>), so a hint is never persisted above coverage
-    /// (H2, H3).
+    /// (H2, H3). An advance below the log's oldest record is held in the same way (#7009).
     /// </summary>
     private Dictionary<int, long>? HoldBackUncoveredHints(Dictionary<int, long> pending)
     {
-        if (_hintedUncoveredPartitions is not { Count: > 0 } marked)
+        Dictionary<int, long>? held = null;
+        for (var partition = 0; partition < _belowOldestRecord?.Length; partition++)
         {
-            return null;
+            if (_belowOldestRecord[partition] && pending.Remove(partition, out var low))
+            {
+                (held ??= new Dictionary<int, long>())[partition] = low;
+            }
         }
 
-        Dictionary<int, long>? held = null;
+        if (_hintedUncoveredPartitions is not { Count: > 0 } marked)
+        {
+            return held;
+        }
+
         marked.RemoveWhere(partition => DurableSnapshotCoverageForPartition(partition) >= 0);
         foreach (var partition in marked)
         {
@@ -859,6 +880,8 @@ internal sealed partial class BPlusLeafGrain
     private async Task FlushPendingCheckpointOnDeactivateAsync(CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (!await MayStoreReplayProgressAsync())
+            return;
 
         // #5877, H2: capture a hinted partition no snapshot covers before persisting it.
         await CaptureUncoveredHintsBeforePersistAsync(cancellationToken, deactivating: true);
@@ -923,6 +946,9 @@ internal sealed partial class BPlusLeafGrain
     /// </param>
     private async Task FlushPendingCheckpointAsync(bool persistEvenWithoutPendingAdvance)
     {
+        if (!await MayStoreReplayProgressAsync())
+            return;
+
         // Retire applied-terminal witnesses the registry has forgotten (issue
         // #4545) ahead of the write that persists the witness. Throttled and
         // best-effort: it never fails the flush.
@@ -1433,6 +1459,7 @@ internal sealed partial class BPlusLeafGrain
 
     private void ApplySet(in LatticeMutation mutation)
     {
+        NoteMovedRowRead(mutation);
         // Non-prepared CRDT-mode Set records are delta-only on the WAL:
         // the producer never materialises the post-merge state into
         // WalRecord.Value and the canonical encoder strips the slot on
@@ -1454,16 +1481,37 @@ internal sealed partial class BPlusLeafGrain
             // (or an empty primitive when the key is absent / tombstoned),
             // applies MergeDelta, and re-serialises the post-fold bytes -
             // exactly the reconstruction this replay path needs.
+            if (WasDeletedSince(mutation))
+            {
+                AdvanceProjectionClock(mutation.Timestamp);
+                return;
+            }
+
+            if (SettledAgainstDeletes(mutation.Key, new() { Timestamp = mutation.Timestamp }) is { IsTombstone: true } deleted)
+            {
+                MergeIntoProjection(mutation.Key, deleted);
+                AdvanceProjectionClock(mutation.Timestamp);
+                return;
+            }
+
+            DropWhatWasDeletedUnder(mutation);
             var foldedBytes = FoldPreparedCrdtDelta(mutation.Key, mutation.Delta, mutation.Mode);
+            NoteDeleteNamed(mutation.Key, mutation.BuildsOnDelete);
             // Capture the prior row's expiry before the merge so the expiry
             // can be re-forced to the running max afterwards (see below).
-            var priorExpiry = Cache.TryPeekRow(mutation.Key, out var priorRow, out _)
+            var priorExpiry = Cache.TryGetRow(mutation.Key, out var priorRow)
                 ? priorRow.ExpiresAtTicks
                 : 0L;
+            // Two changes logged at the same time can stand in the log in the other order (issue
+            // #7036). The older one is new to the row all the same, and must not lose to it.
+            var foldedStamp = priorRow is { IsTombstone: false, Value: { } priorBytes }
+                && priorRow.Timestamp >= mutation.Timestamp && !foldedBytes.AsSpan().SequenceEqual(priorBytes)
+                    ? priorRow.Timestamp with { Counter = priorRow.Timestamp.Counter + 1 }
+                    : mutation.Timestamp;
             var folded = new LwwValue<byte[]>
             {
                 Value = foldedBytes,
-                Timestamp = mutation.Timestamp,
+                Timestamp = foldedStamp,
                 IsTombstone = false,
                 ExpiresAtTicks = mutation.ExpiresAtTicks,
                 OriginClusterId = RowOrigin(mutation.OriginClusterId),
@@ -1485,7 +1533,7 @@ internal sealed partial class BPlusLeafGrain
             // after MergeIntoProjection because its StoreRow write evicts any
             // prior recorded mode.
             Cache.SetMergeMode(mutation.Key, mutation.Mode);
-            AdvanceProjectionClock(mutation.Timestamp);
+            AdvanceProjectionClock(foldedStamp);
             return;
         }
 
@@ -1510,6 +1558,17 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
+        // A record that was logged as joined says itself that the key is a counter. The row may not know it
+        // yet: a copy does not tell, and the amounts it lacks were deleted where it comes from.
+        if (mutation.JoinedAs is { } loggedAs && (loggedAs != LatticeMergeMode.LwwRegister || IsCrdtRow(mutation.Key))
+            && (IsOlderThanCopyUnder(mutation) || WasDeletedSince(mutation)))
+        {
+            AdvanceProjectionClock(mutation.Timestamp);
+            if (mutation.IsBackstop)
+                RecordTerminalWitness(mutation.TransactionId, mutation.Key);
+            return;
+        }
+
         var incoming = new LwwValue<byte[]>
         {
             Value = mutation.IsTombstone ? null : mutation.Value,
@@ -1520,7 +1579,40 @@ internal sealed partial class BPlusLeafGrain
             VectorClock = mutation.VectorClock,
             IsMigrated = mutation.IsMigrated,
         };
-        MergeIntoProjection(mutation.Key, incoming);
+        DropWhatWasDeletedUnder(mutation);
+        // A copy that found no row to join does not know the kind of value; the row does.
+        var copiedAs = mutation.JoinedAs is LatticeMergeMode.LwwRegister && IsCrdtRow(mutation.Key)
+            ? Cache.GetMergeMode(mutation.Key) ?? ResolveMergeMode()
+            : mutation.JoinedAs;
+        var meetsValue = Cache.TryPeekRow(mutation.Key, out var met, out _) && !met.IsTombstone;
+        if (copiedAs is { } joinedAs and not LatticeMergeMode.LwwRegister
+            && Cache.TryGetRow(mutation.Key, out var joinedWith) && joinedWith is { IsTombstone: false, Value: { } heldBytes }
+            && TryJoinCrdtStateIntoRow(mutation.Key, joinedAs, mutation.Value!, out var joined))
+        {
+            // A copy the leaf had joined with its row, which may have held less then (issue #7038).
+            if (mutation.JoinedAs is LatticeMergeMode.LwwRegister)
+                NoteCopyUnder(mutation.Key, mutation.Timestamp);
+            incoming = incoming with
+            {
+                Value = joined,
+                Timestamp = joinedWith.Timestamp >= mutation.Timestamp && !joined.AsSpan().SequenceEqual(heldBytes)
+                    ? joinedWith.Timestamp with { Counter = joinedWith.Timestamp.Counter + 1 }
+                    : mutation.Timestamp,
+                // A batch's value ends the row's expiry, as it does on the open leaf.
+                ExpiresAtTicks = mutation.IsBackstop ? 0 : Math.Max(incoming.ExpiresAtTicks, joinedWith.ExpiresAtTicks),
+            };
+            MergeIntoProjection(mutation.Key, incoming);
+            Cache.SetMergeMode(mutation.Key, joinedAs);
+            AdvanceProjectionClock(incoming.Timestamp);
+            if (mutation.IsBackstop)
+                RecordTerminalWitness(mutation.TransactionId, mutation.Key);
+            return;
+        }
+
+        MergeIntoProjection(mutation.Key, mutation.IsMerge ? incoming : SettledAgainstDeletes(mutation.Key, incoming));
+        if (!meetsValue && mutation is { IsMerge: true, JoinedAs: { } told and not LatticeMergeMode.LwwRegister }
+            && Cache.TryPeekRow(mutation.Key, out var stored, out _) && !stored.IsTombstone)
+            Cache.SetMergeMode(mutation.Key, told);
         AdvanceProjectionClock(mutation.Timestamp);
         // A replayed terminal backstop settled its key here (issue #4545). The
         // record does not say whether it carried a prepare stamp, so it is
@@ -1563,7 +1655,9 @@ internal sealed partial class BPlusLeafGrain
             delta: mutation.Delta,
             mode: mutation.Mode,
             batch: (mutation.AtomicBatchSize, mutation.AtomicBatchIndex),
-            stampOriginal: mutation.PrepareStampOriginal);
+            stampOriginal: mutation.PrepareStampOriginal,
+            replayedFromShard: mutation.ShardIndex);
+        NoteCarriedPrepareRead(mutation);
         AdvanceProjectionClock(mutation.Timestamp);
     }
 
@@ -1579,8 +1673,13 @@ internal sealed partial class BPlusLeafGrain
             VectorClock = mutation.VectorClock,
             IsMigrated = mutation.IsMigrated,
         };
-        MergeIntoProjection(mutation.Key, tombstone);
+        if (mutation.DeleteScope?.Covers(mutation, mutation.Key) != false)
+            MergeIntoProjection(mutation.Key, tombstone);
+        CancelPreparesSettledBefore(mutation, tombstone);
         AdvanceProjectionClock(mutation.Timestamp);
+        // As for a replayed set: the terminal settled this key here (issue #6990).
+        if (mutation.IsBackstop)
+            RecordTerminalWitness(mutation.TransactionId, mutation.Key);
     }
 
     /// <summary>
@@ -1600,7 +1699,8 @@ internal sealed partial class BPlusLeafGrain
             VectorClock = mutation.VectorClock,
             IsMigrated = mutation.IsMigrated,
         };
-        AddPreparedMutation(mutation.TransactionId, mutation.Key, tombstone, batch: (mutation.AtomicBatchSize, mutation.AtomicBatchIndex), stampOriginal: mutation.PrepareStampOriginal);
+        AddPreparedMutation(mutation.TransactionId, mutation.Key, tombstone, batch: (mutation.AtomicBatchSize, mutation.AtomicBatchIndex), stampOriginal: mutation.PrepareStampOriginal, replayedFromShard: mutation.ShardIndex);
+        NoteCarriedPrepareRead(mutation);
         AdvanceProjectionClock(mutation.Timestamp);
     }
 
@@ -1675,12 +1775,15 @@ internal sealed partial class BPlusLeafGrain
 
                 foreach (var (key, _) in Cache.EnumerateRange(from, to))
                 {
-                    (toRewrite ??= []).Add(key);
+                    if (mutation.DeleteScope?.Covers(mutation, key) != false)
+                        (toRewrite ??= []).Add(key);
                 }
             }
         }
 
-        if (toRewrite is null)
+        var delete = mutation;
+        toRewrite?.RemoveAll(key => IsOutOfReach(delete, key));
+        if (toRewrite is null && mutation.DeleteScope is null)
             return;
 
         var tombstone = new LwwValue<byte[]>
@@ -1693,25 +1796,47 @@ internal sealed partial class BPlusLeafGrain
             VectorClock = mutation.VectorClock,
         };
 
-        foreach (var key in toRewrite)
+        foreach (var key in toRewrite ?? [])
         {
-            MergeIntoProjection(key, tombstone);
+            MergeIntoProjection(key, MarkedAsItsRow(key, mutation, tombstone));
+        }
+
+        CancelPreparesSettledBefore(mutation, tombstone);
+        // Only this shard's: another's stamp is from a clock that this leaf's writes do not follow.
+        if (mutation.DeleteScope is not null && matchedKeys is null && !IsOtherShards(mutation))
+        {
+            RememberDelete(mutation, tombstone);
+            if (LatticeApplyOffsetContext.Current is { } offset)
+                HoldClaimBelowDelete(LatticeApplyOffsetContext.CurrentPartition ?? 0, offset);
         }
 
         AdvanceProjectionClock(mutation.Timestamp);
     }
 
+    /// <summary>
+    /// The tombstone a replayed range delete leaves in the row of <paramref name="key"/>. One that
+    /// another shard logged removes only that shard's row (see <see cref="IsOutOfReach"/>), so the
+    /// tombstone is marked as copied, as it is on a leaf that was open and had it copied in. Without the mark the row
+    /// counts as this shard's own newer write, and every later copy of the key was refused: a write
+    /// acknowledged on the old shard was gone once a split had changed the map (issue #7032).
+    /// <para>
+    /// A prepare without its original stamp is stored over any row marked as copied, so over a
+    /// marked tombstone it would bring back what the delete removed. Silos since v10.0.0 send the
+    /// stamp along; while a prepare without it is open on the key, the tombstone stays unmarked.
+    /// </para>
+    /// </summary>
+    private LwwValue<byte[]> MarkedAsItsRow(string key, in LatticeMutation rangeDelete, in LwwValue<byte[]> tombstone) =>
+        IsOtherShards(rangeDelete)
+        && (Cache.TryGetRow(key, out var row) ? row.IsMigrated || _rowsOfOtherShards?.Contains(key) == true : _appliesOtherShardsRecord)
+        && _unmarkedPrepares?.Values.Any(keys => keys.Contains(key)) != true
+            ? tombstone with { IsMigrated = true }
+            : tombstone;
+
     private void MergeIntoProjection(string key, LwwValue<byte[]> incoming)
     {
-        // Replay-path projection writes are non-migration: they
-        // mirror the foreground commit / drain / backstop semantics
-        // (cross-shard migrations are persisted via PersistAsync, not
-        // through the WAL, so they never re-emerge here at replay
-        // time). The incoming value carries IsMigrated=false by default
-        // (every WAL-authored LwwValue is non-migration), so when it
-        // wins the merge inside StoreEntry it naturally clears any
-        // stale migration marker, keeping replay's post-state bit-
-        // identical to foreground's.
+        // Rows a merge or a migration brought come back here too: the leaf logs each of them again
+        // as its own (WalRecord.IsMerge, and IsMigrated where they came from another shard). The
+        // record carries the migration marker, so the row ends up as the foreground stored it.
         StoreEntry(key, incoming);
         // Rebuild the delta watermark with the committed row, not a fresh HLC
         // tick. Prepared rows never enter this seam before their terminal.
@@ -1741,8 +1866,11 @@ internal sealed partial class BPlusLeafGrain
         // stay. The compactor only emits Tombstone envelopes for entries
         // that already met the tombstone-or-expired predicate at
         // compaction time, so this guard is a defence-in-depth check.
+        // A CRDT row that is older than the reaped one is what a range delete, applied only later,
+        // had removed: a change made after the reaping starts from nothing (issue #7021).
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
-        if (!existing.IsTombstone && !existing.IsExpired(nowTicks))
+        if (!existing.IsTombstone && !existing.IsExpired(nowTicks)
+            && (existing.Timestamp == mutation.Timestamp || !IsCrdtRow(mutation.Key)))
             return;
         RemoveEntry(mutation.Key);
         AdvanceProjectionClock(mutation.Timestamp);

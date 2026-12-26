@@ -1023,6 +1023,11 @@
           "name": "DeadLetteredOverQuota",
           "type": "long",
           "required": true
+        },
+        {
+          "name": "KeysWithMissingChanges",
+          "type": "long",
+          "required": true
         }
       ],
       "source": "src/lattice.backup/LatticeRestoreResult.cs#LatticeRestoreResult"
@@ -1115,6 +1120,11 @@
           "name": "PreviousPhysicalTreeId",
           "type": "string?",
           "required": false
+        },
+        {
+          "name": "KeysWithMissingChanges",
+          "type": "long",
+          "required": true
         }
       ],
       "source": "src/lattice.api.backup.grpc/Model/RestoreResponse.cs#RestoreResponse"

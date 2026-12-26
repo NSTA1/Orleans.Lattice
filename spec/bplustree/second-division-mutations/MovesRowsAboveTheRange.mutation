@@ -1,0 +1,11 @@
+# Pairs with NewLeavesHoldOnlyTheirs.
+MODULE: MovesRowsAboveTheRange
+TARGET: NewLeavesHoldOnlyTheirs
+CLASS: Invariant
+SUMMARY: reproduces production before #7040 was fixed: a division sends every row above its split key, also those of an earlier division
+
+--- FIND
+Moving == {k \in Keys : k >= split /\ own[k] = Leaf}
+--- REPLACE
+Moving == {k \in Keys : k >= split} \* MUTATION
+--- END

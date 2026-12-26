@@ -955,6 +955,7 @@ internal sealed partial class LatticeRegistryGrain(
         {
             Slots = newSlots,
             Version = (existing.ShardMap?.Version ?? 0L) + 1,
+            FoldNotes = currentMap.FoldNotesAfterReassigning(slots),
         };
 
         // A reassignment can drop a physical index from the map - a fold
@@ -1046,8 +1047,34 @@ internal sealed partial class LatticeRegistryGrain(
             {
                 Slots = mirrored,
                 Version = Math.Max((target.ShardMap?.Version ?? 0L) + 1, logicalMap.Version),
+                FoldNotes = target.ShardMap?.FoldNotesAfterReassigning(slots),
             },
             NextShardIndex = targetNext >= 0 ? targetNext : target.NextShardIndex,
+        });
+    }
+
+    public async Task NoteFoldAsync(string treeId, int donorShardIndex, int? survivorShardIndex)
+    {
+        ArgumentNullException.ThrowIfNull(treeId);
+
+        // One registry turn, as in ReassignSlotsCoreAsync, so no other rewrite of the row is lost.
+        if (await GetEntryCoreAsync(treeId) is not { ShardMap: { } map } existing) return;
+
+        var current = map.FoldNotes ?? [];
+        var others = Array.FindAll(current, note => note.DonorShardIndex != donorShardIndex);
+        ShardFoldNote[] notes = survivorShardIndex is { } survivor
+            ? [.. others, new ShardFoldNote(donorShardIndex, survivor)]
+            : others;
+        if (notes.AsSpan().SequenceEqual(current)) return;
+
+        await UpdateAsync(treeId, existing with
+        {
+            ShardMap = new ShardMap
+            {
+                Slots = map.Slots,
+                Version = map.Version,
+                FoldNotes = notes.Length == 0 ? null : notes,
+            },
         });
     }
 

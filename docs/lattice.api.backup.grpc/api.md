@@ -138,7 +138,7 @@ Each RPC wraps the facade DTOs in one of these Orleans-serialized request / resp
 | `BackupDeleteResponse` | `bool Deleted`. |
 | `BackupStreamRequest` | (empty - drains the whole readable catalog). |
 | `RestoreRequestMessage` | `required string BackupId`, `string? TargetTreeId`, `BackupScopeSelector? Scope`, `LatticeRestoreMode Mode` (default `InPlace`), `string? OperationId` (restore engine idempotency key), `int ApplyBatchSize` (default `LatticeRestoreRequest.DefaultApplyBatchSize`), `string? TrackingOperationId` (start RPC idempotency id). |
-| `RestoreResponse` | `required string BackupId`, `required string TargetTreeId`, `LatticeRestoreMode Mode`, `required string OperationId`, `IReadOnlyList<string> ManifestChain`, `long EntriesApplied`, `string? ShadowPhysicalTreeId`, `string? PreviousPhysicalTreeId`. |
+| `RestoreResponse` | `required string BackupId`, `required string TargetTreeId`, `LatticeRestoreMode Mode`, `required string OperationId`, `IReadOnlyList<string> ManifestChain`, `long EntriesApplied`, `string? ShadowPhysicalTreeId`, `string? PreviousPhysicalTreeId`, `long KeysWithMissingChanges` (a server of v10.6.0 or earlier does not report it: zero from there does not mean that none is missing). |
 | `RevertRestoreResponse` | (empty). |
 | `ArtifactExportRequest` | `required string BackupId`, `required string ArtifactId`. |
 | `ArtifactChunk` | `required byte[] Data` - one chunk of a streamed artifact. |

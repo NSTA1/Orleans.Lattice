@@ -1,0 +1,14 @@
+# Pairs with DeletedKeyGone. The newest row then outlives the delete.
+MODULE: StampNotAboveTheRows
+TARGET: DeletedKeyGone
+CLASS: Invariant
+SUMMARY: the delete takes a stamp no newer than the last write
+PERTURBS: DeleteStarts
+
+--- FIND
+    /\ stamp' = last + 2
+
+--- REPLACE
+    /\ stamp' = last
+
+--- END

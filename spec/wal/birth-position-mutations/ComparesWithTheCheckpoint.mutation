@@ -1,0 +1,11 @@
+# Pairs with BirthLeafOpens. It saves a claim below b again.
+MODULE: ComparesWithTheCheckpoint
+TARGET: BirthLeafOpens
+CLASS: Invariant
+SUMMARY: the birth position is compared with the stored checkpoint, although a leaf without a snapshot reads from the start whatever its checkpoint says
+
+--- FIND
+ByB == row.b > Claimed
+--- REPLACE
+ByB == row.b > CpSeen \* MUTATION
+--- END

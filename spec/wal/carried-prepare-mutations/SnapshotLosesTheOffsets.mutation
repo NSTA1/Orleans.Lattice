@@ -1,0 +1,14 @@
+# Pairs with OpeningAgrees. The leaf opens from a snapshot, deletes, and later opens from the log.
+MODULE: SnapshotLosesTheOffsets
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a snapshot does not say how far the leaf has taken prepares in
+PERTURBS: ReopenFromSnapshot
+
+--- FIND
+    /\ upTo' = upTo
+
+--- REPLACE
+    /\ upTo' = [p \in Partitions |-> 0]
+
+--- END

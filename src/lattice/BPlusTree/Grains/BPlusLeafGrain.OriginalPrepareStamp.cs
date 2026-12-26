@@ -189,7 +189,8 @@ internal sealed partial class BPlusLeafGrain
     /// </list>
     /// <c>Carried</c> reports the first case: the stamp was minted on another
     /// shard, so the value is on that shard's clock lineage and is stored
-    /// migrated (issue #4564).
+    /// migrated (issue #4564). It also reports a replicated prepare that another
+    /// shard passed on (see <see cref="IsReplicatedPreparePassedOn"/>).
     /// </summary>
     private (HybridLogicalClock Stamp, bool Original, bool Carried) MintPreparedStamp(string key)
     {
@@ -201,8 +202,22 @@ internal sealed partial class BPlusLeafGrain
 
         var original = LatticeHlcOverrideContext.Current is null
             && IsPreparedRouteToThisShard();
-        return (AdvanceClockOrOverride(), original, false);
+        return (AdvanceClockOrOverride(), original, IsReplicatedPreparePassedOn());
     }
+
+    /// <summary>
+    /// Whether the ambient prepare belongs to a batch of another cluster and was passed on by
+    /// another shard, during a split or merge, rather than routed here. It is never marked, but
+    /// its commit stores the value at the source's stamp on both shards, so the two copies are
+    /// ordered as on the other shard, and what that shard deletes or writes later has to win here
+    /// too. As the row of a post-split write it would refuse those copies (issue #7065). A CRDT
+    /// change is left out: its commit adds it with a stamp of this leaf.
+    /// </summary>
+    private bool IsReplicatedPreparePassedOn() =>
+        LatticeHlcOverrideContext.Current is not null
+        && string.IsNullOrEmpty(LatticeOriginalPrepareStampContext.PreparedRoute)
+        && !string.IsNullOrEmpty(LatticeOriginContext.Current)
+        && (LatticeDeltaContext.Current is null || !IsCrdtTree);
 
     /// <summary>
     /// Whether the routing tier stamped this leaf's own shard as the target of

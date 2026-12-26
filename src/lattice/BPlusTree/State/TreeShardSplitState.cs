@@ -177,6 +177,14 @@ internal sealed record ShardSplitInProgress
     [Id(3)] public required int VirtualShardCount { get; init; }
 
     /// <summary>
+    /// The operation id of the shard fold this record belongs to (issue #6987), or
+    /// <see langword="null"/> for an adaptive split and for a record an earlier version wrote.
+    /// The shard names it on each saga prepare it forwards, because the survivor takes one into
+    /// a sealed slot only for the fold it has admitted.
+    /// </summary>
+    [Id(4)] public string? OperationId { get; init; }
+
+    /// <summary>
     /// Returns <c>true</c> if <paramref name="virtualSlot"/> is one of the
     /// migrated slots. Uses binary search over the sorted
     /// <see cref="MovedSlots"/> for O(log n) membership.

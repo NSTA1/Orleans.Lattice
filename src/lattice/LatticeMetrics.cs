@@ -4955,8 +4955,10 @@ public static class LatticeMetrics
     /// <see cref="TagOutcome"/> = <c>commits_in_flight</c> on
     /// <see cref="LeafSplitAttempts"/>: the division was declined because commits the
     /// leaf admitted before capturing the sibling's read position had still not applied
-    /// after the drain deadline (issue #5706). Nothing was persisted; the next write
-    /// retries the division.
+    /// after the drain deadline (issue #5706), or because the undecided atomic-write
+    /// data it would move does not fit the leaf's state row (issue #6972). Nothing was
+    /// persisted; a later write retries the division, and in the second case the leaf
+    /// asks for it again itself once those atomic writes are decided.
     /// </summary>
     public static readonly KeyValuePair<string, object?> LeafSplitCommitsInFlight =
         new(TagOutcome, "commits_in_flight");
@@ -5626,6 +5628,8 @@ public static class LatticeMetrics
     /// re-read nothing it could honestly claim (issue #4451). Claiming the
     /// checkpoint there would assert coverage over rows the cache does not hold.
     /// It is transient: the leaf captures normally once its replay converges.
+    /// So is a capture declined on an activation whose rows a projection rebuild
+    /// has discarded (issue #6961); the next activation captures as usual.
     /// </para>
     /// </summary>
     public static readonly KeyValuePair<string, object?> SnapshotDeclineNoCoverageClaim =

@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees. An opening reads the changes one by one, and removes those older than the delete.
+MODULE: OutlivedCounterIsNotSpared
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a delete whose stamp is older than the counter does not say that it left it alone
+BOUNDS: Batches = TRUE, RouterStamps = TRUE, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+                                        !.covers = Covered(kind) \ (outlived \cup spared),
+--- REPLACE
+                                        !.covers = Covered(kind) \ spared, \* MUTATION
+--- END

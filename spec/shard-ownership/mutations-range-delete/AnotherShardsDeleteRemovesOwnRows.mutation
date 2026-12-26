@@ -1,0 +1,12 @@
+# Pairs with WriteKept. This is production before #7052, and the cause of #7032.
+MODULE: AnotherShardsDeleteRemovesOwnRows
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: another shard's range delete removes a row that the leaf's own shard has logged
+PERTURBS: ReadsTheDelete
+
+--- FIND
+    /\ s \in foreign
+--- REPLACE
+    /\ TRUE \* MUTATION
+--- END

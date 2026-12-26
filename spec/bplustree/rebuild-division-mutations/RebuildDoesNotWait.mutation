@@ -1,0 +1,21 @@
+# Pairs with NoRowLost. This is #6994: the division reads the rows it moves from a memory that the
+# rebuild has emptied, and narrows the leaf.
+MODULE: RebuildDoesNotWait
+TARGET: NoRowLost
+CLASS: Invariant
+SUMMARY: a rebuild empties a leaf that is dividing
+PERTURBS: RebuildWaits
+
+--- FIND
+RebuildWaits ==
+    /\ act = "up"
+    /\ rebuilds > 0
+    /\ lock = "nobody"
+
+--- REPLACE
+RebuildWaits ==
+    /\ act = "up"
+    /\ rebuilds > 0
+    \* MUTATION: the rebuild does not wait for a division.
+
+--- END

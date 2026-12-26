@@ -171,6 +171,102 @@ internal static class HandOffMarkerCore
         return true;
     }
 
+    /// <summary>The token prefix of a range delete's hand-off (<c>TreeRangeDeleteFenceGrain.MarkerToken</c>).</summary>
+    public const string RangeDeleteTokenPrefix = "rd:";
+
+    /// <summary>
+    /// Whether <paramref name="marker"/> holds an open range-delete token over the whole key
+    /// range (#6941): a window's, which the range-delete fence's row may refine. A delete on
+    /// its own markers is always bounded. Allocates nothing.
+    /// </summary>
+    public static bool HoldsWholeRangeDeleteToken(IHandOffMarker marker)
+    {
+        ArgumentNullException.ThrowIfNull(marker);
+        foreach (var open in marker.Open.Values)
+        {
+            if (open.LowInclusive is null
+                && open.HighExclusive is null
+                && open.Token.StartsWith(RangeDeleteTokenPrefix, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// The union of <paramref name="marker"/> and <paramref name="window"/> (#6941): the
+    /// marker with the window's open <paramref name="token"/> replaced by the window's open
+    /// deletes, their closes and its compacted heads. Returns <paramref name="marker"/> itself
+    /// when it does not hold that token open: the window then says nothing about it. Reads
+    /// both and changes neither.
+    /// </summary>
+    public static ShardHandOffState RefineByWindow(ShardHandOffState marker, string token, TreeRangeDeleteWindow window)
+    {
+        ArgumentNullException.ThrowIfNull(marker);
+        ArgumentException.ThrowIfNullOrEmpty(token);
+        ArgumentNullException.ThrowIfNull(window);
+        if (!marker.Open.ContainsKey(token))
+        {
+            return marker;
+        }
+
+        var refined = new ShardHandOffState
+        {
+            Initialised = marker.Initialised,
+            Open = new Dictionary<string, HandOffMarkerRange>(marker.Open.Count + window.Open.Count, StringComparer.Ordinal),
+            Closes = new List<HandOffClose>(marker.Closes.Count + window.Closes.Count),
+            CompactedHeads = MaxHeads(marker.CompactedHeads, window.CompactedHeads),
+            CompactedBulkHeads = marker.CompactedBulkHeads,
+            RoutingGeneration = marker.RoutingGeneration,
+            Sequence = marker.Sequence,
+        };
+        foreach (var (held, range) in marker.Open)
+        {
+            if (!string.Equals(held, token, StringComparison.Ordinal))
+            {
+                refined.Open[held] = range;
+            }
+        }
+
+        foreach (var (held, range) in window.Open)
+        {
+            refined.Open[held] = range;
+        }
+
+        refined.Closes.AddRange(marker.Closes);
+        refined.Closes.AddRange(window.Closes);
+        return refined;
+    }
+
+    /// <summary>
+    /// Ends a range-delete window on a shard's <paramref name="marker"/> (#6941): removes its
+    /// open <paramref name="token"/> and takes over the closes the window recorded, each over
+    /// its own range, and its compacted heads, in one change. The token is recorded as closed
+    /// last, with no heads of its own, so a repeated hand-over or a late duplicate open of it
+    /// changes nothing. Returns whether the marker changed.
+    /// </summary>
+    public static bool CloseWindow(IHandOffMarker marker, string token, IReadOnlyList<HandOffClose> closes, long[] compactedHeads)
+    {
+        ArgumentNullException.ThrowIfNull(marker);
+        ArgumentException.ThrowIfNullOrEmpty(token);
+        ArgumentNullException.ThrowIfNull(closes);
+        ArgumentNullException.ThrowIfNull(compactedHeads);
+        if (IsClosed(marker, token))
+        {
+            return marker.Open.Remove(token);
+        }
+
+        marker.CompactedHeads = MaxHeads(marker.CompactedHeads, compactedHeads);
+        foreach (var close in closes)
+        {
+            Close(marker, close.Token, close.Heads, close.LowInclusive, close.HighExclusive);
+        }
+
+        return Close(marker, token, []);
+    }
+
     /// <summary>
     /// The head a deferred close (#5833, revision 2) records at every partition until the
     /// owner's arm resolves it there. It holds the owner: no checkpoint reaches it.

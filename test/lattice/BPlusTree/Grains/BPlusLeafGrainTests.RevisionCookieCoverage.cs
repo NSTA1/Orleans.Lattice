@@ -30,9 +30,9 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// assumption unless it pins that invariant itself.
 /// </para>
 /// <para>
-/// The cookie is bumped from a hand-maintained set of call sites rather than
-/// from a single choke point, so the set is not closed under new mutation
-/// paths. That is precisely why these arms are written against the observable
+/// Row changes bump the cookie from one place (issue #6975), but the other things a
+/// reader depends on, such as the pending writes and the leaf's upper bound, bump it
+/// from their own. That is why these arms are written against the observable
 /// property - "the cookie advanced" - and not against the call sites.
 /// </para>
 /// </summary>
@@ -64,6 +64,35 @@ public partial class BPlusLeafGrainTests
         BPlusLeafGrain.TryGetLeafExpiryHorizon(GrainId.Create("leaf", replicaId), out var horizon)
             ? horizon
             : null;
+
+    /// <summary>
+    /// A cache answers a miss below the upper bound it was last given, so a narrower range
+    /// must make it ask again even when no row changed (issue #6977).
+    /// </summary>
+    [Test]
+    public async Task A_change_of_the_leafs_upper_bound_advances_the_cookie_and_is_sent_to_a_cache()
+    {
+        var replicaId = FreshReplicaId("upper-bound");
+        var grain = CreateGrain(replicaId: replicaId);
+        await grain.SetAsync("a", Encoding.UTF8.GetBytes("v"));
+        var first = (await grain.GetCacheRefreshAsync(LeafDeliveryCursor.Empty)).Delta;
+        var before = RevisionCookie(replicaId);
+
+        await grain.SetKeyRangeAsync(null, "m");
+        var after = RevisionCookie(replicaId);
+        var unchanged = (await grain.GetCacheRefreshAsync(first.DeliveryCursor)).Delta;
+        await grain.SetAsync("b", Encoding.UTF8.GetBytes("v"));
+        var changed = (await grain.GetCacheRefreshAsync(first.DeliveryCursor)).Delta;
+        var full = (await grain.GetCacheRefreshAsync(LeafDeliveryCursor.Empty)).Delta;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.HighKeyExclusive, Is.Null);
+            Assert.That(after, Is.Not.EqualTo(before));
+            Assert.That(unchanged.IsEmpty, Is.True, "precondition: no row changed");
+            Assert.That(new[] { unchanged, changed, full }.Select(d => d.HighKeyExclusive), Is.All.EqualTo("m"), "every kind of answer carries the bound");
+        });
+    }
 
     /// <summary>
     /// Pins the production half of the scan-page reuse gate: a range read must
@@ -318,6 +347,10 @@ public partial class BPlusLeafGrainTests
         ((IGrainBase)sibling).GrainContext.Returns(siblingContext);
         sibling.InitializeSiblingAsync(Arg.Any<SiblingInitialization>()).Returns(Task.CompletedTask);
         sibling.SetCheckpointOffsetHintsAsync(Arg.Any<long[]>()).Returns(Task.CompletedTask);
+
+        // The donor asks the sibling for a key it no longer holds (issue #6951). Answering
+        // absent leaves the reads below showing whether the donor still holds the row.
+        sibling.GetAsync(Arg.Any<string>()).Returns((byte[]?)null);
         var migrated = new List<string>();
         sibling.MergeEntriesAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>())
             .Returns(call =>

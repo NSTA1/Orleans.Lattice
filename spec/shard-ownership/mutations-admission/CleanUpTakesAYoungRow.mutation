@@ -1,0 +1,13 @@
+# Pairs with AcknowledgedKept. The donor lost its prepare of a new key in an earlier migration. The
+# batch commits while the donor is frozen, and the survivor gets the value first, as a fallback.
+# The donor holds nothing for the key, so the clean-up takes the value for a left-over row.
+MODULE: CleanUpTakesAYoungRow
+TARGET: AcknowledgedKept
+CLASS: Invariant
+SUMMARY: the clean-up of a fold removes a live row whatever its age
+
+--- FIND
+    IF kind = "fold" /\ DonorDeleted /\ row[dst].live /\ Old(row[dst])
+--- REPLACE
+    IF kind = "fold" /\ DonorDeleted /\ row[dst].live
+--- END

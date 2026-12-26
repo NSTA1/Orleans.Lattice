@@ -1,0 +1,19 @@
+# Pairs with HandOffBound. The next window's token would never be opened there.
+MODULE: ConfirmedOutlivesWindow
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: the shards confirmed for one window are taken as confirmed for the next
+PERTURBS: ForgetWindow
+
+--- FIND
+    /\ wend' = FALSE
+    /\ conf' = {}
+    /\ UNCHANGED <<gen, wdel, wcl, ver, ihead, takes>>
+
+--- REPLACE
+    /\ wend' = FALSE
+    \* MUTATION: what was confirmed is kept
+    /\ conf' = conf
+    /\ UNCHANGED <<gen, wdel, wcl, ver, ihead, takes>>
+
+--- END

@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees.
+MODULE: CarriedOffsetIsNotNoted
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: the leaf takes a prepare in and does not note its offset
+PERTURBS: Take
+
+--- FIND
+    /\ upTo' = [upTo EXCEPT ![shape[b].part] = Max(@, OffsetOf(b))]
+--- REPLACE
+    /\ upTo' = upTo
+--- END

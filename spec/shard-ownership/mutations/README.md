@@ -2,7 +2,8 @@
 
 Each `.mutation` file here, and in [`../mutations-retention/`](../mutations-retention/),
 [`../mutations-crdt/`](../mutations-crdt/), [`../mutations-cutover/`](../mutations-cutover/) and
-[`../mutations-fold/`](../mutations-fold/) and [`../mutations-reuse/`](../mutations-reuse/),
+[`../mutations-fold/`](../mutations-fold/), [`../mutations-reuse/`](../mutations-reuse/) and
+[`../mutations-admission/`](../mutations-admission/),
 is one controlled experiment: a deliberate defect in one module that must make
 one named property fire. The full-bound clean control holds and the mutant
 fails; a differing mutant cfg also requires an exact matching-bound clean
@@ -17,7 +18,7 @@ This directory holds the `ShardOwnership` catalogue and
 `../mutations-crdt/` the `ShardOwnershipCrdt` one, and `../mutations-cutover/`
 the `ShardOwnershipCutover` one, and `../mutations-fold/` the
 `ShardOwnershipFold` one, and `../mutations-reuse/` the
-`ShardOwnershipReuse` one. Mutation names are
+`ShardOwnershipReuse` one, and `../mutations-admission/` the `ShardOwnershipAdmission` one. Mutation names are
 unique across every module, because they name test cases; where both modules
 pair an action with the same kind of defect, the retention module's file has its
 own name.
@@ -216,7 +217,7 @@ generates exactly that cfg.
 | [`NoKeyLostFoldImportDroppedOverSealedRow`](../mutations-fold/NoKeyLostFoldImportDroppedOverSealedRow.mutation) | `NoKeyLost` | Invariant | `MigCommit` | **reproduces production before #5130 was fixed**: the fold's drain is dropped over the row the survivor kept behind its seal |
 | [`NoKeyLostFoldLaterWriteIgnoresSeal`](../mutations-fold/NoKeyLostFoldLaterWriteIgnoresSeal.mutation) | `NoKeyLost` | Invariant | `LaterOp` | a write through a stale map lands on a shard whose seal should refuse it |
 | [`NoKeyLostFoldSkipsReapReconciliation`](../mutations-fold/NoKeyLostFoldSkipsReapReconciliation.mutation) | `NoKeyLost` | Invariant | `MigCommit` | **reproduces production before #5130 was fixed**: a key the donor reaped comes back from the survivor's pre-split row |
-| [`NoKeyLostFoldSweepDrainsOnlyMovedKey`](../mutations-fold/NoKeyLostFoldSweepDrainsOnlyMovedKey.mutation) | `NoKeyLost` | Invariant | `MigSweep` | the decided sweep records the terminal as applied at the survivor but drains only the moved key's bucket |
+| [`AtomicOnOwnerFoldSweepDrainsOnlyMovedKey`](../mutations-fold/AtomicOnOwnerFoldSweepDrainsOnlyMovedKey.mutation) | `AtomicOnOwner` | Invariant | `MigSweep` | the decided sweep records the terminal as applied at the survivor but drains only the moved key's bucket, so the batch reads torn until its values arrive |
 | [`NoResurrectionFoldRetireLeavesDonorServing`](../mutations-fold/NoResurrectionFoldRetireLeavesDonorServing.mutation) | `NoResurrection` | Invariant | `MigFinish` | a retired donor is not sealed, so a stale router reads its released storage |
 | [`OwnerMonotonicFoldAbortOverturnsCommit`](../mutations-fold/OwnerMonotonicFoldAbortOverturnsCommit.mutation) | `OwnerMonotonic` | Invariant | `SagaAbort` | an abort overturns a recorded commit, so a key a reader saw committed goes back |
 | [`RoutingConvergesFoldSkipsReclaim`](../mutations-fold/RoutingConvergesFoldSkipsReclaim.mutation) | `RoutingConverges` | Temporal | `MigCommit` | the fold moves the map back onto the survivor without reclaiming the slot from its seal |
@@ -225,6 +226,60 @@ generates exactly that cfg.
 | [`TypeOkFoldPhaseOutsideDomain`](../mutations-fold/TypeOkFoldPhaseOutsideDomain.mutation) | `TypeOK` | Invariant | `FoldBegin` | an opened fold records a migration phase outside its domain |
 | [`UniqueOwnerFoldCancelAfterCommit`](../mutations-fold/UniqueOwnerFoldCancelAfterCommit.mutation) | `UniqueOwner` | Invariant | `FoldCancel` | a fold is cancelled after its commit, leaving both shards serving the slot |
 | [`UniqueOwnerFoldKeyedByAliasTarget`](../mutations-fold/UniqueOwnerFoldKeyedByAliasTarget.mutation) | `UniqueOwner` | Invariant | `FoldBegin` | **reproduces production before #6083 was fixed**: a fold keyed by the alias target's id commits onto the copy's row, so the logical map keeps routing the reclaimed slot to the donor |
+| [`AtomicOnOwnerFoldSweepForgetsDeletes`](../mutations-fold/AtomicOnOwnerFoldSweepForgetsDeletes.mutation) | `AtomicOnOwner` | Invariant | `MigSweep` | the decided sweep applies the terminal at the destination without the deletes, so the batch reads torn once the map moves |
+| [`NoKeyLostFoldCleansOnlySealedRows`](../mutations-fold/NoKeyLostFoldCleansOnlySealedRows.mutation) | `NoKeyLost` | Invariant | none (edits `DonorDeleted`) | **reproduces production before #6991 was fixed**: a fold leaves a live row of the survivor that is not sealed, and a deleted key is back for good |
+| [`NoKeyLostFoldFallbackForgetsDelete`](../mutations-fold/NoKeyLostFoldFallbackForgetsDelete.mutation) | `NoKeyLost` | Invariant | none (edits `Fallback`) | **reproduces production before #6990 was fixed**: a key the batch deletes comes back as an empty live row when its leaf has lost the prepare |
+| [`NoKeyLostFoldRepeatedSwapCleansEveryRow`](../mutations-fold/NoKeyLostFoldRepeatedSwapCleansEveryRow.mutation) | `NoKeyLost` | Invariant | `SwapAgain` | a swap that runs again takes a new write on the survivor for a left-over row and deletes it |
+| [`NoStrayRowsFoldCancelLeavesCopiesOpen`](../mutations-fold/NoStrayRowsFoldCancelLeavesCopiesOpen.mutation) | `NoStrayRows` | Invariant | `FoldCancel` | a fold that is given up leaves its copies on the survivor outside a seal |
+| [`NoStrayRowsFoldWholeBatchToNonOwner`](../mutations-fold/NoStrayRowsFoldWholeBatchToNonOwner.mutation) | `NoStrayRows` | Invariant | none (edits `FallbackKeys`) | **reproduces production before #6991 was fixed**: a shard that owns none of the keys stores the whole batch |
+| [`ScanShowsNoOldValueFoldBatchLeavesStrays`](../mutations-fold/ScanShowsNoOldValueFoldBatchLeavesStrays.mutation) | `ScanShowsNoOldValue` | Invariant | none (edits `FallbackKeys`) | **reproduces production before #6991 was fixed**: the batch leaves rows on a shard that owns none of its keys, and a scan shows them |
+| [`ScanShowsNoOldValueFoldScanTakesAnyRow`](../mutations-fold/ScanShowsNoOldValueFoldScanTakesAnyRow.mutation) | `ScanShowsNoOldValue` | Invariant | none (edits `ScanTakes`) | **reproduces production before #4361 was fixed**: a scan takes any shard's row of a key, not the owner's |
+| [`NoKeyLostFoldSecondMergeKeepsNewerRow`](../mutations-fold/NoKeyLostFoldSecondMergeKeepsNewerRow.mutation) | `NoKeyLost` | Invariant | none (edits `DonorDeleted`) | a tombstone on the donor that is older than the survivor's row does not count as a delete, and the second of two folds in a row brings the deleted key back |
+| [`NoKeyLostFoldAnyPrepareProtectsTheOldRow`](../mutations-fold/NoKeyLostFoldAnyPrepareProtectsTheOldRow.mutation) | `NoKeyLost` | Invariant | none (edits `DonorDeleted`) | **reproduces production before #6991 was fixed**: a prepare on the donor protects an old row of the survivor, and a deleted key is back once the batch aborts |
+| [`NoKeyLostFoldSagaSendsNoValues`](../mutations-fold/NoKeyLostFoldSagaSendsNoValues.mutation) | `NoKeyLost` | Invariant | `SagaAnnounce` | the terminal carries no fallback values, so a prepare its leaf has lost is gone |
+## Inventory: ShardOwnershipAdmission
+
+| Mutation | Target | Class | Perturbs | What it breaks |
+|----------|--------|-------|----------|----------------|
+| [`AbortAcknowledged`](../mutations-admission/AbortAcknowledged.mutation) | `AcknowledgedKept` | Invariant | `Complete` | an aborted batch is acknowledged |
+| [`AbortAfterCommit`](../mutations-admission/AbortAfterCommit.mutation) | `CommittedBatchSeen` | Invariant | `Abort` | an abort overturns nothing but reports a commit |
+| [`AdmissionOutlivesTheReclaim`](../mutations-admission/AdmissionOutlivesTheReclaim.mutation) | `CommittedBatchSeen` | Invariant | `Reclaim` | the reclaim lifts the seal and leaves the admission |
+| [`AdmittedAgainAfterTheReclaim`](../mutations-admission/AdmittedAgainAfterTheReclaim.mutation) | `AdmissionEnds` | Invariant | `SurvivorBuildChanges` | the coordinator repeats the admission after the reclaim |
+| [`AnyAdmissionWillDo`](../mutations-admission/AnyAdmissionWillDo.mutation) | `CommittedBatchSeen` | Invariant | none (edits `Gate`, `Store`) | a prepare that an earlier fold forwarded is taken under the admission of a new one (`BOUNDS: MaxMoves = 3`) |
+| [`AnyPrepareProtectsTheOldRow`](../mutations-admission/AnyPrepareProtectsTheOldRow.mutation) | `AcknowledgedKept` | Invariant | none (edits `DonorDeleted`) | **reproduces production before #6991 was fixed**: a prepare on the donor protects an old row of the survivor (`BOUNDS: WasDeleted = TRUE`) |
+| [`BatchStartCountsAsPrepared`](../mutations-admission/BatchStartCountsAsPrepared.mutation) | `CommittedBatchSeen` | Invariant | `BatchStart` | the batch starts with the key counted as prepared |
+| [`CleanUpTakesAYoungRow`](../mutations-admission/CleanUpTakesAYoungRow.mutation) | `AcknowledgedKept` | Invariant | none (edits `Drained`) | the clean-up of a fold removes a live row whatever its age |
+| [`CleanUpTakesAYoungSealedRow`](../mutations-admission/CleanUpTakesAYoungSealedRow.mutation) | `AcknowledgedKept` | Invariant | none (edits `Drained`) | the clean-up of a fold removes a live row in a sealed slot whatever its age |
+| [`CommitBeforePrepare`](../mutations-admission/CommitBeforePrepare.mutation) | `CommittedBatchSeen` | Invariant | `Commit` | the batch commits before the key is prepared |
+| [`CompactionDuringTheBatch`](../mutations-admission/CompactionDuringTheBatch.mutation) | `AcknowledgedKept` | Invariant | `Compact` | compaction removes a tombstone while the batch is still being told |
+| [`DonorKeepsItsRecord`](../mutations-admission/DonorKeepsItsRecord.mutation) | `MoveEnds` | Temporal | `ClearDonor` | the give-up waits for ever for the donor |
+| [`FallbackForgetsTheDelete`](../mutations-admission/FallbackForgetsTheDelete.mutation) | `AcknowledgedKept` | Invariant | `Terminal` | a shard without the prepare stores a deleted key as an empty live row |
+| [`FinishForgetsTheSeal`](../mutations-admission/FinishForgetsTheSeal.mutation) | `NothingLeftInView` | Invariant | `Finish` | the source does not record what it gave away |
+| [`FlipBackToTheSource`](../mutations-admission/FlipBackToTheSource.mutation) | `MoveEnds` | Temporal | `Flip` | the map change does not end the phase |
+| [`FoldOpenSkipsTheFirstCopy`](../mutations-admission/FoldOpenSkipsTheFirstCopy.mutation) | `CommittedBatchSeen` | Invariant | `FoldOpen` | a fold does not copy the prepares that were there before it |
+| [`FreezeBeforeTheFirstCopy`](../mutations-admission/FreezeBeforeTheFirstCopy.mutation) | `CommittedBatchSeen` | Invariant | `Freeze` | the source is frozen before the first copy has run |
+| [`FrozenShardNamesNoTarget`](../mutations-admission/FrozenShardNamesNoTarget.mutation) | `AcknowledgedKept` | Invariant | none (edits `Names`) | a frozen shard stores the value and does not name its target |
+| [`GiveUpLeavesTheAdmission`](../mutations-admission/GiveUpLeavesTheAdmission.mutation) | `AdmissionEnds` | Invariant | `ClearAdmission` | a fold that is given up leaves its admission |
+| [`GiveUpLeavesTheSlotOpen`](../mutations-admission/GiveUpLeavesTheSlotOpen.mutation) | `NothingLeftInView` | Invariant | `GiveUp` | a fold that is given up does not seal what the survivor was given |
+| [`LatePrepareOfADecidedBatch`](../mutations-admission/LatePrepareOfADecidedBatch.mutation) | `AcknowledgedKept` | Invariant | `Store` | a leaf stores a forwarded prepare although the batch has been decided |
+| [`LaterWriteToAFrozenOwner`](../mutations-admission/LaterWriteToAFrozenOwner.mutation) | `AcknowledgedKept` | Invariant | `Later` | a frozen source takes a write |
+| [`LostPrepareTakenForStored`](../mutations-admission/LostPrepareTakenForStored.mutation) | `BatchEnds` | Temporal | `LosePrepare` | a batch whose leaf loses a prepare never ends |
+| [`MirrorBeforeTheAdmission`](../mutations-admission/MirrorBeforeTheAdmission.mutation) | `RunningFoldAccepts` | Invariant | `FoldAdmit` | the donor mirrors although the survivor has admitted nothing |
+| [`NumberComesBackWrong`](../mutations-admission/NumberComesBackWrong.mutation) | `RunningFoldAccepts` | Invariant | `DonorBuildChanges` | a donor that comes back from an older build counts a new fold |
+| [`PlanForgetsTheValue`](../mutations-admission/PlanForgetsTheValue.mutation) | `AcknowledgedKept` | Invariant | `Announce` | the batch sends no shard a value |
+| [`PrepareWithoutItsStampProtectsEveryRow`](../mutations-admission/PrepareWithoutItsStampProtectsEveryRow.mutation) | `AcknowledgedKept` | Invariant | none (edits `DonorDeleted`) | **reproduces production before #7001 was fixed**: a prepare without its original stamp protects a row of any age (`BOUNDS: Stamped = FALSE, WasDeleted = TRUE`) |
+| [`RefusedForwardCountsAsDone`](../mutations-admission/RefusedForwardCountsAsDone.mutation) | `CommittedBatchSeen` | Invariant | `MeetGate` | a refused forward is acknowledged |
+| [`RetiredShardNamesNoTarget`](../mutations-admission/RetiredShardNamesNoTarget.mutation) | `AcknowledgedKept` | Invariant | none (edits `Names`) | a retired shard answers a commit with nothing to do |
+| [`SealRefusesEveryPrepare`](../mutations-admission/SealRefusesEveryPrepare.mutation) | `RunningFoldAccepts` | Invariant | none (edits `Gate`) | the survivor of a fold has no admission, and its seal refuses the prepares the donor forwards |
+| [`SealedRowGoesAtAnyAge`](../mutations-admission/SealedRowGoesAtAnyAge.mutation) | `AcknowledgedKept` | Invariant | none (edits `Old`) | **reproduces production before #7001 was fixed**: the clean-up removes a row without a mark in a sealed slot whatever its age (`BOUNDS: Stamped = FALSE`) |
+| [`SealedShardTakesAnyForward`](../mutations-admission/SealedShardTakesAnyForward.mutation) | `CommittedBatchSeen` | Invariant | none (edits `Gate`, `Store`) | a shard takes every forwarded prepare into a sealed slot, and keeps it |
+| [`SplitOpenSkipsTheFirstCopy`](../mutations-admission/SplitOpenSkipsTheFirstCopy.mutation) | `CommittedBatchSeen` | Invariant | `SplitOpen` | a split does not copy the prepares that were there before it |
+| [`StaleRouterPassesTheGate`](../mutations-admission/StaleRouterPassesTheGate.mutation) | `CommittedBatchSeen` | Invariant | `Prepare` | a shard takes a prepare that a stale router sends into an admitted slot |
+| [`StampOutsideItsDomain`](../mutations-admission/StampOutsideItsDomain.mutation) | `TypeOK` | Invariant | `Later` | a later write gets a stamp outside its domain |
+| [`StoredPrepareNeverForwarded`](../mutations-admission/StoredPrepareNeverForwarded.mutation) | `CommittedBatchSeen` | Invariant | `Store` | a survivor never forwards a prepare it has accepted |
+| [`SweepForgetsTheOutcome`](../mutations-admission/SweepForgetsTheOutcome.mutation) | `CommittedBatchSeen` | Invariant | `Sweep` | the first copy counts a decided batch as settled at the destination and stores nothing |
+| [`UnnamedPrepareAccepted`](../mutations-admission/UnnamedPrepareAccepted.mutation) | `CommittedBatchSeen` | Invariant | none (edits `Gate`, `Store`) | a prepare that names no fold is taken while any fold is admitted (`BOUNDS: MaxMoves = 3`) |
+
 ## Inventory: ShardOwnershipReuse
 
 | Mutation | Target | Class | Perturbs | What it breaks |

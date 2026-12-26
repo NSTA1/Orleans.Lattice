@@ -1,0 +1,14 @@
+# Regression check for #4361. A scan that finds a key in several shards kept the row it met
+# first, although another shard owns the key. It starts from a row that an earlier build
+# left, while the owner still has the key.
+MODULE: ScanShowsNoOldValueFoldScanTakesAnyRow
+TARGET: ScanShowsNoOldValue
+CLASS: Invariant
+SUMMARY: reproduces production before #4361 was fixed: a scan takes any shard's row of a key, not the owner's
+
+--- FIND
+ScanTakes(k) == IF Owner(k) \in ScanFinds(k) THEN {Owner(k)} ELSE ScanFinds(k)
+--- REPLACE
+\* MUTATION: the first row the scan meets wins.
+ScanTakes(k) == ScanFinds(k)
+--- END

@@ -1,0 +1,11 @@
+# Pairs with OpeningAgrees. A clock elsewhere can be behind.
+MODULE: CarriedPrepareGoesByItsStamp
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: an opening takes a prepare from elsewhere for older than the delete if its stamp is lower
+
+--- FIND
+    /\ FromElsewhere(b, h.kind) => h.at <= d.upTo[shape[b].part]
+--- REPLACE
+    /\ TRUE
+--- END

@@ -1,0 +1,13 @@
+# Pairs with EveryRowArrives.
+MODULE: OlderDeleteWins
+TARGET: EveryRowArrives
+CLASS: Invariant
+SUMMARY: a late range delete removes a row that is newer
+PERTURBS: LateRangeDelete
+
+--- FIND
+    /\ surv[k] # "new"
+
+--- REPLACE
+
+--- END

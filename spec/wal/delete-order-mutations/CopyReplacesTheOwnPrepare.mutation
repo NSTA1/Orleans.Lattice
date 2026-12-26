@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees.
+MODULE: CopyReplacesTheOwnPrepare
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: reproduces the fix of #7006 before it was complete: the prepare a new shard logged takes the place of the leaf's own, and an earlier delete spares it
+BOUNDS: Batches = TRUE, Copies = TRUE, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+    IF b \in s.held["count"] \cup s.held["plain"] THEN s
+--- REPLACE
+    IF FALSE THEN s \* MUTATION
+--- END

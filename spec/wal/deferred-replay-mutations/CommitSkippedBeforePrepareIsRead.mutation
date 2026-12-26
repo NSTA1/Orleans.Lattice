@@ -1,0 +1,15 @@
+# Pairs with LedgerEventuallyDrains. Once the registry has forgotten the saga, nothing settles the
+# prepare, and readers get the old value for ever.
+MODULE: CommitSkippedBeforePrepareIsRead
+TARGET: LedgerEventuallyDrains
+CLASS: Temporal
+SUMMARY: reproduces production before #7005 was fixed: an opening leaf skips the commit although it has not read its other partition, and then finds the prepare there
+PERTURBS: SkipCommit
+
+--- FIND
+    /\ NothingOwnedUnread("b")
+    /\ ~OpenPrepare
+--- REPLACE
+    \* MUTATION: the other partition is still unread.
+    /\ ~OpenPrepare
+--- END

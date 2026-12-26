@@ -1,0 +1,11 @@
+# Pairs with TypeOK.
+MODULE: StampAheadOfTheClock
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a change that lands late moves the row past the clock
+
+--- FIND
+/\ clock' = Max(clock, t)
+--- REPLACE
+/\ UNCHANGED clock
+--- END

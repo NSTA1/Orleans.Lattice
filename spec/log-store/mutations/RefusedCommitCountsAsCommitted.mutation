@@ -1,0 +1,12 @@
+# Pairs with ConfirmedIsVisible.
+MODULE: RefusedCommitCountsAsCommitted
+TARGET: ConfirmedIsVisible
+CLASS: Invariant
+SUMMARY: a commit that the store refused counts as committed
+PERTURBS: CommitRefused
+
+--- FIND
+       IN IF FoundStored(w)
+--- REPLACE
+       IN IF TRUE \* MUTATION
+--- END

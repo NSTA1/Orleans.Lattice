@@ -13,6 +13,7 @@ namespace Orleans.Lattice.Replication.Tests;
 public sealed class ObserverAliasShippingIntegrationTests
 {
     private const string Tree = "observer-shipping";
+    private const string CounterTree = "observer-shipping-counter";
     private const string Peer = "observer-peer";
 
     [Test]
@@ -60,6 +61,44 @@ public sealed class ObserverAliasShippingIntegrationTests
         }
     }
 
+    [Test]
+    public async Task A_counter_increment_on_a_resized_tree_is_shipped_once()
+    {
+        // #7034: the increment went to the log under the logical name, which the shipper no longer reads
+        // after the resize, so a peer never received it.
+        var builder = new TestClusterBuilder(1);
+        builder.AddSiloBuilderConfigurator<Configurator>();
+        await using var cluster = builder.Build();
+        await cluster.DeployAsync();
+        try
+        {
+            var probe = cluster.Silos.OfType<InProcessSiloHandle>().Single().SiloHost.Services.GetRequiredService<Probe>();
+            var counter = cluster.GrainFactory.GetGrain<ILattice>(CounterTree).GCounter("key");
+            var shipper = cluster.GrainFactory.GetGrain<IReplicationShipperGrain>($"{CounterTree}/{Peer}");
+            await counter.IncrementAsync("before");
+            await shipper.IsShippingPausedAsync();
+            Assert.That(probe.Sent.Count(r => r.Key == "key"), Is.EqualTo(1), "precondition: the increment before the resize is shipped");
+
+            var resize = cluster.GrainFactory.GetGrain<ITreeResizeGrain>(CounterTree);
+            await resize.ResizeAsync(64, 64);
+            await resize.RunResizePassAsync();
+            Assert.That(await cluster.GrainFactory.GetLatticeRegistry().ResolveAsync(CounterTree), Is.Not.EqualTo(CounterTree));
+            await shipper.IsShippingPausedAsync();
+            probe.Sent.Clear();
+
+            await counter.IncrementAsync("after");
+            await shipper.IsShippingPausedAsync();
+            await shipper.IsShippingPausedAsync();
+            var shipped = probe.Sent.Where(r => r.Key == "key").ToArray();
+            Assert.That(shipped, Has.Length.EqualTo(1));
+            Assert.That(shipped[0].TreeId, Is.EqualTo(CounterTree));
+        }
+        finally
+        {
+            await cluster.StopAllSilosAsync();
+        }
+    }
+
     private sealed class Probe(IWalRecordEncoder encoder) : IIncomingGrainCallFilter, IReplicationTransport, IReplogSink
     {
         public ConcurrentQueue<WalRecord> Sent { get; } = new();
@@ -83,7 +122,7 @@ public sealed class ObserverAliasShippingIntegrationTests
 
         public Task<ReplicationAck> SendAsync(ReplicationBatch batch, CancellationToken cancellationToken)
         {
-            Assert.That(batch.TreeName, Is.EqualTo(Tree));
+            Assert.That(batch.TreeName, Is.EqualTo(Tree).Or.EqualTo(CounterTree));
             foreach (var entry in batch.EncodedEnvelope!.Value.EncodedEntries.Span)
             {
                 Sent.Enqueue(encoder.Decode(entry, batch.TreeName));
@@ -102,7 +141,7 @@ public sealed class ObserverAliasShippingIntegrationTests
             siloBuilder.AddLatticeReplication(options =>
             {
                 options.ClusterId = "observer-source";
-                options.ReplicatedTrees = new Dictionary<string, LatticeMergeMode> { [Tree] = LatticeMergeMode.LwwRegister };
+                options.ReplicatedTrees = new Dictionary<string, LatticeMergeMode> { [Tree] = LatticeMergeMode.LwwRegister, [CounterTree] = LatticeMergeMode.GCounter };
                 options.ReplicationPeers = [Peer];
                 options.ReplogPartitions = 1;
                 options.ShipPhaseTimerPeriod = TimeSpan.FromHours(1);

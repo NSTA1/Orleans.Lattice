@@ -1,0 +1,12 @@
+# Pairs with StoredReachesTheLog.
+MODULE: TrimIgnoresThePin
+TARGET: StoredReachesTheLog
+CLASS: Invariant
+SUMMARY: the log is trimmed past the pin
+PERTURBS: Trim
+
+--- FIND
+    /\ trim' = pin
+--- REPLACE
+    /\ trim' = head
+--- END

@@ -10,8 +10,8 @@ PERTURBS: Compact
 
 --- FIND
     /\ ~young
-    /\ row' = [row EXCEPT ![s][k2] = Reaped]
+    /\ row[s][k] = SagaD => sg = "done"
 --- REPLACE
 \* MUTATION: a young tombstone is reaped too.
-    /\ row' = [row EXCEPT ![s][k2] = Reaped]
+    /\ row[s][k] = SagaD => sg = "done"
 --- END

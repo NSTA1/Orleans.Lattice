@@ -1,0 +1,14 @@
+# Pairs with ForgottenKeysGo.
+MODULE: CandidateIsDropped
+TARGET: ForgottenKeysGo
+CLASS: Invariant
+SUMMARY: a key that is to be deleted is dropped and never asked for
+PERTURBS: AskParent
+
+--- FIND
+    /\ ask' = [key |-> k, leaf |-> l, best |-> 0]
+    /\ UNCHANGED <<donor, surv, late, noted, held, copied, cur, page, upTo, cand,
+--- REPLACE
+    /\ cand' = cand \ {k}
+    /\ UNCHANGED <<donor, surv, late, noted, held, copied, cur, page, upTo, ask,
+--- END

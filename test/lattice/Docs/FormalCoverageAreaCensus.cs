@@ -76,11 +76,11 @@ internal static class FormalCoverageAreaCensus
         new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
         {
             ["Single-cluster atomic commit"] = ["AtomicCommit"],
-            ["WAL durability lifecycle"] = ["WalDurability", "WalMove", "WalPinRetirement", "WalAppendEpoch", "WalHandOffFence", "WalRoutingFloor", "WalBulkSwitch", "WalLiveAdvanceCore", "WalLiveAdvanceComposite"],
+            ["WAL durability lifecycle"] = ["WalDurability", "WalMove", "WalPinRetirement", "WalAppendEpoch", "WalHandOffFence", "WalRangeDeleteWindow", "WalRoutingFloor", "WalBulkSwitch", "WalLiveAdvanceCore", "WalLiveAdvanceComposite", "DeferredReplayWork", "WalDeleteOrder", "WalCarriedPrepares", "WalBirthPosition", "WalDivisionPosition", "WalEmptyPin", "WalReopenPastGap", "WalSnapshotStore", "WalTwoPhaseCommit"],
             ["Shard ownership"] =
             [
-                "ShardOwnership", "ShardOwnershipCrdt", "ShardOwnershipCutover", "ShardOwnershipFold",
-                "ShardOwnershipRetention", "ShardOwnershipReuse",
+                "FoldComparison", "ShardOwnership", "ShardOwnershipAdmission", "ShardOwnershipCounter", "ShardOwnershipCrdt", "ShardOwnershipCutover",
+                "ShardOwnershipFold", "ShardOwnershipRangeDelete", "ShardOwnershipRetention", "ShardOwnershipReuse",
             ],
             ["Cross-cluster atomic visibility"] = ["AtomicCommitCrossCluster"],
             ["Replication convergence"] =
@@ -88,7 +88,7 @@ internal static class FormalCoverageAreaCensus
             ["Backup and restore"] =
                 ["BackupCapture", "BackupCutover", "BackupIdClaim", "BackupIncremental", "BackupProvenance", "BackupRestore", "BackupRetention"],
             ["B+ tree topology"] =
-                ["BPlusCascade", "BPlusReclaimRecovery", "BPlusTopology", "SplitGateCycles", "SplitLink", "SplitLinkTurns"],
+                ["BPlusCascade", "BPlusReclaimRecovery", "BPlusTopology", "DivisionReads", "DivisionTransfer", "DivisionTurns", "RebuildDivision", "ResumedDivision", "SecondDivision", "SplitGateCycles", "SplitLink", "SplitLinkTurns"],
             ["Materialised-view tail and lifecycle"] = ["MaterialisedViewTail"],
             ["Tree lifecycle composition"] = ["TreeLifecycle", "TreeLifecycleAdmission"],
             ["Anti-entropy remediation"] = ["AntiEntropy"],

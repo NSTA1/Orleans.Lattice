@@ -33,20 +33,21 @@ namespace Orleans.Lattice.Storage.AzureTable;
 /// </para>
 /// <list type="bullet">
 ///   <item><description>
-///     <b>Rolls forward</b> orphans whose <c>startOffset</c>
-///     contiguously extends the current TAIL (no gap below them);
-///     these are the writes that lost only the phase-2 commit and
-///     are otherwise durable. Their missing manifest rows are added
-///     in strict offset order, their candidate-rows are deleted, and
-///     TAIL is advanced.
+///     <b>Rolls forward</b> every orphan above the current TAIL whose
+///     entry rows are stored, lowest first, also across a gap: these
+///     are the writes that lost only the phase-2 commit. Their missing
+///     manifest rows are added in strict offset order, their
+///     candidate-rows are deleted, and TAIL is advanced past them, all
+///     in one conditional transaction per chunk. A gap stays a hole
+///     that readers skip.
 ///   </description></item>
 ///   <item><description>
-///     <b>Rolls back</b> orphans below or above a gap; the batch
-///     partition is fully deleted and the candidate-row is deleted
-///     because the producer's WAL grain restarts at <c>TAIL + 1</c>
-///     and would otherwise observe an unreferenced batch sitting
-///     above the offset it expects to be the next monotonic append
-///     slot.
+///     <b>Rolls back</b> only what can no longer be committed: an
+///     orphan that starts at or below the end of a batch already
+///     committed or taken. Its rows are deleted after TAIL has moved
+///     past its start, so no writer is given that start again and a
+///     slow delete cannot take rows stored later (issue #7017). A
+///     candidate-row whose entry rows were not seen is deleted alone.
 ///   </description></item>
 /// </list>
 /// <para>
@@ -119,13 +120,12 @@ public sealed partial class AzureTableWalStorageProvider
                     var resultingTail = await ReconcileOnceAsync(table, manifestPartitionKey, treeId, shardIndex, cancellationToken)
                         .ConfigureAwait(false);
 
-                    // With the D-mode discovery scan, the pass has seen every
-                    // batch partition above TAIL and kept none above the
-                    // resulting TAIL, so it is the written bound. Without it,
-                    // the next append reads the bound afresh.
+                    // The pass has seen every batch partition above TAIL and left
+                    // none starting above the resulting TAIL, so it is the
+                    // written bound.
                     // The pass may have written TAIL itself, so the commit fence is
                     // reset with the guard and refilled by the next read (issue #5810).
-                    activity.Fence.Reset(activity.Overlap, _options.EliminateCandidateRowOnHotPath ? resultingTail : null);
+                    activity.Fence.Reset(activity.Overlap, resultingTail);
 
                     await ReclaimFailedBatchesAsync(table, activity, manifestPartitionKey, treeId, shardIndex, resultingTail, cancellationToken)
                         .ConfigureAwait(false);
@@ -151,7 +151,7 @@ public sealed partial class AzureTableWalStorageProvider
     /// Deletes the entry rows of each batch whose phase-2 commit failed on this
     /// instance and that can no longer become visible: it starts at or below
     /// <paramref name="resultingTail"/>, so no reconciliation will ever roll it
-    /// forward (only a batch starting at <c>TAIL + 1</c> is), and it has no manifest
+    /// forward (only a batch starting above <c>TAIL</c> is), and it has no manifest
     /// row, so nothing reads it. That is the batch a stale writer's refused commit
     /// leaves below a successor's <c>TAIL</c> (issue #5810), which the discovery scan,
     /// confined to partitions above <c>TAIL</c>, never sees. A batch this pass rolled
@@ -184,9 +184,8 @@ public sealed partial class AzureTableWalStorageProvider
             var (start, _) = failed[i];
             if (start > resultingTail)
             {
-                // Not reclaimable yet, but still this instance's failed batch: keep
-                // the record so a reissue of its offsets can prove ownership of the
-                // rows it collides with (issue #6537).
+                // Not reclaimable yet: its rows may still land above TAIL, where a
+                // later reconciliation rolls them forward.
                 activity.FailedBatches.Add(start, failed[i].EndInclusive);
                 continue;
             }
@@ -272,16 +271,14 @@ public sealed partial class AzureTableWalStorageProvider
         int shardIndex,
         CancellationToken cancellationToken)
     {
-        // Step 1: discover orphans. The C-row scan is always run
-        // first so a silo upgraded from the legacy mode (where every
-        // in-flight batch stamped a C-row) finds and reconciles every
-        // pre-upgrade orphan. When
-        // EliminateCandidateRowOnHotPath is on, the C-row scan
-        // returns nothing for batches appended in the new mode, and
-        // the supplementary discovery scan below enumerates batch
-        // partitions above TAIL to find them. The two scans are
-        // unioned and sorted by start offset before planning so the
-        // planner sees a single ascending sequence.
+        // Step 1: discover orphans. The C-row scan finds the batches
+        // stamped with EliminateCandidateRowOnHotPath off, and the
+        // partition scan the stored entry rows above TAIL. Both run in
+        // both modes: a C-row can be missing (its write failed, or the
+        // batch was appended in the other mode), and it does not prove
+        // that the batch's rows were stored, because the two are written
+        // concurrently. The scans are unioned and sorted by start offset
+        // so the planner sees a single ascending sequence.
         var orphans = await ReadOutstandingCandidatesAsync(
             table, manifestPartitionKey, treeId, shardIndex, cancellationToken).ConfigureAwait(false);
 
@@ -291,32 +288,9 @@ public sealed partial class AzureTableWalStorageProvider
         // can never lower a TAIL a concurrent committer advanced.
         var (currentTail, tailETag) = await ReadTailAsync(table, manifestPartitionKey, cancellationToken).ConfigureAwait(false);
 
-        if (_options.EliminateCandidateRowOnHotPath)
-        {
-            var partitionScanOrphans = await ReadOutstandingBatchPartitionsAboveTailAsync(
-                table, treeId, shardIndex, currentTail, cancellationToken).ConfigureAwait(false);
-            if (partitionScanOrphans.Count > 0)
-            {
-                // Merge while filtering duplicates by StartOffset: a
-                // pre-upgrade orphan can have *both* a C-row and a
-                // batch partition, in which case the C-row form wins
-                // (its HasCandidateRow = true triggers the C-delete in
-                // CommitRollForwardAsync / RollBackOrphanAsync).
-                var existingStarts = new HashSet<long>(orphans.Count);
-                for (var i = 0; i < orphans.Count; i++)
-                {
-                    existingStarts.Add(orphans[i].StartOffset);
-                }
-                for (var i = 0; i < partitionScanOrphans.Count; i++)
-                {
-                    if (existingStarts.Add(partitionScanOrphans[i].StartOffset))
-                    {
-                        orphans.Add(partitionScanOrphans[i]);
-                    }
-                }
-                orphans.Sort(static (a, b) => a.StartOffset.CompareTo(b.StartOffset));
-            }
-        }
+        var stored = await ReadOutstandingBatchPartitionsAboveTailAsync(
+            table, treeId, shardIndex, currentTail, cancellationToken).ConfigureAwait(false);
+        MergeStoredBatches(orphans, stored, currentTail);
 
         // Step 2: fold in manifest rows above TAIL. A batch "orphaned"
         // above TAIL can in fact be committed - its M-row landed but
@@ -335,15 +309,13 @@ public sealed partial class AzureTableWalStorageProvider
             return currentTail;
         }
 
-        // Step 3: plan rollforward vs rollback. The rollforward set
-        // is the prefix of orphans whose start offsets are contiguous
-        // with the current tail; everything after the first
-        // contiguity break is rolled back.
+        // Step 3: plan rollforward vs rollback; see PlanReconciliation.
         var plan = PlanReconciliation(currentTail, orphans);
 
-        // Step 4: execute the plan. Rollforward first so the manifest
-        // reflects every salvageable batch before the rollback step
-        // deletes the unsalvageable ones; this also lets the
+        // Step 4: execute the plan. Rollforward first: it moves TAIL past
+        // every batch the rollback step then deletes, which fences other
+        // writers and keeps those starts from being issued again (issue
+        // #7017). It also lets the
         // grain-side OnActivateAsync observe the new TAIL even if a
         // subsequent rollback fails on a transient I/O error.
         if (plan.RollForward.Count == 0)
@@ -430,20 +402,26 @@ public sealed partial class AzureTableWalStorageProvider
     /// manifest row's <c>Offset</c>. Such a batch is never rolled back
     /// and never has its manifest row re-added.
     /// </para>
+    /// <para>
+    /// <see cref="HasRows"/> is <see langword="false"/> for a candidate-row
+    /// above TAIL whose entry rows the pass did not see. It is never
+    /// committed, and only its candidate-row is deleted: rows stored at its
+    /// start since are not this batch's leftovers.
+    /// </para>
     /// </summary>
     internal readonly record struct OrphanBatch(
         long StartOffset,
         long EndOffsetInclusive,
         string BatchPartitionKey,
         bool HasCandidateRow,
-        bool AlreadyCommitted = false);
+        bool AlreadyCommitted = false,
+        bool HasRows = true);
 
     /// <summary>
     /// The decision the reconciliation algorithm renders for a shard.
-    /// <see cref="RollForward"/> is the prefix of orphans whose start
-    /// offsets are contiguous with <see cref="ResultingTail"/>;
-    /// <see cref="RollBack"/> is everything after the first
-    /// contiguity break.
+    /// <see cref="RollForward"/> is committed in ascending start order and
+    /// ends at <see cref="ResultingTail"/>; <see cref="RollBack"/> is
+    /// deleted afterwards.
     /// </summary>
     internal readonly record struct ReconciliationPlan(
         long ResultingTail,
@@ -451,14 +429,52 @@ public sealed partial class AzureTableWalStorageProvider
         IReadOnlyList<OrphanBatch> RollBack);
 
     /// <summary>
+    /// Folds the batches whose entry rows are stored above
+    /// <paramref name="currentTail"/> into the candidate-rows: a batch found by
+    /// both keeps its candidate-row flag and takes its end from the rows, and a
+    /// candidate above TAIL without rows loses <see cref="OrphanBatch.HasRows"/>.
+    /// The result is sorted by start offset.
+    /// </summary>
+    internal static void MergeStoredBatches(List<OrphanBatch> candidates, IReadOnlyList<OrphanBatch> stored, long currentTail)
+    {
+        if (candidates.Count == 0)
+        {
+            candidates.AddRange(stored);
+        }
+        else
+        {
+            var storedByStart = stored.ToDictionary(s => s.StartOffset);
+            for (var i = 0; i < candidates.Count; i++)
+            {
+                if (storedByStart.Remove(candidates[i].StartOffset, out var batch))
+                {
+                    candidates[i] = batch with { HasCandidateRow = true };
+                }
+                else if (candidates[i].StartOffset > currentTail)
+                {
+                    candidates[i] = candidates[i] with { HasRows = false };
+                }
+            }
+
+            candidates.AddRange(storedByStart.Values);
+        }
+
+        candidates.Sort(static (a, b) => a.StartOffset.CompareTo(b.StartOffset));
+    }
+
+    /// <summary>
     /// Pure-logic planner: given the current TAIL and the orphan
     /// batches discovered for the shard (sorted ascending by start
     /// offset, with their entry-derived end offsets already
     /// recovered), decides which orphans to roll forward and which
-    /// to roll back. Strictly contiguous orphans (no gap below them)
-    /// roll forward; everything after the first contiguity break
-    /// rolls back. Exposed internally so unit tests can pin the
-    /// algorithm without a live Azure Tables endpoint.
+    /// to roll back. An orphan rolls forward when its rows are stored and
+    /// it starts above TAIL and above the end of every batch taken before
+    /// it, whether or not there is a gap below it: its append may have been
+    /// confirmed, and TAIL moves past it so that its offsets are never
+    /// issued again (issue #7017). Two uncommitted batches that overlap
+    /// cannot both be read, so the lower one is taken; one that overlaps a
+    /// committed batch is never taken. Exposed internally so unit tests can
+    /// pin the algorithm without a live Azure Tables endpoint.
     /// </summary>
     internal static ReconciliationPlan PlanReconciliation(long currentTail, IReadOnlyList<OrphanBatch> orphansAscending)
     {
@@ -468,65 +484,47 @@ public sealed partial class AzureTableWalStorageProvider
             return new ReconciliationPlan(currentTail, Array.Empty<OrphanBatch>(), Array.Empty<OrphanBatch>());
         }
 
-        // Pre-size both lists at the upper bound (every orphan ends up
-        // on one side or the other). Activation-only, but avoids the
-        // capacity-doubling churn on the dominant rollforward case where
-        // every orphan is contiguous.
         var rollForward = new List<OrphanBatch>(orphansAscending.Count);
-        var rollBack = new List<OrphanBatch>(orphansAscending.Count);
+        var rollBack = new List<OrphanBatch>();
         var resultingTail = currentTail;
-        var contiguityBroken = false;
 
         for (var i = 0; i < orphansAscending.Count; i++)
         {
             var orphan = orphansAscending[i];
-            if (orphan.AlreadyCommitted)
+
+            // A committed manifest row is authoritative: it is never rolled back
+            // (that would strand an M-row over deleted entries). CommitRollForwardAsync
+            // skips its M-row add and only tidies any leftover candidate-row.
+            // EndOffsetInclusive < StartOffset is malformed and never advances TAIL.
+            if (orphan.AlreadyCommitted
+                || (orphan.HasRows
+                    && orphan.StartOffset > resultingTail
+                    && orphan.EndOffsetInclusive >= orphan.StartOffset
+                    && !OverlapsLaterCommittedBatch(orphansAscending, i)))
             {
-                // A committed manifest row is authoritative: it is never
-                // rolled back (that would strand an M-row over deleted
-                // entries) and it re-anchors contiguity at its end, the
-                // same way the PhaseTwoWorker's monotonic TAIL does.
-                // CommitRollForwardAsync skips its M-row add and only
-                // tidies any leftover candidate-row.
                 rollForward.Add(orphan);
                 resultingTail = Math.Max(resultingTail, orphan.EndOffsetInclusive);
-                contiguityBroken = false;
-                continue;
-            }
-
-            if (orphan.EndOffsetInclusive < orphan.StartOffset)
-            {
-                // Defensive: an orphan with end < start is malformed;
-                // route it to rollback so the planner never advances
-                // TAIL past nonsense.
-                rollBack.Add(orphan);
-                contiguityBroken = true;
-                continue;
-            }
-
-            if (contiguityBroken)
-            {
-                rollBack.Add(orphan);
-                continue;
-            }
-
-            // Contiguity holds iff the orphan begins exactly at
-            // resultingTail + 1 (or at offset 0 when there is no
-            // committed tail yet).
-            var expectedStart = resultingTail + 1L;
-            if (orphan.StartOffset == expectedStart)
-            {
-                rollForward.Add(orphan);
-                resultingTail = orphan.EndOffsetInclusive;
             }
             else
             {
-                contiguityBroken = true;
                 rollBack.Add(orphan);
             }
         }
 
         return new ReconciliationPlan(resultingTail, rollForward, rollBack);
+    }
+
+    private static bool OverlapsLaterCommittedBatch(IReadOnlyList<OrphanBatch> orphansAscending, int index)
+    {
+        for (var i = index + 1; i < orphansAscending.Count && orphansAscending[i].StartOffset <= orphansAscending[index].EndOffsetInclusive; i++)
+        {
+            if (orphansAscending[i].AlreadyCommitted)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -641,8 +639,7 @@ public sealed partial class AzureTableWalStorageProvider
     /// M-row insert and TAIL upsert, so a C-row's continued
     /// existence post-restart is exactly the orphan signal. The
     /// C-row's <c>Offset</c> column carries
-    /// <c>endOffsetInclusive</c> so the reconciler does not need to
-    /// read the orphan's entry rows. Returns the list in ascending
+    /// <c>endOffsetInclusive</c>. Returns the list in ascending
     /// start-offset order because the row keys
     /// (<c>C{startOffset:D19}</c>) sort lexicographically and Azure
     /// Tables returns query results in ascending row-key order.
@@ -688,14 +685,9 @@ public sealed partial class AzureTableWalStorageProvider
     }
 
     /// <summary>
-    /// D-mode discovery scan: enumerates batch partitions whose
-    /// <c>startOffset</c> is strictly greater than the persisted
-    /// <c>TAIL</c>. Used when
-    /// <see cref="AzureTableWalStorageOptions.EliminateCandidateRowOnHotPath"/>
-    /// is on - the hot path no longer writes a C-row, so the C-row
-    /// scan returns nothing for batches appended in that mode and the
-    /// reconciler discovers orphans by their batch partition keys
-    /// instead. <c>startOffset</c> is parsed from the partition-key
+    /// Discovery scan: enumerates batch partitions with stored entry rows
+    /// whose <c>startOffset</c> is strictly greater than the persisted
+    /// <c>TAIL</c>. <c>startOffset</c> is parsed from the partition-key
     /// suffix; <c>endOffsetInclusive</c> is recovered by reading the
     /// max entry row-key in the orphan's batch partition.
     /// <para>
@@ -802,7 +794,7 @@ public sealed partial class AzureTableWalStorageProvider
     /// <c>UpdateReplace</c> against the ETag read at the start of the
     /// pass, or an <c>Add</c> when no TAIL existed, and each later chunk
     /// against the ETag the previous chunk left. Each chunk raises TAIL
-    /// to the end of the contiguous prefix it has committed, and the
+    /// to the end of the last batch it has committed, and the
     /// last to <paramref name="resultingTail"/>, never below
     /// <paramref name="currentTail"/>. A TAIL that a concurrent committer
     /// moved in between therefore fails the next chunk with 412 / 409 -
@@ -863,8 +855,8 @@ public sealed partial class AzureTableWalStorageProvider
                         }));
                 }
 
-                // The rollforward set is contiguous from TAIL in ascending
-                // order, so the highest end committed so far is a gap-free TAIL.
+                // The rollforward set is in ascending order, so every batch
+                // below the highest end committed so far is committed too.
                 chunkTail = Math.Max(chunkTail, rollForward[j].EndOffsetInclusive);
             }
 
@@ -930,9 +922,12 @@ public sealed partial class AzureTableWalStorageProvider
         OrphanBatch orphan,
         CancellationToken cancellationToken)
     {
-        var entryFilter =
-            $"PartitionKey eq '{Escape(orphan.BatchPartitionKey)}' and RowKey ge '{EntryRowKeyPrefix}' and RowKey lt 'F'";
-        await DeletePartitionInChunksAsync(table, entryFilter, cancellationToken).ConfigureAwait(false);
+        if (orphan.HasRows)
+        {
+            var entryFilter =
+                $"PartitionKey eq '{Escape(orphan.BatchPartitionKey)}' and RowKey ge '{EntryRowKeyPrefix}' and RowKey lt 'F'";
+            await DeletePartitionInChunksAsync(table, entryFilter, cancellationToken).ConfigureAwait(false);
+        }
 
         if (!orphan.HasCandidateRow)
         {

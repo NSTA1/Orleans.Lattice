@@ -28,4 +28,27 @@ internal readonly record struct LeafBaselinePendingEntry(
     [property: Id(1)] string Key,
     [property: Id(2)] LwwValue<byte[]> Value,
     [property: Id(3)] byte[]? Delta,
-    [property: Id(4)] LatticeMergeMode Mode);
+    [property: Id(4)] LatticeMergeMode Mode)
+{
+    /// <summary>
+    /// Whether the frozen leaf gave the prepare its stamp itself, so that a delete's stamp can be
+    /// compared with it (issue #7006). <see langword="false"/> from a silo that predates the member.
+    /// </summary>
+    [Id(5)] public bool StampedHere { get; init; }
+
+    /// <summary>
+    /// The shard that logged a prepare with a stamp from elsewhere (see <see cref="CarriedPrepareRecord"/>),
+    /// or <see langword="null"/> for any other prepare, and from a silo that predates the member.
+    /// </summary>
+    [Id(6)] public int? CarriedShard { get; init; }
+
+    /// <summary>The log partition of that record.</summary>
+    [Id(7)] public int CarriedPartition { get; init; }
+
+    /// <summary>The offset of that record.</summary>
+    [Id(8)] public long CarriedOffset { get; init; }
+
+    /// <summary>The three together. A method, so that no serializer takes it for a member.</summary>
+    internal CarriedPrepareRecord? Carried() =>
+        CarriedShard is { } shard ? new(shard, CarriedPartition, CarriedOffset) : null;
+}

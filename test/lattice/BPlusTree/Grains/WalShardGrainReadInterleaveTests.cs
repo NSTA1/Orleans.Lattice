@@ -141,9 +141,12 @@ public class WalShardGrainReadInterleaveTests
     {
         var cut = typeof(IWalShardGrain).GetMethod(nameof(IWalShardGrain.GetSplitCutAsync));
         var head = typeof(IWalShardGrain).GetMethod(nameof(IWalShardGrain.GetReadableHeadAsync));
+        var settled = typeof(IWalShardGrain).GetMethod(nameof(IWalShardGrain.ReadSettledAsync));
 
         Assert.Multiple(() =>
         {
+            Assert.That(settled!.GetCustomAttribute<AlwaysInterleaveAttribute>(), Is.Not.Null,
+                "An opening leaf asks for the settled records because an append is open; it must not queue behind it.");
             Assert.That(cut!.GetCustomAttribute<AlwaysInterleaveAttribute>(), Is.Not.Null,
                 "Every leaf reads the cut on each activation and stall drive; it must not queue behind a flush.");
             Assert.That(head!.GetCustomAttribute<AlwaysInterleaveAttribute>(), Is.Not.Null,

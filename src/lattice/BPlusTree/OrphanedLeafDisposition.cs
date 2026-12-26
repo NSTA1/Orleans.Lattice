@@ -30,9 +30,11 @@ public enum OrphanedLeafDisposition
     Repairable = 1,
 
     /// <summary>
-    /// REFUSAL. At least one key the orphan holds is not readable from the
-    /// descent-reachable leaf that owns its range, so unsplicing it could
-    /// discard the only surviving copy of a row.
+    /// REFUSAL. At least one key the orphan holds is not among the own rows of
+    /// a descent-reachable leaf whose range covers it, so unsplicing it could
+    /// discard the only surviving copy of a row. A leaf that answers for a key
+    /// outside its range, or while it is dividing, may be passing the read on to
+    /// the orphan, so such an answer proves nothing.
     /// <para>
     /// This is the load-bearing safety check. The one orphan pair ever
     /// measured held keys that <em>were</em> duplicated on live leaves, but
@@ -53,17 +55,22 @@ public enum OrphanedLeafDisposition
 
     /// <summary>
     /// REFUSAL. The leaf carries split, seal, or prepared-transaction state
-    /// that could still resurrect rows, or a mutation was in flight on it. The
-    /// second is itself surprising - nothing should route a write to a leaf no
-    /// descent reaches - and is reported rather than reasoned past.
+    /// that could still resurrect rows, a mutation was in flight on it, or its
+    /// predecessor has a division that has not ended.
+    /// <para>
+    /// Also reported for a leaf, usually an empty one, whose key range no
+    /// descent-reachable leaf covers. Its predecessor then passes reads and
+    /// writes of that range on to it, so it is in use although no descent
+    /// reaches it. The silo log names the leaf and what to do.
+    /// </para>
     /// </summary>
     RefusedBlockingState = 4,
 
     /// <summary>
     /// REFUSAL. The chain moved underneath the pass: the predecessor no longer
-    /// pointed at this leaf when the unsplice was attempted, so a split landed
-    /// during the repair. Nothing was mutated, and a later pass sees a settled
-    /// topology.
+    /// pointed at this leaf when the unsplice was attempted, or it or a leaf
+    /// that holds copies of the rows began to divide during the repair. Nothing
+    /// was mutated, and a later pass sees a settled topology.
     /// </summary>
     RefusedChainRace = 5,
 

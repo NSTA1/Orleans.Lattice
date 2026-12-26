@@ -1,0 +1,13 @@
+# Pairs with AcknowledgedKept.
+MODULE: CompactionDuringTheBatch
+TARGET: AcknowledgedKept
+CLASS: Invariant
+SUMMARY: compaction removes a tombstone while the batch is still being told
+PERTURBS: Compact
+
+--- FIND
+    /\ sg \in {"done", "gone"}
+    /\ row[s].at # 0
+--- REPLACE
+    /\ row[s].at # 0
+--- END

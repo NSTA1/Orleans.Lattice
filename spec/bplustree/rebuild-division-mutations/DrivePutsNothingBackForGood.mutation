@@ -1,0 +1,21 @@
+# Pairs with OpenLeafHoldsItsRows. Only the snapshot has the other rows.
+MODULE: DrivePutsNothingBackForGood
+TARGET: OpenLeafHoldsItsRows
+CLASS: Invariant
+SUMMARY: a drive reopens the emptied leaf with what the log still holds
+PERTURBS: DrivePutsBack
+
+--- FIND
+DrivePutsBack ==
+    /\ act = "emptied"
+    /\ cache' = cache \cup Logged(Declared, tail)
+    /\ cache' # cache
+    /\ UNCHANGED <<act, lock,
+--- REPLACE
+DrivePutsBack ==
+    /\ act = "emptied"
+    /\ cache' = cache \cup Logged(Declared, tail)
+    /\ cache' # cache
+    /\ act' = "up"
+    /\ UNCHANGED <<lock,
+--- END

@@ -1,0 +1,13 @@
+# Pairs with AcknowledgedKept. The last copy may have passed it.
+MODULE: LaterWriteToAFrozenOwner
+TARGET: AcknowledgedKept
+CLASS: Invariant
+SUMMARY: a frozen source takes a write
+PERTURBS: Later
+
+--- FIND
+    /\ Gate(owner, 0)
+    /\ later'
+--- REPLACE
+    /\ later'
+--- END

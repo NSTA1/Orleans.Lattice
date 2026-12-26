@@ -1,0 +1,14 @@
+# Pairs with ConfirmedKept.
+MODULE: ResyncDeletesBelowTail
+TARGET: ConfirmedKept
+CLASS: Invariant
+SUMMARY: the resync deletes the rows of a batch that the manifest names
+PERTURBS: Resync
+
+--- FIND
+    /\ Moving(i) = {}
+    /\ Reconciles(i, rows, mani, tail, failed[i])
+--- REPLACE
+    /\ Moving(i) = {}
+    /\ Reconciles(i, rows, [o \in Offs |-> None], tail, Offs) \* MUTATION
+--- END

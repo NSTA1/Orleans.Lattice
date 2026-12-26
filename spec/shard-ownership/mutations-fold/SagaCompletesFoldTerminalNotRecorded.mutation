@@ -7,8 +7,8 @@ SUMMARY: the broadcast does not record the shards it visited, so the saga never 
 PERTURBS: SagaTerminal
 
 --- FIND
-    /\ told' = told \cup {s}
+       IN /\ told' = (told \cup {s}) \ {x \in Shards : sent(x) # {}}
 --- REPLACE
 \* MUTATION: the visit is not recorded.
-    /\ told' = told
+       IN /\ told' = told
 --- END

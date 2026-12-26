@@ -149,6 +149,11 @@ public interface ILattice : IGrainWithStringKey
     /// through the registry's global fallback without per-tree registration.
     /// <see cref="LatticeMergeMode.LwwRegister"/> is rejected with
     /// <see cref="ArgumentException"/>.
+    /// <para>
+    /// A delta that arrives while a delete of the same key is being written to the log waits for
+    /// that write, normally some milliseconds and at most until it times out
+    /// (<see cref="LatticeOptions.WalFlushTimeout"/>, <see cref="LatticeOptions.WalAppendDispatchTimeout"/>).
+    /// </para>
     /// </summary>
     /// <param name="key">The key to apply the delta against.</param>
     /// <param name="mode">The CRDT merge mode declaring the delta's typed shape.</param>
@@ -212,6 +217,10 @@ public interface ILattice : IGrainWithStringKey
     /// the affected keys rather than assume the batch has quiesced. When no branch
     /// faults the call still awaits every one of them, because the per-entry
     /// <c>Set</c> events are published only once all shard writes have committed.
+    /// A fault that the call answers by sending the batch again itself, such as a
+    /// moved shard, is no failure: the call first waits for the other branches, within
+    /// <see cref="LatticeOptions.SetManyFanOutBudget"/>, so that none of them can land
+    /// after the batch was acknowledged.
     /// </para>
     /// <para>
     /// <b>Partial admission.</b> A batch refused with
@@ -502,7 +511,17 @@ public interface ILattice : IGrainWithStringKey
     /// Deletes all keys within the lexicographic range [<paramref name="startInclusive"/>, <paramref name="endExclusive"/>)
     /// by walking the leaf chain and tombstoning matching entries in bulk.
     /// Returns the total number of keys that were tombstoned across all shards.
+    /// While a shard split or merge is moving keys, the number can be wrong for the keys it moves:
+    /// some may be counted twice or not at all.
+    /// <para>
+    /// A value written at the same time as the delete either stays or is deleted with the range.
+    /// </para>
     /// </summary>
+    /// <exception cref="TimeoutException">
+    /// The tree's shards were still being split or merged after the delete's budget for that
+    /// ran out, or the call timed out. Part of the range may have been deleted. Repeating the
+    /// call is safe.
+    /// </exception>
     Task<int> DeleteRangeAsync(string startInclusive, string endExclusive, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -517,6 +536,11 @@ public interface ILattice : IGrainWithStringKey
     /// <c>DeleteRangeAsync&lt;T&gt;</c> extension, which compiles the predicate
     /// expression to IR.
     /// </summary>
+    /// <exception cref="TimeoutException">
+    /// The tree's shards were still being split or merged after the delete's budget for that
+    /// ran out, or the call timed out. Part of the range may have been deleted. Repeating the
+    /// call is safe.
+    /// </exception>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     Task<int> DeleteRangeWherePredicateAsync(LatticePredicateNode predicate, string startInclusive, string endExclusive, CancellationToken cancellationToken = default);
 
@@ -851,8 +875,9 @@ public interface ILattice : IGrainWithStringKey
     /// </para>
     /// <para>
     /// In both modes the destination is registered with the source's shard map
-    /// and split allocation mark, captured when the snapshot starts, and the
-    /// copy - and online the shadow forward - addresses every physical shard
+    /// and split allocation mark, captured once no shard split or consolidation
+    /// is running - the snapshot waits for one, and none starts until it ends -
+    /// and the copy - and online the shadow forward - addresses every physical shard
     /// that map routes to, including one an adaptive shard split added above
     /// the pinned shard count, writing each into the destination shard with the
     /// same index. An entry is copied only when the map routes its key to the

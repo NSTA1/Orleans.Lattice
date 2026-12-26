@@ -1,0 +1,13 @@
+# Pairs with CommittedBatchSeen. The prepare lands after the fold has ended and the slot has moved on
+# to a third shard, which never hears of it. The batch commits, and the key shows its old value.
+MODULE: StoredPrepareNeverForwarded
+TARGET: CommittedBatchSeen
+CLASS: Invariant
+SUMMARY: a survivor never forwards a prepare it has accepted
+PERTURBS: Store
+
+--- FIND
+           on == IF msg.op # 0 /\ adm[s] = msg.op /\ Stamped THEN 0 ELSE Given(s)
+--- REPLACE
+           on == 0 \* MUTATION: what was accepted stays here
+--- END

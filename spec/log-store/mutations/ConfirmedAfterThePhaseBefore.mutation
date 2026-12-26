@@ -1,0 +1,18 @@
+# Pairs with ConfirmedKept. Its own phase 2 fails or never runs. The resync finds TAIL past it and
+# deletes it.
+MODULE: ConfirmedAfterThePhaseBefore
+TARGET: ConfirmedKept
+CLASS: Invariant
+SUMMARY: reproduces production before #7016 was fixed: a batch is confirmed when its rows are stored and the batch that reached phase 2 before it is committed
+
+--- FIND
+SaysStored(w) == IF silo[w] \in OldSilos THEN OldSaysStored(w) ELSE ph[w] = "committed"
+--- REPLACE
+SaysStored(w) == OldSaysStored(w) \* MUTATION: every silo
+--- END
+
+--- FIND
+SaysFailed(w) == IF silo[w] \in OldSilos THEN OldSaysFailed(w) ELSE ph[w] \in {"refused", "norows", "late"}
+--- REPLACE
+SaysFailed(w) == OldSaysFailed(w)
+--- END

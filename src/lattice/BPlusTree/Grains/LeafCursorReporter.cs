@@ -348,7 +348,7 @@ internal sealed partial class LeafCursorReporter(
     }
 
     /// <inheritdoc />
-    public async Task SeedDurableMaterialiserBlockManyAsync(
+    public async Task<bool> SeedDurableMaterialiserBlockManyAsync(
         string treeName,
         IReadOnlyList<MaterialiserPinReport> reports,
         CancellationToken cancellationToken)
@@ -358,12 +358,33 @@ internal sealed partial class LeafCursorReporter(
         {
             // No durable backing (pre-WAL host / bare-IServiceProvider) or
             // nothing to seed: no-op.
-            return;
+            return true;
         }
 
-        cancellationToken.ThrowIfCancellationRequested();
-        await PersistPinBatchDurablyAsync(treeName, reports, seed: true).ConfigureAwait(false);
+        // Issue #7008: a pin that is not durable does not hold the log once its pin grain
+        // is gone. The usual cause is that grain being open twice while a silo leaves; the
+        // copy that lost its write goes away and the next try reaches the other one.
+        for (var attempt = 1; ; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (await PersistPinBatchDurablyAsync(treeName, reports, seed: true).ConfigureAwait(false))
+            {
+                return true;
+            }
+
+            if (attempt == BirthPinAttempts)
+            {
+                return false;
+            }
+
+            await Task.Delay(BirthPinRetryDelay * attempt, cancellationToken).ConfigureAwait(false);
+        }
     }
+
+    /// <summary>How often a birth pin is written before the birth fails.</summary>
+    internal const int BirthPinAttempts = 3;
+
+    private static readonly TimeSpan BirthPinRetryDelay = TimeSpan.FromMilliseconds(50);
 
     /// <inheritdoc />
     public async Task RaiseOverrideHoldsAsync(
@@ -646,8 +667,10 @@ internal sealed partial class LeafCursorReporter(
             {
                 logger?.LogWarning(
                     firstFault,
-                    "Failed to seed one or more durable WAL materialiser block pins for tree {TreeId}; will re-seed on next checkpoint.",
-                    treeName);
+                    "Failed to seed one or more durable WAL materialiser block pins for tree {TreeId}, leaf consumer {ConsumerId}. "
+                    + "The write is repeated; a birth whose pins stay unwritten fails.",
+                    treeName,
+                    reports[0].ConsumerId);
             }
             else
             {

@@ -90,6 +90,31 @@ public partial class AtomicWriteGrainTests
         await lattice.Received(4).GetRoutingAsync(Arg.Any<bool>(), Arg.Any<CancellationToken>());
     }
 
+    /// <summary>
+    /// A shard that a merge or a resize has closed refuses until the routing changes, which can take
+    /// long, so the capture must not ask in a tight loop (issue #7018).
+    /// </summary>
+    [Test]
+    public async Task PrepareAsync_asks_a_shard_that_keeps_refusing_a_bounded_number_of_times([Values] bool wholeCopy)
+    {
+        var (grain, _, _, _, shard) = CreateGrain();
+        var attempts = 0;
+        var refusing = System.Diagnostics.Stopwatch.StartNew();
+        shard.GetRawEntryAsync(Arg.Any<string>())
+            .Returns(_ =>
+            {
+                attempts++;
+                if (refusing.Elapsed < TimeSpan.FromSeconds(1))
+                    throw wholeCopy ? new StaleTreeRoutingException(TreeId, TreeId, "next") : new StaleShardRoutingException(0, 1, 0);
+                return Task.FromResult<LwwEntry?>(CapturedPreValue("a"));
+            });
+
+        Assert.That(await grain.ExecuteGuardedAsync(TreeId, MakeEntries(("a", [1])), ScoreAtLeast(0)),
+            Is.EqualTo(AtomicWriteOutcome.Committed));
+
+        Assert.That(attempts, Is.InRange(2, 10));
+    }
+
     [Test]
     public void PrepareAsync_surfaces_StaleShardRoutingException_after_budget_exhausted()
     {

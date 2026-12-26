@@ -1,0 +1,13 @@
+# Pairs with TopologyTurnSeesNoOldRouteDivision. A batch write is in flight until its shard-root turn has linked the division its leaf call returned.
+MODULE: DrainMissesReturnedDivisions
+TARGET: TopologyTurnSeesNoOldRouteDivision
+CLASS: Invariant
+SUMMARY: the topology drain waits only for the leaf calls of the earlier batch writes
+PERTURBS: TurnDrains
+
+--- FIND
+    /\ oldW' = {w \in Writers : wst[w] # "idle"}
+--- REPLACE
+    \* MUTATION: a write linking its division is not waited for
+    /\ oldW' = {w \in Writers : wst[w] \notin {"idle", "linking"}}
+--- END

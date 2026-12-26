@@ -1,0 +1,18 @@
+# Pairs with AtomicOnOwner. PreparedBucketSweep leaves a prepared delete out of
+# the values it sends with a decided saga's terminal. The destination then
+# serves the key's old row from the map change until the saga's own terminal
+# arrives, while the batch's other key shows the batch.
+MODULE: AtomicOnOwnerFoldSweepForgetsDeletes
+TARGET: AtomicOnOwner
+CLASS: Invariant
+SUMMARY: the decided sweep applies the terminal at the destination without the deletes, so the batch reads torn once the map moves
+PERTURBS: MigSweep
+
+--- FIND
+                                       IF k \in found \/ (pend[dst][k] # "none" /\ ~term[dst])
+                                       THEN LWW(row[dst][k], SagaOf(k)) ELSE row[dst][k]]]
+--- REPLACE
+\* MUTATION: a prepared delete is not passed on.
+                                       IF (k \in found /\ k \notin dels) \/ (pend[dst][k] # "none" /\ ~term[dst])
+                                       THEN LWW(row[dst][k], SagaOf(k)) ELSE row[dst][k]]]
+--- END

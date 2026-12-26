@@ -102,8 +102,8 @@ public class AzureTableWalStorageProviderIntegrationTests
                 // These end-to-end tests assert read-your-writes
                 // durability: TAIL has advanced and the entries are
                 // readable the instant AppendBatchAsync returns. That
-                // contract only holds in synchronous phase-2 mode; the
-                // throughput default (PipelinePhaseTwoCommits = true)
+                // contract only holds in synchronous phase-2 mode, the
+                // default; PipelinePhaseTwoCommits = true
                 // defers a batch's phase-2 commit until the next append
                 // on the shard, so an immediate GetHighestOffsetAsync
                 // would observe the pre-batch TAIL. The pipelined path

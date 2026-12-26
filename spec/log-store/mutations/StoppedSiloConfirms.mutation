@@ -1,0 +1,18 @@
+# Pairs with ConfirmedIsVisible.
+MODULE: StoppedSiloConfirms
+TARGET: ConfirmedIsVisible
+CLASS: Invariant
+SUMMARY: a silo that stops confirms the batches it still had under way
+PERTURBS: SiloStops
+
+--- FIND
+    /\ told' = told \cup {v \in Of(i) : Unanswered(v)}
+--- REPLACE
+    /\ conf' = conf \cup {v \in Of(i) : Unanswered(v)} \* MUTATION
+--- END
+
+--- FIND
+    /\ UNCHANGED <<start, len, silo, before, conf, owns>>
+--- REPLACE
+    /\ UNCHANGED <<start, len, silo, before, told, owns>>
+--- END

@@ -208,7 +208,7 @@ public sealed class LeafCursorReporterDurablePinDebounceOrderingTests
         await reporter.SeedDurableMaterialiserBlockManyAsync(
             Tree, Batch(healthyConsumer, faultedConsumer), CancellationToken.None);
 
-        Assert.That(faulting.Attempts, Is.EqualTo(1));
+        Assert.That(faulting.Attempts, Is.EqualTo(LeafCursorReporter.BirthPinAttempts));
         Assert.That(faulting.Landed, Is.Empty);
 
         faulting.Fail = false;
@@ -255,6 +255,9 @@ public sealed class LeafCursorReporterDurablePinDebounceOrderingTests
         public Task RaiseOverrideHoldsAsync(IReadOnlyList<string> consumerIds) => Task.CompletedTask;
         public Task<IReadOnlyCollection<string>> GetOverrideHoldsAsync() =>
             Task.FromResult<IReadOnlyCollection<string>>(Array.Empty<string>());
+        public Task<IReadOnlyList<MaterialiserPinReport>> GetPinsBelowAsync(int partition, long offset) =>
+            Task.FromResult<IReadOnlyList<MaterialiserPinReport>>([]);
+
         public Task<IReadOnlyDictionary<string, long>> GetPinOffsetsAsync() =>
             Task.FromResult<IReadOnlyDictionary<string, long>>(
                 new Dictionary<string, long>(StringComparer.Ordinal));

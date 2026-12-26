@@ -1,0 +1,13 @@
+# Pairs with OverTwiceMeansDividing. This is the rule before #6942: with the run parked behind serial turns, nobody divides the leaf and it grows without limit.
+MODULE: OutstandingRequestSuppressesInline
+TARGET: OverTwiceMeansDividing
+CLASS: Action
+SUMMARY: a write returns at once while a request is outstanding, however far over capacity its leaf is
+PERTURBS: WriteReturns
+
+--- FIND
+       \/ ~MustTry(l) /\ req[l]
+--- REPLACE
+       \* MUTATION: an outstanding request suppresses the inline attempt
+       \/ req[l]
+--- END

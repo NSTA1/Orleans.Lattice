@@ -151,12 +151,12 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
-    public async Task TryUnlinkSuccessor_still_unlinks_while_a_split_targets_a_different_sibling()
+    public async Task TryUnlinkSuccessor_declines_to_unlink_the_old_next_leaf_of_an_in_flight_split()
     {
-        // A split is in flight, but toward a DIFFERENT sibling than the one
-        // the reclaim wants to fold. The guard keys on identity, not on the
-        // mere presence of a split, so this must still be allowed - otherwise
-        // any tree with a split anywhere in it would stop reclaiming.
+        // The split has stored its intent, but the chain does not name the new
+        // sibling yet (#4775). The successor is then the split's old next leaf,
+        // whose back link the split still has to set (issue #7100). Only folds
+        // behind this one leaf wait, and only until its split has ended.
         var state = MidSplitLeafState();
         state.State.NextSibling = ReclaimPreSplitNext;
         state.State.SplitSiblingId = ReclaimSplitSibling;
@@ -168,10 +168,11 @@ public partial class BPlusLeafGrainTests
             ReclaimBeyondSibling,
             "z");
 
-        Assert.That(unlinked, Is.EqualTo(LeafUnlinkOutcome.Unlinked),
-            "The guard must key on the sibling's IDENTITY, not on the presence of a split. "
-            + "Declining whenever any split is in flight would suppress reclaim far beyond "
-            + "the hazard and make the epic's feature effectively unreachable on a busy tree.");
+        Assert.Multiple(() =>
+        {
+            Assert.That(unlinked, Is.EqualTo(LeafUnlinkOutcome.DeclinedSplitInFlight));
+            Assert.That(state.State.NextSibling, Is.EqualTo(ReclaimPreSplitNext));
+        });
     }
 
     // --- The activation-loss arm, asserted at the seam that produces it ---

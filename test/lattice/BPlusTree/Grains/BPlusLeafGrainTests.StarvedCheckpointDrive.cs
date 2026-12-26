@@ -67,7 +67,29 @@ public partial class BPlusLeafGrainTests
         /// Reporting the newest entry itself as the head would be a WAL state no
         /// production partition can reach.
         /// </summary>
-        internal long Head => NewestOffset + 1;
+        internal long Head => _open.Count == 0 ? NewestOffset + 1 : _open.Min();
+
+        private readonly HashSet<long> _open = [];
+
+        /// <summary>Whether <see cref="HoldOpen"/> was used, so the partition also serves an opening leaf's cut.</summary>
+        internal bool ServesCut { get; private set; }
+
+        /// <summary>
+        /// Leaves the append at <paramref name="offset"/> open: <see cref="GrowTo"/> stores the
+        /// records above it, and the readable head stays at it.
+        /// </summary>
+        internal void HoldOpen(long offset)
+        {
+            _open.Add(offset);
+            ServesCut = true;
+        }
+
+        /// <summary>The append held open at <paramref name="offset"/> lands.</summary>
+        internal void Land(long offset, LatticeMutation mutation)
+        {
+            _entries.Insert(_entries.FindLastIndex(entry => entry.Offset < offset) + 1, new CommitLogSliceEntry(offset, mutation));
+            _open.Remove(offset);
+        }
 
         internal ILeafReplayCoordinatorGrain Coordinator { get; }
 
@@ -113,6 +135,26 @@ public partial class BPlusLeafGrainTests
             var shard = Substitute.For<IWalShardGrain>();
             shard.GetTrimWatermarkAsync(Arg.Any<CancellationToken>())
                 .Returns(_ => Task.FromResult(TrimWatermark));
+            coord.GetReplayCutAsync(Arg.Any<WalAppendStamp>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+                .Returns(_ => Task.FromResult(ServesCut
+                    ? new WalSplitCut(Head, ForeignHigh: NewestOffset, UnstampedWatermark: -1, HighestStored: _entries.Count == 0 ? -1 : _entries[^1].Offset)
+                    : default));
+            shard.GetNextSequenceAsync(Arg.Any<CancellationToken>()).Returns(_ => ValueTask.FromResult(NewestOffset + 1));
+            shard.ReadSettledAsync(Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<WalKeyFilter>(), Arg.Any<CancellationToken>())
+                .Returns(call =>
+                {
+                    var through = call.ArgAt<long>(1);
+                    var page = _entries
+                        .Where(entry => entry.Offset >= call.ArgAt<long>(0) && entry.Offset <= through)
+                        .Take(Math.Min(call.ArgAt<int>(2), MaxRecordsPerSlice))
+                        .Select(entry => new WalShardSequencedEntry
+                        {
+                            Sequence = entry.Offset,
+                            Entry = WalRecordConverter.ToWalRecord(entry.Mutation, entry.Mutation.Mode, string.Empty),
+                        })
+                        .ToArray();
+                    return ValueTask.FromResult(new WalShardPage { Entries = page, NextSequence = page.Length == 0 ? through + 1 : page[^1].Sequence + 1 });
+                });
             Shard = shard;
             coord.ReadSliceAsync(
                     Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
@@ -147,14 +189,14 @@ public partial class BPlusLeafGrainTests
         {
             for (var offset = NewestOffset + 1; offset <= through; offset++)
             {
-                if (offset <= 0) continue;
+                if (offset <= 0 || _open.Contains(offset)) continue;
                 _entries.Add(new CommitLogSliceEntry(
                     offset,
                     mutationFactory?.Invoke(offset)
                         ?? BuildCommittedSet($"k{offset}", Encoding.UTF8.GetBytes($"v{offset}"))));
             }
             NewestOffset = through;
-            ReachableWalFixture.EnsureReachable(Head, _entries);
+            ReachableWalFixture.EnsureReachable(NewestOffset + 1, _entries);
         }
 
         /// <summary>

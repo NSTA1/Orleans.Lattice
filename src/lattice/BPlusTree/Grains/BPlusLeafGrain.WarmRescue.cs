@@ -50,7 +50,7 @@ internal sealed partial class BPlusLeafGrain
         if (HasInterruptedSplit)
             return WarmRescueDeclineReason.SplitInFlight;
         if (_pendingTx is { Count: > 0 } || _pendingTxDeltas is { Count: > 0 }
-            || _shadowedSagas is { Count: > 0 } || state.State.UnresolvedReplayWork is { Count: > 0 })
+            || _shadowedSagas is { Count: > 0 } || HasUnappliedReplayWork)
             return WarmRescueDeclineReason.PendingTransactions;
         if (_mutationsInFlight != 0)
             return WarmRescueDeclineReason.MutationInFlight;

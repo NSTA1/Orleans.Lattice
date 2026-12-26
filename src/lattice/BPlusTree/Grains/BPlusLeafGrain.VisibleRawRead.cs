@@ -11,6 +11,7 @@ internal sealed partial class BPlusLeafGrain
 
         var (outcomes, pendingKeys) = await SnapshotPendingForReadAsync();
         var result = new List<LwwEntry?>(keys.Count);
+        Dictionary<GrainId, List<int>>? moved = null;
         foreach (var key in keys)
         {
             if (IsKeyMovedAway(key))
@@ -39,6 +40,7 @@ internal sealed partial class BPlusLeafGrain
 
             if (!Cache.TryGetRow(key, out var row))
             {
+                NoteMovedRawRead(key, result.Count, ref moved);
                 result.Add(null);
                 continue;
             }
@@ -50,6 +52,11 @@ internal sealed partial class BPlusLeafGrain
             }
 
             result.Add(new LwwEntry(key, row, Cache.GetMergeMode(key)));
+        }
+
+        if (moved is not null)
+        {
+            await FillMovedRawReadsAsync(keys, result, moved, visible: true);
         }
 
         return result;

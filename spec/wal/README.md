@@ -17,9 +17,17 @@ cores in the product assembly, and a Coyote model that executes those cores.
 | [`WalPinRetirement.tla`](WalPinRetirement.tla) | The GC retiring orphaned materialiser pins - the bulk orphan sweep and the starvation drive, each taking a token per pin-store key, reading the leaf's durable row and removing through a fence as separate steps, two sweepers racing - against the leaf's fold, purge, discard and re-creation under the same grain id. See [below](#walpinretirement). |
 | [`WalAppendEpoch.tla`](WalAppendEpoch.tla) | The append-epoch fence of the fenced live checkpoint advance (epic #5605): one leaf's activations claiming an epoch at a WAL partition in three steps - the epoch row's conditional write, the durable entry's max-merge and the in-memory raise that returns the claim head - the bump on a refusal, and the shard refusing a superseded or retired activation's append, against a WAL shard restart, another leaf's retirement and the leaf's three-step clear. The first module promoted from the design draft below. See [below](#walappendepoch). |
 | [`WalHandOffFence.tla`](WalHandOffFence.tla) | The hand-off fence of the fenced live checkpoint advance (epic #5605): a foreign author's writes to a range the owner leaf owns - opened under the owner's durable marker, stamped at admission, and closed by a fence that re-claims the initiator's generation and records the allocator head - with point and batch writes, another shard's range-delete walk and rule 3's re-stamp, a WAL shard restart, and a hand-off in flight across the fence gate's opening. The second module promoted from the design draft. See [below](#walhandofffence). |
+| [`WalRangeDeleteWindow.tla`](WalRangeDeleteWindow.tla) | One range-delete token for a burst of deletes (#6941): the shard's marker and the fence's own row read together, a shard that joins while the window is open, coalesced closes, a take-over of the fence by an older build that does not know the window, and `WalHandOffFence`'s bound over the view of both rows. See [below](#walrangedeletewindow). |
+| [`WalReopenPastGap.tla`](WalReopenPastGap.tla) | A leaf that opens while an earlier append of its log partition is still open or was given up (#6979): the readable end and the highest stored offset, the replay to the one, the read past the gap to the other, an append that lands late, and the checkpoint, the snapshot and a division that all stay below the gap. See [below](#walreopenpastgap). |
+| [`WalDeleteOrder.tla`](WalDeleteOrder.tla) | Counter changes, plain writes, single and range deletes and a batch that overlap on one leaf (#7006, #7021, #7022, #7027, #7036), which is stopped at any moment and opens from its log. See [below](#waldeleteorder). |
+| [`WalCarriedPrepares.tla`](WalCarriedPrepares.tla) | Batches whose prepares bring their stamp from another leaf, shard or cluster, and range deletes over their keys (#7006, #7043): what a leaf records of them, so that an opening from its log neither brings a deleted value back nor loses a later one. See [below](#walcarriedprepares). |
+| [`WalBirthPosition.tla`](WalBirthPosition.tla) | When a leaf may open, and where it reads the log from (#7003, #7009): its birth position, where the log ended when its shard was born, half-saved snapshots, trims up to its pin, past it and while it reads, lost snapshots, operator rebuilds, and silos of an older build. See [below](#walbirthposition). |
+| [`WalDivisionPosition.tla`](WalDivisionPosition.tla) | From where in the log the two halves of a divided leaf read on: a leaf that divides while it opens, and a new leaf that divides before it has set its position (#7042, #5752). See [below](#waldivisionposition). |
+| [`WalEmptyPin.tla`](WalEmptyPin.tla) | What the trim may take where a leaf holds nothing durable (#7051): the clock in the leaf's empty pin, writes with a new or an old stamp that are under way when it reports, snapshot saves that fail, and hard stops. See [below](#walemptypin). |
 | [`WalRoutingFloor.tla`](WalRoutingFloor.tla) | The routing floor of the fenced live checkpoint advance (epic #5605): a tree's purge and re-creation keeping every write the purged incarnation admitted below the close the re-created incarnation's first initialisation records, and every live shard root's routing generation above its own floor - the per-initiator floors in the row and at the WAL, the claim where a floor is checked, the seam retry that never re-stamps (#5705), and the re-seed catch-up after a purge that finished on 10.2.0 (#5716). The third module promoted from the design draft. See [below](#walroutingfloor). |
 | [`WalBulkSwitch.tla`](WalBulkSwitch.tla) | The bulk switch of the fenced live checkpoint advance: a bulk append's leaf born from the old rightmost leaf's range - the birth hint stored with the switch's open token, the heads each chunk reads and the fence that folds its completed switches, the drain before the narrow, and the relocation of the rows the range held (copy, deliver, drop) - against a crash of the shard root, a drain past its deadline and a foreign record of the range the old leaf replays, with the hint capped at its read frontier. See [below](#walbulkswitch). |
 | [`WalLiveAdvanceCore.tla`](WalLiveAdvanceCore.tla) | The core of the same live advance: when a leaf's activation is armed to advance its read position over its own applied appends without reading the WAL - its raised claim, its replay to the claim head and to the last close's heads, no open or uninitialised marker, every reported unstamped append read, every own append applied - and the shared snapshot and GC trim that follow, with the other promoted modules' guarantees as environment constraints. The sink of their assume-guarantee graph. See [below](#walliveadvancecore). |
+| [`DeferredReplayWork.tla`](DeferredReplayWork.tla) | What a leaf's replay may defer and who holds it until it is applied (#6964): two partitions, a commit and a range delete that wait until both are read, the leaf's row that records them, a snapshot that claims past them, failed row writes, lost replies, a crash at any step, a replay that is interrupted and runs again in the same activation, an opening that skips its shard's commits (#7005), and a projection rebuild beside a drive. See [below](#deferredreplaywork). |
 | [`WalLiveAdvanceComposite.tla`](WalLiveAdvanceComposite.tla) | The interface check of the five promoted modules: every producer guarantee, copied from its module, as a step constraint, and every assumption the hand-off, routing-floor and core modules make of it as an edge invariant, over the contract's vocabulary at minimal constants. A step the guarantees allow and an assumption forbids is an interface mismatch. See [below](#walliveadvancecomposite). |
 
 They are separate modules because a move touches none of the leaf state, pin
@@ -27,7 +35,9 @@ retirement only the leaf's lifecycle, not its replay, and the append-epoch fence
 only which activation may append, not what it reads, the hand-off fence only
 which foreign records the owner's marker bounds, and the routing floor only the purge's
 rows and generations, not a leaf's epochs, and the live-advance core only the advance
-over a leaf's own appends, taking the fences as given. Keeping each out of
+over a leaf's own appends, taking the fences as given, and the deferred work only
+what a replay of several partitions cannot apply yet, which `WalDurability`, with its
+one partition, does not have. Keeping each out of
 `WalDurability` keeps that module small enough to check its liveness properties
 exhaustively within the TLC budget.
 
@@ -50,15 +60,23 @@ and its mutations as the record each module took its own from.
 
 | Module | Invariants | Properties | Actions | Mutations | Behaviour rows | Distinct states |
 |--------|------------|------------|---------|-----------|----------------|-----------------|
-| `WalDurability` | 15 | 6 | 30 | 53 | 48 | 420,733 |
+| `WalDurability` | 15 | 6 | 33 | 59 | 51 | 420,733 |
 | `WalMove` | 5 | 2 | 13 | 18 | 18 | 1,617 |
 | `WalPinRetirement` | 3 | 3 | 25 | 31 | 30 | 284,019 |
 | `WalAppendEpoch` | 5 | 0 | 17 | 23 | 20 | 150,706 |
 | `WalHandOffFence` | 6 | 1 | 37 | 48 | 42 | 8,826 |
+| `WalRangeDeleteWindow` | 5 | 0 | 25 | 27 | 28 | 53,317 |
+| `WalReopenPastGap` | 6 | 2 | 17 | 19 | 23 | 556,109 |
+| `WalDeleteOrder` | 4 | 0 | 16 | 30 | 18 | 221,468 |
+| `WalCarriedPrepares` | 5 | 0 | 12 | 19 | 15 | 2,724,664 |
+| `WalBirthPosition` | 7 | 0 | 20 | 38 | 25 | 6,029,680 |
+| `WalDivisionPosition` | 3 | 1 | 7 | 15 | 9 | 275,345 |
+| `WalEmptyPin` | 3 | 0 | 11 | 12 | 12 | 8,371,479 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 8 | 1 | 23 | 32 | 30 | 4,624,752 |
 | `WalLiveAdvanceCore` | 18 | 2 | 59 | 138 | 77 | 2,021,047 |
 | `WalLiveAdvanceComposite` | 16 | 0 | 19 | 36 | 18 | 402,394 |
+| `DeferredReplayWork` | 6 | 1 | 21 | 31 | 26 | 4,136,230 |
 
 `Actions` counts the disjuncts of `Next`, including the non-behavioural `Stutter`
 of `WalMove`, `WalAppendEpoch`, `WalHandOffFence`, `WalRoutingFloor`, `WalBulkSwitch` and `WalLiveAdvanceCore`. `Behaviour rows` counts the action rows of the
@@ -85,6 +103,9 @@ find 4,680,662 (`Free`), 2,386,428 (`FreeKeyMove`), 3,562,343 (`FreeSplitHint`),
 (`FreeReforward`), 1,993,821 (`FreeChainEvict`), 3,045,174 (`FreeOrphanEvict`), 1,032,584
 (`FreeForwardIn`), 712,124 (`FreeEpochOnly`), 1,159,405 (`FreeSplitView`), 1,056,232
 (`FreeOtherLinkRaise`), 8,791 (`FreeKeyFilter`) and 24,397 (`FreeReportFetch`).
+`WalDeleteOrder`'s variants find 1,270,068 (`Batches`), 69,873 (`Copies`), 351,617 (`OldSnapshot`) and
+2,470,470 (`RouterStamp`) distinct states.
+`WalCarriedPrepares`'s `Two` variant finds 1,756,108.
 `WalBulkSwitch` searches to depth 31, and its `Skip` variant finds 650,328 distinct
 states to depth 32.
 `WalLiveAdvanceComposite`'s actions are non-behavioural interface steps, which the five
@@ -117,6 +138,14 @@ provider instance, held off the successor's batches by the TAIL commit fence (is
 invariant and all four action properties, 1,954,533 distinct states to depth 35. The base keeps such moves off, because with them its liveness check would
 pass the TLC budget.
 
+Its `WalDurability.Rebuild.cfg` variant lets an operator rebuild a leaf's projection
+at any step (`Rebuild`, `RebuildPersisted`, `RebuildEnded`, issue #6961), without
+faults. Between emptying the projection and its end, the activation still takes
+writes, is driven over the log and publishes pins, and it must neither capture a
+snapshot nor release a pin. The variant turns abandoned flushes and activation loss
+off to stay within the TLC budget, and checks every invariant and all four action
+properties: 2,031,060 distinct states.
+
 The `WalDurability.WarmLeaf.cfg` variant checks every property without faults:
 17,041 distinct states to depth 28. Replay requires a scheduled request, consumed
 by each bounded read slice; foreground writes cannot arm it. Weak fairness belongs
@@ -142,6 +171,7 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | `WalDurability.TwoFaults.cfg` | The same module checked against its safety properties at two faults. |
 | `WalDurability.SnapshotLoss.cfg` | Snapshot and state-row loss and an operator purge, at two faults, checked against the safety properties that still apply. |
 | `WalDurability.CrossSilo.cfg` | A lost WAL shard activation whose successor is on another silo, checked against every invariant and the action properties. |
+| `WalDurability.Rebuild.cfg` | An operator's projection rebuild at any step, checked against every invariant and the action properties. |
 | [`mutations/`](mutations/) | One or more deliberate defects per property and per action of `WalDurability`. |
 | [`Refinement.md`](Refinement.md) | `WalDurability` mapped to production: variables, actions, properties, detectors, classification and gaps. |
 | `WalMove.tla` / `.cfg` / `.manifest.json` | The move module, its TLC model and its manifest. |
@@ -154,6 +184,10 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | [`pin-retirement-mutations/`](pin-retirement-mutations/) | One or more deliberate defects per property and per action of `WalPinRetirement`. |
 | [`PinRetirementRefinement.md`](PinRetirementRefinement.md) | `WalPinRetirement` mapped to production. |
 | [`perturbations/`](perturbations/README.md) | Production perturbations for `WalPinRetirement`'s detectors. |
+| `DeferredReplayWork.tla` / `.cfg` / `.manifest.json` | The deferred-work module, its TLC model and its manifest. |
+| `DeferredReplayWork.OlderStore.cfg` | The deferred-work module with a snapshot store on an older silo, which drops the names of the missing records, checked with every property. |
+| [`deferred-replay-mutations/`](deferred-replay-mutations/) | One or more deliberate defects per property and per action of `DeferredReplayWork`. |
+| [`DeferredReplayWorkRefinement.md`](DeferredReplayWorkRefinement.md) | `DeferredReplayWork` mapped to production. |
 | `WalAppendEpoch.tla` / `.cfg` / `.manifest.json` | The append-epoch fence module, its TLC model and its manifest. |
 | `WalAppendEpoch.WideEpochs.cfg` | The append-epoch fence module with epochs up to 4, checked against every invariant. |
 | `LiveAdvanceInterface.md` | The assume-guarantee contract between the five live-advance modules (`WalAppendEpoch` and the four that follow): the graph, the shared vocabulary, each guarantee and what the core assumes. |
@@ -165,6 +199,30 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | `WalHandOffFence.DeferredClose.cfg` | The lazy key-moving close under pre-arm (#5839), checked against every invariant and the action property. |
 | `WalBulkSwitch.Skip.cfg` | The bulk switch module on a never-written shard (#5812, B2): no root when the load begins, an unstamped seed, and a batch write that may seed a root mid-load, checked against every invariant. |
 | [`handoff-fence-mutations/`](handoff-fence-mutations/) | One or more deliberate defects per property and per action of `WalHandOffFence`. |
+| `WalRangeDeleteWindow.tla` / `.cfg` / `.manifest.json` | The range-delete window module, its TLC model and its manifest. |
+| `WalRangeDeleteWindow.OldFence.cfg`, `.OldFenceAndBack.cfg` | The window module with one take-over of the fence by either build, and with two, checked against every invariant. |
+| [`range-delete-window-mutations/`](range-delete-window-mutations/) | One or more deliberate defects per property and per action of `WalRangeDeleteWindow`. |
+| [`RangeDeleteWindowRefinement.md`](RangeDeleteWindowRefinement.md) | `WalRangeDeleteWindow` mapped to production. |
+| `WalReopenPastGap.tla` / `.cfg` / `.manifest.json` | The reopening module, its TLC model and its manifest. |
+| [`reopen-past-gap-mutations/`](reopen-past-gap-mutations/) | One or more deliberate defects per property and per action of `WalReopenPastGap`. |
+| [`ReopenPastGapRefinement.md`](ReopenPastGapRefinement.md) | `WalReopenPastGap` mapped to production. |
+| `WalDeleteOrder.tla` / `.cfg` / `.manifest.json` | The delete order module, its TLC model and its manifest. |
+| `WalDeleteOrder.Batches.cfg` / `.Copies.cfg` / `.OldSnapshot.cfg` / `.RouterStamp.cfg` | The same with batches, with a prepare that a shard split logs a second time, with a snapshot of an older build, and with deletes that bring an older stamp along. |
+| [`delete-order-mutations/`](delete-order-mutations/) | One or more deliberate defects per property and per action of `WalDeleteOrder`. |
+| [`DeleteOrderRefinement.md`](DeleteOrderRefinement.md) | `WalDeleteOrder` mapped to production. |
+| `WalCarriedPrepares.tla` / `.cfg` / `.manifest.json` | The carried prepares module, its TLC model and its manifest. |
+| `WalCarriedPrepares.Two.cfg` | The same with two range deletes, over plain values only. |
+| [`carried-prepare-mutations/`](carried-prepare-mutations/) | One or more deliberate defects per property and per action of `WalCarriedPrepares`. |
+| [`CarriedPreparesRefinement.md`](CarriedPreparesRefinement.md) | `WalCarriedPrepares` mapped to production. |
+| `WalBirthPosition.tla` / `.cfg` / `.manifest.json` | The birth position module, its TLC model and its manifest. |
+| [`birth-position-mutations/`](birth-position-mutations/) | One or more deliberate defects per property and per action of `WalBirthPosition`. |
+| [`BirthPositionRefinement.md`](BirthPositionRefinement.md) | `WalBirthPosition` mapped to production. |
+| `WalDivisionPosition.tla` / `.cfg` / `.manifest.json` | The division position module, its TLC model and its manifest. |
+| [`division-position-mutations/`](division-position-mutations/) | One or more deliberate defects per property and per action of `WalDivisionPosition`. |
+| [`DivisionPositionRefinement.md`](DivisionPositionRefinement.md) | `WalDivisionPosition` mapped to production. |
+| `WalEmptyPin.tla` / `.cfg` / `.manifest.json` | The empty-pin module, its TLC model and its manifest. |
+| [`mutations-empty-pin/`](mutations-empty-pin/) | One or more deliberate defects per property and per action of `WalEmptyPin`. |
+| [`EmptyPinRefinement.md`](EmptyPinRefinement.md) | `WalEmptyPin` mapped to production. |
 | `WalRoutingFloor.tla` / `.cfg` / `.manifest.json` | The routing-floor module, its TLC model and its manifest. |
 | `WalRoutingFloor.WideGenerations.cfg` | The routing-floor module with the purged incarnation's generations up to 3, checked against every invariant and the action property. |
 | [`routing-floor-mutations/`](routing-floor-mutations/) | One or more deliberate defects per property and per action of `WalRoutingFloor`. |
@@ -469,6 +527,47 @@ java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalPinRetirement.cfg WalPinRe
 On six workers the base took about a minute and a half, `OneFault` about a minute and
 `TwoSweepers` about a minute and a half.
 
+## DeferredReplayWork
+
+A tree's log has several partitions, and a leaf's replay cannot apply an atomic write's
+commit or a range delete until it has read all of them. It records each in the leaf's
+row, so that the checkpoint can pass it. A snapshot taken then claims the checkpoint and
+lacks the effect. `DeferredReplayWork` checks who holds the only other copy, and for how
+long.
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `AcknowledgedWorkRecoverable` | Invariant | At every moment the next activation can recover every acknowledged record: from the snapshot, the log or the leaf's row. |
+| `SnapshotNamesWhatItLacks` | Invariant | A stored snapshot names exactly the records it claims past and does not hold. |
+| `NoRecordAppliedTwice` | Invariant | A record is never applied to rows that already hold its effect. |
+| `SiblingHonorsRangeDelete` | Invariant | A row a range delete covers is never live on a sibling that starts past the delete. |
+| `ReplayedWorkHeld` | Invariant | Once its replay is complete, a leaf serves every record it has read, or still has to apply it. |
+| `LedgerEventuallyDrains` | Liveness | Once its saga is decided, no record stays in the leaf's row for ever. |
+
+### Defects on this path
+
+| Issue | Defect | Mutations |
+|-------|--------|-----------|
+| #6964 | A record left the leaf's row as soon as its effect was in memory, although a stored snapshot claimed past it: an ordinary restart lost an acknowledged atomic write or undid an acknowledged range delete. **Fixed**: it stays until a snapshot holds the effect. | `DrainStrikesClaimedRecord` |
+| #6964 | Found by this module in the first repair, and in v10.6.0: a snapshot claimed past a record that only memory held, and a crash before the next row write lost it. **Fixed**: the row is written first, or the claim stops below the record. | `CaptureClaimsUnstoredWork`, `FailedWriteCountsAsStored` |
+| #7004 | A replay that was interrupted ran again in the same activation, over the rows of an older snapshot, and skipped the records the first attempt had applied. Acknowledged atomic writes were lost and range-deleted rows came back. **Fixed**: what a leaf notes about its rows goes with the rows. | `SecondAttemptSkipsAppliedRecords`, `SecondAttemptServesOldRows` |
+| #7004 | The second attempt could start while the first still ran, which then saved its own read position over the older rows. **Fixed**: it waits. | `SecondAttemptOverlapsOld` |
+| #7005 | A leaf that opened with a long backlog skipped the partition with its shard's commits before it had read its prepares. Once the registry had forgotten the saga, an acknowledged batch stayed invisible. **Fixed**: it skips that partition only when it has nothing left to read elsewhere and holds no open prepare. | `CommitSkippedBeforePrepareIsRead`, `CommitSkippedDespiteStoredPrepare`, `CommitSkippedOnTheFirstAnswer` |
+
+### What it covers, and what it does not
+
+It covers one leaf, two partitions of two records each, and three environment faults
+among crashes, failed row writes, lost snapshots and replies, interrupted replays and
+overlapped rebuilds. It does
+NOT cover the bound on the number of records, prepares that a division moves, aborted
+sagas or a drive that arrives while the snapshot loads; the refinement note lists the tests
+that do.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -config DeferredReplayWork.cfg DeferredReplayWork.tla
+```
+
 ## WalAppendEpoch
 
 `WalAppendEpoch` models the epoch fence of the fenced live checkpoint advance (epic
@@ -579,6 +678,242 @@ range delete's deadline reminder; the refinement note's abstraction gaps list th
 ```powershell
 java -cp C:\path\to\tla2tools.jar tlc2.TLC -workers 2 -config WalHandOffFence.cfg WalHandOffFence.tla
 java -cp C:\path\to\tla2tools.jar tlc2.TLC -workers 2 -config WalHandOffFence.WideWindows.cfg WalHandOffFence.tla
+```
+
+## WalRangeDeleteWindow
+
+A burst of range deletes shares one open token on each shard (#6941). The tree's
+range-delete fence holds the deletes under it in its own row, each with its range, and a
+shard root shows a leaf only those that overlap it. `WalRangeDeleteWindow` checks
+`WalHandOffFence`'s bound over the two rows together.
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `HandOffBound` | Invariant | When a leaf is told that nothing holds it, every range-delete record it must replay lies below the head it is given. |
+| `MarkerVisibleBeforeForeignAppend` | Invariant | Every shard of a delete is held before a stamped record of it can be appended. |
+| `OpenTokenIsRecorded` | Invariant | The fence's row names every open token and its shard, so a fence of either build closes it. |
+| `ViewReadHonest` | Invariant | Two rows read one after the other never let a leaf past a record that was there when it asked. |
+
+The base has two deletes over two ranges, a shard that may join, and the two-row read.
+`WalRangeDeleteWindow.OldFence.cfg` lets a silo of either build take the fence over once,
+and `WalRangeDeleteWindow.OldFenceAndBack.cfg` twice. An older fence sees the window's
+token as an ordinary intent, and its next write drops the window.
+
+### What it covers, and what it does not
+
+It covers one log partition, two shards and two deletes, and it checks safety only. It
+does NOT cover the timers that end a window, the compaction of its closes, bulk switches,
+purges, or a shard's row restored from an older copy; the refinement note lists each.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -workers 2 -config WalRangeDeleteWindow.cfg WalRangeDeleteWindow.tla
+```
+
+## WalDeleteOrder
+
+A leaf stamps a call, waits for its log record, and changes the row afterwards; an opening applies
+the same records in another order. `WalDeleteOrder` lets up to four calls of any kind overlap on a
+counter and a plain key, and stops the leaf at any moment. It opens from its log or from a snapshot
+that claims less than its rows hold, and a running leaf may read records again.
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `OpeningAgrees` | Invariant | A leaf that opens again shows what it showed before it stopped. |
+| `NothingComesBack` | Invariant | It shows nothing it had not shown, also from a snapshot of an older build. |
+| `SomeOrderExplains` | Invariant | What a key shows is the result of some order of the calls in which no call comes before one that had ended when it began. |
+
+### Defects on this path
+
+| Issue | Defect | Mutations |
+|-------|--------|-----------|
+| #7006 | A delete and a batch over the same keys left another result after an opening. **Fixed**: the delete records what it left alone, and the undecided batches it met. | `SettledPrepareComesBack`, `DeleteNamesNoBatch`, `DeleteSparesNoKey`, `OutlivedCounterIsNotSpared` |
+| #7006 | After that fix, a leaf that read a second prepare of the same batch, logged by a shard split, took it for its own, and the deleted value came back. **Fixed** before release: the record of the leaf's own shard decides. | `CopyReplacesTheOwnPrepare` |
+| #7021 | A counter written again after a range delete got the deleted amount back at the next opening. **Fixed**: a change names the delete it is made on. | `ChangeDoesNotNameTheDelete`, `CommitLeavesNoWordOfTheDelete` |
+| #7021 | Found by this module: the same through a change that was still being logged when the range delete passed over its key. **Fixed** before release. | `ChangeOnNoRowNamesNoDelete` |
+| #7022 | A counter changed while its delete was being logged kept the deleted amount. **Fixed**: the change waits. | `ChangeDoesNotWaitForADelete`, `CommitDoesNotWaitForADelete` |
+| #7027 | A new key written while a range delete was being logged was gone after an opening. **Fixed**: the leaf deletes it when it lands. | `WriteLandsBesideTheDelete`, `DeleteMissesWhatLanded` |
+| #7027 | Found by this module: after that fix, a leaf that opened from a snapshot stored in between showed the write again. **Fixed** before release: the snapshot does not claim the delete yet. | `SnapshotClaimsADeleteOverWrites` |
+| #7036 | Of two changes logged at the same time one was lost. **Fixed**: a change is added to what the row holds when it lands. | `ChangeIsAddedToWhatItRead`, `OlderChangeLosesInTheLog` |
+| #7036 | After that fix, a change that had been deleted since came back when the leaf read it again. **Fixed** before release: the leaf keeps the newest delete under each row, also in its snapshot. | `DeletedChangeIsReadAgain`, `SnapshotDoesNotSayWhatWasDeleted`, `OldSnapshotIsTrusted` |
+
+### What it covers, and what it does not
+
+It covers one leaf and one log partition. Batches are checked without a snapshot, because together
+they show a known issue (#7044). A delete that is older than a change being logged is left out: there
+the leaf and an opening can differ, a known issue as well (#7033). It does NOT cover rows from a
+split, a merge or another cluster; the refinement note says more.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalDeleteOrder.cfg WalDeleteOrder.tla
+```
+
+## WalCarriedPrepares
+
+An opening applies range deletes before the commits of batches, so it has to know which batches had
+been settled when a delete came. For a prepare the leaf stamped itself, the stamps say so. One from
+another leaf, shard or cluster keeps its stamp, which can lie below the delete's although it came
+later. `WalCarriedPrepares` checks what the delete records for those: how far the leaf had taken them
+in, and which keys belong to batches that were still open.
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `OpeningAgrees` | Invariant | A leaf that opens again shows what it showed before it stopped. |
+| `DeletedStaysDeleted` | Invariant | What a range delete has removed does not come back. |
+| `CommittedStays` | Invariant | A value acknowledged after a range delete has ended stays. |
+| `NoneMissed` | Invariant | A range delete never comes while a batch is open of which the leaf knows nothing. |
+
+### Defects on this path
+
+| Issue | Defect | Mutations |
+|-------|--------|-----------|
+| #7006 | A value that a batch had handed on after a division came back after a range delete when the leaf opened again. **Fixed**: the delete records how far the leaf had taken such prepares in. | `CarriedPrepareIsNeverSettled`, `CarriedPrepareGoesByItsStamp`, `SnapshotLosesTheOffsets` |
+| #7006 | Found while this module was written: a counter's change that was handed on did not wait for a range delete that was being logged, and the deleted amount stayed. **Fixed** before release. | `HandOverDoesNotWait`, `HandOverWaitsOnlyAtTheStart` |
+| #7043 | A leaf that had opened from a snapshot knew nothing of a batch still open on its neighbour, and could lose its value. **Fixed**: the snapshot names the keys. | `SnapshotForgetsOpenBatches`, `NameSparesNoKey`, `DivisionForgetsTheNames` |
+
+### What it covers, and what it does not
+
+It covers two batches with one key each, two log partitions and one opening. A plain value that comes
+after a range delete found its key deleted already, with a stamp from before it, is gone after an
+opening, a known issue (#7057). The refinement note says more.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalCarriedPrepares.cfg WalCarriedPrepares.tla
+```
+
+## WalBirthPosition
+
+A leaf's log can be trimmed past what the leaf holds. `WalBirthPosition` checks the rule that says
+when it may then open and where it reads from: it never opens with rows missing, and never refuses
+for good when nothing is missing or an operator has accepted the loss.
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `OpenLeafIsWhole` | Invariant | An open leaf holds every record it has acknowledged, but for what a rebuild has accepted as lost. |
+| `ClaimIsWhole` | Invariant | A stored snapshot holds every record it claims. |
+| `BirthLeafOpens` | Invariant | A leaf born by a division refuses only when a stored snapshot is gone. |
+| `OlderRecordsAreNotMissed` | Invariant | A leaf that knows where the log ended at the birth of its shard's first leaf does not refuse while only older records are gone. |
+| `UntouchedLeafOpens` | Invariant | A leaf that has stored nothing since its birth opens, whatever was trimmed. |
+| `RebuildRepairs` | Invariant | After an operator's rebuild a leaf opens, unless the log is trimmed again or the snapshot is lost. |
+
+### Defects on this path
+
+| Issue | Defect | Mutations |
+|-------|--------|-----------|
+| #7003 | A leaf born by a division whose first snapshot saves failed read the log from its start, saved a snapshot below its own pin, and refused every call once the log was trimmed to that pin. **Fixed**: it stores its birth position and starts there. | `ReadsFromTheStart` |
+| #7003 | Found by this module's rule before it was built: a leaf with a checkpoint and no snapshot would still have read from the start. **Fixed** before release. | `ComparesWithTheCheckpoint` |
+| #7009 | A log trimmed while a leaf reads it, or a snapshot that has lost its claim, was passed over in silence. **Fixed**: the leaf asks before it stores anything and after its last read. | `NoQuestionAfterTheLastRead`, `StoresWithoutAsking`, `LostClaimIsNotAsked` |
+| #7009 | A leaf that a trim passed before its birth refused, although only records from before its shard were gone. **Fixed**: it knows where the log ended then. | `MarkIsIgnored` |
+| #7009 | A leaf that holds nothing was given records that were trimmed already, stored a position among them, was interrupted, and refused. **Fixed** before release: it claims no first position below the oldest record. | `FirstPositionBelowTheLog`, `SnapshotTrustsTheCheckpoint` |
+| #7009 | Found while this module was extended: a second rebuild did not open a leaf whose snapshot claimed nothing yet. **Fixed** before release. | `SecondRebuildSkipsAMarkedPosition` |
+
+### What it covers, and what it does not
+
+It covers one leaf, one partition of four offsets, and two faults, three for a second rebuild. It
+does NOT cover several partitions, deferred records, or a gap that a silo of v10.6.0 passes over;
+the refinement note says what happens there.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalBirthPosition.cfg WalBirthPosition.tla
+```
+
+## WalDivisionPosition
+
+A leaf that divides hands its new leaf the upper rows, tells it from where to read the log, and raises its own
+position to the same value. `WalBirthPosition` takes that position as true. `WalDivisionPosition` checks that it
+is, for a leaf that is still opening and for a new leaf that has not set its own position yet.
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `NewHalfSkipsNothing` | Invariant | The owner of a key that has moved holds each of its records, or has still to read it. |
+| `OldHalfSkipsNothing` | Invariant | The same for a key that the dividing leaf keeps. |
+| `EveryRecordArrives` | Liveness | Leaves that read on hold every record in the end. |
+
+### Defects on this path
+
+| Issue | Defect | Mutations |
+|-------|--------|-----------|
+| #7042 | A leaf over its byte limit divided at a snapshot in the middle of its opening. In the partitions it had not read yet both halves took the end of the log for their position, and records were read by neither (found by a search, shown by a forced test; the model came with the fix). **Fixed**: a leaf divides only after its opening has read every partition. | `DividesWhileItOpens`, `DividesWhileItOpensAndKeepsLess` |
+| #7042 | A new leaf divided before it had a position in every partition, and named the end of the log there. **Fixed**: it counts the position it was told at its birth. | `OnlyItsOwnReadingCounts` |
+| #7042 | A leaf that is open but knows no position, because the partition was empty when it read it, still names the end of the log. A record that another author has logged there since is then skipped (cause shown by a leaf test, the whole order by this module). **Known, not fixed.** | `LogIsEmptyAtTheOpening`, `LogIsEmptyAtTheOpeningOldHalf` |
+
+### What it covers, and what it does not
+
+It covers three leaves, each the new half of the one before, and two partitions of four offsets. It does NOT
+cover trims, a new leaf that opens again, what a new leaf answers before it has read on (#7096), or range deletes
+that a leaf holds back while it reads.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalDivisionPosition.cfg WalDivisionPosition.tla
+```
+
+## WalEmptyPin
+
+A leaf says of a log partition in which it holds nothing: "nothing here up to clock F". The trim may
+take every record up to F. `WalEmptyPin` checks that no write the leaf acknowledges there later is
+taken before a snapshot has it.
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `AcknowledgedIsKept` | Invariant | An acknowledged write is in the log or in a stored snapshot. |
+| `OpenLeafShowsIt` | Invariant | An open leaf shows every acknowledged write, also after a hard stop. |
+
+### Defects on this path
+
+| Issue | Defect | Mutations |
+|-------|--------|-----------|
+| #7051 | The trim took from an open leaf's partition up to the clock the leaf had last reported, although no snapshot held those writes. A hard stop lost them. **Fixed**: it stops at the empty pin. | `OpenLeafByItsClock` |
+| #7051 | A report while a write was being logged found no row, and named a clock above that write. **Fixed**: the clock stays below the writes under way. | `WritesInFlightIgnored` |
+| #4641 | A record that brings an old stamp along was trimmed. **Fixed** earlier: the partition is held first. | `OldStampWithoutHold` |
+
+### What it covers, and what it does not
+
+It covers one leaf, one partition, three writes and one hard stop. A run with a longer clock and two
+hard stops was made once, in CI: 45,795,500 distinct states, clean. It does NOT cover other leaves,
+open batches or silos of an older build; the refinement note says more.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalEmptyPin.cfg WalEmptyPin.tla
+```
+
+## WalReopenPastGap
+
+A log partition shows a reader only the offsets below its first unsettled append. A leaf
+that restarted behind one opened without its own acknowledged writes above it. Now it
+reads past the gap, without the appends that are unsettled at that moment, and counts
+nothing there as read. `WalReopenPastGap` checks that this loses nothing and never waits.
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `OpenLeafServesPromised` | Invariant | An open leaf serves every write that a client was told is durable. |
+| `PromisedRecoverable` | Invariant | Such a write is always in the stored snapshot, or in the log above what the snapshot claims. |
+| `NothingSkipped` | Invariant | A leaf holds every record of its own at or below its read position, one that landed late included. |
+| `OnlySettledServed` | Invariant | A leaf neither serves nor stores a record whose append has not settled. |
+| `SiblingMissesNothing` | Invariant | A sibling holds what landed below the position it starts to read at. |
+| `LeafOpens` | Liveness | A leaf opens even if an append below its records never settles. |
+| `LandedRecordServed` | Liveness | A record that landed is served once nothing below it is open. |
+
+### Defects on this path
+
+| Issue | Defect | Mutations |
+|-------|--------|-----------|
+| #6979 | A leaf that restarted behind an open append served its own acknowledged writes as absent. **Fixed**: it reads past the gap before it opens. | `OpensAtTheReadableEnd`, `HighestStoredNotAsked` |
+
+### What it covers, and what it does not
+
+It covers one leaf, one partition of three offsets that other writers share, and two
+faults among stops of the leaf and appends that are given up. It does NOT cover the order
+in which a leaf reads several partitions, commits and range deletes beyond the gap, a log
+shard that restarts, or an older silo; the refinement note lists the tests that do.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -workers 2 -config WalReopenPastGap.cfg WalReopenPastGap.tla
 ```
 
 ## WalRoutingFloor

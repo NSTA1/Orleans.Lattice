@@ -1,0 +1,17 @@
+# Pairs with AckedWriteDurable, and reproduces the second fault of issue #6961. The
+# deactivation that ends a rebuild published the emptied projection as an empty
+# partition. The pin store keeps the maximum, so that lifted the block pin of a leaf
+# whose rows only the log held, and the GC could trim them.
+MODULE: AckedWriteDurableRebuildReleasesBlockPin
+TARGET: AckedWriteDurable
+CLASS: Invariant
+SUMMARY: an activation a rebuild has emptied publishes an empty release
+PERTURBS: PublishPin
+BOUNDS: MaxFaults = 0, WithRebuild = TRUE, WithActivationLoss = FALSE, WithAbandonedFlush = FALSE
+
+--- FIND
+          ELSE IF cache[l] = {} /\ Cur(l) < 0 /\ ProvenEmpty(l)
+--- REPLACE
+\* MUTATION: an emptied projection is taken for an empty leaf.
+          ELSE IF cache[l] = {} /\ Cur(l) < 0 /\ (RebuildOpen(l) \/ ProvenEmpty(l))
+--- END

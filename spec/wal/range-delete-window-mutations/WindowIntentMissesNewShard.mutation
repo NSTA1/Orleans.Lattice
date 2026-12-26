@@ -1,0 +1,25 @@
+# Pairs with OpenTokenIsRecorded. A fence that predates the window closes the token only where the intent says, and would leave that shard's leaves held for ever.
+MODULE: WindowIntentMissesNewShard
+TARGET: OpenTokenIsRecorded
+CLASS: Invariant
+SUMMARY: the window opens its token on a shard its intent does not name
+PERTURBS: RecordDelete, OpenWindowOn
+
+--- FIND
+        /\ ishard' = [ishard EXCEPT ![w] = @ \cup map]
+
+--- REPLACE
+        \* MUTATION: only the first delete's shards are recorded
+        /\ ishard' = [ishard EXCEPT ![w] = IF @ = {} THEN map ELSE @]
+
+--- END
+
+--- FIND
+    /\ s \in ishard[win]
+    /\ s \notin conf
+
+--- REPLACE
+    /\ s \in map
+    /\ s \notin conf
+
+--- END

@@ -1,0 +1,12 @@
+# Pairs with SiblingMissesNothing. A record that lands in the gap afterwards is lost to the sibling.
+MODULE: SiblingStartsPastTheGap
+TARGET: SiblingMissesNothing
+CLASS: Invariant
+SUMMARY: the sibling of a division starts at the highest offset the leaf has read
+PERTURBS: Divide
+
+--- FIND
+start |-> rp, rows
+--- REPLACE
+start |-> Max({rp, cutHigh}), rows
+--- END

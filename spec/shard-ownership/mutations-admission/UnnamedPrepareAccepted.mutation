@@ -1,0 +1,20 @@
+# Pairs with CommittedBatchSeen. A donor on an older build marks what it forwards and does not say
+# for which fold. To accept that brings AnyAdmissionWillDo back for such donors.
+MODULE: UnnamedPrepareAccepted
+TARGET: CommittedBatchSeen
+CLASS: Invariant
+SUMMARY: a prepare that names no fold is taken while any fold is admitted
+BOUNDS: MaxMoves = 3
+
+--- FIND
+Gate(s, op) == ~Frozen(s) /\ (sealed[s] = 0 \/ (op # 0 /\ adm[s] = op /\ Stamped))
+--- REPLACE
+\* MUTATION: a prepare without a name will do.
+Gate(s, op) == ~Frozen(s) /\ (sealed[s] = 0 \/ (Stamped /\ ((op # 0 /\ adm[s] = op) \/ (op = Unnamed /\ adm[s] # 0))))
+--- END
+
+--- FIND
+           on == IF msg.op # 0 /\ adm[s] = msg.op /\ Stamped THEN 0 ELSE Given(s)
+--- REPLACE
+           on == IF Stamped /\ ((msg.op # 0 /\ adm[s] = msg.op) \/ (msg.op = Unnamed /\ adm[s] # 0)) THEN 0 ELSE Given(s)
+--- END

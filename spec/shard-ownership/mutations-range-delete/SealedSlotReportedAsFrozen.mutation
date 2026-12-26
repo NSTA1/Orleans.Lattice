@@ -1,0 +1,14 @@
+# Pairs with DeleteSettles. A fold that starts again after it was given up finds the survivor
+# sealed. If the survivor reports the slot and then gets it, it is the owner for good, and the
+# delete waits for it to stop being that.
+MODULE: SealedSlotReportedAsFrozen
+TARGET: DeleteSettles
+CLASS: Temporal
+SUMMARY: a shard reports every sealed slot, and not only one its own migration has frozen
+PERTURBS: Walk
+
+--- FIND
+sealedBy' = IF Frozen(s) /\ row[s].at # 0 THEN
+--- REPLACE
+sealedBy' = IF Sealed(s) /\ row[s].at # 0 THEN
+--- END

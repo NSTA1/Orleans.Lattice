@@ -98,6 +98,7 @@ internal sealed partial class ShardRootGrain
     /// <inheritdoc />
     public Task<ShardDiagnosticsPage> GetDiagnosticsBoundedAsync(bool deep, string? resumeFromInclusive)
     {
+        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetDiagnosticsBoundedAsync));
         return GuardScanPageAsync(scan, GetDiagnosticsBoundedCoreAsync(deep, resumeFromInclusive, scan));
     }
@@ -261,6 +262,17 @@ internal sealed partial class ShardRootGrain
                 resumeFromInclusive,
                 scan.Budget);
 
+            // Keys below this are counted. A dividing leaf counts for its new sibling too,
+            // which the walk visits next (#6966).
+            var countFrom = resumeFromInclusive;
+            var countedToTheEnd = false;
+            void NoteCounted(LeafChainLink counted)
+            {
+                countedToTheEnd |= counted.AnsweredToTheEnd;
+                if (counted.Dividing)
+                    countFrom = OrdinalStrings.MaxBound(countFrom, counted.KeyRange.HighKeyExclusive);
+            }
+
             while (walk.HasLeaf)
             {
                 StandDownIfCeilingFired(scan, walk.CurrentLeafId!.Value);
@@ -280,25 +292,36 @@ internal sealed partial class ShardRootGrain
                     if (!CountedByAnEarlierBatch(link.KeyRange, resumeFromInclusive))
                     {
                         tombstones += page.Stats.Tombstones;
-                        liveKeys += filterMoved
-                            ? CountOwnedKeys(await leaf.GetKeysAsync(resumeFromInclusive, null))
-                            : page.Stats.LiveKeys;
+                        if (!filterMoved)
+                        {
+                            liveKeys += page.Stats.LiveKeys;
+                        }
+                        else if (!countedToTheEnd)
+                        {
+                            var (owned, ownedLink) = await leaf.GetKeysAndNextSiblingAsync(countFrom, null);
+                            liveKeys += CountOwnedKeys(owned);
+                            NoteCounted(ownedLink);
+                        }
                     }
                 }
                 else if (filterMoved)
                 {
-                    var (keys, keysLink) = await leaf.GetKeysAndNextSiblingAsync(resumeFromInclusive, null);
-                    liveKeys += CountOwnedKeys(keys);
+                    var (keys, keysLink) = await leaf.GetKeysAndNextSiblingAsync(countFrom, null);
+                    if (!countedToTheEnd)
+                        liveKeys += CountOwnedKeys(keys);
                     link = keysLink;
+                    NoteCounted(link);
                 }
                 else
                 {
-                    var page = await leaf.CountAndNextSiblingAsync(resumeFromInclusive, null);
-                    liveKeys += page.Count;
+                    var page = await leaf.CountAndNextSiblingAsync(countFrom, null);
+                    if (!countedToTheEnd)
+                        liveKeys += page.Count;
                     link = page.Link;
+                    NoteCounted(link);
                 }
 
-                if (!walk.MoveNext(link)) break;
+                if (!await walk.MoveNextAsync(link)) break;
 
                 // Bankable checkpoint (issue 2807): the counts cover exactly
                 // the leaves up to this boundary and the next batch resumes at
@@ -511,7 +534,7 @@ internal sealed partial class ShardRootGrain
             usage = Add(usage, await ReadLeafUsageAsync(
                 walk.CurrentLeafId!.Value.GetGuidKey(), page.Stats, cancellationToken));
 
-            if (!walk.MoveNext(page.Link)) break;
+            if (!await walk.MoveNextAsync(page.Link)) break;
 
             // Bankable checkpoint (issue 2807). A banked page always carries a
             // resume key, which is exactly what keeps the caller's re-anchor

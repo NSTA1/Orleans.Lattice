@@ -61,6 +61,20 @@ internal sealed class SnapshotProjectionFolder(
     private readonly Dictionary<Guid, Dictionary<string, LwwValue<byte[]>>> _pendingTx = new();
     private readonly Dictionary<Guid, Dictionary<string, (byte[] Delta, LatticeMergeMode Mode)>> _pendingTxDeltas = new();
 
+    // Prepares whose stamp the folded leaf gave out itself, the only ones a delete's stamp
+    // can be compared with (issue #7006).
+    private readonly HashSet<(Guid TxId, string Key)> _stampedHere = [];
+
+    // Where the others lie, for the log position to decide.
+    private readonly Dictionary<(Guid TxId, string Key), CarriedPrepareRecord> _carriedPrepares = [];
+
+    // What is known only from another shard's records, as on the live leaf (issue #7052).
+    private readonly HashSet<string> _rowsOfOtherShards = new(StringComparer.Ordinal);
+    private readonly HashSet<(Guid TxId, string Key)> _preparesOfOtherShards = [];
+
+    /// <summary>The shard of the leaf that is folded, or <see langword="null"/> to take every record for its own.</summary>
+    public int? Shard { get; init; }
+
     // Sagas whose terminal this fold applied (issue #4485): the orphan-guard
     // input when the still-pending buckets are resolved against a capture's
     // decision snapshot.
@@ -114,6 +128,50 @@ internal sealed class SnapshotProjectionFolder(
         }
     }
 
+    private Dictionary<string, HybridLogicalClock> _deletesUnderRows = [];
+    private HybridLogicalClock _deletesUnknownUpTo;
+    private int? _seededFromShard;
+
+    // The newest copy each CRDT row contains, as on the live leaf (issue #7036).
+    private readonly Dictionary<string, HybridLogicalClock> _copiesUnderRows = new(StringComparer.Ordinal);
+
+    /// <summary>The copies the seeded rows contain.</summary>
+    public void SeedCopies(Dictionary<string, HybridLogicalClock>? copies)
+    {
+        foreach (var (key, stamp) in copies ?? [])
+            NoteCopyUnder(key, stamp);
+    }
+
+    private void NoteCopyUnder(string key)
+    {
+        if (GetMode(key) is null && _entries.TryGetValue(key, out var row) && !row.IsTombstone)
+            _copiesUnderRows[key] = row.Timestamp;
+    }
+
+    private void NoteCopyUnder(string key, HybridLogicalClock stamp)
+    {
+        if (!_copiesUnderRows.TryGetValue(key, out var held) || held < stamp)
+            _copiesUnderRows[key] = stamp;
+    }
+
+    private bool IsOlderThanCopyUnder(in LatticeMutation copy) =>
+        copy.JoinedAs is LatticeMergeMode.LwwRegister && _copiesUnderRows.TryGetValue(copy.Key, out var newest) && copy.Timestamp < newest
+        && GetMode(copy.Key) is not null && _entries.TryGetValue(copy.Key, out var row) && !row.IsTombstone;
+
+    /// <summary>The seeded rows the leaf had only from another shard's records.</summary>
+    public void SeedRowsOfOtherShards(string[]? keys) => _rowsOfOtherShards.UnionWith(keys ?? []);
+
+    /// <summary>
+    /// What the leaf, of shard <paramref name="shard"/>, knew of the deletes under the seeded rows. Call after the last
+    /// <see cref="SeedRow"/>; <see langword="null"/> from a leaf of an older build, which knew none.
+    /// </summary>
+    public void SeedDeletes(Dictionary<string, HybridLogicalClock>? underRows, HybridLogicalClock? unknownUpTo, int? shard)
+    {
+        _seededFromShard = shard;
+        _deletesUnderRows = underRows is null ? [] : new(underRows);
+        _deletesUnknownUpTo = unknownUpTo ?? _entries.Values.Select(static row => row.Timestamp).DefaultIfEmpty().Max();
+    }
+
     /// <summary>
     /// Returns the folded per-key merge-mode discriminator for
     /// <paramref name="key"/>, or <see langword="null"/> when the key is a plain
@@ -144,8 +202,21 @@ internal sealed class SnapshotProjectionFolder(
     /// Used to pre-load a leaf's frozen pending-tx state before the tail fold
     /// so a terminal in the tail resolves against the real prepared mutation.
     /// </summary>
-    public void SeedPending(Guid txId, string key, LwwValue<byte[]> value, byte[]? delta, LatticeMergeMode mode) =>
-        AddPreparedMutation(txId, key, value, delta, mode);
+    public void SeedPending(Guid txId, string key, LwwValue<byte[]> value, byte[]? delta, LatticeMergeMode mode, bool stampedHere = false, CarriedPrepareRecord? carried = null)
+    {
+        AddPreparedMutation(txId, key, value, delta, mode, stampedHere);
+        if (carried is { } at)
+            NoteCarriedPrepare(txId, key, at);
+    }
+
+    private void NoteCarriedPrepare(Guid txId, string key, in CarriedPrepareRecord at)
+    {
+        var known = _carriedPrepares.TryGetValue((txId, key), out var other) ? other.Or(at, Shard ?? at.Shard) : at;
+        _carriedPrepares[(txId, key)] = known;
+        // The old leaf's own record of it says nothing about the one that was handed on.
+        if (Shard is null || known.Shard == Shard)
+            _stampedHere.Remove((txId, key));
+    }
 
     /// <summary>
     /// Folds one already-ownership-filtered WAL mutation into the projection.
@@ -153,17 +224,46 @@ internal sealed class SnapshotProjectionFolder(
     /// stores into this folder's own dictionaries. Unknown kinds are dropped
     /// (forward-compat), matching the snapshot-leaf replay.
     /// </summary>
-    public void Apply(in LatticeMutation mutation)
+    /// <param name="mutation">The record.</param>
+    /// <param name="partition">The log partition it was read from.</param>
+    /// <param name="offset">Its offset there, or -1 if that is not known.</param>
+    public void Apply(in LatticeMutation mutation, int partition = 0, long offset = -1)
     {
+        if (mutation.Kind is MutationKind.Set or MutationKind.Delete)
+            NoteWhoseRecord(mutation);
+        ApplyKind(mutation);
+        if (offset >= 0 && CarriedPrepareRecord.Is(mutation))
+            NoteCarriedPrepare(mutation.TransactionId, mutation.Key, new(mutation.ShardIndex, partition, offset));
+    }
+
+    private void ApplyKind(in LatticeMutation mutation)
+    {
+
         switch (mutation.Kind)
         {
             case MutationKind.Set:
                 if (mutation.IsPrepared)
-                    AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone), mutation.Delta, mutation.Mode);
+                    AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone), mutation.Delta, mutation.Mode, mutation.PrepareStampOriginal && !mutation.IsMigrated);
+                else if ((mutation.Delta is not null && mutation.Mode != LatticeMergeMode.LwwRegister
+                    || mutation.JoinedAs is { } loggedAs && (loggedAs != LatticeMergeMode.LwwRegister || GetMode(mutation.Key) is not null))
+                    && (IsOlderThanCopyUnder(mutation) || WasDeletedSince(mutation)))
+                {
+                }
                 else if (mutation.Mode != LatticeMergeMode.LwwRegister && mutation.Delta is not null)
                 {
+                    DropWhatWasDeletedUnder(mutation);
                     MergeIntoEntries(mutation.Key, BuildFoldedCrdtSet(mutation));
                     RecordMode(mutation.Key, mutation.Mode);
+                }
+                else if ((mutation.JoinedAs is LatticeMergeMode.LwwRegister ? GetMode(mutation.Key) : mutation.JoinedAs) is { } joinedAs)
+                {
+                    DropWhatWasDeletedUnder(mutation);
+                    var isJoined = TryBuildJoined(mutation, joinedAs, out var copied);
+                    MergeIntoEntries(mutation.Key, copied);
+                    if (isJoined)
+                        RecordMode(mutation.Key, joinedAs);
+                    else if (ReferenceEquals(_entries[mutation.Key].Value, copied.Value))
+                        _modes.Remove(mutation.Key);
                 }
                 else
                 {
@@ -173,11 +273,12 @@ internal sealed class SnapshotProjectionFolder(
                 break;
             case MutationKind.Delete:
                 if (mutation.IsPrepared)
-                    AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: true));
-                else
+                    AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: true), stampedHere: mutation.PrepareStampOriginal && !mutation.IsMigrated);
+                else if (mutation.DeleteScope?.Covers(mutation, mutation.Key) != false)
                 {
                     MergeIntoEntries(mutation.Key, BuildLww(mutation, isTombstone: true));
                     _modes.Remove(mutation.Key);
+                    CancelPreparesSettledBefore(mutation);
                 }
                 break;
             case MutationKind.DeleteRange:
@@ -237,15 +338,95 @@ internal sealed class SnapshotProjectionFolder(
     /// folded state back out of <see cref="_entries"/> and the caller applies
     /// records in WAL offset order.
     /// </summary>
-    private LwwValue<byte[]> BuildFoldedCrdtSet(in LatticeMutation mutation) => new()
+    private LwwValue<byte[]> BuildFoldedCrdtSet(in LatticeMutation mutation)
     {
-        Value = FoldPreparedCrdtDelta(mutation.Key, mutation.Delta!, mutation.Mode),
-        Timestamp = mutation.Timestamp,
-        IsTombstone = false,
-        ExpiresAtTicks = mutation.ExpiresAtTicks,
-        OriginClusterId = LatticeRowOrigin.FromRecord(mutation.OriginClusterId, _localOrigin),
-        VectorClock = mutation.VectorClock,
-    };
+        var folded = FoldPreparedCrdtDelta(mutation.Key, mutation.Delta!, mutation.Mode);
+        return new()
+        {
+            Value = folded,
+            // As on the live leaf (issue #7036): an older change that is new to the row counts.
+            Timestamp = _entries.TryGetValue(mutation.Key, out var row) && row is { IsTombstone: false, Value: { } bytes }
+                && row.Timestamp >= mutation.Timestamp && !folded.AsSpan().SequenceEqual(bytes)
+                    ? row.Timestamp with { Counter = row.Timestamp.Counter + 1 }
+                    : mutation.Timestamp,
+            IsTombstone = false,
+            ExpiresAtTicks = mutation.ExpiresAtTicks,
+            OriginClusterId = LatticeRowOrigin.FromRecord(mutation.OriginClusterId, _localOrigin),
+            VectorClock = mutation.VectorClock,
+        };
+    }
+
+    private byte[] StripForFold(byte[] bytes) =>
+        envelopeCodec is not null and not NullLatticeEnvelopeCodec && envelopeCodec.IsActive(treeId)
+            ? envelopeCodec.StripForFold(bytes)
+            : bytes;
+
+    /// <summary>As on the live leaf (issue #7021): what a change was not added to is gone before it.</summary>
+    private void DropWhatWasDeletedUnder(in LatticeMutation change)
+    {
+        var hasRow = _entries.TryGetValue(change.Key, out var row);
+        if (change.BuildsOnDelete is { } delete)
+        {
+            if (hasRow && row.Timestamp < delete)
+                MergeIntoEntries(change.Key, LwwValue<byte[]>.Tombstone(BPlusLeafGrain.StampToDropAt(change, delete, row)) with { IsMigrated = row.IsMigrated });
+        }
+        else if (row.IsTombstone)
+            delete = row.Timestamp;
+        else
+            return;
+
+        if (!_deletesUnderRows.TryGetValue(change.Key, out var held) || held < delete)
+            _deletesUnderRows[change.Key] = delete;
+    }
+
+    /// <summary>As on the live leaf: the rows can hold a change already, or its deletion.</summary>
+    private bool WasDeletedSince(in LatticeMutation change)
+    {
+        if (_seededFromShard is { } shard && change.ShardIndex != shard)
+            return _entries.TryGetValue(change.Key, out var copied) && !copied.IsTombstone && copied.Timestamp > change.Timestamp;
+
+        if (_deletesUnderRows.TryGetValue(change.Key, out var delete))
+            return change.Timestamp < delete && !(change.BuildsOnDelete >= delete);
+
+        return change.Timestamp <= _deletesUnknownUpTo
+            && _entries.TryGetValue(change.Key, out var row) && !row.IsTombstone && row.Timestamp > change.Timestamp;
+    }
+
+    /// <summary>As on the live leaf (issue #7038): the copied value is joined with what the row holds.</summary>
+    private bool TryBuildJoined(in LatticeMutation mutation, LatticeMergeMode mode, out LwwValue<byte[]> copied)
+    {
+        copied = BuildLww(mutation, isTombstone: false);
+        NoteCopyUnder(mutation.Key);
+        if (mutation.JoinedAs is LatticeMergeMode.LwwRegister)
+            NoteCopyUnder(mutation.Key, mutation.Timestamp);
+        if (!_entries.TryGetValue(mutation.Key, out var row) || row is not { IsTombstone: false, Value: { } held })
+            return true;
+
+        var shape = crdtShapes.TryGet(_shapeTreeId, mode)
+            ?? throw new InvalidOperationException($"No CrdtShape is registered for tree '{_shapeTreeId}' at mode '{mode}'.");
+        byte[] joined;
+        try
+        {
+            var state = shape.DeserializeState(StripForFold(held));
+            shape.MergeStates(state, shape.DeserializeState(StripForFold(mutation.Value!)));
+            joined = shape.SerializeState(state);
+        }
+        catch (Exception)
+        {
+            // As on the leaf: one of the two is no such CRDT value, and the newer is kept (issue #7080).
+            return false;
+        }
+
+        copied = copied with
+        {
+            Value = joined,
+            Timestamp = row.Timestamp >= mutation.Timestamp && !joined.AsSpan().SequenceEqual(held)
+                ? row.Timestamp with { Counter = row.Timestamp.Counter + 1 }
+                : mutation.Timestamp,
+            ExpiresAtTicks = mutation.IsBackstop ? 0 : Math.Max(copied.ExpiresAtTicks, row.ExpiresAtTicks),
+        };
+        return true;
+    }
 
     private void MergeIntoEntries(string key, LwwValue<byte[]> incoming)
     {
@@ -259,8 +440,10 @@ internal sealed class SnapshotProjectionFolder(
         }
     }
 
-    private void AddPreparedMutation(Guid txId, string key, LwwValue<byte[]> incoming, byte[]? delta = null, LatticeMergeMode mode = LatticeMergeMode.LwwRegister)
+    private void AddPreparedMutation(Guid txId, string key, LwwValue<byte[]> incoming, byte[]? delta = null, LatticeMergeMode mode = LatticeMergeMode.LwwRegister, bool stampedHere = false)
     {
+        if (stampedHere)
+            _stampedHere.Add((txId, key));
         if (!_pendingTx.TryGetValue(txId, out var bucket))
         {
             bucket = new Dictionary<string, LwwValue<byte[]>>(StringComparer.Ordinal);
@@ -278,6 +461,30 @@ internal sealed class SnapshotProjectionFolder(
             deltaBucket[key] = (delta, mode);
         }
     }
+
+    private bool IsOtherShards(in LatticeMutation record) => Shard is { } shard && record.ShardIndex != shard;
+
+    private void NoteWhoseRecord(in LatticeMutation record)
+    {
+        var (batch, key) = (record.TransactionId, record.Key);
+        if (IsOtherShards(record))
+        {
+            if (record.IsPrepared && _pendingTx.GetValueOrDefault(batch)?.ContainsKey(key) != true)
+                _preparesOfOtherShards.Add((batch, key));
+            else if (!record.IsPrepared && !_entries.ContainsKey(key))
+                _rowsOfOtherShards.Add(key);
+            return;
+        }
+
+        if (record.IsPrepared)
+            _preparesOfOtherShards.Remove((batch, key));
+        if (_rowsOfOtherShards.Remove(key) && _entries.TryGetValue(key, out var row) && row.IsTombstone)
+            _entries.Remove(key);
+    }
+
+    private bool IsOutOfReach(in LatticeMutation delete, string key) =>
+        IsOtherShards(delete) && !_rowsOfOtherShards.Contains(key)
+        && !(_entries.TryGetValue(key, out var row) && row.IsMigrated && GetMode(key) is not null);
 
     private void ApplyDeleteRange(in LatticeMutation mutation)
     {
@@ -309,10 +516,14 @@ internal sealed class SnapshotProjectionFolder(
                     continue;
                 if (string.CompareOrdinal(key, endExclusive) >= 0)
                     break;
-                (toRewrite ??= []).Add(key);
+                if (mutation.DeleteScope?.Covers(mutation, key) != false)
+                    (toRewrite ??= []).Add(key);
             }
         }
 
+        CancelPreparesSettledBefore(mutation);
+        var delete = mutation;
+        toRewrite?.RemoveAll(key => IsOutOfReach(delete, key));
         if (toRewrite is null)
             return;
 
@@ -333,6 +544,40 @@ internal sealed class SnapshotProjectionFolder(
         }
     }
 
+    /// <summary>
+    /// Mirrors the live leaf (issue #7006, see <see cref="DeleteScope"/>): the delete also removes
+    /// what batches settled before it had prepared on its keys.
+    /// </summary>
+    private void CancelPreparesSettledBefore(in LatticeMutation delete)
+    {
+        if (delete.DeleteScope is not { } scope)
+            return;
+
+        foreach (var (txId, prepared) in _pendingTx)
+        {
+            var deltas = _pendingTxDeltas.GetValueOrDefault(txId);
+            foreach (var (key, value) in prepared)
+            {
+                if (value.Timestamp >= delete.Timestamp || !scope.Covers(delete, key)
+                    || !(_stampedHere.Contains((txId, key))
+                        || (_carriedPrepares.TryGetValue((txId, key), out var at) && scope.HadTakenIn(delete, at)))
+                    || (deltas?.ContainsKey(key) == true && scope.OpenBatches?.AsSpan().Contains(txId) == true)
+                    || (IsOtherShards(delete) && !_preparesOfOtherShards.Contains((txId, key))))
+                    continue;
+                deltas?.Remove(key);
+                MergeIntoEntries(key, BuildLww(delete, isTombstone: true));
+                _modes.Remove(key);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The order the deferred records are applied in: range deletes that say what they left alone
+    /// first, then the rest as read. See <see cref="DeleteScope"/>.
+    /// </summary>
+    public static List<LatticeMutation> InApplyOrder(List<LatticeMutation> deferred) =>
+        [.. deferred.Where(static m => m.DeleteScope is not null), .. deferred.Where(static m => m.DeleteScope is null)];
+
     private void ApplyTxCommit(Guid txId)
     {
         _terminalApplied.Add(txId);
@@ -341,10 +586,20 @@ internal sealed class SnapshotProjectionFolder(
             return;
         foreach (var (key, value) in bucket)
         {
+            if (!_preparesOfOtherShards.Remove((txId, key)))
+                _rowsOfOtherShards.Remove(key);
+            else if (!_entries.ContainsKey(key))
+                _rowsOfOtherShards.Add(key);
+
             if (deltaBucket is not null && deltaBucket.TryGetValue(key, out var dm))
             {
+                // The change is added to whatever the row holds now, so the sum has to win over it
+                // even where the row is newer than the prepare, as on the live leaf.
                 var folded = FoldPreparedCrdtDelta(key, dm.Delta, dm.Mode);
-                MergeIntoEntries(key, value with { Value = folded });
+                var stamp = _entries.TryGetValue(key, out var row) && row.Timestamp >= value.Timestamp
+                    ? row.Timestamp with { Counter = row.Timestamp.Counter + 1 }
+                    : value.Timestamp;
+                MergeIntoEntries(key, value with { Value = folded, Timestamp = stamp });
                 RecordMode(key, dm.Mode);
             }
             else
@@ -369,19 +624,15 @@ internal sealed class SnapshotProjectionFolder(
         // upcast to, and this restore-replay fold recovers the same raw body the
         // live leaf's apply folded, so the rebuilt projection is byte-identical.
         //
-        // The delta and the stored state both route through this one local function
+        // The delta and the stored state both route through this one function
         // deliberately. They were previously two expressions and only the delta one
         // stripped, which handed the shape an enveloped state whose 0xFE magic fails
         // a JSON decode at byte zero - a row that still reads back cleanly but can
         // never be written again, because every retry re-decodes the same bytes.
         // Sharing the expression makes that asymmetry non-expressible here.
-        byte[] StripForFold(byte[] bytes) =>
-            envelopeCodec is not null and not NullLatticeEnvelopeCodec && envelopeCodec.IsActive(treeId)
-                ? envelopeCodec.StripForFold(bytes)
-                : bytes;
-
         var typedDelta = shape.DeserializeDelta(StripForFold(delta));
         object typedState;
+        NoteCopyUnder(key);
         if (_entries.TryGetValue(key, out var existing)
             && !existing.IsTombstone
             && existing.Value is { Length: > 0 } existingBytes)
@@ -546,7 +797,9 @@ internal sealed class SnapshotProjectionFolder(
         if (existing.Timestamp > mutation.Timestamp)
             return;
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
-        if (!existing.IsTombstone && !existing.IsExpired(nowTicks))
+        // As on the live leaf: a CRDT row older than the reaped one is what a range delete had removed.
+        if (!existing.IsTombstone && !existing.IsExpired(nowTicks)
+            && (existing.Timestamp == mutation.Timestamp || !_modes.ContainsKey(mutation.Key)))
             return;
         _entries.Remove(mutation.Key);
         _modes.Remove(mutation.Key);

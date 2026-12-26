@@ -114,6 +114,30 @@ internal sealed class LatticeBackupCaptureService(
         }
     }
 
+    /// <summary>
+    /// Whether <paramref name="manifest"/> or an increment below it names a key of CRDT kind. Up to
+    /// v10.6.0 such an increment lacks the changes of that key (issue #7106), and one on top of it would
+    /// not bring them back. A current increment names such a key only for a delete or, in a tree that
+    /// declares a merge mode, for a plain write or a moved row, too. Such a tree gets a full backup more
+    /// often than it needs, at least every second time.
+    /// </summary>
+    private async Task<bool> ChainMayMissCrdtChangesAsync(BackupManifest manifest, CancellationToken cancellationToken)
+    {
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        for (var current = manifest; current is { Kind: BackupKind.Incremental } && seen.Add(current.Id);)
+        {
+            foreach (var key in current.KeyDescriptors)
+            {
+                if (key.MergeMode == BackupKeyMergeMode.Crdt) return true;
+            }
+
+            if (current.BaseBackupId is not { } baseId) return false;
+            current = await sink.ReadManifestAsync(baseId, cancellationToken).ConfigureAwait(false);
+        }
+
+        return false;
+    }
+
     /// <inheritdoc />
     public async Task<LatticeBackupCaptureResult> CaptureIncrementalAsync(
         LatticeBackupIncrementalCaptureRequest request,
@@ -204,7 +228,35 @@ internal sealed class LatticeBackupCaptureService(
                 .ConfigureAwait(false);
         }
 
-        var partitions = await optionsResolver.GetWalPartitionsAsync(treeId).ConfigureAwait(false);
+        if (await ChainMayMissCrdtChangesAsync(baseManifest, cancellationToken).ConfigureAwait(false))
+        {
+            logger.LogWarning(
+                "The chain of base backup {BaseBackupId} of tree {TreeId} has an increment that may lack changes of "
+                + "counters, sets or maps; falling back to a full backup.",
+                request.BaseBackupId, treeId);
+            LatticeBackupMetrics.RecordCaptureRetry(LatticeBackupMetrics.ReasonIncrementalFallback);
+            return await CaptureTreeAsync(request.Name, scope, request.PageSize, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        // Issue #7110: the offsets of the base belong to the log of one physical copy.
+        var consumerId = IncrementalConsumerId(treeId);
+        var log = await ResolveLogAsync(treeId).ConfigureAwait(false);
+        if (!log.IsThatOf(baseManifest.ConsistencyCut))
+        {
+            logger.LogWarning(
+                "Base backup {BaseBackupId} of tree {TreeId} was taken from another physical copy than {WalTreeId}, or "
+                + "does not say from which; falling back to a full backup.",
+                request.BaseBackupId, treeId, log.TreeId);
+
+            await ReleaseLogAsync(baseManifest.ConsistencyCut.WalTreeId ?? treeId, log.TreeId, consumerId, cancellationToken)
+                .ConfigureAwait(false);
+            LatticeBackupMetrics.RecordCaptureRetry(LatticeBackupMetrics.ReasonIncrementalFallback);
+            return await CaptureTreeAsync(request.Name, scope, request.PageSize, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        var partitions = await optionsResolver.GetWalPartitionsAsync(log.TreeId).ConfigureAwait(false);
         var baseOffsets = ResolveBaseOffsets(baseManifest.ConsistencyCut, partitions);
 
         // Fall-off detection: if retention trimmed the WAL past the base resume
@@ -213,7 +265,7 @@ internal sealed class LatticeBackupCaptureService(
         // increment. This is normal control flow, so it records a capture-retry
         // (fallback) rather than a failure; the delegated full capture emits its
         // own success / failure metrics.
-        if (await HasFallenOffAsync(treeId, partitions, baseOffsets, cancellationToken).ConfigureAwait(false))
+        if (await HasFallenOffAsync(log.TreeId, partitions, baseOffsets, cancellationToken).ConfigureAwait(false))
         {
             logger.LogWarning(
                 "Base backup {BaseBackupId} resume point fell off the WAL for tree {TreeId}; "
@@ -224,7 +276,6 @@ internal sealed class LatticeBackupCaptureService(
                 .ConfigureAwait(false);
         }
 
-        var consumerId = IncrementalConsumerId(treeId);
         string? startInclusive;
         string? endExclusive;
         DateTimeOffset createdAtUtc;
@@ -240,7 +291,7 @@ internal sealed class LatticeBackupCaptureService(
             var baseFrontier = new HybridLogicalClock { WallClockTicks = baseManifest.ConsistencyCut.HlcTimestamp };
             if (baseFrontier > HybridLogicalClock.Zero)
             {
-                await cursorRegistry.ReportCursorAsync(treeId, consumerId, baseFrontier, cancellationToken)
+                await cursorRegistry.ReportCursorAsync(log.TreeId, consumerId, baseFrontier, cancellationToken)
                     .ConfigureAwait(false);
             }
 
@@ -272,7 +323,7 @@ internal sealed class LatticeBackupCaptureService(
                         collector = new IncrementalDeltaCollector(
                             serializer,
                             walSubscriber,
-                            treeId,
+                            log.TreeId,
                             consumerId,
                             partitions,
                             baseOffsets,
@@ -333,12 +384,16 @@ internal sealed class LatticeBackupCaptureService(
             throw;
         }
 
-        // A trim that raced the up-front check, a range delete that the uniform
-        // point-keyed artifact cannot faithfully encode, a committed atomic write the
+        // Read after the drain: writes that went to another copy meanwhile are not in this log.
+        var present = await ResolveLogAsync(treeId).ConfigureAwait(false);
+        var hasMoved = present != log;
+
+        // A trim that raced the up-front check, a move to another copy, a range delete or a CRDT change that the
+        // uniform point-keyed artifact cannot faithfully encode, a committed atomic write the
         // window does not hold whole, or a decision gate that was not held throughout
         // abandons the delta for a fresh full backup. The partial artifact is
         // addressed by this capture's artifact id and simply orphaned.
-        if (collector.FellOffLog || collector.RequiresFullFallback || collector.RequiresSagaFallback || !gateHeld)
+        if (collector.FellOffLog || hasMoved || collector.RequiresFullFallback || collector.RequiresSagaFallback || !gateHeld)
         {
             logger.LogWarning(
                 "Incremental capture on base {BaseBackupId} for tree {TreeId} fell back to a full backup ({Reason}).",
@@ -346,16 +401,17 @@ internal sealed class LatticeBackupCaptureService(
                 treeId,
                 collector.FellOffLog
                     ? "the WAL trimmed past the base resume point mid-drain"
+                    : hasMoved
+                    ? "the tree moved to another physical copy mid-drain"
                     : collector.RequiresFullFallback
-                        ? "a range delete surfaced in the delta window"
+                        ? collector.FullFallbackReason
                         : collector.RequiresSagaFallback
                             ? "a committed atomic write's prepares precede the delta window"
                             : "the saga decision gate was not held for the whole drain");
 
             // The fresh full backup starts a new chain, so this chain's held-back
             // atomic writes no longer need the WAL kept for them.
-            await cursorRegistry.ReportCursorAsync(
-                treeId, consumerId, HybridLogicalClock.Zero, blockedAtHlc: null, cancellationToken).ConfigureAwait(false);
+            await ReleaseLogAsync(log.TreeId, present.TreeId, consumerId, cancellationToken).ConfigureAwait(false);
             LatticeBackupMetrics.RecordCaptureRetry(LatticeBackupMetrics.ReasonIncrementalFallback);
             return await CaptureTreeAsync(request.Name, scope, request.PageSize, cancellationToken)
                 .ConfigureAwait(false);
@@ -375,7 +431,7 @@ internal sealed class LatticeBackupCaptureService(
                 collector.NewPartitionOffsets(),
                 collector.HighestHlc,
                 collector.PerOriginHighWater,
-                collector.CarriedUndecided);
+                collector.CarriedUndecided) with { WalTreeId = log.TreeId, WalTreeLineage = log.Lineage };
             var provenance = BuildProvenance(collector.PerOriginHighWater);
 
             var contentDescriptor = new BackupContentDescriptor(
@@ -423,7 +479,7 @@ internal sealed class LatticeBackupCaptureService(
                 // through the blocked floor until a later increment resolves it; the report
                 // replaces the previous floor, so a floor nothing still needs is cleared.
                 await cursorRegistry.ReportCursorAsync(
-                    treeId, consumerId, collector.HighestHlc, collector.BlockedFloor, cancellationToken)
+                    log.TreeId, consumerId, collector.HighestHlc, collector.BlockedFloor, cancellationToken)
                     .ConfigureAwait(false);
 
                 LatticeBackupMetrics.RecordCaptureSuccess(
@@ -460,7 +516,7 @@ internal sealed class LatticeBackupCaptureService(
             request.BaseBackupId, treeId);
         await sink.DeleteArtifactAsync(artifactId, cancellationToken).ConfigureAwait(false);
         await cursorRegistry.ReportCursorAsync(
-            treeId, consumerId, HybridLogicalClock.Zero, blockedAtHlc: null, cancellationToken).ConfigureAwait(false);
+            log.TreeId, consumerId, HybridLogicalClock.Zero, blockedAtHlc: null, cancellationToken).ConfigureAwait(false);
         LatticeBackupMetrics.RecordCaptureRetry(LatticeBackupMetrics.ReasonIncrementalFallback);
         return await CaptureTreeAsync(request.Name, scope, request.PageSize, cancellationToken)
             .ConfigureAwait(false);
@@ -1060,8 +1116,11 @@ internal sealed class LatticeBackupCaptureService(
             // this cut. Any entry that lands between this read and the snapshot freeze
             // is re-read forward by the increment (a benign last-writer-wins overlap)
             // rather than lost.
-            var walPartitionOffsets = await CaptureWalHeadsAsync(treeId, cancellationToken).ConfigureAwait(false);
-            return new PreparedTree(scope, lattice, walPartitionOffsets, inScopeCount, stopwatch.Elapsed);
+            // The copy is read before them. The tree can move before the snapshot opens, so the
+            // manifest names this copy only if the snapshot was taken from it (issue #7110).
+            var log = await ResolveLogAsync(treeId).ConfigureAwait(false);
+            var walPartitionOffsets = await CaptureWalHeadsAsync(log.TreeId, cancellationToken).ConfigureAwait(false);
+            return new PreparedTree(scope, lattice, log, walPartitionOffsets, inScopeCount, stopwatch.Elapsed);
         }
         catch (Exception ex) when (LatticeBackupMetrics.EmitCaptureFailure(
             BackupKind.Full, LatticeBackupMetrics.PhaseSnapshotOpen, ex))
@@ -1103,7 +1162,7 @@ internal sealed class LatticeBackupCaptureService(
                 var coordinate = await AwaitSnapshotCoordinateAsync(cursor, cursorId, cancellationToken)
                     .ConfigureAwait(false);
                 return new PinnedTree(
-                    scope, lattice, cursorId, cursor, coordinate, prepared.WalPartitionOffsets,
+                    scope, lattice, cursorId, cursor, coordinate, prepared.Log, prepared.WalPartitionOffsets,
                     prepared.InScopeCount, prepared.PrepareElapsed + stopwatch.Elapsed);
             }
             catch
@@ -1244,6 +1303,14 @@ internal sealed class LatticeBackupCaptureService(
                     .ConfigureAwait(false);
                 var consistencyCut = BuildConsistencyCut(
                     coordinate, collector.HighestHlc, collector.PerOriginHighWater, pinned.WalPartitionOffsets);
+
+                // Offsets of one copy and rows of another carry no increment, not even once the tree is
+                // back on the first copy. Without a name the next increment becomes a full backup.
+                if (string.Equals(coordinate.PhysicalTreeId, pinned.Log.TreeId, StringComparison.Ordinal))
+                {
+                    consistencyCut = consistencyCut with { WalTreeId = pinned.Log.TreeId, WalTreeLineage = pinned.Log.Lineage };
+                }
+
                 var provenance = BuildProvenance(collector.PerOriginHighWater);
 
                 // An empty provenance is expected on a local-only tree and alarming on a
@@ -1376,6 +1443,7 @@ internal sealed class LatticeBackupCaptureService(
     private sealed record PreparedTree(
         BackupScopeSelector Scope,
         ILattice Lattice,
+        TreeLog Log,
         IReadOnlyDictionary<int, long> WalPartitionOffsets,
         long InScopeCount,
         TimeSpan PrepareElapsed);
@@ -1389,6 +1457,7 @@ internal sealed class LatticeBackupCaptureService(
         string CursorId,
         ILatticeCursorGrain Cursor,
         LatticeSnapshotCoordinate Coordinate,
+        TreeLog Log,
         IReadOnlyDictionary<int, long> WalPartitionOffsets,
         long InScopeCount,
         TimeSpan PinElapsed)
@@ -1784,9 +1853,41 @@ internal sealed class LatticeBackupCaptureService(
             coordinate.UndecidedSagaIds ?? Array.Empty<Guid>());
     }
 
+    /// <summary>The write-ahead log a tree writes to: that of its present physical copy.</summary>
+    /// <param name="TreeId">The physical copy's id.</param>
+    /// <param name="Lineage">The registration of that copy. A copy that is built again under the same id gets another one.</param>
+    private readonly record struct TreeLog(string TreeId, Guid? Lineage)
+    {
+        /// <summary>Whether the offsets of <paramref name="cut"/> are known to belong to this log.</summary>
+        public bool IsThatOf(BackupConsistencyCut cut) =>
+            string.Equals(cut.WalTreeId, TreeId, StringComparison.Ordinal) && cut.WalTreeLineage == Lineage;
+    }
+
+    /// <summary>
+    /// The log <paramref name="treeId"/> writes to now. Only the log is a physical copy's own: the
+    /// decisions of atomic writes, the merge mode and the origin belong to the logical tree.
+    /// </summary>
+    private async Task<TreeLog> ResolveLogAsync(string treeId)
+    {
+        if (treeId.StartsWith(LatticeConstants.SystemTreePrefix, StringComparison.Ordinal)) return new TreeLog(treeId, null);
+        var physicalTreeId = await optionsResolver.RegistryReads.ResolveAsync(treeId).ConfigureAwait(false);
+        var entry = await optionsResolver.RegistryReads.GetEntryAsync(physicalTreeId).ConfigureAwait(false);
+        return new TreeLog(physicalTreeId, entry?.Lineage);
+    }
+
+    /// <summary>
+    /// A chain ends on the log <paramref name="walTreeId"/>, so nothing holds the log for its held-back
+    /// atomic writes any more. If the tree has left that copy, no later increment reads its log, and the
+    /// consumer goes, too.
+    /// </summary>
+    private Task ReleaseLogAsync(string walTreeId, string presentTreeId, string consumerId, CancellationToken cancellationToken) =>
+        string.Equals(walTreeId, presentTreeId, StringComparison.Ordinal)
+            ? cursorRegistry.ReportCursorAsync(walTreeId, consumerId, HybridLogicalClock.Zero, blockedAtHlc: null, cancellationToken)
+            : cursorRegistry.UnregisterAsync(walTreeId, consumerId, cancellationToken);
+
     /// <summary>
     /// Reads the current per-partition WAL head (next-to-assign offset) for every
-    /// partition of <paramref name="treeId"/>. Recorded on a full capture so a
+    /// partition of the physical copy <paramref name="treeId"/>. Recorded on a full capture so a
     /// later incremental resumes its forward read from exactly this frontier.
     /// <para>
     /// Each probe reads a <b>distinct</b> partition and mutates nothing, so the

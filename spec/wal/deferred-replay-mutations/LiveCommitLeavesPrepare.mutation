@@ -1,0 +1,13 @@
+# Pairs with LedgerEventuallyDrains. The replay finds the commit applied and does not record it, so
+# the prepare is never resolved.
+MODULE: LiveCommitLeavesPrepare
+TARGET: LedgerEventuallyDrains
+CLASS: Temporal
+SUMMARY: a commit that reaches the leaf leaves its prepare recorded
+PERTURBS: LiveCommit
+
+--- FIND
+    /\ Land({"commit", "prepare"})
+--- REPLACE
+    /\ Land({"commit"}) \* MUTATION: the prepare stays
+--- END

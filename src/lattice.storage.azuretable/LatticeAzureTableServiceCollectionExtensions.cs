@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Serialization;
@@ -11,7 +12,7 @@ namespace Orleans.Lattice.Storage.AzureTable;
 /// DI extensions for registering the Azure Table Storage
 /// <see cref="IWalStorageProvider"/> against an Orleans silo.
 /// </summary>
-public static class LatticeAzureTableServiceCollectionExtensions
+public static partial class LatticeAzureTableServiceCollectionExtensions
 {
     /// <summary>
     /// The Zstandard compression level the Azure Table WAL provider's
@@ -77,12 +78,22 @@ public static class LatticeAzureTableServiceCollectionExtensions
         builder.Services.TryAddEnumerable(
             ServiceDescriptor.Singleton<ILatticeCompressor, ZstdLatticeCompressor>(
                 _ => new ZstdLatticeCompressor(DefaultCompressionLevel)));
-        builder.AddWalStorage(static sp => new AzureTableWalStorageProvider(
-            sp.GetRequiredService<IOptions<AzureTableWalStorageOptions>>(),
-            sp.GetRequiredService<Serializer<WalRecord>>(),
-            sp.GetService<IWalSaturationSignal>(),
-            sp.GetServices<ILatticeCompressor>(),
-            new WalRecordRoutingReader(sp.GetRequiredService<SerializerSessionPool>())));
+        builder.AddWalStorage(static sp =>
+        {
+            var options = sp.GetRequiredService<IOptions<AzureTableWalStorageOptions>>();
+            if (options.Value.PipelinePhaseTwoCommits
+                && sp.GetService<ILogger<AzureTableWalStorageProvider>>() is { } logger)
+            {
+                LogPipelinedCommitsCanLoseWrites(logger);
+            }
+
+            return new AzureTableWalStorageProvider(
+                options,
+                sp.GetRequiredService<Serializer<WalRecord>>(),
+                sp.GetService<IWalSaturationSignal>(),
+                sp.GetServices<ILatticeCompressor>(),
+                new WalRecordRoutingReader(sp.GetRequiredService<SerializerSessionPool>()));
+        });
 
         // Durable WAL storage must not rely only on the process-local cursor
         // registry fallback AddLattice registers. Layer in the durable pin-aware
@@ -95,4 +106,12 @@ public static class LatticeAzureTableServiceCollectionExtensions
 
         return builder;
     }
+
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "AzureTableWalStorageOptions.PipelinePhaseTwoCommits is on: an append to the write-ahead log is confirmed "
+            + "before its commit is stored, so acknowledged writes can be lost when that commit fails, when the silo stops, or "
+            + "when another silo takes the shard over (issue #7016). Set it to false, the default, to confirm an append only "
+            + "once it is in the log.")]
+    private static partial void LogPipelinedCommitsCanLoseWrites(ILogger logger);
 }

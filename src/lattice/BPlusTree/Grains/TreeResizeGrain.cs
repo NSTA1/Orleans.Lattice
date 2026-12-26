@@ -914,10 +914,12 @@ internal sealed class TreeResizeGrain(
         // unfenced, and a bootstrap that arms its fence after this read sees the
         // resize in flight and waits.
         string? refusal;
+        int? migratingShard = null;
         try
         {
-            refusal = await ShardMigrationResizeInterlock.FindMigratingShardAsync(grainFactory, currentPhysical, shardIndices)
-                is { } migrating
+            migratingShard = await ShardMigrationResizeInterlock.FindMigratingShardAsync(
+                grainFactory, currentPhysical, AllocatedShardIndices(shardIndices, oldEntry?.NextShardIndex));
+            refusal = migratingShard is { } migrating
                 ? $"{ShardMigrationResizeInterlock.MigrationInProgressRefusalPrefix} on shard {migrating} of tree '{TreeId}'; resize refused until it completes."
                 : await TreeBootstrapReadFence.FindFencedShardAsync(grainFactory, currentPhysical, shardIndices) is { } fenced
                     ? $"A snapshot bootstrap is draining into tree '{TreeId}' (shard {fenced} is read-fenced); resize refused until the bootstrap completes."
@@ -950,6 +952,11 @@ internal sealed class TreeResizeGrain(
             // Restoring a completed predecessor keeps it undoable for the rest of
             // its soft-delete window.
             await WriteResizeStateAsync();
+
+            // Only once this resize no longer holds splits, or the restarted
+            // split would back out for it.
+            if (migratingShard is { } stalled)
+                ShardMigrationResizeInterlock.EnsureMigrationDriven(grainFactory, TreeId, stalled);
             throw new InvalidOperationException(refusal);
         }
 
@@ -2579,6 +2586,14 @@ internal sealed class TreeResizeGrain(
         var progress = await GetProgressAsync();
         return new ResizeStatusSnapshot(idle, undoPending, progress);
     }
+
+    /// <summary>
+    /// Every shard index of the tree up to the highest one ever allocated. A fold's donor has
+    /// left the map once the fold has flipped it, but still owes the survivor its last drain,
+    /// which fails for good once the resize redirects the tree.
+    /// </summary>
+    private static int[] AllocatedShardIndices(int[] routed, int? highestAllocated) =>
+        [.. Enumerable.Range(0, Math.Max(routed.DefaultIfEmpty(-1).Max(), highestAllocated ?? -1) + 1)];
 
     /// <summary>
     /// How long <see cref="HoldsShardMigrationsAsync"/> waits for one old-copy

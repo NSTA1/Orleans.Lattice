@@ -1,0 +1,12 @@
+# Pairs with RebuildRepairs. The first fix of #7009 did this.
+MODULE: SecondRebuildSkipsAMarkedPosition
+TARGET: RebuildRepairs
+CLASS: Invariant
+SUMMARY: a rebuild skips a partition for which the snapshot claims nothing and none ever did, although an earlier rebuild has marked it
+BOUNDS: MaxFaults = 3
+
+--- FIND
+    /\ snap.claim >= 0 \/ row.covered \/ (row.marked /\ row.b # -1)
+--- REPLACE
+    /\ snap.claim >= 0 \/ row.covered \* MUTATION
+--- END

@@ -1,0 +1,12 @@
+# Pairs with ForgottenKeysGo.
+MODULE: StrayRowStays
+TARGET: ForgottenKeysGo
+CLASS: Invariant
+SUMMARY: a row that the survivor wrote itself is left out of the comparison
+
+--- FIND
+    \/ surv[k] = "stray" /\ (copied[k] < 2 \/ (copied[k] = 3 /\ k \in gone))
+
+--- REPLACE
+
+--- END

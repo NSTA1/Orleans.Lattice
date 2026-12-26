@@ -1,0 +1,13 @@
+# Pairs with RunningFoldAccepts. This is #6987 before the fix: an atomic batch on a moving key fails
+# until the fold ends.
+MODULE: SealRefusesEveryPrepare
+TARGET: RunningFoldAccepts
+CLASS: Invariant
+SUMMARY: the survivor of a fold has no admission, and its seal refuses the prepares the donor forwards
+
+--- FIND
+Gate(s, op) == ~Frozen(s) /\ (sealed[s] = 0 \/ (op # 0 /\ adm[s] = op /\ Stamped))
+--- REPLACE
+\* MUTATION: a seal refuses whatever is forwarded.
+Gate(s, op) == ~Frozen(s) /\ sealed[s] = 0
+--- END

@@ -1,0 +1,13 @@
+# Pairs with AcknowledgedKept. No outcome comes for such a prepare any more, so nothing takes it
+# away again. Production asks for the outcome first (#4445).
+MODULE: LatePrepareOfADecidedBatch
+TARGET: AcknowledgedKept
+CLASS: Invariant
+SUMMARY: a leaf stores a forwarded prepare although the batch has been decided
+PERTURBS: Store
+
+--- FIND
+       IN /\ pend' = [pend EXCEPT ![s] = @ \/ sg = "exec"]
+--- REPLACE
+       IN /\ pend' = [pend EXCEPT ![s] = TRUE]
+--- END

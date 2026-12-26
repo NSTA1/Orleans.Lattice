@@ -1,0 +1,12 @@
+# Pairs with TailCoversVisible.
+MODULE: SecondSiloMovesTailBack
+TARGET: TailCoversVisible
+CLASS: Invariant
+SUMMARY: a second silo that opens the shard starts from an empty log
+PERTURBS: SecondSiloOpens
+
+--- FIND
+    /\ Reconciles(2, rows, mani, tail, {})
+--- REPLACE
+    /\ Reconciles(2, [o \in Offs |-> None], mani, NoTail, {}) \* MUTATION
+--- END

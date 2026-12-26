@@ -2190,7 +2190,7 @@
         "source": "src/lattice/LatticeIdempotencyContext.cs#LatticeIdempotencyContext"
       },
       "concurrency": {
-        "rule": "Range delete fans out to every physical shard, pins one HLC for the whole request with LatticeHlcOverrideContext, and each leaf applies LWW tombstones for the matched keys.",
+        "rule": "Range delete fans out to every physical shard, pins one HLC for the whole request with LatticeHlcOverrideContext, and each leaf applies LWW tombstones for the matched keys. It confirms its shard map against the registry before it stamps and after the walks, and walks slots that moved again under the same HLC. If the map does not settle it throws TimeoutException: part of the range may be deleted, and repeating the call is safe.",
         "source": "src/lattice/BPlusTree/Grains/LatticeGrain.cs#DeleteRangeAsyncCore"
       },
       "sources": [
@@ -6850,7 +6850,7 @@
         "source": "src/lattice/BPlusTree/Grains/TreeSnapshotGrain.cs#StartSnapshotAsync"
       },
       "concurrency": {
-        "rule": "The snapshot coordinator is a persistent activation keyed by source tree; it rejects different parameters while InProgress and persists InProgress and phase before shard side effects.",
+        "rule": "The snapshot coordinator is a persistent activation keyed by source tree; it rejects different parameters while InProgress and persists InProgress and phase before shard side effects. The call returns at once; the snapshot then waits up to one hour for a running shard split or consolidation before it copies, and none starts while it runs. A snapshot that fails records FailureReason and leaves the destination registered, to be deleted before the call is repeated.",
         "source": "src/lattice/BPlusTree/Grains/TreeSnapshotGrain.cs#StartSnapshotAsync"
       },
       "sources": [

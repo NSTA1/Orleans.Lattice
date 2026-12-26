@@ -1,0 +1,16 @@
+# Pairs with CommittedBatchSeen. The batch commits, and the survivor serves the key without it.
+MODULE: FoldOpenSkipsTheFirstCopy
+TARGET: CommittedBatchSeen
+CLASS: Invariant
+SUMMARY: a fold does not copy the prepares that were there before it
+PERTURBS: FoldOpen
+
+--- FIND
+FoldOpen ==
+    /\ phase = "admitted"
+    /\ phase' = "open"
+--- REPLACE
+FoldOpen ==
+    /\ phase = "admitted"
+    /\ phase' = "swept"
+--- END

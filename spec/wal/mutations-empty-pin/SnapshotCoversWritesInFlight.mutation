@@ -1,0 +1,12 @@
+# Pairs with AcknowledgedIsKept.
+MODULE: SnapshotCoversWritesInFlight
+TARGET: AcknowledgedIsKept
+CLASS: Invariant
+SUMMARY: a snapshot claims the whole log, a record that is in no row yet included
+PERTURBS: SaveBegins
+
+--- FIND
+upTo |-> Covered, on |-> TRUE]
+--- REPLACE
+upTo |-> Len(log), on |-> TRUE]
+--- END

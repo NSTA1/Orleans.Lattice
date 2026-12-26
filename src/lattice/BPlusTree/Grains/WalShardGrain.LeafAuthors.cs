@@ -78,7 +78,7 @@ internal sealed partial class WalShardGrain
                 CountCutHeadLag(head);
             }
 
-            return Task.FromResult(new WalSplitCut(head, bound, watermark));
+            return Task.FromResult(new WalSplitCut(head, bound, watermark, _highestStored));
         }
     }
 

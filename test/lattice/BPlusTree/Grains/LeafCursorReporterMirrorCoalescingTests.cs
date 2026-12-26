@@ -78,6 +78,9 @@ public sealed class LeafCursorReporterMirrorCoalescingTests
         public Task SeedManyAsync(IReadOnlyList<MaterialiserPinReport> reports) => Task.CompletedTask;
         public Task<IReadOnlyDictionary<string, HybridLogicalClock>> GetPinsAsync() =>
             Task.FromResult<IReadOnlyDictionary<string, HybridLogicalClock>>(new Dictionary<string, HybridLogicalClock>());
+        public Task<IReadOnlyList<MaterialiserPinReport>> GetPinsBelowAsync(int partition, long offset) =>
+            Task.FromResult<IReadOnlyList<MaterialiserPinReport>>([]);
+
         public Task<IReadOnlyDictionary<string, long>> GetPinOffsetsAsync() =>
             Task.FromResult<IReadOnlyDictionary<string, long>>(new Dictionary<string, long>());
         public Task RaiseOverrideHoldsAsync(IReadOnlyList<string> consumerIds) => Task.CompletedTask;

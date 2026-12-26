@@ -1,0 +1,12 @@
+# Pairs with NothingLeftInView.
+MODULE: GiveUpLeavesTheSlotOpen
+TARGET: NothingLeftInView
+CLASS: Invariant
+SUMMARY: a fold that is given up does not seal what the survivor was given
+PERTURBS: GiveUp
+
+--- FIND
+    /\ sealed' = [sealed EXCEPT ![dst] = src]
+--- REPLACE
+    /\ sealed' = sealed
+--- END

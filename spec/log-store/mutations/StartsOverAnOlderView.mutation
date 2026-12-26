@@ -1,0 +1,12 @@
+# Pairs with OffsetsOnce.
+MODULE: StartsOverAnOlderView
+TARGET: OffsetsOnce
+CLASS: Invariant
+SUMMARY: a batch counts as claimed under the current view of TAIL although another silo has moved it
+PERTURBS: Start
+
+--- FIND
+    /\ current' = [current EXCEPT ![i] = IF known[i] THEN @ ELSE TRUE]
+--- REPLACE
+    /\ current' = [current EXCEPT ![i] = TRUE] \* MUTATION
+--- END

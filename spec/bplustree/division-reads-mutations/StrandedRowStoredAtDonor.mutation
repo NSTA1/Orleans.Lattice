@@ -1,0 +1,16 @@
+# Pairs with AcknowledgedKeyNeverAbsent. The donor no longer declares the key, so nothing would transfer the row or read it there.
+MODULE: StrandedRowStoredAtDonor
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: a write whose range moved while it was appending is stored on the donor
+
+--- FIND
+    /\ IF phase = "narrowed"
+       THEN srow' = last + 1 /\ UNCHANGED drow
+
+--- REPLACE
+    \* MUTATION: the stranded row is dropped where it landed
+    /\ IF phase = "narrowed"
+       THEN UNCHANGED <<srow, drow>>
+
+--- END

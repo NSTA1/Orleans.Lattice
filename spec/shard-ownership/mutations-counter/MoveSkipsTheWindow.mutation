@@ -1,0 +1,16 @@
+# Pairs with DeletedStaysDeleted.
+MODULE: MoveSkipsTheWindow
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: the map changes before anything has been copied
+PERTURBS: BeginMove
+
+--- FIND
+    /\ phase' = "window"
+    /\ moves' = moves + 1
+    /\ final' = FALSE
+--- REPLACE
+    /\ phase' = "frozen"
+    /\ moves' = moves + 1
+    /\ final' = TRUE
+--- END

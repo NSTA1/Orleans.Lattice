@@ -1,0 +1,18 @@
+# Pairs with ReadCompletes. The wait is what #6951 rejects: the division may be waiting too, and an interrupted one has no turn at all.
+MODULE: ReadWaitsForTheDivision
+TARGET: ReadCompletes
+CLASS: Temporal
+SUMMARY: a read that misses waits for the division instead of asking the sibling
+PERTURBS: ReadAtDonor
+
+--- FIND
+ReadAtDonor ==
+    /\ rst = "donor"
+
+--- REPLACE
+ReadAtDonor ==
+    /\ rst = "donor"
+    \* MUTATION: the read waits
+    /\ phase # "intent"
+
+--- END

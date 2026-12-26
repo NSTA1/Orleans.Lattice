@@ -47,7 +47,7 @@ public partial class AtomicWriteGrainTests
     private static (AtomicWriteGrain grain,
                      FakePersistentState<AtomicWriteState> state,
                      IShardRootGrain shard,
-                     ITxRegistryGrain registry) CreateGrainWithRegistry()
+                     ITxRegistryGrain registry) CreateGrainWithRegistry(Action<IGrainFactory>? configureFactory = null)
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("atomic-write", $"{TreeId}/{OperationId}"));
@@ -58,6 +58,7 @@ public partial class AtomicWriteGrainTests
 
         var shard = Substitute.For<IShardRootGrain>();
         grainFactory.GetGrain<IShardRootGrain>(Arg.Any<string>()).Returns(shard);
+        configureFactory?.Invoke(grainFactory);
         shard.GetRawEntryAsync(Arg.Any<string>())
             .Returns(Task.FromResult<LwwEntry?>(null));
         // Shard-batched pre-saga capture: PrepareAsync fans out one

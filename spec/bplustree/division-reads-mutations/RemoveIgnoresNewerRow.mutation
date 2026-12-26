@@ -1,0 +1,15 @@
+# Pairs with ReadNotOlderThanAcknowledged. The newer write is acknowledged, and the sibling holds only the copied one.
+MODULE: RemoveIgnoresNewerRow
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: the transfer removes the donor's row though a newer one has landed
+PERTURBS: Remove
+
+--- FIND
+    /\ drow' = IF drow = copied THEN 0 ELSE drow
+
+--- REPLACE
+    \* MUTATION: the versions are not compared
+    /\ drow' = 0
+
+--- END

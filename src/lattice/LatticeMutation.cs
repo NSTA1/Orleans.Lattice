@@ -391,4 +391,19 @@ public readonly record struct LatticeMutation
     /// <see langword="null"/> for ordinary data writes and replicated writes.
     /// </summary>
     [Id(27)] public string? Principal { get; init; }
+
+    /// <summary>Mirrors <see cref="WalRecord.DeleteScope"/> (issue #7006).</summary>
+    [Id(28)]
+    [Newtonsoft.Json.JsonProperty]
+    internal DeleteScope? DeleteScope { get; init; }
+
+    /// <summary>Mirrors <see cref="WalRecord.BuildsOnDelete"/> (issue #7021).</summary>
+    [Id(29)]
+    [Newtonsoft.Json.JsonProperty]
+    internal HybridLogicalClock? BuildsOnDelete { get; init; }
+
+    /// <summary>Mirrors <see cref="WalRecord.JoinedAs"/> (issue #7038).</summary>
+    [Id(30)]
+    [Newtonsoft.Json.JsonProperty]
+    internal LatticeMergeMode? JoinedAs { get; init; }
 }

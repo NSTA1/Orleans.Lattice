@@ -1,0 +1,224 @@
+using NSubstitute;
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+/// <summary>
+/// All shards of a tree share the log, and a leaf reads the range deletes of every shard. One that
+/// another shard logged says nothing about what this shard wrote (issue #7052): its stamp can lie
+/// above a write that was acknowledged after it, and above the prepare of a batch committed after it.
+/// </summary>
+public partial class BPlusLeafGrainTests
+{
+    private static readonly string[] WaysToReadTheLog = ["reads on", "opens from the log", "opens from a snapshot", "opens from a snapshot that claims less", "online snapshot"];
+
+    /// <summary>Shard 1 deletes the range the leaf's keys are in, with a stamp above everything the leaf has.</summary>
+    private static async Task LogDeleteOfAnotherShardAsync(DeletedBatchLeaf it, int rangeIn, bool scoped)
+    {
+        var stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()) with { Counter = 100 };
+        Log(it.Leaf, rangeIn, BuildDeleteRange(it.RangeStart, it.Neighbour + "\0", stamp.WallClockTicks, treeId: MaterialiserTreeId) with
+        {
+            Timestamp = stamp, ShardIndex = 1, DeleteScope = scoped ? DeleteScope.NoneOpen : null,
+        });
+    }
+
+    /// <summary>What a reader gets for the key once the leaf has read its log in this way.</summary>
+    private static async Task<int?> ReadAfterAsync(DeletedBatchLeaf it, string how, string key)
+    {
+        switch (how)
+        {
+            case "reads on":
+                await it.Leaf.Grain.DriveStarvedCheckpointAsync();
+                // As a leaf does: changes first, then what it has to hold back until it has all of them.
+                List<LatticeMutation> others = [.. (await LogOfAsync(it, 0)).Concat(await LogOfAsync(it, 1)).Where(static record => record.ShardIndex != 0)];
+                foreach (var record in others.OrderBy(static record => record.Kind switch { MutationKind.Set => 0, MutationKind.DeleteRange when record.DeleteScope is not null => 1, _ => 2 }))
+                    ((ILeafProjection)it.Leaf.Grain).Apply(record);
+
+
+                break;
+            case "online snapshot":
+                it.Leaf.Map = ShardMap.CreateDefault(1, 1);
+                it.Leaf.Factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).GetShardMapAsync(Arg.Any<string>()).Returns(_ => Task.FromResult<ShardMap?>(it.Leaf.Map));
+                var frozen = await it.Leaf.Grain.FreezeProjectionAsync(CancellationToken.None);
+                frozen.FrontierPerPartition = [-1, -1];
+                var rows = await it.Leaf.Grain.FoldTailOntoFrozenAsync(frozen, [.. it.Leaf.Wal.Select(static wal => wal.NewestOffset + 1)], CancellationToken.None);
+                return rows.FirstOrDefault(row => row.Key == key).Value is { IsTombstone: false, Value: { } value } ? it.Decode(value) : null;
+            default:
+                if (how.Contains("snapshot"))
+                    await StoreSnapshotAsync(it);
+                if (how.EndsWith("less"))
+                    it.Leaf.Stored!.SnapshotOffset = (it.Leaf.Stored.SnapshotOffsetsByPartition = [-1, -1])[0];
+                it.Leaf.Crash();
+                it.Leaf.Map = ShardMap.CreateDefault(1, 1);
+                await it.Leaf.ActivateAsync();
+                break;
+        }
+
+        return await it.ReadAsync(key);
+    }
+
+    [Test]
+    public async Task What_this_shard_acknowledged_stays_under_a_range_delete_that_another_shard_logged(
+        [Values("a write after it", "a batch committed after it", "a batch committed before it", "a copied row", "a deleted key")] string what,
+        [Values(LatticeMergeMode.LwwRegister, LatticeMergeMode.GCounter)] LatticeMergeMode mode,
+        [ValueSource(nameof(WaysToReadTheLog))] string how, [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast, [Values] bool scoped)
+    {
+        if (what == "a copied row" && mode != LatticeMergeMode.LwwRegister)
+            Assert.Ignore("a copied counter is left to the delete of the shard it came from");
+        var it = new DeletedBatchLeaf(mode, range: true, rangeIn, readLast);
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        switch (what)
+        {
+            case "a write after it":
+            case "a deleted key":
+                await it.WriteAsync(it.Key, 3);
+                break;
+            case "a copied row":
+                await it.Leaf.Grain.MergeManyAsync(
+                    new() { [it.Key] = LwwValue<byte[]>.Create([3], HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync())) }, isCrossShardMigration: true);
+                break;
+            default:
+                await it.PrepareAsync(batch, 3);
+                break;
+        }
+
+        if (what.EndsWith("committed before it"))
+            await it.CommitAsync(batch);
+        await LogDeleteOfAnotherShardAsync(it, rangeIn, scoped);
+        if (what.EndsWith("committed after it"))
+            await it.CommitAsync(batch);
+        if (what == "a deleted key")
+            await it.Leaf.Grain.DeleteAsync(it.Key);
+        await it.PadAsync();
+        int? expected = what == "a deleted key" ? null : 3;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "precondition: the open leaf");
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected));
+
+        if (how != "online snapshot")
+        {
+            await it.WriteAsync(it.Key, 5);
+            var written = expected is null || it.IsPlain ? 5 : 8;
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(written), "a write after that counts");
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(written), "after another opening");
+        }
+    }
+
+    /// <summary>
+    /// The key came here from shard 1, and the leaf also reads what that shard had logged for it. What
+    /// shard 1 deleted is not brought back by those records, whichever of them a batch had prepared.
+    /// </summary>
+    [Test]
+    public async Task What_the_old_shard_deleted_stays_deleted_when_the_leaf_reads_its_records(
+        [Values] bool inABatch, [ValueSource(nameof(WaysToReadTheLog))] string how, [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast,
+        [Values] bool scoped, [Values] bool copiedAgainLater)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, rangeIn, readLast);
+        await it.OpenAsync();
+        var stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        if (inABatch)
+        {
+            var batch = Guid.NewGuid();
+            Log(it.Leaf, 1, BuildPreparedSet(batch, it.Key, [3]) with { Timestamp = stamp, ShardIndex = 1, PrepareStampOriginal = true });
+            Log(it.Leaf, 0, BuildTerminal(batch, committed: true) with { ShardIndex = 1 });
+        }
+        else
+        {
+            Log(it.Leaf, 1, BuildCommittedSet(it.Key, [3]) with { Timestamp = stamp, ShardIndex = 1 });
+        }
+
+        await LogDeleteOfAnotherShardAsync(it, rangeIn, scoped);
+        await it.PadAsync();
+        // Without a scope a delete does not say whether the batch had been settled, and the log partition decides.
+        if (inABatch && !scoped && rangeIn != 0)
+            Assert.Ignore("a record from an older silo is applied as before");
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.Null);
+
+        if (copiedAgainLater && how != "online snapshot")
+        {
+            await it.Leaf.Grain.MergeManyAsync(
+                new() { [it.Key] = LwwValue<byte[]>.Create([9], HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync())) }, isCrossShardMigration: true);
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(9), "the old shard's newer value is taken");
+        }
+    }
+
+    /// <summary>The copy of the row stands behind the delete in the log, which the leaf applied while it read.</summary>
+    [Test]
+    public async Task A_copy_that_is_read_after_another_shards_delete_is_there([Values(0, 1)] int rangeIn, [Values] bool scoped)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, rangeIn, 1);
+        await it.OpenAsync();
+        var stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, [3]) with { Timestamp = stamp, ShardIndex = 1 });
+        await LogDeleteOfAnotherShardAsync(it, rangeIn, scoped);
+        await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Create([3], stamp) }, isCrossShardMigration: true);
+        await it.PadAsync();
+
+        Assert.That(await ReadAfterAsync(it, "opens from the log", it.Key), Is.EqualTo(3));
+    }
+
+    /// <summary>
+    /// A leaf from before v4.0.0 has no shard index, nor has a leaf that divided from one. It logs as
+    /// shard 0, so what shard 0 logged counts as its own, and what any other shard logged does not.
+    /// </summary>
+    [Test]
+    public async Task A_leaf_without_a_shard_index_keeps_what_it_wrote_under_another_shards_range_delete(
+        [Values] bool ownDelete, [ValueSource(nameof(WaysToReadTheLog))] string how, [Values(0, 1)] int rangeIn, [Values] bool scoped)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, rangeIn, 1);
+        await it.OpenAsync();
+        it.Leaf.EditRow(static row => row.ShardIndex = null);
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        await it.WriteAsync(it.Key, 3);
+        if (ownDelete)
+            await it.DeleteAsync();
+        await LogDeleteOfAnotherShardAsync(it, rangeIn, scoped);
+        await it.PadAsync();
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(ownDelete ? null : (int?)3));
+    }
+
+    /// <summary>A snapshot stored between the old shard's write and its delete still knows whose row it is.</summary>
+    [Test]
+    public async Task A_snapshot_remembers_which_rows_came_from_another_shard([Values(0, 1)] int rangeIn, [Values] bool scoped)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, rangeIn, 1);
+        await it.OpenAsync();
+        var stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, [3]) with { Timestamp = stamp, ShardIndex = 1 });
+        Assert.That(await ReadAfterAsync(it, "opens from the log", it.Key), Is.EqualTo(3), "precondition: read from the old shard's record");
+        await StoreSnapshotAsync(it);
+        await LogDeleteOfAnotherShardAsync(it, rangeIn, scoped);
+        it.Leaf.Crash();
+
+        await it.Leaf.ActivateAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.Null);
+    }
+
+    /// <summary>
+    /// A split does not send the old shard's range delete along. A copied counter that this shard has
+    /// not changed is still deleted by it, or the next copy would be added to the deleted amount.
+    /// </summary>
+    [Test]
+    public async Task A_copied_counter_is_deleted_by_the_other_shard_until_this_one_increases_it(
+        [Values] bool increasedHere, [Values("reads on", "opens from the log")] string how, [Values(0, 1)] int rangeIn, [Values] bool scoped)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, rangeIn, 1);
+        await it.OpenAsync();
+        await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = await RowOfAnotherShardAsync(it, 2) }, isCrossShardMigration: true);
+        if (increasedHere)
+            await it.WriteAsync(it.Key, 5);
+        await LogDeleteOfAnotherShardAsync(it, rangeIn, scoped);
+        await it.PadAsync();
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(increasedHere ? 7 : (int?)null));
+    }
+}

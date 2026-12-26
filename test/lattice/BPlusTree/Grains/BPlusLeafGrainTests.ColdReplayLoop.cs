@@ -407,15 +407,13 @@ public partial class BPlusLeafGrainTests
     {
         private readonly List<(LogLevel Level, string Message)> _lines = [];
 
-        internal IReadOnlyList<string> Warnings
+        internal IReadOnlyList<string> Warnings => At(LogLevel.Warning);
+
+        internal IReadOnlyList<string> At(LogLevel level)
         {
-            get
+            lock (_lines)
             {
-                lock (_lines)
-                {
-                    return _lines.Where(l => l.Level == LogLevel.Warning)
-                        .Select(l => l.Message).ToArray();
-                }
+                return _lines.Where(l => l.Level == level).Select(l => l.Message).ToArray();
             }
         }
 
@@ -423,7 +421,12 @@ public partial class BPlusLeafGrainTests
         {
         }
 
-        public ILogger CreateLogger(string categoryName) => new CapturingLogger(_lines);
+        internal string? FailsFor { get; set; }
+
+        public ILogger CreateLogger(string categoryName) =>
+            FailsFor is { } name && categoryName.EndsWith(name, StringComparison.Ordinal)
+                ? throw new ObjectDisposedException(categoryName)
+                : new CapturingLogger(_lines);
 
         public void Dispose()
         {

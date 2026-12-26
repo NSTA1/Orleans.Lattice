@@ -1,0 +1,15 @@
+# Pairs with LeafOpens. That is safe, but a given-up call may never end, and the leaf then never opens.
+MODULE: OpeningWaitsForTheGap
+TARGET: LeafOpens
+CLASS: Temporal
+SUMMARY: the leaf waits until every append below the highest stored offset has settled
+PERTURBS: ReadPastGap
+
+--- FIND
+    /\ phase = "past"
+
+--- REPLACE
+    /\ phase = "past"
+    /\ ReadableEnd > cutHigh \* MUTATION: the gap must close first
+
+--- END

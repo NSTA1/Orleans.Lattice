@@ -38,12 +38,39 @@ internal sealed partial class BPlusLeafGrain
             Link = new LeafChainLink { KeyRange = CurrentKeyRange(), NextSibling = state.State.NextSibling },
         });
 
+    /// <summary>
+    /// Set once <see cref="RebuildProjectionFromWalAsync"/> has emptied this
+    /// activation's cache (issue #6961). The activation lives on until its
+    /// deactivation, and interleaved calls reach it meanwhile, but its cache no
+    /// longer says anything about the rows the leaf owns.
+    /// </summary>
+    private bool _projectionDiscarded;
+
+    /// <summary>
+    /// The refusal a conditional write receives on an activation whose projection a
+    /// rebuild has discarded (issue #6961): nothing was applied, and both the shard root
+    /// and its caller retry it, as they do a replay-barrier refusal.
+    /// </summary>
+    private LatticeSaturatedException CreateDiscardedProjectionRefusal()
+        => CreatePointReplayTimeoutRefusal(new TimeoutException(
+            $"Leaf '{context.GrainId}' of tree '{state.State.TreeId}' is rebuilding its projection."));
+
     /// <inheritdoc />
     public async Task<LeafChainLink> RebuildProjectionAndNextSiblingAsync()
     {
-        var link = new LeafChainLink { KeyRange = CurrentKeyRange(), NextSibling = state.State.NextSibling };
-        await RebuildProjectionFromWalAsync();
-        return link;
+        await EnterRebuildAfterDivisionAsync();
+        try
+        {
+            // Read under the gate: a division that has just ended gave the leaf a new
+            // successor and a narrower range, and the shard's walk goes on from this link.
+            var link = new LeafChainLink { KeyRange = CurrentKeyRange(), NextSibling = state.State.NextSibling };
+            await ResetProjectionHoldingGateAsync();
+            return link;
+        }
+        finally
+        {
+            _splitGate.Release();
+        }
     }
 
     /// <summary>
@@ -52,6 +79,43 @@ internal sealed partial class BPlusLeafGrain
     /// contract. Not a grain call.
     /// </summary>
     internal async Task RebuildProjectionFromWalAsync()
+    {
+        await EnterRebuildAfterDivisionAsync();
+        try
+        {
+            await ResetProjectionHoldingGateAsync();
+        }
+        finally
+        {
+            _splitGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// Takes the split gate for a rebuild (issue #6994). A division reads the rows it moves
+    /// from the cache only after several calls to other grains. A rebuild that emptied the
+    /// cache meanwhile left it none to move: it gave the sibling a read position above them
+    /// and narrowed this leaf, and the rows were in neither.
+    /// </summary>
+    /// <remarks>
+    /// The wait closes no circle. Under the gate a division calls only its sibling and the
+    /// leaves to the right, storage, and calls of the shard root that interleave with the
+    /// serial turn the shard's walk holds; a division the root drives is linked after the gate
+    /// is released, and none starts while that turn is active. It is bounded because reads of
+    /// the leaf queue behind this call, and a division stuck on storage may not end. The
+    /// refusal changes nothing, and the tree's own caller retries it.
+    /// </remarks>
+    private async Task EnterRebuildAfterDivisionAsync()
+    {
+        var budget = (await GetOptionsAsync()).LeafReplayBarrierWaitBudget;
+        if (!await _splitGate.WaitAsync(budget).ConfigureAwait(true))
+        {
+            throw CreatePointReplayTimeoutRefusal(new TimeoutException(
+                $"The projection rebuild of leaf '{context.GrainId}' of tree '{state.State.TreeId}' waited longer than {budget} (LeafReplayBarrierWaitBudget) for a division of the leaf to end."));
+        }
+    }
+
+    private async Task ResetProjectionHoldingGateAsync()
     {
         // Step 0 - an unreadable snapshot is discarded, accepting the loss
         // (issue #4450). Every activation fails its replay closed on a snapshot
@@ -96,6 +160,7 @@ internal sealed partial class BPlusLeafGrain
         // monotonically from replayed entries, and a fresh-from-zero
         // clock would silently re-accept stale entries that the
         // pre-rebuild leaf had already merged past.
+        _projectionDiscarded = true;
         Cache.Clear();
         state.State.ProjectionHash = null;
 
@@ -140,43 +205,12 @@ internal sealed partial class BPlusLeafGrain
         // Drop the per-partition slot too: a rebuild seeds a fresh
         // single-partition shape and a future write fans out lazily.
         state.State.ProjectionCheckpointOffsetsByPartition = null;
-        _pendingCheckpointOffsetsByPartition = null;
 
-        // The per-leaf saga pending-tx map and dedup sets live entirely
-        // in activation memory; clearing them here makes the rebuild
-        // call indistinguishable from a fresh activation with respect
-        // to the saga lifecycle. The materialiser reconstructs them
-        // deterministically by replaying every prepared mutation whose
-        // terminal has not yet replayed.
-        _pendingTx = null;
-        _unmarkedPrepares = null;
-        _unmarkedSupersededByMarkedDrain = null;
-        _pendingTxOffsets = null;
-        _pendingTxBatches = null;
-        _recentlyTerminal = null;
-        _backstoppedTerminals = null;
-        _terminalLandedClock = null;
-        // The destination-side shadow markers are activation-scoped in exactly
-        // the same way, and dropping them is load-bearing rather than tidy.
-        // _shadowedSagas is gated against _recentlyTerminal: a marker is safe
-        // to serve past only once its saga's terminal has been seen on this
-        // leaf. Clearing _recentlyTerminal while leaving the markers in place
-        // therefore does not preserve the markers, it strands them - every
-        // marked key becomes permanently unsafe for the life of the
-        // activation, because the terminal that would have cleared it has
-        // already been forgotten and cannot arrive twice. The read gate would
-        // raise StaleShardRoutingException for those keys until the grain
-        // deactivates. A fresh activation holds no markers, so dropping them
-        // is what actually makes the rebuild indistinguishable from one, which
-        // is the property the comment above claims.
-        //
-        // The applied-terminal witness (issue #4545) is NOT dropped: it is a
-        // durable record of terminals this leaf settled, not activation memory,
-        // and the replay from the reset checkpoint only re-adds what it already
-        // holds. Keeping it is what lets a marker for a settled key be told
-        // apart from a live one after the rebuild, as after any reactivation.
-        _shadowedSagas = null;
-        _shadowMarkerStamps = null;
+        // Clearing what this activation noted about the discarded rows makes the rebuild call
+        // indistinguishable from a fresh activation. The materialiser reconstructs the saga
+        // memory deterministically by replaying every prepared mutation whose terminal has not
+        // yet replayed.
+        ForgetWhatTheRowsHeld();
 
         // Drop the cached XxHash128 hasher so the rebuild's first
         // contribution allocates a fresh instance. The cached hasher
@@ -188,13 +222,23 @@ internal sealed partial class BPlusLeafGrain
 
         // Step 2 - persist the cleared projection slots. PersistAsync
         // routes through state.WriteStateAsync and surfaces transient
-        // storage failures so the operator can retry; the leaf state
-        // is left in the pre-persist (cleared) shape on a partial
-        // failure, which a retry repairs because it repeats the clear
-        // before the next persist attempt. Until then this activation
-        // keeps running with the cleared projection: the replay barrier
-        // is already retired and the deactivation below is not reached.
-        await PersistAsync();
+        // storage failures so the operator can retry. The activation is
+        // deactivated either way (issue #6961): kept alive after a failed
+        // persist it would answer reads from the emptied cache, and an
+        // empty-leaf reclaim would find no live row and delete the leaf
+        // together with its snapshot. The next activation comes up from
+        // whatever row is stored, and a retry repeats the reset there.
+        try
+        {
+            await PersistAsync();
+        }
+        catch
+        {
+            context.Deactivate(new DeactivationReason(
+                DeactivationReasonCode.ApplicationError,
+                "Leaf projection rebuild failed to persist the reset projection."));
+            throw;
+        }
 
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG rebuild-persisted] gid={context.GrainId} entryCount={Cache.Count} checkpoint={state.State.ProjectionCheckpointOffset}");
@@ -240,16 +284,18 @@ internal sealed partial class BPlusLeafGrain
             return;
 
         var snapshotGrain = grainFactory.GetGrain<ILeafSnapshotStorageGrain>(leafKey);
+        LeafSnapshotBlob? blob;
         string? unreadable;
         try
         {
-            var blob = await snapshotGrain.LoadAsync(CancellationToken.None);
+            blob = await snapshotGrain.LoadAsync(CancellationToken.None);
             if (blob is null)
             {
                 // The snapshot is already gone. The rebuild accepts what it held,
                 // so the record that it existed goes too (issue #4634); otherwise
                 // the rebuilt leaf would fail every cold start closed. Step 2's
                 // persist makes it durable.
+                await RaiseBirthReadPositionsToTailAsync(treeId);
                 ForgetKeptSnapshotCoverage();
                 return;
             }
@@ -266,7 +312,10 @@ internal sealed partial class BPlusLeafGrain
         }
 
         if (unreadable is null)
+        {
+            await AcceptGapAboveSnapshotAsync(treeId, blob);
             return;
+        }
 
         ResolveLogger()?.LogWarning(
             "Leaf {GrainId} of tree {TreeId}: projection rebuild is DISCARDING its unreadable snapshot ({Reason}), "
@@ -281,6 +330,7 @@ internal sealed partial class BPlusLeafGrain
 
         // The loss is accepted, so the record of the discarded snapshot goes with
         // it (issue #4634); step 2's persist makes that durable.
+        await RaiseBirthReadPositionsToTailAsync(treeId);
         ForgetKeptSnapshotCoverage();
     }
 

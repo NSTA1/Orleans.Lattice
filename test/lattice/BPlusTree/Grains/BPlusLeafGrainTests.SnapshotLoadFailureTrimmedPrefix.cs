@@ -77,7 +77,7 @@ public partial class BPlusLeafGrainTests
 
         var services = new ServiceCollection();
         services.AddSingleton(Substitute.For<ICommitLogReader>());
-        services.AddSingleton(reporter ?? Substitute.For<ILeafCursorReporter>());
+        services.AddSingleton(reporter ?? TestLeafCursorReporter.Create());
 
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("leaf", leafKey.ToString("N")));

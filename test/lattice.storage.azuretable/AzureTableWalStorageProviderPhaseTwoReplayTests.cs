@@ -205,10 +205,8 @@ public class AzureTableWalStorageProviderPhaseTwoReplayTests
             PayloadBytes = 11L,
         });
 
-        await provider.AppendBatchAsync(TreeId, ShardIndex, Entries(0, 3), CancellationToken.None);
-
         Assert.That(
-            async () => await provider.FlushPhaseTwoAsync(CancellationToken.None),
+            async () => await provider.AppendBatchAsync(TreeId, ShardIndex, Entries(0, 3), CancellationToken.None),
             Throws.TypeOf<TimeoutException>().With.InnerException
                 .Matches<RequestFailedException>(e => e.Status == 409));
 

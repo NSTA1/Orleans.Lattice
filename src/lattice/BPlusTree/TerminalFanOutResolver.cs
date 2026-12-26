@@ -1,3 +1,5 @@
+using Orleans.Lattice.BPlusTree.Grains;
+
 namespace Orleans.Lattice.BPlusTree;
 
 /// <summary>
@@ -76,6 +78,68 @@ internal static class TerminalFanOutResolver
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(shardFor);
+        return await ExpandAsync(
+            shardIndex => shardFor(shardIndex).GetSplitForwardTargetsAsync(), seed, cancellationToken).ConfigureAwait(true);
+    }
+
+    /// <summary>
+    /// As <see cref="ResolveTransitiveAsync(Func{int, IShardRootGrain}, IEnumerable{int}, CancellationToken)"/>,
+    /// and also asks each shard, in the same call, where it passes <paramref name="slots"/>
+    /// (issue #6991). A shard that cannot say is asked for its targets only, and leaves
+    /// <see cref="SplitForwardClosure.SlotTargets"/> <see langword="null"/>.
+    /// </summary>
+    /// <param name="shardFor">Returns the shard root of the physical tree being expanded for a shard index.</param>
+    /// <param name="seed">The seed shard indices to expand.</param>
+    /// <param name="slots">The virtual slots of the saga's keys.</param>
+    /// <param name="virtualShardCount">The virtual shard count <paramref name="slots"/> were computed under.</param>
+    /// <param name="cancellationToken">Cooperative cancellation for the BFS expansion.</param>
+    public static async Task<SplitForwardClosure> ResolveTransitiveWithSlotsAsync(
+        Func<int, IShardRootGrain> shardFor,
+        IEnumerable<int> seed,
+        int[] slots,
+        int virtualShardCount,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(shardFor);
+        ArgumentNullException.ThrowIfNull(slots);
+
+        var slotTargets = new Dictionary<int, IReadOnlyDictionary<int, int>>();
+        var everyShardSaid = true;
+        var shards = await ExpandAsync(
+            async shardIndex =>
+            {
+                var shard = shardFor(shardIndex);
+                SplitForwardReport? report = null;
+                try
+                {
+                    report = await shard.GetSplitForwardSlotsAsync(slots, virtualShardCount).ConfigureAwait(true);
+                }
+                catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
+                {
+                    // A shard of an older build.
+                }
+
+                if (report is null)
+                {
+                    everyShardSaid = false;
+                    return await shard.GetSplitForwardTargetsAsync().ConfigureAwait(true);
+                }
+
+                if (report.SlotTargets is { Count: > 0 } targets)
+                    slotTargets[shardIndex] = targets;
+                return report.Targets;
+            },
+            seed,
+            cancellationToken).ConfigureAwait(true);
+
+        return new SplitForwardClosure(shards, everyShardSaid ? slotTargets : null);
+    }
+
+    private static async Task<List<int>> ExpandAsync(
+        Func<int, Task<List<int>>> forwardsOf,
+        IEnumerable<int> seed,
+        CancellationToken cancellationToken)
+    {
         ArgumentNullException.ThrowIfNull(seed);
 
         var visited = new HashSet<int>();
@@ -93,7 +157,7 @@ internal static class TerminalFanOutResolver
             var tasks = new Task<List<int>>[frontier.Count];
             for (var i = 0; i < frontier.Count; i++)
             {
-                tasks[i] = shardFor(frontier[i]).GetSplitForwardTargetsAsync();
+                tasks[i] = forwardsOf(frontier[i]);
             }
             var results = await Task.WhenAll(tasks);
 

@@ -75,6 +75,9 @@ internal static class WalRecordConverter
             PrepareStampOriginal = mutation.PrepareStampOriginal,
             IsMigrated = mutation.IsMigrated,
             Principal = mutation.Principal,
+            DeleteScope = mutation.DeleteScope,
+            BuildsOnDelete = mutation.BuildsOnDelete,
+            JoinedAs = mutation.JoinedAs,
         };
     }
 
@@ -129,6 +132,9 @@ internal static class WalRecordConverter
             PrepareStampOriginal = entry.PrepareStampOriginal,
             IsMigrated = entry.IsMigrated,
             Principal = entry.Principal,
+            DeleteScope = entry.DeleteScope,
+            BuildsOnDelete = entry.BuildsOnDelete,
+            JoinedAs = entry.JoinedAs,
         };
     }
 }

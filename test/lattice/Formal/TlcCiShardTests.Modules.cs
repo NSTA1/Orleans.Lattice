@@ -84,6 +84,48 @@ public sealed partial class TlcCiShardTests
         });
     }
 
+    /// <summary>The modules of epic #6938 with a shard of their own or of a group, and that shard.</summary>
+    private static readonly Dictionary<string, string> GroupedModules = new(StringComparer.Ordinal)
+    {
+        ["ShardOwnershipAdmission"] = TlcCiShard.ShardOwnershipAdmission,
+        ["ShardOwnershipRangeDelete"] = TlcCiShard.ShardOwnershipRangeDelete,
+        ["ShardOwnershipCounter"] = TlcCiShard.ShardOwnershipCounter,
+        ["DeferredReplayWork"] = TlcCiShard.DeferredReplay,
+        ["DivisionReads"] = TlcCiShard.LeafDivision,
+        ["DivisionTransfer"] = TlcCiShard.LeafDivision,
+        ["DivisionTurns"] = TlcCiShard.LeafDivision,
+        ["FoldComparison"] = TlcCiShard.LeafDivision,
+        ["RebuildDivision"] = TlcCiShard.LeafDivision,
+        ["ResumedDivision"] = TlcCiShard.LeafDivision,
+        ["SecondDivision"] = TlcCiShard.LeafDivision,
+        ["WalBirthPosition"] = TlcCiShard.WalLeafPosition,
+        ["WalDivisionPosition"] = TlcCiShard.WalLeafPosition,
+        ["WalEmptyPin"] = TlcCiShard.WalLeafPosition,
+        ["WalReopenPastGap"] = TlcCiShard.WalLeafPosition,
+        ["WalSnapshotStore"] = TlcCiShard.WalLeafPosition,
+        ["WalCarriedPrepares"] = TlcCiShard.WalDeleteOrder,
+        ["WalDeleteOrder"] = TlcCiShard.WalDeleteOrder,
+        ["WalRangeDeleteWindow"] = TlcCiShard.WalTwoPhaseCommit,
+        ["WalTwoPhaseCommit"] = TlcCiShard.WalTwoPhaseCommit,
+    };
+
+    [Test]
+    public void Every_grouped_module_runs_its_base_in_the_shard_of_all_its_mutations()
+    {
+        Assert.Multiple(() =>
+        {
+            foreach (var (name, expected) in GroupedModules)
+            {
+                var module = Module(name);
+                Assert.That(TlcCiShard.OfModule(module), Is.EqualTo(expected), name);
+                foreach (var mutation in module.LoadMutations())
+                {
+                    Assert.That(TlcCiShard.Of(module, mutation), Is.EqualTo(expected), $"{name}/{mutation.Name}");
+                }
+            }
+        });
+    }
+
     [Test]
     public void WalDurability_shares_its_base_with_every_mutation_but_those_raising_cross_silo_moves()
     {

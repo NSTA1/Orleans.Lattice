@@ -1,0 +1,12 @@
+# Pairs with NoRowIsLost.
+MODULE: MoveForgetsTheNewLeaf
+TARGET: NoRowIsLost
+CLASS: Invariant
+SUMMARY: the rows are removed here and not stored there
+PERTURBS: Move
+
+--- FIND
+                  ![New] = [k \in Keys |-> IF k \in Moving THEN Max(rows[New][k], rows[Leaf][k]) ELSE rows[New][k]],
+--- REPLACE
+                  ![New] = [k \in Keys |-> rows[New][k]], \* MUTATION
+--- END

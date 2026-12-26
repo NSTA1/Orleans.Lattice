@@ -206,6 +206,11 @@ TLA+ specification in [`spec/wal/`](../../spec/wal/README.md):
   discard and re-creation under the same grain id, and against a completed purge's
   tree-level tail re-driven onto a reused tree id or racing a write to the purged
   shard;
+- `DeferredReplayWork.tla`, the commits and range deletes a replay cannot apply until it
+  has read every log partition: how long the leaf's row must hold each one while a
+  snapshot claims past it, across failed writes, lost replies, crashes, a projection
+  rebuild (#6964), a replay that runs again in the same activation (#7004) and an opening
+  that skips its shard's commits (#7005);
 - `WalAppendEpoch.tla`, the append-epoch fence of the fenced live checkpoint
   advance (epic #5605): one leaf's activations claiming an epoch at a WAL partition
   in three steps, the bump on a refusal, and the WAL shard refusing a superseded or
@@ -218,6 +223,33 @@ TLA+ specification in [`spec/wal/`](../../spec/wal/README.md):
   re-claims the initiator's generation and records the allocator head - with another
   shard's range-delete walk, a WAL shard restart and a hand-off in flight across the
   fence gate's opening. It is the second module promoted from that draft;
+- `WalRangeDeleteWindow.tla`, the token that a burst of range deletes shares (#6941): the
+  same bound as `WalHandOffFence`, over the shard's marker and the fence's own row read one
+  after the other, with a shard that joins meanwhile and a fence taken over by an older
+  build;
+- `WalBirthPosition.tla`, when a leaf whose log was trimmed past what it holds may open, and where
+  it starts to read (#7003, #7009): never with rows missing, and never closed for good when nothing
+  is missing or an operator's rebuild has accepted the loss;
+- `WalDivisionPosition.tla`, from where the two halves of a divided leaf read the log, when it divides while
+  it opens or before it has set its position (#7042): no record is skipped, unless an open leaf knows no
+  position at all;
+- `WalDeleteOrder.tla`, writes, deletes and a batch that overlap on one leaf (#7006, #7021, #7022,
+  #7027, #7036): what a key shows is the result of some order of the calls, and the leaf shows the
+  same when it opens again, also from a snapshot that claims less than its rows hold, and when it
+  reads its log again while it runs;
+- `WalCarriedPrepares.tla`, batches whose prepares bring their stamp from another leaf, shard or
+  cluster, and range deletes over their keys (#7006, #7043): an opening brings no deleted value
+  back and loses none that was acknowledged later;
+- `WalReopenPastGap.tla`, a leaf that opens while an earlier append of its log partition is
+  still open (#6979): it serves every acknowledged write above that append without waiting
+  for it, and counts none of what it read there as read;
+- `WalSnapshotStore.tla`, in [`spec/snapshot-store/`](../../spec/snapshot-store/README.md), the grain that
+  stores a leaf's snapshot (#6999, #7000): a write that fails, a store that is replaced in the
+  middle of a save, and the pin that relies on what is stored;
+- `WalTwoPhaseCommit.tla`, in [`spec/log-store/`](../../spec/log-store/README.md), the two phases in which the
+  Azure Table log provider stores a batch (#7016, #7017): when a caller may be told that it is
+  stored, and what may be deleted after a failure while two silos both believe to own the shard.
+  The other modules take a confirmed write for a stored one, and this one checks it;
 - `WalRoutingFloor.tla`, the routing floor of the same advance: a tree's purge
   raising every shard root's routing floor before it retires their rows, the floor
   checked where a generation is claimed, a straddling write's seam retry that never

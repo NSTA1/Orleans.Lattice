@@ -1,0 +1,12 @@
+# Pairs with TypeOK. It shows that the calls are checked against their domain.
+MODULE: CallHasNoKind
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a call of a kind that does not exist
+
+--- FIND
+    /\ Begin([NoCall EXCEPT !.kind = "put", !.phase = "stamped", !.ts = Next8(clock)])
+--- REPLACE
+    /\ Begin([NoCall EXCEPT !.kind = "other", !.phase \* MUTATION
+         = "stamped", !.ts = Next8(clock)])
+--- END

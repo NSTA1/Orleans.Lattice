@@ -4,6 +4,7 @@ using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.Runtime;
 using Orleans.Storage;
@@ -21,13 +22,13 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// past its deadline.
 /// </summary>
 [TestFixture]
-public sealed class TreeRangeDeleteFenceGrainTests
+public sealed partial class TreeRangeDeleteFenceGrainTests
 {
     private const string Tree = "rd-tree";
 
     private sealed class Harness
     {
-        public FakePersistentState<TreeRangeDeleteFenceState> State { get; } = new();
+        public FakePersistentState<TreeRangeDeleteFenceState> State { get; }
 
         public IWalShardGrain Wal { get; } = Substitute.For<IWalShardGrain>();
 
@@ -41,17 +42,107 @@ public sealed class TreeRangeDeleteFenceGrainTests
 
         public TreeRangeDeleteFenceGrain Grain { get; }
 
-        public Harness(IGrainStorage? storage = null)
+        /// <summary>The highest generation claimed at the WAL: a stamped append below it is refused.</summary>
+        public long Entry { get; private set; }
+
+        /// <summary>Every marker close, in order: the token and the heads it recorded.</summary>
+        public List<(string Token, long[] Heads)> Closes { get; } = [];
+
+        /// <summary>When set and it returns <see langword="true"/> for a token, that token's marker close fails.</summary>
+        public Func<string, bool>? FailClose { get; set; }
+
+        public IReminderRegistry Reminders { get; } = Substitute.For<IReminderRegistry>();
+
+        public ManualTimeProvider Clock { get; } = new();
+
+        /// <summary>The coalesced close's callback, once the grain has registered its timer.</summary>
+        public Func<CancellationToken, Task>? CloseTimer { get; private set; }
+
+        /// <summary>When the coalesced close's timer is next due, relative to its last arming.</summary>
+        public TimeSpan? CloseDue { get; private set; }
+
+        /// <summary>A walk's append stamped <paramref name="generation"/>: its offset, or <see langword="null"/> when the entry refuses it.</summary>
+        public long? Append(long generation) => generation < Entry ? null : Head++;
+
+        /// <summary>Fires the coalesced close's timer, as the runtime would when it is due.</summary>
+        public Task FireCloseTimerAsync()
         {
+            Clock.Advance(CloseDue ?? throw new InvalidOperationException("The coalesced close is not armed."));
+            CloseDue = null;
+            return (CloseTimer ?? throw new InvalidOperationException("The coalesced close has no timer."))(CancellationToken.None);
+        }
+
+        /// <summary>
+        /// Each shard's marker, by shard index, kept by the real marker core, when the harness
+        /// runs with a range-delete window (#6941).
+        /// </summary>
+        public SortedDictionary<int, ShardHandOffState> Markers { get; }
+
+        /// <summary>Every shard-root marker call with a window, in order, whether or not it changed the marker.</summary>
+        public List<(int Shard, string Call, string Token)> ShardCalls { get; } = [];
+
+        /// <summary>How many of <see cref="ShardCalls"/> changed a marker, each one storage write.</summary>
+        public int MarkerWrites { get; private set; }
+
+        /// <summary>Runs before a shard-root marker call with a window takes effect; it may wait or throw.</summary>
+        public Func<int, string, Task>? OnShardCall { get; set; }
+
+        private IShardRootGrain WindowShard(string key)
+        {
+            var index = int.Parse(key[(key.LastIndexOf('/') + 1)..], System.Globalization.CultureInfo.InvariantCulture);
+            var shard = Substitute.For<IShardRootGrain>();
+            shard.OpenHandOffMarkerAsync(Arg.Any<string>(), Arg.Any<string?>(), Arg.Any<string?>())
+                .Returns(call => ApplyAsync("open", call.ArgAt<string>(0), m => HandOffMarkerCore.Open(m, call.ArgAt<string>(0), call.ArgAt<string?>(1), call.ArgAt<string?>(2))));
+            shard.CloseHandOffMarkerAsync(Arg.Any<string>(), Arg.Any<long[]>())
+                .Returns(call => ApplyAsync("close", call.ArgAt<string>(0), m => HandOffMarkerCore.Close(m, call.ArgAt<string>(0), call.ArgAt<long[]>(1))));
+            shard.CloseRangeDeleteWindowAsync(Arg.Any<string>(), Arg.Any<List<HandOffClose>>(), Arg.Any<long[]>())
+                .Returns(call => ApplyAsync("close-window", call.ArgAt<string>(0), m =>
+                    HandOffMarkerCore.CloseWindow(m, call.ArgAt<string>(0), call.ArgAt<List<HandOffClose>>(1), call.ArgAt<long[]>(2))));
+            return shard;
+
+            async Task ApplyAsync(string name, string token, Func<ShardHandOffState, bool> apply)
+            {
+                ShardCalls.Add((index, name, token));
+                if (OnShardCall is { } before)
+                {
+                    await before(index, name);
+                }
+
+                if (!Markers.TryGetValue(index, out var marker))
+                {
+                    Markers[index] = marker = new ShardHandOffState { Initialised = true };
+                }
+
+                MarkerWrites += apply(marker) ? 1 : 0;
+            }
+        }
+
+        public Harness(
+            IGrainStorage? storage = null,
+            FakePersistentState<TreeRangeDeleteFenceState>? state = null,
+            TimeSpan window = default,
+            SortedDictionary<int, ShardHandOffState>? markers = null)
+        {
+            Markers = markers ?? [];
+            State = state ?? new FakePersistentState<TreeRangeDeleteFenceState>();
             var factory = Substitute.For<IGrainFactory>();
             factory.GetGrain<IWalShardGrain>(Arg.Any<string>(), Arg.Any<string?>()).Returns(Wal);
-            factory.GetGrain<IShardRootGrain>(Arg.Any<string>(), Arg.Any<string?>()).Returns(Shard);
+            if (window > TimeSpan.Zero)
+            {
+                factory.GetGrain<IShardRootGrain>(Arg.Any<string>(), Arg.Any<string?>()).Returns(call => WindowShard(call.ArgAt<string>(0)));
+            }
+            else
+            {
+                factory.GetGrain<IShardRootGrain>(Arg.Any<string>(), Arg.Any<string?>()).Returns(Shard);
+            }
+
             Wal.ClaimRoutingGenerationAsync(WalRoutingInitiator.TreeRangeDelete, Arg.Any<long>(), Arg.Any<CancellationToken>())
                 .Returns(async call =>
                 {
                     lock (Claimed)
                     {
                         Claimed.Add(call.ArgAt<long>(1));
+                        Entry = Math.Max(Entry, call.ArgAt<long>(1));
                     }
 
                     if (ClaimGate is { } gate)
@@ -64,20 +155,52 @@ public sealed class TreeRangeDeleteFenceGrainTests
 
             var context = Substitute.For<IGrainContext>();
             context.GrainId.Returns(GrainId.Create("rdfence", Tree));
+            Shard.CloseHandOffMarkerAsync(Arg.Any<string>(), Arg.Any<long[]>()).Returns(call =>
+            {
+                if (FailClose?.Invoke(call.ArgAt<string>(0)) is true)
+                {
+                    return Task.FromException(new TimeoutException("marker close failed"));
+                }
+
+                Closes.Add((call.ArgAt<string>(0), call.ArgAt<long[]>(1)));
+                return Task.CompletedTask;
+            });
+
+            var timer = Substitute.For<IGrainTimer>();
+            timer.When(t => t.Change(Arg.Any<TimeSpan>(), Arg.Any<TimeSpan>())).Do(call => CloseDue = call.ArgAt<TimeSpan>(0));
+            timer.When(t => t.Dispose()).Do(_ => CloseDue = null);
+            var timers = Substitute.For<ITimerRegistry>();
+            timers.RegisterGrainTimer(
+                    Arg.Any<IGrainContext>(),
+                    Arg.Any<Func<Func<CancellationToken, Task>, CancellationToken, Task>>(),
+                    Arg.Any<Func<CancellationToken, Task>>(),
+                    Arg.Any<GrainTimerCreationOptions>())
+                .Returns(call =>
+                {
+                    CloseTimer = call.ArgAt<Func<CancellationToken, Task>>(2);
+                    CloseDue = call.ArgAt<GrainTimerCreationOptions>(3).DueTime;
+                    return timer;
+                });
+
+            var services = new ServiceCollection();
+            services.AddSingleton(timers);
             if (storage is not null)
             {
-                var services = new ServiceCollection();
                 services.AddKeyedSingleton(LatticeOptions.StorageProviderName, storage);
-                context.ActivationServices.Returns(services.BuildServiceProvider());
             }
+
+            context.ActivationServices.Returns(services.BuildServiceProvider());
 
             Grain = new TreeRangeDeleteFenceGrain(
                 context,
                 factory,
-                Substitute.For<IReminderRegistry>(),
-                TestOptionsResolver.Create(factory: factory),
+                Reminders,
+                TestOptionsResolver.Create(baseOptions: new LatticeOptions { RangeDeleteWindowIdleTimeout = window }, factory: factory),
                 NullLogger<TreeRangeDeleteFenceGrain>.Instance,
-                State);
+                State)
+            {
+                Clock = Clock,
+            };
         }
     }
 

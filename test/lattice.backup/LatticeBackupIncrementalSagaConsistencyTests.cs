@@ -394,6 +394,8 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
             siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
             siloBuilder.UseInMemoryReminderService();
             siloBuilder.AddLatticeBackup();
+            siloBuilder.AddOrMapShape<string, PnCounter>(MapTree);
+            siloBuilder.AddOrMapShape<string, PnCounter>(MapTree + "-restored");
             siloBuilder.AddOutgoingGrainCallFilter<SagaCallGate>();
         }
     }
@@ -411,6 +413,13 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
         private static volatile string? s_failPrepareOn;
         private static volatile Hold? s_decision;
         private static volatile Hold? s_terminals;
+        private static (string Method, Func<Task> Action)? s_before;
+
+        /// <summary>Runs <paramref name="action"/> once, before the next capture takes its decision gate.</summary>
+        internal static void BeforeNextCaptureGate(Func<Task> action) => s_before = (nameof(ITxRegistryGrain.AcquireCaptureGateAsync), action);
+
+        /// <summary>Runs <paramref name="action"/> once, before the next capture opens its snapshot.</summary>
+        internal static void BeforeNextSnapshotOpen(Func<Task> action) => s_before = (nameof(ILattice.OpenSnapshotEntryCursorAsync), action);
 
         internal static void FailPrepareOn(string shardKey) => s_failPrepareOn = shardKey;
 
@@ -426,6 +435,7 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
         internal static void Reset()
         {
             s_failPrepareOn = null;
+            s_before = null;
             foreach (var hold in s_prepareHolds.Values) hold.Release.TrySetResult();
             s_prepareHolds.Clear();
             s_prepareObserved.Clear();
@@ -439,6 +449,11 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
         {
             var target = context.TargetId.Key.ToString() ?? string.Empty;
             var method = context.MethodName;
+            if (s_before is { } before && before.Method == method)
+            {
+                s_before = null;
+                await before.Action();
+            }
 
             // A saga's prepare reaches a shard through either method (issue #6900).
             var prepare = method is nameof(IShardRootGrain.SetManyAsync) or nameof(IShardRootGrain.SetManyPreparedAsync);

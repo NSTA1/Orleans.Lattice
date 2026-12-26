@@ -1,0 +1,12 @@
+# Pairs with NoLiveKeyIsDeleted.
+MODULE: OldTombstoneCountsInDoubt
+TARGET: NoLiveKeyIsDeleted
+CLASS: Invariant
+SUMMARY: a tombstone on a leaf that ends before the key is taken for the last word
+BOUNDS: Gap = TRUE
+
+--- FIND
+k \in held \/ InDoubt(k, l)
+--- REPLACE
+k \in held \/ (InDoubt(k, l) /\ v # 1)
+--- END

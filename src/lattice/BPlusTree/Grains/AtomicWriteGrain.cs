@@ -1373,6 +1373,7 @@ internal sealed partial class AtomicWriteGrain(
         // budget elapses; a when-filter on the catch could race against
         // the loop condition and exit silently.
         var deadline = DateTime.UtcNow + StaleRoutingRetryBudget;
+        var refused = new RefusedCallRetry();
         var routing = initialRouting;
 #if LATTICE_DIAG
         var swCapShard = System.Diagnostics.Stopwatch.StartNew();
@@ -1398,7 +1399,7 @@ internal sealed partial class AtomicWriteGrain(
                 DiagSink.Write($"[DIAG capture-shard-call-exit] op={OperationKey} shard={shardIndex} physTree={routing.PhysicalTreeId} attempt={capAttempts} elapsedMs={swCall.Elapsed.TotalMilliseconds:F0}");
 #endif
             }
-            catch (StaleShardRoutingException)
+            catch (StaleShardRoutingException stale)
             {
                 // Adaptive shard split / reshard remapped at least one
                 // slot in this bucket. Refresh routing and re-bucket
@@ -1417,6 +1418,7 @@ internal sealed partial class AtomicWriteGrain(
                 DiagSink.Write($"[DIAG capture-shard-stale-shard] op={OperationKey} shard={shardIndex} physTree={routing.PhysicalTreeId} attempt={capAttempts} elapsedMs={swCapShard.Elapsed.TotalMilliseconds:F0} deadlineRemainMs={(deadline - DateTime.UtcNow).TotalMilliseconds:F0}");
 #endif
                 if (DateTime.UtcNow >= deadline) throw;
+                await Task.Delay(refused.NextPause(routing.PhysicalTreeId, routing.Map.Version, stale.IsForwardRefusal, deadline - DateTime.UtcNow));
                 routing = await lattice.GetRoutingAsync(forceRefresh: true);
                 var rebucketed = new Dictionary<int, List<int>>();
                 foreach (var index in bucket)
@@ -1455,6 +1457,7 @@ internal sealed partial class AtomicWriteGrain(
                 DiagSink.Write($"[DIAG capture-shard-stale-tree] op={OperationKey} shard={shardIndex} physTree={routing.PhysicalTreeId} attempt={capAttempts} elapsedMs={swCapShard.Elapsed.TotalMilliseconds:F0} deadlineRemainMs={(deadline - DateTime.UtcNow).TotalMilliseconds:F0}");
 #endif
                 if (DateTime.UtcNow >= deadline) throw;
+                await Task.Delay(refused.NextPause(routing.PhysicalTreeId, deadline - DateTime.UtcNow));
                 routing = await lattice.GetRoutingAsync(forceRefresh: true);
                 continue;
             }
@@ -1722,10 +1725,9 @@ internal sealed partial class AtomicWriteGrain(
         // here was removed: it is subsumed by the post-fan-out late-pass
         // loop. That loop re-fetches the registry participant set AFTER
         // the main fan-out and terminalises every shard not already
-        // covered (using the identical per-shard subset / full-backstop
-        // logic), so it discovers the same authoritative participants the
-        // pre-fan-out union caught - PLUS any that registered during the
-        // fan-out - in a single fetch. Correctness does not depend on
+        // covered (using the identical per-shard values), so it discovers
+        // the same authoritative participants the pre-fan-out union caught -
+        // PLUS any that registered during the fan-out - in a single fetch. Correctness does not depend on
         // when a shard's terminal lands: RecordTerminalDecisionAsync wrote
         // the saga's commit/abort verdict to the registry BEFORE this
         // broadcast began, and that registry decision is the single
@@ -1782,24 +1784,22 @@ internal sealed partial class AtomicWriteGrain(
         // destination is reached in a single parallel hop. Persist
         // the expanded set so a crash-resume picks up the same
         // closure without re-running the BFS.
-        if (state.State.TouchedShards.Count > 0)
+        //
+        // A commit that carries values also asks each shard where it passes the
+        // slots of the batch's keys (issue #6991).
+        var backstopMap = committed && !aliasMovedSinceDecision ? routing?.Map : null;
+        var closure = (prefetchedClosure is null
+                ? null
+                : await prefetchedClosure.TakeIfResolvedForAsync(physicalTreeId, state.State.TouchedShards))
+            ?? await ResolveClosureAsync(physicalTreeId, state.State.TouchedShards, backstopMap);
+        if (closure.Shards.Count != state.State.TouchedShards.Count)
         {
-            var expanded = (prefetchedClosure is null
-                    ? null
-                    : await prefetchedClosure.TakeIfResolvedForAsync(physicalTreeId, state.State.TouchedShards))
-                ?? await TerminalFanOutResolver.ResolveTransitiveAsync(
-                    shardIndex => ShardRoot(physicalTreeId, shardIndex),
-                    state.State.TouchedShards,
-                    CancellationToken.None);
-            if (expanded.Count != state.State.TouchedShards.Count)
-            {
-                state.State.TouchedShards = expanded;
-                await WriteSagaStateAsync("broadcast-touched-expand");
-            }
-#if LATTICE_DIAG
-            DiagSink.Write($"[DIAG broadcast-expanded] op={OperationKey} tx={transactionId} touched=[{string.Join(",", state.State.TouchedShards)}]");
-#endif
+            state.State.TouchedShards = closure.Shards;
+            await WriteSagaStateAsync("broadcast-touched-expand");
         }
+#if LATTICE_DIAG
+        DiagSink.Write($"[DIAG broadcast-expanded] op={OperationKey} tx={transactionId} touched=[{string.Join(",", state.State.TouchedShards)}]");
+#endif
 
         // Compute per-shard subsets of the saga's committed values for
         // the cross-migration LWW backstop. The backstop fires on the
@@ -1813,11 +1813,11 @@ internal sealed partial class AtomicWriteGrain(
         // unioned into TouchedShards above) are routed to their NEW
         // owner here, so the destination shard's leaf receives the
         // backstop even when its prepare-phase shadow-forward was
-        // dropped. Note: a shard in TouchedShards that no longer owns
-        // any of the saga's keys (e.g. the original owner of a
-        // migrated slot) receives a null backstop dict; that's
-        // correct - its pending-flip path remains the authoritative
-        // delivery for it.
+        // dropped. A shard in TouchedShards that neither owns any of the
+        // saga's keys nor is about to (the original owner of a migrated
+        // slot, or a shard an earlier split gave other slots to) receives
+        // a null backstop dict: its pending flip needs no value, and it
+        // would store a row for a key it does not own (issue #6991).
         Dictionary<int, Dictionary<string, byte[]>>? perShardCommitted = null;
         if (committed && state.State.Entries.Count > 0 && !aliasMovedSinceDecision)
         {
@@ -1850,46 +1850,17 @@ internal sealed partial class AtomicWriteGrain(
 #endif
         }
 
-        // Defensive backstop for transitive-expansion shards. The
-        // routing-based perShardCommitted loop above only populates
-        // entries for shards whose ownership is reflected in the
-        // current routing map. Transitively-discovered shards from
-        // TerminalFanOutResolver (cascading mid-saga split
-        // destinations whose alias swap hasn't landed yet) would
-        // otherwise receive a NULL backstop dict, leaving any saga
-        // key whose pending bucket on the destination was dropped
-        // (sweep failure, drain race) orphaned at the destination's
-        // pre-saga value. The pre-flat-fan-out recursive forwarding
-        // path covered this defensively by passing committedValues
-        // unchanged through every hop; the destination's
-        // BroadcastTerminalToLeavesAsync then localized each key via
-        // per-key TraverseToLeafAsync. Restore the same defensive
-        // surface by handing every TouchedShard without a routing-
-        // resolved subset the FULL backstop dict - the shard root's
-        // per-key traversal routes only the keys it actually owns to
-        // its own leaves. CRDT-LWW-safe under accidental delivery:
-        // leaf ApplyTxTerminalAsync performs no range-ownership
-        // check (see ShardRootGrain.TxTerminal.cs:339-340).
-        //
-        // The full-backstop dict is hoisted to function scope so the
-        // post-fan-out late-participant fetch-loop below can reuse it
-        // for any late arrival whose ownership is not reflected in the
-        // routing snapshot used to compute perShardCommitted above.
-        Dictionary<string, byte[]>? fullBackstop = null;
-        if (committed && state.State.Entries.Count > 0 && perShardCommitted is not null)
-        {
-            foreach (var shardIndex in state.State.TouchedShards)
-            {
-                if (perShardCommitted.ContainsKey(shardIndex)) continue;
-                if (fullBackstop is null)
-                {
-                    fullBackstop = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-                    foreach (var entry in state.State.Entries)
-                        fullBackstop[entry.Key] = entry.Value;
-                }
-                perShardCommitted[shardIndex] = fullBackstop;
-            }
-        }
+        // A shard the map does not name yet - the target of a migration that has
+        // not swapped - gets the keys it is about to own, in case its prepared
+        // bucket was dropped (sweep failure, drain race, a leaf restart).
+        if (perShardCommitted is not null)
+            AddReceivedBackstops(perShardCommitted, backstopMap!, closure);
+
+        // Where every shard can say what it passes on, each one that is sent values also says
+        // where they belong now (issue #6991).
+        var deliveries = perShardCommitted is not null && closure.SlotTargets is not null
+            ? new ValueDeliveries(backstopMap!)
+            : null;
 
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG broadcast-initial-fanout] op={OperationKey} tx={transactionId} shards=[{string.Join(",", state.State.TouchedShards)}]");
@@ -1904,7 +1875,7 @@ internal sealed partial class AtomicWriteGrain(
             IReadOnlyDictionary<string, byte[]>? subset = null;
             if (perShardCommitted is not null && perShardCommitted.TryGetValue(shardIndex, out var bucket))
                 subset = bucket;
-            pending.Add(MarkOneShardAsync(physicalTreeId, shardIndex, transactionId, committed, subset, passMap));
+            pending.Add(MarkOneShardAsync(physicalTreeId, shardIndex, transactionId, committed, subset, passMap, deliveries));
         }
 
         var initialRecords = await Task.WhenAll(pending);
@@ -1941,9 +1912,8 @@ internal sealed partial class AtomicWriteGrain(
         // transitively expand new arrivals via
         // TerminalFanOutResolver so any cascading-split children of
         // the new arrival are also reached; (4) fan terminals out
-        // to the late shards using the same per-shard subset / full-
-        // backstop logic as the initial pass; (5) persist the
-        // updated TouchedShards so crash-resume picks up the same
+        // to the late shards using the same per-shard values as the
+        // initial pass; (5) persist the updated TouchedShards so crash-resume picks up the same
         // closure. Bounded by MaxLateRefetchRounds - a round count, not
         // a wall-clock budget - to guarantee liveness under continuous
         // cascading splits. The leaf-side _recentlyTerminal dedup makes
@@ -1975,43 +1945,37 @@ internal sealed partial class AtomicWriteGrain(
                 }
                 if (newlyArrived.Count == 0) break;
 
-                var expanded = await TerminalFanOutResolver.ResolveTransitiveAsync(
-                    shardIndex => ShardRoot(physicalTreeId, shardIndex),
-                    newlyArrived,
-                    CancellationToken.None);
+                // With values to send, the shards already terminalled are asked again
+                // too: the one that owns a late shard's keys is among them.
+                var expanded = await ResolveClosureAsync(
+                    physicalTreeId,
+                    perShardCommitted is null ? newlyArrived : [.. terminalled, .. newlyArrived],
+                    perShardCommitted is null ? null : backstopMap);
                 var lateToSend = new List<int>();
-                foreach (var s in expanded)
+                foreach (var s in expanded.Shards)
                 {
                     if (terminalled.Add(s)) lateToSend.Add(s);
                 }
 #if LATTICE_DIAG
-                DiagSink.Write($"[DIAG broadcast-late-pass-send] op={OperationKey} tx={transactionId} pass={latePass} newlyArrived=[{string.Join(",", newlyArrived)}] expanded=[{string.Join(",", expanded)}] lateToSend=[{string.Join(",", lateToSend)}]");
+                DiagSink.Write($"[DIAG broadcast-late-pass-send] op={OperationKey} tx={transactionId} pass={latePass} newlyArrived=[{string.Join(",", newlyArrived)}] expanded=[{string.Join(",", expanded.Shards)}] lateToSend=[{string.Join(",", lateToSend)}]");
 #endif
                 if (lateToSend.Count == 0) break;
+
+                if (perShardCommitted is not null)
+                {
+                    // Copied: what a shard was already sent is noted by reference.
+                    foreach (var (shardIndex, values) in perShardCommitted.ToArray())
+                        perShardCommitted[shardIndex] = new Dictionary<string, byte[]>(values, StringComparer.Ordinal);
+                    AddReceivedBackstops(perShardCommitted, backstopMap!, expanded);
+                }
 
                 var latePending = new List<Task<WalRecord?>>(lateToSend.Count);
                 foreach (var shardIndex in lateToSend)
                 {
                     IReadOnlyDictionary<string, byte[]>? subset = null;
-                    if (perShardCommitted is not null)
-                    {
-                        if (perShardCommitted.TryGetValue(shardIndex, out var existing))
-                        {
-                            subset = existing;
-                        }
-                        else if (committed && state.State.Entries.Count > 0)
-                        {
-                            if (fullBackstop is null)
-                            {
-                                fullBackstop = new Dictionary<string, byte[]>(StringComparer.Ordinal);
-                                foreach (var entry in state.State.Entries)
-                                    fullBackstop[entry.Key] = entry.Value;
-                            }
-                            perShardCommitted[shardIndex] = fullBackstop;
-                            subset = fullBackstop;
-                        }
-                    }
-                    latePending.Add(MarkOneShardAsync(physicalTreeId, shardIndex, transactionId, committed, subset));
+                    if (perShardCommitted is not null && perShardCommitted.TryGetValue(shardIndex, out var existing))
+                        subset = existing;
+                    latePending.Add(MarkOneShardAsync(physicalTreeId, shardIndex, transactionId, committed, subset, deliveries: deliveries));
                 }
                 var lateRecords = await Task.WhenAll(latePending);
                 await FlushPendingTerminalsAsync(lateRecords);
@@ -2022,6 +1986,9 @@ internal sealed partial class AtomicWriteGrain(
                 await WriteSagaStateAsync("broadcast-touched-late");
             }
         }
+
+        if (deliveries is not null)
+            await SendMovedValuesAsync(physicalTreeId, transactionId, deliveries);
 
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG broadcast-done] op={OperationKey} tx={transactionId} finalTouched=[{string.Join(",", state.State.TouchedShards)}]");
@@ -2588,6 +2555,26 @@ internal sealed partial class AtomicWriteGrain(
         return null;
     }
     /// <summary>
+    /// The keys of <paramref name="committedValues"/> that this saga deletes, which are in it as
+    /// empty placeholders (issue #6990), or <see langword="null"/> when there are none.
+    /// </summary>
+    private Dictionary<string, bool>? CarriedDeletes(bool committed, IReadOnlyDictionary<string, byte[]>? committedValues)
+    {
+        if (!committed || committedValues is null || state.State.EntryDeletes is not { } entryDeletes)
+            return null;
+
+        Dictionary<string, bool>? deletes = null;
+        var entries = state.State.Entries;
+        for (var i = 0; i < entries.Count && i < entryDeletes.Count; i++)
+        {
+            if (entryDeletes[i] && committedValues.ContainsKey(entries[i].Key))
+                (deletes ??= new Dictionary<string, bool>(StringComparer.Ordinal))[entries[i].Key] = true;
+        }
+
+        return deletes;
+    }
+
+    /// <summary>
     /// Marks one shard with retry. Encapsulates the stale-routing recovery so the
     /// <see cref="BroadcastTerminalsAsync(bool)"/> fan-out body stays
     /// linear. Catches both <see cref="StaleShardRoutingException"/>
@@ -2628,7 +2615,8 @@ internal sealed partial class AtomicWriteGrain(
         Guid transactionId,
         bool committed,
         IReadOnlyDictionary<string, byte[]>? committedValues,
-        ShardMap? passMap = null)
+        ShardMap? passMap = null,
+        ValueDeliveries? deliveries = null)
     {
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG broadcast-mark-shard] op={OperationKey} tx={transactionId} shardIndex={shardIndex} committed={committed} subsetKeys=[{(committedValues is null ? "<null>" : string.Join(",", committedValues.Keys))}]");
@@ -2684,6 +2672,9 @@ internal sealed partial class AtomicWriteGrain(
                 // re-enters this method with that copy's id) carry none.
                 using var stampScope = LatticeOriginalPrepareStampContext.With(
                     CarriedOriginalStamps(physicalTreeId, committed, committedValues));
+                using var deleteScope = LatticeTerminalDeleteContext.With(CarriedDeletes(committed, committedValues));
+                if (deliveries is not null && committedValues is { Count: > 0 })
+                    return await SendValuesAsync(shard, physicalTreeId, shardIndex, transactionId, committedValues, deliveries);
                 return await shard.AppendTxTerminalAsync(
                     transactionId, committed, committedValues,
                     cancellationToken: CancellationToken.None,

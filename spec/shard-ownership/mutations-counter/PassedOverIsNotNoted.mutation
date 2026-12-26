@@ -1,0 +1,12 @@
+# Pairs with OpeningBringsNothingBack. The order of #7079: the key was away when the leaf opened.
+MODULE: PassedOverIsNotNoted
+TARGET: OpeningBringsNothingBack
+CLASS: Invariant
+SUMMARY: a leaf reads once more what an opening had passed over, and does not know that the copy came later
+BOUNDS: MaxMoves = 2, MaxCopies = 4
+
+--- FIND
+FirstAfterPassing(l, v) == l.over # 0 /\ l.row.ts = 0 /\ Live(v)
+--- REPLACE
+FirstAfterPassing(l, v) == FALSE
+--- END

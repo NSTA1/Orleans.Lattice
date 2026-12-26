@@ -1,0 +1,11 @@
+# Pairs with OpeningAgrees. This is the gap that was left of #7006.
+MODULE: CarriedPrepareIsNeverSettled
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: an opening spares every prepare that brought its stamp from elsewhere
+
+--- FIND
+    /\ FromElsewhere(b, h.kind) => h.at <= d.upTo[shape[b].part]
+--- REPLACE
+    /\ ~FromElsewhere(b, h.kind)
+--- END

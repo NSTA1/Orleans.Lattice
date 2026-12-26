@@ -1,0 +1,21 @@
+# Pairs with CommittedBatchSeen. This is the first design of #6987, in which a forwarded prepare did
+# not say which fold it belongs to. It arrives after the slot has moved on to a third shard, while
+# a fold brings it back. The survivor keeps it, and the donor of the new fold never hears of it.
+MODULE: AnyAdmissionWillDo
+TARGET: CommittedBatchSeen
+CLASS: Invariant
+SUMMARY: a prepare that an earlier fold forwarded is taken under the admission of a new one
+BOUNDS: MaxMoves = 3
+
+--- FIND
+Gate(s, op) == ~Frozen(s) /\ (sealed[s] = 0 \/ (op # 0 /\ adm[s] = op /\ Stamped))
+--- REPLACE
+\* MUTATION: any fold that is admitted will do.
+Gate(s, op) == ~Frozen(s) /\ (sealed[s] = 0 \/ (op # 0 /\ adm[s] # 0 /\ Stamped))
+--- END
+
+--- FIND
+           on == IF msg.op # 0 /\ adm[s] = msg.op /\ Stamped THEN 0 ELSE Given(s)
+--- REPLACE
+           on == IF adm[s] # 0 /\ Stamped THEN 0 ELSE Given(s)
+--- END

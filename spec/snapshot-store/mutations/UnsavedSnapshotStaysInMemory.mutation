@@ -1,0 +1,16 @@
+# Pairs with AnswerIsStored. The leaf opens again, takes the unsaved snapshot for a stored one and
+# gives the log free. When the store goes away too, the rows are gone.
+MODULE: UnsavedSnapshotStaysInMemory
+TARGET: AnswerIsStored
+CLASS: Invariant
+SUMMARY: reproduces production before #6999 was fixed: after a failed write the store answers with the snapshot it did not store
+
+--- FIND
+    /\ man' = man
+    /\ known' = FALSE
+
+--- REPLACE
+    /\ man' = m \* MUTATION: the new one stays, and nobody reads the row again
+    /\ known' = TRUE
+
+--- END

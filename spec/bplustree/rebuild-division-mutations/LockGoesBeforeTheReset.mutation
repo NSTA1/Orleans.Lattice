@@ -1,0 +1,14 @@
+# Pairs with NoRowLost.
+MODULE: LockGoesBeforeTheReset
+TARGET: NoRowLost
+CLASS: Invariant
+SUMMARY: the rebuild lets a division in and empties the memory afterwards
+PERTURBS: RebuildResets
+
+--- FIND
+    /\ lock = "rebuild"
+
+--- REPLACE
+    /\ rebuilds = 0 \* MUTATION: the lock is not held any more
+
+--- END

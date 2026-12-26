@@ -428,6 +428,7 @@ internal sealed class RegistryFanInGate(
         {
             Slots = (int[])map.Slots.Clone(),
             Version = map.Version,
+            FoldNotes = map.FoldNotes,
         };
     }
 

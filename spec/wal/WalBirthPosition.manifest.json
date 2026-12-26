@@ -1,0 +1,15 @@
+{
+  "mutations": "birth-position-mutations",
+  "refinement": "BirthPositionRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 7,
+    "properties": 0,
+    "actions": 20,
+    "mutations": 38,
+    "behaviourRows": 25,
+    "distinctStates": 6029680
+  }
+}

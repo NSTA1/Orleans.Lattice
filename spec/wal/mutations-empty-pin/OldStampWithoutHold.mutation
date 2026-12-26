@@ -1,0 +1,12 @@
+# Pairs with AcknowledgedIsKept. This is #4641.
+MODULE: OldStampWithoutHold
+TARGET: AcknowledgedIsKept
+CLASS: Invariant
+SUMMARY: a record with an old stamp is logged without a hold
+PERTURBS: AppendRecord
+
+--- FIND
+IF write[w].old /\ pin.upTo = 0 THEN
+--- REPLACE
+IF FALSE THEN
+--- END

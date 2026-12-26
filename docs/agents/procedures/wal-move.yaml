@@ -62,6 +62,10 @@ failure_modes:
     signal: "InvalidOperationException when target cannot continue offsets."
     effect: "Placement pin is not flipped."
     response: "Use a target retaining the required offset range."
+  - id: target-holds-other-records
+    signal: "InvalidOperationException saying the target does not hold the source's record at a named offset."
+    effect: "Placement pin is not flipped and the source stays live; a retry on the same target fails the same way."
+    response: "Move to a different provider key, or reclaim the partition's copy on that target and retry once the source's retained range starts above the target's highest offset."
   - id: live-source-reclaim
     signal: "Reclaim fails if the source key is still the live placement."
     effect: "No source tail is trimmed."

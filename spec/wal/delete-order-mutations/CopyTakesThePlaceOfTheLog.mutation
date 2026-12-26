@@ -1,0 +1,13 @@
+# Pairs with OpeningAgrees.
+MODULE: CopyTakesThePlaceOfTheLog
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: the prepare made for the new shard overwrites what the log held
+PERTURBS: CopyPrepare
+BOUNDS: Batches = TRUE, Copies = TRUE, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+    /\ wal' = Append(wal, i + MaxCalls)
+--- REPLACE
+    /\ wal' = <<i + MaxCalls>> \* MUTATION
+--- END

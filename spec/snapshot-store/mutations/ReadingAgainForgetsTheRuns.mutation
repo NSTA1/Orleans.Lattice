@@ -1,0 +1,12 @@
+# Pairs with SnapshotIsWhole. The row does not show the write yet, and it can still land.
+MODULE: ReadingAgainForgetsTheRuns
+TARGET: SnapshotIsWhole
+CLASS: Invariant
+SUMMARY: a store that reads the row again forgets which runs a failed write names
+PERTURBS: StoreReadsAgain
+
+--- FIND
+    /\ unsure' = {r \in unsure : r > row.run}
+--- REPLACE
+    /\ unsure' = {}
+--- END

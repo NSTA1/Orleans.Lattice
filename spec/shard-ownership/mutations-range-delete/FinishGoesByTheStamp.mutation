@@ -1,0 +1,13 @@
+# Pairs with WriteKept. The new owner's clock may be behind that of the range delete.
+MODULE: FinishGoesByTheStamp
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: the finish replaces a row the new owner wrote itself, if the source's stamp is higher
+PERTURBS: Finish
+BOUNDS: MaxStamp = 5, Batches = 0
+
+--- FIND
+              CASE s = m + 1 -> Import(s, row[m])
+--- REPLACE
+              CASE s = m + 1 -> IF row[m].at > row[s].at THEN [row[m] EXCEPT !.copy = TRUE] ELSE row[s]
+--- END

@@ -61,6 +61,13 @@ No workload scales linearly. `GetManyAsync` and `SetManyAsync` fall below their 
 
 How it is measured: [Layer 3 methodology](performance-methodology-layer3.md).
 
+The write rows measured on 2026-12-17 ran with `PipelinePhaseTwoCommits` on, the
+default up to 10.6.0, which [can lose acknowledged writes](../lattice.storage.azuretable/architecture.md#acknowledged-writes-lost-under-pipelining-issue-7016).
+With the present default, off, a single append to the log takes longer, and so do
+the calls that wait for it. On local storage emulators, beside heavy batches and
+range deletes, point writes, atomic batches and scans took 1.3 to 1.7 times as
+long ([#7016](https://github.com/NSTA1/Orleans.Lattice/issues/7016)). Not measured on Azure.
+
 **Offered** is the load the cell was driven at, deliberately above what it
 completed. **Speedup** is throughput over the same workload's one-silo
 throughput, and **per-silo efficiency** is speedup divided by the silo count;

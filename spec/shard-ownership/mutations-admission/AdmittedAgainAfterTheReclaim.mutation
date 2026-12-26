@@ -1,0 +1,16 @@
+# Pairs with AdmissionEnds. Nothing clears it then.
+MODULE: AdmittedAgainAfterTheReclaim
+TARGET: AdmissionEnds
+CLASS: Invariant
+SUMMARY: the coordinator repeats the admission after the reclaim
+PERTURBS: SurvivorBuildChanges
+
+--- FIND
+SurvivorBuildChanges ==
+    /\ kind = "fold"
+    /\ phase \in {"admitted", "open", "swept"}
+--- REPLACE
+SurvivorBuildChanges ==
+    /\ kind = "fold"
+    /\ phase \in {"admitted", "open", "swept", "reclaimed", "flipped"}
+--- END

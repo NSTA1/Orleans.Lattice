@@ -136,6 +136,15 @@ internal sealed class LatticeCapabilityStrippingCallFilter : IIncomingGrainCallF
     /// the paths that create leaves may assert it.
     /// </para>
     /// <para>
+    /// The finalise-drain marker is included because a shard root passes an import's
+    /// tombstones on to another shard under it (#6963); only a split's or fold's
+    /// coordinator may assert it.
+    /// </para>
+    /// <para>
+    /// The dividing-read marker is included because a leaf answers for rows it has moved
+    /// to its new sibling under it (#6966); only a shard root may assert it.
+    /// </para>
+    /// <para>
     /// The CRDT-join merge marker is included because a leaf honours it to join
     /// an incoming CRDT row into its own instead of resolving last-writer-wins
     /// (issue #4618); only the resize and snapshot mirror and drain may assert it.
@@ -173,8 +182,12 @@ internal sealed class LatticeCapabilityStrippingCallFilter : IIncomingGrainCallF
         LatticeEventConstants.BootstrapShadowLogicalTreeRequestContextKey,
         LatticeEventConstants.BootstrapShadowPhysicalTreeRequestContextKey,
         LatticeEventConstants.ForwardedPrepareRequestContextKey,
+        LatticeEventConstants.FoldOperationRequestContextKey,
+        LatticeEventConstants.FinaliseDrainRequestContextKey,
+        LatticeEventConstants.DividingReadRequestContextKey,
         LatticeEventConstants.PreparedRouteRequestContextKey,
         LatticeEventConstants.OriginalPrepareStampsRequestContextKey,
+        LatticeEventConstants.TerminalDeletesRequestContextKey,
         LatticeEventConstants.NewLeafIntentRequestContextKey,
         LatticeEventConstants.CrdtJoinMergeRequestContextKey,
         LatticeEventConstants.PreparedRequestContextKey,

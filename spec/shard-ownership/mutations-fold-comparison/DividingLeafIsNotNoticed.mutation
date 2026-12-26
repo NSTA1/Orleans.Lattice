@@ -1,0 +1,23 @@
+# Pairs with NoLiveKeyIsDeleted. The fold as #7098 was found.
+MODULE: DividingLeafIsNotNoticed
+TARGET: NoLiveKeyIsDeleted
+CLASS: Invariant
+SUMMARY: the declared range counts as answered, and only the leaf that the parent names is asked
+
+--- FIND
+Follows(k, l) == LinkOf(l) = "B" /\ k >= Split
+--- REPLACE
+Follows(k, l) == FALSE
+--- END
+
+--- FIND
+InDoubt(k, l) == k >= EndOf(l)
+--- REPLACE
+InDoubt(k, l) == FALSE
+--- END
+
+--- FIND
+Reach == Min(page.end, Split)
+--- REPLACE
+Reach == page.end
+--- END

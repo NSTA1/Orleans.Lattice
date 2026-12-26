@@ -37,7 +37,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// </para>
 /// Key format: <c>{sourceTreeId}</c>.
 /// </summary>
-internal sealed class TreeSnapshotGrain(
+internal sealed partial class TreeSnapshotGrain(
     IGrainContext context,
     IGrainFactory grainFactory,
     IReminderRegistry reminderRegistry,
@@ -372,6 +372,7 @@ internal sealed class TreeSnapshotGrain(
         var prevDrainedPositions = state.State.DrainedPositions;
         var prevFailedTicks = state.State.FailedTicks;
         var prevFailureReason = state.State.FailureReason;
+        var prevMigrationWaitStarted = state.State.MigrationWaitStartedTicks;
 
         // Persist intent BEFORE any shard-marking side effects.
         state.State.InProgress = true;
@@ -400,6 +401,7 @@ internal sealed class TreeSnapshotGrain(
         state.State.DrainedPositions = null;
         state.State.FailedTicks = 0;
         state.State.FailureReason = null;
+        state.State.MigrationWaitStartedTicks = null;
         try
         {
             await WriteSnapshotStateAsync();
@@ -427,6 +429,7 @@ internal sealed class TreeSnapshotGrain(
             state.State.DrainedPositions = prevDrainedPositions;
             state.State.FailedTicks = prevFailedTicks;
             state.State.FailureReason = prevFailureReason;
+            state.State.MigrationWaitStartedTicks = prevMigrationWaitStarted;
             throw;
         }
 
@@ -494,6 +497,7 @@ internal sealed class TreeSnapshotGrain(
         if (!state.State.InProgress) return;
 
         await RenewCopyLogHoldAsync();
+        if (!await SettleSourceRoutingAsync()) return;
 
         if (state.State.Phase == SnapshotPhase.Lock)
         {
@@ -513,13 +517,13 @@ internal sealed class TreeSnapshotGrain(
         }
         else
         {
-            while (state.State.NextShardIndex < CopiedShardIndices.Length)
+            while (state.State.InProgress && state.State.NextShardIndex < CopiedShardIndices.Length)
             {
                 await ProcessCurrentPhaseAsync();
             }
         }
 
-        await CompleteSnapshotAsync();
+        if (state.State.InProgress) await CompleteSnapshotAsync();
     }
 
     /// <summary>
@@ -894,6 +898,7 @@ internal sealed class TreeSnapshotGrain(
         var sliceStart = Stopwatch.GetTimestamp();
 
         await RenewCopyLogHoldAsync();
+        if (!await SettleSourceRoutingAsync()) return !state.State.InProgress;
 
         // Always take at least one step, so a slice whose prologue already spent
         // the budget still makes progress; then keep stepping until the snapshot
@@ -1013,6 +1018,8 @@ internal sealed class TreeSnapshotGrain(
                             [new ShardDrainOutcome(state.State.NextShardIndex, Drained: true, null, Progressed: true, null)]);
                         break;
                     }
+
+                    if (await FailIfShardGaveUpSlotsAsync(shardIndex)) break;
 
                     // Snapshot the fields the Copy-success flip mutates
                     // so a failing persist doesn't leak Phase=Unmark /
@@ -1188,12 +1195,24 @@ internal sealed class TreeSnapshotGrain(
         // second load behind the first: a completed load completes the copy, and a
         // running one is waited for without spending the retry budget. The first
         // attempt (no retry spent) skips the read, so the healthy path costs nothing.
+        var isLoaded = false;
         if (offline && state.State.ShardRetries > 0)
         {
             switch (await ReadOfflineLoadStatusAsync(shardIndex))
             {
                 case BulkOperationStatus.Completed:
                     _offlineLoadWaitStarted = 0;
+
+                    // The rows behind the load may not have arrived (issue #7104). An activation
+                    // that did not issue the load does not know them, and reads the source again.
+                    if (_offlineSecondRows is not { } known || known.Shard != shardIndex)
+                    {
+                        isLoaded = true;
+                        break;
+                    }
+
+                    if (known.Rows is not null) await MergeCopiedRowsAsync(OfflineDestination(shardIndex), known.Rows);
+                    _offlineSecondRows = null;
                     return (true, null);
                 case BulkOperationStatus.Running:
                     ThrowIfOfflineLoadWaitExpired(shardIndex);
@@ -1226,12 +1245,33 @@ internal sealed class TreeSnapshotGrain(
         // no such copies, so it skips the per-entry hash.
         var sourceMap = state.State.SourceShardMap;
         var entries = new List<LwwEntry>();
+        Dictionary<string, HybridLogicalClock>? deleted = null;
+        IBPlusLeafGrain? previousLeaf = null;
+        LeafKeyRange previousRange = default;
         while (walk.HasLeaf)
         {
             // The entries and the leaf's chain link come back from one leaf
             // turn, so advancing past the leaf costs no further grain call.
             var page = await walk.CurrentLeaf.GetLiveRawEntriesAndNextSiblingAsync();
-            var liveRaw = page.Entries;
+            if (previousLeaf is not null && page.KeyRange.LowKeyInclusive is { } low
+                && (previousRange.HighKeyExclusive is not { } previousHigh || string.CompareOrdinal(low, previousHigh) < 0))
+            {
+                // The leaf before this one is dividing into it (issue #7104). It can hold a delete whose
+                // older row is live here, and its page above does not show deletes. This leaf is read
+                // again afterwards: the division may have handed the delete over before it was asked.
+                deleted ??= new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal);
+                await NoteDeletedRowsAsync(deleted, previousLeaf, low, sourceMap?.VirtualShardCount ?? LatticeConstants.DefaultVirtualShardCount);
+                page = await walk.CurrentLeaf.GetLiveRawEntriesAndNextSiblingAsync();
+            }
+
+            previousLeaf = walk.CurrentLeaf;
+            previousRange = page.KeyRange;
+            var liveRaw = await KeepRowsInRangeAsync(page, sourceShard, offline);
+            if (deleted is { Count: > 0 })
+            {
+                liveRaw = liveRaw.FindAll(entry => !deleted.TryGetValue(entry.Key, out var stamp) || entry.ToLwwValue().Timestamp > stamp);
+            }
+
             if (sourceMap is null)
             {
                 entries.AddRange(liveRaw);
@@ -1243,7 +1283,7 @@ internal sealed class TreeSnapshotGrain(
                     if (sourceMap.Resolve(entry.Key) == shardIndex) entries.Add(entry);
                 }
             }
-            if (!walk.MoveNext(page.Link)) break;
+            if (!await walk.MoveNextAsync(page.Link)) break;
         }
 
         if (offline)
@@ -1256,7 +1296,11 @@ internal sealed class TreeSnapshotGrain(
             // Offline drain: source is locked, destination is guaranteed empty.
             // Use the bottom-up bulk-load path for minimal storage I/O.
             entries.Sort((a, b) => string.Compare(a.Key, b.Key, StringComparison.Ordinal));
-            await OfflineDestination(shardIndex).BulkLoadRawAsync(OfflineLoadOperationId(shardIndex), entries);
+            var secondRows = TakeOlderRowsOfSameKey(entries);
+            _offlineSecondRows = (shardIndex, secondRows);
+            if (!isLoaded) await OfflineDestination(shardIndex).BulkLoadRawAsync(OfflineLoadOperationId(shardIndex), entries);
+            if (secondRows is not null) await MergeCopiedRowsAsync(OfflineDestination(shardIndex), secondRows);
+            _offlineSecondRows = null;
             return (true, null);
         }
 
@@ -1271,22 +1315,115 @@ internal sealed class TreeSnapshotGrain(
         // permanently, because the next pass resumes beyond them.
         if (entries.Count > 0)
         {
-            var destShard = grainFactory.GetGrain<IShardRootGrain>($"{destinationTreeId}/{shardIndex}");
-            var merge = new Dictionary<string, LwwValue<byte[]>>(entries.Count);
-            foreach (var e in entries)
-                merge[e.Key] = e.ToLwwValue();
-
-            // Issue #4618: the destination may have folded a mirrored saga
-            // terminal of a CRDT key at its own stamp, so a drained source row
-            // below that stamp still carries contributions the fold lacks; join
-            // CRDT rows instead of keeping only the last-writer-wins winner.
-            using (LatticeCrdtJoinMergeContext.BeginScope())
-            {
-                await destShard.MergeManyAsync(merge);
-            }
+            await MergeCopiedRowsAsync(
+                grainFactory.GetGrain<IShardRootGrain>($"{destinationTreeId}/{shardIndex}"), entries);
         }
 
         return (walk.Completed, walk.ResumeFromInclusive);
+    }
+
+    /// <summary>
+    /// Adds to <paramref name="deleted"/> every key from <paramref name="low"/> on that the dividing
+    /// <paramref name="leaf"/> holds as deleted or expired, with its stamp.
+    /// </summary>
+    private static async Task NoteDeletedRowsAsync(
+        Dictionary<string, HybridLogicalClock> deleted, IBPlusLeafGrain leaf, string low, int virtualShardCount)
+    {
+        var page = await leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(
+            new VersionVector(), [.. Enumerable.Range(0, virtualShardCount)], virtualShardCount);
+        var now = DateTimeOffset.UtcNow.UtcTicks;
+        foreach (var (key, row) in page.Delta.Entries)
+        {
+            if ((row.IsTombstone || row.IsExpired(now)) && string.CompareOrdinal(key, low) >= 0
+                && row.Timestamp > deleted.GetValueOrDefault(key))
+            {
+                deleted[key] = row.Timestamp;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Merges <paramref name="entries"/> into <paramref name="destination"/>. Both halves of a dividing
+    /// leaf can hold a key, the old one the newer row. The destination gets each by itself, so it takes
+    /// the newer one, or joins them.
+    /// </summary>
+    private static async Task MergeCopiedRowsAsync(IShardRootGrain destination, List<LwwEntry> entries)
+    {
+        // Issue #4618: the destination may have folded a mirrored saga
+        // terminal of a CRDT key at its own stamp, so a drained source row
+        // below that stamp still carries contributions the fold lacks; join
+        // CRDT rows instead of keeping only the last-writer-wins winner.
+        using var join = LatticeCrdtJoinMergeContext.BeginScope();
+        var merge = new Dictionary<string, LwwValue<byte[]>>(entries.Count);
+        foreach (var entry in entries)
+        {
+            if (merge.ContainsKey(entry.Key))
+            {
+                await destination.MergeManyAsync(merge);
+                merge.Clear();
+            }
+
+            merge[entry.Key] = entry.ToLwwValue();
+        }
+
+        await destination.MergeManyAsync(merge);
+    }
+
+    /// <summary>
+    /// Takes out of <paramref name="sorted"/> every row whose key has a newer one there, and returns
+    /// them, or <see langword="null"/> when each key is there once. A bulk load needs unique keys.
+    /// </summary>
+    private static List<LwwEntry>? TakeOlderRowsOfSameKey(List<LwwEntry> sorted)
+    {
+        List<LwwEntry>? older = null;
+        var kept = 0;
+        for (var i = 1; i < sorted.Count; i++)
+        {
+            if (!string.Equals(sorted[i].Key, sorted[kept].Key, StringComparison.Ordinal))
+            {
+                sorted[++kept] = sorted[i];
+                continue;
+            }
+
+            var isNewer = sorted[i].ToLwwValue().Timestamp > sorted[kept].ToLwwValue().Timestamp;
+            (older ??= []).Add(isNewer ? sorted[kept] : sorted[i]);
+            if (isNewer) sorted[kept] = sorted[i];
+        }
+
+        if (older is not null) sorted.RemoveRange(kept + 1, sorted.Count - kept - 1);
+        return older;
+    }
+
+    /// <summary>
+    /// The rows of <paramref name="page"/> without those at or above the leaf's upper bound, when
+    /// the chain names the leaf that owns them (issue #7040). They are old copies of rows a
+    /// division moved away, and a delete of theirs is not on the page. An unfinished bulk append
+    /// leaves rows there on purpose, so the shard is asked before any is left out. A current
+    /// leaf drops them itself before it answers; one on an older silo does not.
+    /// </summary>
+    private async Task<List<LwwEntry>> KeepRowsInRangeAsync(LeafLiveRawEntriesPage page, IShardRootGrain sourceShard, bool offline)
+    {
+        if (page.KeyRange.HighKeyExclusive is not { } high || page.NextSibling is null)
+            return page.Entries;
+
+        // No division left an old copy on a leaf whose range is empty: what it holds is the only one. Such a leaf
+        // hands these rows on itself, one on an older silo does not. An offline copy could not join them.
+        if (!offline && page.KeyRange.LowKeyInclusive is { } low && string.CompareOrdinal(low, high) >= 0)
+            return page.Entries;
+
+        var above = 0;
+        foreach (var entry in page.Entries)
+        {
+            if (string.CompareOrdinal(entry.Key, high) >= 0) above++;
+        }
+
+        if (above == 0 || (await sourceShard.GetSamplingStatusAsync()).HasPendingBulkOperation)
+            return page.Entries;
+
+        Logger.LogInformation(
+            "Snapshot of tree {TreeId}: left out {Count} rows of a leaf that lie at or above its upper bound '{High}' (issue #7040).",
+            SourceTreeId, above, high);
+        return page.Entries.FindAll(entry => string.CompareOrdinal(entry.Key, high) < 0);
     }
 
     /// <summary>
@@ -1322,6 +1459,12 @@ internal sealed class TreeSnapshotGrain(
     /// only: a reactivated snapshot starts the guard again.
     /// </summary>
     private long _offlineLoadWaitStarted;
+
+    /// <summary>
+    /// The older rows to merge behind the offline load this activation has issued for a shard, or
+    /// <see langword="null"/> rows when each key was there once (issue #7104).
+    /// </summary>
+    private (int Shard, List<LwwEntry>? Rows)? _offlineSecondRows;
 
     /// <summary>The shard <see cref="_offlineLoadWaitStarted"/> belongs to.</summary>
     private int _offlineLoadWaitShard = -1;
@@ -1860,6 +2003,7 @@ internal sealed class TreeSnapshotGrain(
         if (state.State.Mode == SnapshotMode.Online && state.State.ReleasesShadowForwardOnCompletion)
         {
             await ReleaseSourceShadowForwardAsync();
+            if (await FailIfSourceMapChangedAsync()) return;
         }
 
         // Snapshot every field the completion flip mutates. Without this,
@@ -2055,6 +2199,22 @@ internal sealed class TreeSnapshotGrain(
     }
 
     /// <inheritdoc />
-    public Task<bool> IsIdleAsync() =>
-        Task.FromResult(!state.State.InProgress);
+    public async Task<bool> IsIdleAsync()
+    {
+        if (!state.State.InProgress) return true;
+
+        // A stop between saving the intent and registering the reminder leaves a
+        // snapshot that nothing drives. Splits, folds and grows wait for it, so
+        // whoever asks also restarts it (issue #6995).
+        try
+        {
+            await StartIfUndrivenAsync();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Snapshot of tree {TreeId}: could not restart a snapshot that nothing drives.", SourceTreeId);
+        }
+
+        return false;
+    }
 }

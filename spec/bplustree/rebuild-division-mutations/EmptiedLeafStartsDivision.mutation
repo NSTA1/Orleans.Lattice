@@ -1,0 +1,16 @@
+# Pairs with NoRowLost. The second form of #6994: the log no longer holds every row.
+MODULE: EmptiedLeafStartsDivision
+TARGET: NoRowLost
+CLASS: Invariant
+SUMMARY: an emptied leaf starts a division on the rows a drive put back
+PERTURBS: BeginDivision
+
+--- FIND
+BeginDivision ==
+    /\ act = "up"
+
+--- REPLACE
+BeginDivision ==
+    /\ Running \* MUTATION: an emptied leaf divides too
+
+--- END

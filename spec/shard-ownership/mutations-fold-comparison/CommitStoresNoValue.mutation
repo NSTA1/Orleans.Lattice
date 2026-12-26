@@ -1,0 +1,12 @@
+# Pairs with NoLiveKeyIsDeleted.
+MODULE: CommitStoresNoValue
+TARGET: NoLiveKeyIsDeleted
+CLASS: Invariant
+SUMMARY: a batch commits, its prepare goes, and its value is nowhere
+PERTURBS: Commit
+
+--- FIND
+rows' = [rows EXCEPT ![l][k] = 2]
+--- REPLACE
+rows' = [rows EXCEPT ![l][k] = rows[l][k]]
+--- END

@@ -4,6 +4,7 @@ using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.Runtime;
 using Orleans.Storage;
@@ -12,7 +13,7 @@ using Orleans.Timers;
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
 /// <summary>
-/// Resilience tests for the shard root's coalescing dirty-leaf flush loop.
+/// Resilience and cadence tests for the shard root's coalescing dirty-leaf flush loop.
 /// <para>
 /// Kept separate from <see cref="ShardRootGrainDirtyLeavesTests"/> deliberately:
 /// that fixture wires no timer registry, and several of its assertions depend on
@@ -35,9 +36,15 @@ public class ShardRootGrainDirtyLeafFlushResilienceTests
         ShardRootGrain Grain,
         FakePersistentState<ShardRootState> State,
         ITimerRegistry TimerRegistry,
-        IGrainTimer Timer);
+        IGrainTimer Timer,
+        ManualTimeProvider Clock);
 
-    private static Harness CreateGrain()
+    private static readonly TimeSpan StreamInterval =
+        TimeSpan.FromMilliseconds(LatticeOptions.DefaultDirtyLeafStreamFlushIntervalMs);
+
+    private static Harness CreateGrain(
+        int streamIntervalMs = LatticeOptions.DefaultDirtyLeafStreamFlushIntervalMs,
+        int flushIntervalMs = LatticeOptions.DefaultDirtyLeafFlushIntervalMs)
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("shard", ShardKey));
@@ -68,15 +75,22 @@ public class ShardRootGrainDirtyLeafFlushResilienceTests
 
         // Leaf-access tracking off, so the ONLY timer this grain registers is the
         // dirty-leaf flush and the captured callback is unambiguous.
-        var options = new LatticeOptions { LeafCachePreWarmCount = 0 };
+        var options = new LatticeOptions
+        {
+            LeafCachePreWarmCount = 0,
+            DirtyLeafFlushIntervalMs = flushIntervalMs,
+            DirtyLeafStreamFlushIntervalMs = streamIntervalMs,
+        };
         var optionsResolver = TestOptionsResolver.Create(baseOptions: options, factory: factory);
 
         var grain = new ShardRootGrain(
             context, state, factory, optionsResolver,
             NullLogger<ShardRootGrain>.Instance,
             TestMutationObservers.NoObservers());
+        var clock = new ManualTimeProvider();
+        grain.DirtyFlushClock = clock;
 
-        return new Harness(grain, state, timerRegistry, grainTimer);
+        return new Harness(grain, state, timerRegistry, grainTimer, clock);
     }
 
     private static Func<CancellationToken, Task> CapturedTimerCallback(ITimerRegistry registry)
@@ -159,8 +173,13 @@ public class ShardRootGrainDirtyLeafFlushResilienceTests
                 await FireFailingTickAsync(harness, tick, sequence++);
             }
 
+            var writesBefore = harness.State.WriteCount;
             await harness.Grain.DeleteAsync($"k-ok-{round}");
             await tick(CancellationToken.None);
+            Assert.That(harness.State.WriteCount, Is.EqualTo(writesBefore + 1), "the round must end in a flush that lands");
+
+            // Past the stream interval, or the next round's ticks would not attempt a write.
+            harness.Clock.Advance(StreamInterval);
         }
 
         harness.Timer.DidNotReceive().Dispose();
@@ -233,5 +252,121 @@ public class ShardRootGrainDirtyLeafFlushResilienceTests
         }
 
         harness.Timer.Received(1).Dispose();
+    }
+
+    [Test]
+    public async Task A_delete_after_a_quiet_spell_is_persisted_at_the_next_tick()
+    {
+        var harness = CreateGrain();
+        await harness.Grain.DeleteAsync("k-first");
+        var tick = CapturedTimerCallback(harness.TimerRegistry);
+        var writes = harness.State.WriteCount;
+
+        await tick(CancellationToken.None);
+        Assert.That(harness.State.WriteCount, Is.EqualTo(writes + 1), "the first delete of an activation");
+
+        harness.Clock.Advance(StreamInterval);
+        await harness.Grain.DeleteAsync("k-later");
+        await tick(CancellationToken.None);
+        Assert.That(harness.State.WriteCount, Is.EqualTo(writes + 2), "a delete once the stream interval has passed");
+    }
+
+    [Test]
+    public async Task A_stream_of_deletes_is_persisted_once_per_stream_interval()
+    {
+        var harness = CreateGrain();
+        await harness.Grain.DeleteAsync("k-0");
+        var tick = CapturedTimerCallback(harness.TimerRegistry);
+        var writes = harness.State.WriteCount;
+
+        var tickInterval = TimeSpan.FromMilliseconds(LatticeOptions.DefaultDirtyLeafFlushIntervalMs);
+        for (var elapsed = TimeSpan.Zero; elapsed < StreamInterval * 3; elapsed += tickInterval)
+        {
+            await harness.Grain.DeleteAsync("k-stream");
+            await tick(CancellationToken.None);
+            harness.Clock.Advance(tickInterval);
+        }
+
+        Assert.That(harness.State.WriteCount - writes, Is.EqualTo(3));
+    }
+
+    [Test]
+    public async Task The_last_delete_of_a_stream_is_persisted_once_the_stream_interval_passes()
+    {
+        var harness = CreateGrain();
+        await harness.Grain.DeleteAsync("k-first");
+        var tick = CapturedTimerCallback(harness.TimerRegistry);
+        await tick(CancellationToken.None);
+        await harness.Grain.DeleteAsync("k-last");
+        var writes = harness.State.WriteCount;
+
+        await tick(CancellationToken.None);
+        Assert.That(harness.State.WriteCount, Is.EqualTo(writes), "held back while the interval runs");
+
+        harness.Clock.Advance(StreamInterval);
+        await tick(CancellationToken.None);
+        Assert.That(harness.State.WriteCount, Is.EqualTo(writes + 1), "persisted with no further delete to prompt it");
+    }
+
+    [Test]
+    public async Task A_failed_flush_is_retried_at_the_next_tick()
+    {
+        var harness = CreateGrain();
+        await harness.Grain.DeleteAsync("k-prime");
+        var tick = CapturedTimerCallback(harness.TimerRegistry);
+        await FireFailingTickAsync(harness, tick, 0);
+        var writes = harness.State.WriteCount;
+
+        await tick(CancellationToken.None);
+
+        Assert.That(harness.State.WriteCount, Is.EqualTo(writes + 1), "a flush that did not land starts no interval");
+    }
+
+    // The harness starts from a shard that already has a root, as a re-activation does, so
+    // nothing has resolved the grain's options when the delete arrives.
+    [Test]
+    public async Task A_delete_first_on_a_rooted_shard_arms_the_timer_at_the_configured_interval()
+    {
+        var harness = CreateGrain(flushIntervalMs: 125);
+
+        await harness.Grain.DeleteAsync("k-first");
+
+        var registered = harness.TimerRegistry.ReceivedCalls()
+            .Single(c => c.GetMethodInfo().Name == nameof(ITimerRegistry.RegisterGrainTimer));
+        Assert.That(((GrainTimerCreationOptions)registered.GetArguments()[3]!).Period, Is.EqualTo(TimeSpan.FromMilliseconds(125)));
+    }
+
+    [Test]
+    public async Task A_zero_stream_interval_persists_at_every_tick()
+    {
+        var harness = CreateGrain(streamIntervalMs: 0);
+        await harness.Grain.DeleteAsync("k-prime");
+        var tick = CapturedTimerCallback(harness.TimerRegistry);
+        var writes = harness.State.WriteCount;
+
+        for (var i = 0; i < 3; i++)
+        {
+            await harness.Grain.DeleteAsync("k-stream");
+            await tick(CancellationToken.None);
+        }
+
+        Assert.That(harness.State.WriteCount, Is.EqualTo(writes + 3));
+    }
+
+    [Test]
+    public async Task Deactivation_persists_marks_the_stream_interval_holds_back()
+    {
+        var harness = CreateGrain();
+        await harness.Grain.DeleteAsync("k-first");
+        var tick = CapturedTimerCallback(harness.TimerRegistry);
+        await tick(CancellationToken.None);
+        await harness.Grain.DeleteAsync("k-last");
+        await tick(CancellationToken.None);
+        var writes = harness.State.WriteCount;
+
+        await ((IGrainBase)harness.Grain).OnDeactivateAsync(
+            new DeactivationReason(DeactivationReasonCode.ApplicationRequested, "test"), CancellationToken.None);
+
+        Assert.That(harness.State.WriteCount, Is.EqualTo(writes + 1));
     }
 }

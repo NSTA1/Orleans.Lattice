@@ -1,0 +1,16 @@
+# Pairs with LeafReturns.
+MODULE: EmptiedLeafStays
+TARGET: LeafReturns
+CLASS: Temporal
+SUMMARY: the emptied activation never ends
+PERTURBS: EmptiedEnds
+
+--- FIND
+EmptiedEnds ==
+    /\ act = "emptied"
+    /\ act' = "down"
+--- REPLACE
+EmptiedEnds ==
+    /\ act = "emptied"
+    /\ act' = "emptied"
+--- END

@@ -1,0 +1,12 @@
+# Pairs with LedgerEventuallyDrains. Nothing decides that prepare again, so it holds its slot for ever.
+MODULE: DrainLeavesPrepare
+TARGET: LedgerEventuallyDrains
+CLASS: Temporal
+SUMMARY: a drained commit leaves its prepare recorded
+PERTURBS: Drain
+
+--- FIND
+    /\ Land(IF r = "commit" THEN {"commit", "prepare"} ELSE {r})
+--- REPLACE
+    /\ Land({r}) \* MUTATION: the prepare is not resolved with its commit
+--- END

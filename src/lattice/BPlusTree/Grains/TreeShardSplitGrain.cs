@@ -181,17 +181,17 @@ internal sealed class TreeShardSplitGrain(
 
     /// <summary>
     /// Abandons a split resumed in <see cref="ShardSplitPhase.BeginShadowWrite"/>
-    /// while a resize of the tree holds shard migrations (issue #4452). The split's intent
-    /// was persisted before the resize read the shards' migration records, but
-    /// its source record was not yet open, so the resize started; the split backs
-    /// out instead. Nothing has been drained or committed, so the tree is
+    /// while a resize (issue #4452) or a snapshot (issue #6995) of the tree holds shard
+    /// migrations. The split's intent was persisted before the other side read the
+    /// shards' migration records, but its source record was not yet open, so the
+    /// other side went ahead; the split backs out instead. Nothing has been drained or committed, so the tree is
     /// unchanged and a later split can be proposed afresh.
     /// </summary>
-    private async Task AbandonSplitForResizeAsync()
+    private async Task AbandonHeldSplitAsync(string holder)
     {
         Logger.LogWarning(
-            "Shard split {OperationId} of shard {SourceShardIndex} on tree {TreeId} abandoned before its drain: a resize of the tree holds shard migrations.",
-            state.State.OperationId, state.State.SourceShardIndex, TreeId);
+            "Shard split {OperationId} of shard {SourceShardIndex} on tree {TreeId} abandoned before its drain: {Holder}.",
+            state.State.OperationId, state.State.SourceShardIndex, TreeId, holder);
         await AbandonSplitAsync(sourceFrozen: false);
     }
 
@@ -257,6 +257,7 @@ internal sealed class TreeShardSplitGrain(
 
         if (state.State.InProgress)
         {
+            await StartIfUndrivenAsync();
             if (state.State.SourceShardIndex == sourceShardIndex) return;
             throw new InvalidOperationException(
                 $"A shard split is already in progress for tree '{TreeId}' (source={state.State.SourceShardIndex}).");
@@ -279,6 +280,8 @@ internal sealed class TreeShardSplitGrain(
         if (await ShardMigrationResizeInterlock.ResizeHoldsShardSplitsAsync(grainFactory, TreeId))
             throw new InvalidOperationException(
                 $"Shard {sourceShardIndex} of tree '{TreeId}' cannot be split while a resize of the tree is in progress or being undone.");
+        if (await ShardMigrationResizeInterlock.SnapshotHoldsShardMigrationsAsync(grainFactory, TreeId))
+            throw new InvalidOperationException(SnapshotHoldsSplitMessage(sourceShardIndex));
 
         // Serialise behind any migration already in flight on the source
         // shard. A shard carries a single migration record, and an online
@@ -296,12 +299,19 @@ internal sealed class TreeShardSplitGrain(
                 $"Shard {sourceShardIndex} of tree '{TreeId}' cannot be split while a migration is already in progress on it.");
 
         await InitiateSplitStateAsync(sourceShardIndex);
-        await StartCoordinatorAsync();
     }
+
+    private string SnapshotHoldsSplitMessage(int sourceShardIndex) =>
+        $"Shard {sourceShardIndex} of tree '{TreeId}' cannot be split while a snapshot of the tree is running.";
+
+    /// <inheritdoc />
+    public Task EnsureDrivenAsync() => StartIfUndrivenAsync();
 
     /// <summary>
     /// Persists the split intent and invokes <see cref="Orleans.Lattice.BPlusTree.IShardRootGrain.BeginSplitAsync"/>
-    /// on the source shard so that shadow-writes start immediately.
+    /// on the source shard so that shadow-writes start immediately. The coordinator is
+    /// started first, so a failure after the intent is saved leaves a split that is
+    /// still driven to its end rather than one that nothing resumes (issue #6969).
     /// Exposed as <c>internal</c> for unit testing.
     /// </summary>
     internal async Task InitiateSplitStateAsync(int sourceShardIndex)
@@ -378,18 +388,13 @@ internal sealed class TreeShardSplitGrain(
         state.State.PhysicalTreeId = physicalTreeId;
         try
         {
+            await StartCoordinatorAsync();
             await state.WriteStateAsync();
         }
         catch
         {
-            state.State.InProgress = prevInProgress;
-            state.State.Complete = prevComplete;
-            state.State.OperationId = prevOperationId;
-            state.State.Phase = prevPhase;
-            state.State.SourceShardIndex = prevSourceShardIndex;
-            state.State.TargetShardIndex = prevTargetShardIndex;
-            state.State.MovedSlots = prevMovedSlots;
-            state.State.OriginalShardMap = prevOriginalShardMap;
+            RestorePrevious();
+            await StopCoordinatorAsync();
             throw;
         }
 
@@ -399,25 +404,16 @@ internal sealed class TreeShardSplitGrain(
         {
             await source.BeginSplitAsync(targetShardIndex, movedSlots, currentMap.Slots.Length);
         }
-        catch (InvalidOperationException)
+        catch (InvalidOperationException ex) when (ex is not LatticeSaturatedException)
         {
             // The source shard acquired a migration record between the
             // pre-check in SplitAsync and this call - an online consolidation
             // taking it as a donor, in practice. Unwind the intent just
-            // persisted rather than leaving this coordinator InProgress with
-            // no reminder anchored on it: SplitAsync short-circuits on
-            // InProgress, so a half-committed intent would make this shard
-            // permanently unsplittable, and resuming later would drive a slot
-            // plan the other migration has since invalidated.
-            state.State.InProgress = prevInProgress;
-            state.State.Complete = prevComplete;
-            state.State.OperationId = prevOperationId;
-            state.State.Phase = prevPhase;
-            state.State.SourceShardIndex = prevSourceShardIndex;
-            state.State.TargetShardIndex = prevTargetShardIndex;
-            state.State.MovedSlots = prevMovedSlots;
-            state.State.OriginalShardMap = prevOriginalShardMap;
-            await state.WriteStateAsync();
+            // persisted: resuming later would drive a slot plan the other
+            // migration has since invalidated. A saturated source is not a
+            // refusal - it may have opened its record before it faulted - so it
+            // is left to the coordinator, which re-asserts the record.
+            await UndoStartAsync();
             throw;
         }
 
@@ -428,17 +424,18 @@ internal sealed class TreeShardSplitGrain(
         if (await ShardMigrationResizeInterlock.ResizeHoldsShardSplitsAsync(grainFactory, TreeId))
         {
             await source.AbortSplitAsync();
-            state.State.InProgress = prevInProgress;
-            state.State.Complete = prevComplete;
-            state.State.OperationId = prevOperationId;
-            state.State.Phase = prevPhase;
-            state.State.SourceShardIndex = prevSourceShardIndex;
-            state.State.TargetShardIndex = prevTargetShardIndex;
-            state.State.MovedSlots = prevMovedSlots;
-            state.State.OriginalShardMap = prevOriginalShardMap;
-            await state.WriteStateAsync();
+            await UndoStartAsync();
             throw new InvalidOperationException(
                 $"Shard {sourceShardIndex} of tree '{TreeId}' cannot be split while a resize of the tree is in progress or can still be undone.");
+        }
+
+        // The same for a snapshot (issue #6995): one that has not seen this record
+        // has already saved that it is running.
+        if (await ShardMigrationResizeInterlock.SnapshotHoldsShardMigrationsAsync(grainFactory, TreeId))
+        {
+            await source.AbortSplitAsync();
+            await UndoStartAsync();
+            throw new InvalidOperationException(SnapshotHoldsSplitMessage(sourceShardIndex));
         }
 
         // Retroactive shadow-forward of in-flight prepared
@@ -469,6 +466,66 @@ internal sealed class TreeShardSplitGrain(
             state.State.Phase = prevPhaseAtDrainAdvance;
             throw;
         }
+
+        void RestorePrevious()
+        {
+            state.State.InProgress = prevInProgress;
+            state.State.Complete = prevComplete;
+            state.State.OperationId = prevOperationId;
+            state.State.Phase = prevPhase;
+            state.State.SourceShardIndex = prevSourceShardIndex;
+            state.State.TargetShardIndex = prevTargetShardIndex;
+            state.State.MovedSlots = prevMovedSlots;
+            state.State.OriginalShardMap = prevOriginalShardMap;
+        }
+
+        async Task UndoStartAsync()
+        {
+            RestorePrevious();
+            try
+            {
+                await state.WriteStateAsync();
+            }
+            catch
+            {
+                // The saved intent stands, so the keepalive stays: it reactivates
+                // the coordinator from what was saved, and the resume backs out.
+                this.DeactivateOnIdle();
+                throw;
+            }
+
+            await StopCoordinatorAsync();
+        }
+    }
+
+    /// <summary>
+    /// Whether the source still owns every slot this split plans to move. It may
+    /// not when the coordinator stopped between saving its intent and opening the
+    /// source's record: until the record is open, another migration can take the
+    /// shard and re-point its slots.
+    /// </summary>
+    private async Task<bool> SourceStillOwnsMovedSlotsAsync()
+    {
+        var registry = grainFactory.GetLatticeRegistry();
+        var entry = await registry.GetEntryAsync(TreeId);
+        var map = await RegistryEntryShardMap.ResolveAsync(registry, optionsResolver, TreeId, entry);
+        foreach (var slot in state.State.MovedSlots)
+            if (slot >= map.Slots.Length || map.Slots[slot] != state.State.SourceShardIndex) return false;
+        return true;
+    }
+
+    /// <summary>
+    /// Abandons a split resumed before its drain whose plan was overtaken: it
+    /// stopped before its source opened a record for it, and since then the source
+    /// has refused it or handed its slots to another migration (issue #6969).
+    /// Nothing has moved, so a later split can be proposed afresh.
+    /// </summary>
+    private async Task AbandonOvertakenSplitAsync(bool ownsSourceRecord)
+    {
+        Logger.LogWarning(
+            "Shard split {OperationId} of shard {SourceShardIndex} on tree {TreeId} abandoned before its drain: the source shard was no longer available to it when it resumed.",
+            state.State.OperationId, state.State.SourceShardIndex, TreeId);
+        await AbandonSplitAsync(sourceFrozen: !ownsSourceRecord);
     }
 
     /// <inheritdoc />
@@ -495,16 +552,40 @@ internal sealed class TreeShardSplitGrain(
             var source = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{state.State.SourceShardIndex}");
             var movedSlots = state.State.MovedSlots.ToArray();
             var virtualShardCount = state.State.OriginalShardMap!.Slots.Length;
-            await source.BeginSplitAsync(
-                state.State.TargetShardIndex,
-                movedSlots,
-                virtualShardCount);
+            try
+            {
+                await source.BeginSplitAsync(
+                    state.State.TargetShardIndex,
+                    movedSlots,
+                    virtualShardCount);
+            }
+            catch (InvalidOperationException ex) when (ex is not LatticeSaturatedException)
+            {
+                // The target index was allocated for this split alone, so a record
+                // that aims at it is this split's own and must not be left behind.
+                if (await source.GetMigrationTargetShardIndexAsync() == state.State.TargetShardIndex) throw;
+                await AbandonOvertakenSplitAsync(ownsSourceRecord: false);
+                return;
+            }
 
             // A resize that started between this split persisting its intent and
             // opening the source's record could not see the split (issue #4452).
             if (await ShardMigrationResizeInterlock.ResizeHoldsShardSplitsAsync(grainFactory, TreeId))
             {
-                await AbandonSplitForResizeAsync();
+                await AbandonHeldSplitAsync("a resize of the tree holds shard migrations");
+                return;
+            }
+
+            // Likewise a snapshot (issue #6995).
+            if (await ShardMigrationResizeInterlock.SnapshotHoldsShardMigrationsAsync(grainFactory, TreeId))
+            {
+                await AbandonHeldSplitAsync("a snapshot of the tree is running");
+                return;
+            }
+
+            if (!await SourceStillOwnsMovedSlotsAsync())
+            {
+                await AbandonOvertakenSplitAsync(ownsSourceRecord: true);
                 return;
             }
 
@@ -736,6 +817,9 @@ internal sealed class TreeShardSplitGrain(
             return;
         }
 
+        // Before the freeze, so waiting for a running compaction batch delays no write.
+        await HoldTargetCompactionAsync(physicalTreeId);
+
         // Mark every source leaf with the moved-slot set BEFORE the
         // source enters Reject phase, so no read crosses the Swap
         // boundary observing an unmarked leaf under a Reject-phase
@@ -825,6 +909,13 @@ internal sealed class TreeShardSplitGrain(
     }
 
     /// <summary>
+    /// See <see cref="MigrationCompactionHold"/>. Taken again after the flip, for a split whose
+    /// swap an older build ran.
+    /// </summary>
+    private Task HoldTargetCompactionAsync(string physicalTreeId) => MigrationCompactionHold.TakeAsync(
+        grainFactory, TreeId, physicalTreeId, state.State.SourceShardIndex, state.State.TargetShardIndex);
+
+    /// <summary>
     /// Transitions the source shard to reject moved-slot operations so stale
     /// <c>LatticeGrain</c> activations refresh their cached
     /// <see cref="ShardMap"/>. Exposed as <c>internal</c> for unit testing.
@@ -832,6 +923,7 @@ internal sealed class TreeShardSplitGrain(
     internal async Task EnterRejectAsync()
     {
         var physicalTreeId = await GetPhysicalTreeIdAsync();
+        await HoldTargetCompactionAsync(physicalTreeId);
         var source = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{state.State.SourceShardIndex}");
         await source.EnterRejectPhaseAsync();
 
@@ -859,7 +951,12 @@ internal sealed class TreeShardSplitGrain(
     internal async Task FinaliseAsync()
     {
         // Final drain captures any deletes that occurred between drain and reject.
-        await ForwardMovedSlotEntriesAtomicallyAsync("SplitFinaliseFinalDrain");
+        // Among them a range delete, which the frozen source still takes, so the target passes
+        // its tombstones on for slots it has itself handed on by now (#6963).
+        using (LatticeFinaliseDrainContext.BeginScope())
+        {
+            await ForwardMovedSlotEntriesAtomicallyAsync("SplitFinaliseFinalDrain");
+        }
 
         var physicalTreeId = await GetPhysicalTreeIdAsync();
         var source = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{state.State.SourceShardIndex}");
@@ -1024,6 +1121,14 @@ internal sealed class TreeShardSplitGrain(
                     var page = await leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(emptyVector, movedSlotsArray, virtualShardCount);
                     foreach (var (key, lww) in page.Delta.Entries)
                     {
+                        // Both halves of a dividing leaf can hold the key, the old one the newer row.
+                        // The target takes the newer one, or joins them, if it gets each by itself.
+                        if (batch.ContainsKey(key))
+                        {
+                            await target.MergeManyAsync(batch, isCrossShardMigration: true);
+                            batch.Clear();
+                        }
+
                         batch[key] = lww;
                         if (batch.Count >= batchSize)
                         {
@@ -1032,7 +1137,7 @@ internal sealed class TreeShardSplitGrain(
                         }
                     }
 
-                    if (!walk.MoveNext(page.Link)) break;
+                    if (!await walk.MoveNextAsync(page.Link)) break;
                 }
 
                 // Flush before returning, so the cursor this pass persists is

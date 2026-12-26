@@ -130,6 +130,10 @@ internal sealed partial class BPlusLeafGrain
             Rows = rows,
             FrontierPerPartition = frontier,
             Pending = pending,
+            DeletesUnderRows = CaptureDeletesUnderRows(),
+            DeletesUnknownUpTo = _deletesUnknownUpTo,
+            RowsOfOtherShards = CaptureRowsOfOtherShards(),
+            CopiesUnderRows = CaptureCopiesUnderRows(),
             RecentlyTerminal = _recentlyTerminal is { Count: > 0 } terminal
                 ? [.. terminal]
                 : Array.Empty<Guid>(),
@@ -167,7 +171,14 @@ internal sealed partial class BPlusLeafGrain
                     delta = dm.Delta;
                     mode = dm.Mode;
                 }
-                pending.Add(new LeafBaselinePendingEntry(txId, key, value, delta, mode));
+                var carried = CarriedPrepareOf(txId, key);
+                pending.Add(new LeafBaselinePendingEntry(txId, key, value, delta, mode)
+                {
+                    StampedHere = IsPrepareStampOriginal(txId, key) && !value.IsMigrated,
+                    CarriedShard = carried?.Shard,
+                    CarriedPartition = carried?.Partition ?? 0,
+                    CarriedOffset = carried?.Offset ?? 0,
+                });
             }
         }
         return pending;
@@ -208,7 +219,7 @@ internal sealed partial class BPlusLeafGrain
                 "FoldTailOntoFrozenAsync was called on a leaf whose tree id is unset; the shard root "
                 + "must only fold baseline tails for leaves it has already attached.");
 
-        var folder = new SnapshotProjectionFolder(treeId, ResolveCrdtShapeRegistry(), ResolveEnvelopeCodec(), MetricTreeId, LocalOrigin);
+        var folder = new SnapshotProjectionFolder(treeId, ResolveCrdtShapeRegistry(), ResolveEnvelopeCodec(), MetricTreeId, LocalOrigin) { Shard = LogsAsShard };
 
         // Seed the frozen committed cache and prepared sagas before the tail
         // fold so a terminal in the tail resolves against the real prepared
@@ -217,9 +228,12 @@ internal sealed partial class BPlusLeafGrain
         {
             folder.SeedRow(row.Key, row.Value, row.MergeMode);
         }
+        folder.SeedDeletes(freeze.DeletesUnderRows, freeze.DeletesUnknownUpTo, LogsAsShard);
+        folder.SeedRowsOfOtherShards(freeze.RowsOfOtherShards);
+        folder.SeedCopies(freeze.CopiesUnderRows);
         foreach (var p in freeze.Pending)
         {
-            folder.SeedPending(p.TransactionId, p.Key, p.Value, p.Delta, p.Mode);
+            folder.SeedPending(p.TransactionId, p.Key, p.Value, p.Delta, p.Mode, p.StampedHere, p.Carried());
         }
 
         var replayShardMap = await ResolveReplayShardMapAsync(treeId);
@@ -300,7 +314,7 @@ internal sealed partial class BPlusLeafGrain
                     }
                     else
                     {
-                        folder.Apply(entry.Mutation);
+                        folder.Apply(entry.Mutation, partition, entry.Offset);
                     }
                 }
 
@@ -314,7 +328,7 @@ internal sealed partial class BPlusLeafGrain
         // Pass 2: drain every deferred saga terminal and range-delete tombstone
         // once every partition's per-key Set/Delete/prepare records have been
         // absorbed into the folder.
-        foreach (var mutation in deferred)
+        foreach (var mutation in SnapshotProjectionFolder.InApplyOrder(deferred))
         {
             cancellationToken.ThrowIfCancellationRequested();
             folder.Apply(mutation);

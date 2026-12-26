@@ -33,7 +33,9 @@ Obsolete draft graphs do not certify the corrected guarantee.
 
 ## Actual owner and cancellation boundaries
 
-`EnsureReplayStarted` starts `RunReplayBarrierAsync` after yielding.
+`EnsureReplayStarted` starts `RunReplayBarrierAsync` after yielding. An attempt
+first waits until every earlier one of its activation has ended (#7004); it asks
+for a permit only then, so it holds none the earlier attempt could need.
 `ExecuteActivationReplayAsync`, not the returning `OnActivateAsync` frame,
 acquires the semaphore permit, enrolls the service hold, runs replay and calls
 `FinishReplayPermit` in its `finally`. `RetireReplayBarrier` and deactivation's

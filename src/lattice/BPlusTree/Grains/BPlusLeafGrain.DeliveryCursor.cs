@@ -97,12 +97,30 @@ internal sealed partial class BPlusLeafGrain
     /// and <see cref="RemoveEntry(string)"/> after the projection
     /// mutation completes so the cursor stays in lock-step with
     /// <c>Entries</c>.
+    /// <para>
+    /// The same-silo revision moves here too, after the row and in the same turn
+    /// (issue #6975). It must never move ahead of a row: a cache that refreshed in
+    /// between would record the new revision without the row, and go on answering from
+    /// its old copy after the write was acknowledged.
+    /// </para>
     /// </summary>
     private void BumpDeliverySequenceFor(string key)
     {
         EnsureDeliveryEpochInitialized();
         _deliverySequence++;
         (_keyDeliverySequences ??= new Dictionary<string, long>(StringComparer.Ordinal))[key] = _deliverySequence;
+        BumpLocalRevision();
+    }
+
+    /// <summary>
+    /// Sets this leaf's upper bound and moves the same-silo revision (issue #6977). A
+    /// cache answers a miss below the bound it was last given, so it must ask again when
+    /// the bound changes, whether or not a row did.
+    /// </summary>
+    private void SetHighKeyExclusive(string? highKeyExclusive)
+    {
+        state.State.HighKeyExclusive = highKeyExclusive;
+        BumpLocalRevision();
     }
 
     /// <summary>
@@ -219,6 +237,7 @@ internal sealed partial class BPlusLeafGrain
                 Entries = snapshot,
                 Version = state.State.Version.Clone(),
                 SplitKey = state.State.SplitKey,
+                HighKeyExclusive = state.State.HighKeyExclusive,
                 MovedAwaySlots = state.State.MovedAwaySlots is { Length: > 0 } ms ? ms : null,
                 MovedAwayVsc = state.State.MovedAwayVirtualShardCount,
                 DeliveryCursor = current,
@@ -236,6 +255,7 @@ internal sealed partial class BPlusLeafGrain
                 Entries = EmptyEntries,
                 Version = state.State.Version.Clone(),
                 SplitKey = null,
+                HighKeyExclusive = state.State.HighKeyExclusive,
                 MovedAwaySlots = null,
                 MovedAwayVsc = null,
                 DeliveryCursor = current,
@@ -273,6 +293,7 @@ internal sealed partial class BPlusLeafGrain
             Entries = changed,
             Version = state.State.Version.Clone(),
             SplitKey = state.State.SplitKey,
+            HighKeyExclusive = state.State.HighKeyExclusive,
             MovedAwaySlots = state.State.MovedAwaySlots is { Length: > 0 } ms2 ? ms2 : null,
             MovedAwayVsc = state.State.MovedAwayVirtualShardCount,
             DeliveryCursor = current,

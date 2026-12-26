@@ -1,0 +1,13 @@
+# Pairs with AcknowledgedIsKept.
+MODULE: StopLosesTheSnapshot
+TARGET: AcknowledgedIsKept
+CLASS: Invariant
+SUMMARY: a hard stop loses the stored snapshot
+PERTURBS: Stop
+
+--- FIND
+    /\ UNCHANGED <<clock, log, trimmed, pin, kept>>
+--- REPLACE
+    /\ kept' = Empty
+    /\ UNCHANGED <<clock, log, trimmed, pin>>
+--- END

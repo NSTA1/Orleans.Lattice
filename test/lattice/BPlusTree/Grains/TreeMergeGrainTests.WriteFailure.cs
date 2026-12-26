@@ -74,6 +74,8 @@ public partial class TreeMergeGrainTests
             "TargetPhysicalTreeId mutated in memory survived a failing WriteStateAsync.");
         Assert.That(state.State.SourcePhysicalShards, Is.SameAs(sourcePhysicalShardsBefore),
             "SourcePhysicalShards reference mutated in memory survived a failing WriteStateAsync.");
+        Assert.That(state.State.SourceShardMap, Is.Null,
+            "SourceShardMap mutated in memory survived a failing WriteStateAsync.");
 
         GC.KeepAlive(grainFactory);
     }

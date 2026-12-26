@@ -1,5 +1,6 @@
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
@@ -127,7 +128,8 @@ public partial class BPlusLeafGrainTests
         string? registryKey = null,
         ShardMap? registryShardMap = null,
         SiloStopRoutingLatch? stopLatch = null,
-        Action<LatticeOptions>? configureOptions = null)
+        Action<LatticeOptions>? configureOptions = null,
+        ILoggerFactory? loggerFactory = null)
     {
         var grainFactory = Substitute.For<IGrainFactory>();
         grainFactory.GetGrain<ILeafReplayCoordinatorGrain>(Arg.Any<string>()).Returns(coordinator);
@@ -149,6 +151,8 @@ public partial class BPlusLeafGrainTests
         sc.AddSingleton(Substitute.For<ILeafCursorReporter>());
         if (stopLatch is not null)
             sc.AddSingleton(stopLatch);
+        if (loggerFactory is not null)
+            sc.AddSingleton(loggerFactory);
         if (registryShardCount is { } shardCount)
         {
             var registryOptions = Substitute.For<IOptionsMonitor<LatticeOptions>>();

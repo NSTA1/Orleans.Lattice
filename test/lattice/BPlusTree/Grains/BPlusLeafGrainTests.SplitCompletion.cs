@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
@@ -16,7 +17,7 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// Asynchronous leaf-split completion, leaf side (issue #5847). A write that
 /// leaves its leaf over capacity offers the division to its shard root
 /// (<see cref="IShardRootGrain.RequestLeafDivisionAsync"/>). When the shard root
-/// takes it - under concurrent load - the write is acknowledged and the shard root
+/// takes it the write is acknowledged and the shard root
 /// drives the division through
 /// <see cref="IBPlusLeafGrain.CompleteRequestedDivisionAsync"/>; when it declines,
 /// the write divides inline. A watchdog the leaf arms with a taken request
@@ -60,7 +61,23 @@ public partial class BPlusLeafGrainTests
         /// </summary>
         public bool TakesWriteRequests { get; set; } = true;
 
-        public List<SplitCompletionTimer> Timers { get; } = [];
+        /// <summary>
+        /// Whether the shard root takes a request with no write behind it - it does
+        /// unless it holds as many divisions as it will.
+        /// </summary>
+        public bool TakesWatchdogRequests { get; set; } = true;
+
+        /// <summary>
+        /// Every timer the leaf has registered. A replay may leave the test's thread, as it never
+        /// leaves the activation's in a silo, so two can be registered at once.
+        /// </summary>
+        public required ConcurrentBag<SplitCompletionTimer> Timers { get; init; }
+
+        /// <summary>A fault for the next transfer of rows to the new leaf, if any.</summary>
+        public Exception? TransferFault { get; set; }
+
+        /// <summary>A fault for the leaf's next batch append, if any.</summary>
+        public Exception? AppendFault { get; set; }
 
         /// <summary>A fault for the next <c>RequestLeafDivisionAsync</c> call, if any.</summary>
         public Exception? RequestFault { get; set; }
@@ -82,8 +99,13 @@ public partial class BPlusLeafGrainTests
     private static SplitCompletionRig CreateSplitCompletionRig(
         int maxLeafKeys = 3,
         bool asyncCompletion = true,
-        bool activatable = false)
+        bool asyncBatchCompletion = true,
+        bool activatable = false,
+        long maxLeafBytes = LatticeOptions.DefaultMaxLeafBytes,
+        bool logsWrites = false)
     {
+        SplitCompletionRig? made = null;
+        static Task<T> FaultOr<T>(Exception? fault, T result) => fault is null ? Task.FromResult(result) : Task.FromException<T>(fault);
         var state = new FakePersistentState<LeafNodeState>();
         state.State.TreeId = SplitCompletionTreeId;
         state.State.ShardIndex = 0;
@@ -93,7 +115,12 @@ public partial class BPlusLeafGrainTests
         siblingContext.GrainId.Returns(GrainId.Create("leaf", Guid.NewGuid().ToString("N")));
         ((IGrainBase)sibling).GrainContext.Returns(siblingContext);
         sibling.MergeEntriesAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>())
-            .Returns(Task.FromResult<SplitResult?>(null));
+            .Returns(_ =>
+            {
+                var fault = made?.TransferFault;
+                if (fault is not null) made!.TransferFault = null;
+                return FaultOr<SplitResult?>(fault, null);
+            });
 
         var shardRoot = Substitute.For<IShardRootGrain>();
         var grainFactory = Substitute.For<IGrainFactory>();
@@ -101,7 +128,7 @@ public partial class BPlusLeafGrainTests
         grainFactory.GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>()).Returns(sibling);
         grainFactory.GetGrain<IBPlusLeafGrain>(Arg.Any<Guid>()).Returns(sibling);
 
-        var timers = new List<SplitCompletionTimer>();
+        var timers = new ConcurrentBag<SplitCompletionTimer>();
         var registry = Substitute.For<ITimerRegistry>();
         registry.RegisterGrainTimer(
                 Arg.Any<IGrainContext>(),
@@ -120,6 +147,18 @@ public partial class BPlusLeafGrainTests
 
         var services = new ServiceCollection();
         services.AddSingleton(registry);
+        if (logsWrites)
+        {
+            var writer = Substitute.For<ICommitLogWriter>();
+            writer.AppendManyAsync(Arg.Any<IReadOnlyList<WalRecord>>(), Arg.Any<CancellationToken>()).Returns(ci =>
+            {
+                var fault = made?.AppendFault;
+                if (fault is not null) made!.AppendFault = null;
+                return FaultOr<IReadOnlyList<long>>(fault, new long[ci.ArgAt<IReadOnlyList<WalRecord>>(0).Count]);
+            });
+            services.AddSingleton(writer);
+        }
+
         if (activatable)
         {
             // The replay dependencies an activation resolves, stubbed as the
@@ -151,7 +190,7 @@ public partial class BPlusLeafGrainTests
         context.ActivationServices.Returns(services.BuildServiceProvider());
 
         var resolver = TestOptionsResolver.Create(
-            baseOptions: new LatticeOptions { AsyncLeafSplitCompletion = asyncCompletion, WalPartitions = 1 },
+            baseOptions: new LatticeOptions { AsyncLeafSplitCompletion = asyncCompletion, AsyncBatchLeafSplitCompletion = asyncBatchCompletion, WalPartitions = 1, MaxLeafBytes = maxLeafBytes },
             maxLeafKeys: maxLeafKeys,
             shardCount: 1,
             factory: grainFactory);
@@ -160,22 +199,7 @@ public partial class BPlusLeafGrainTests
             TestMutationObservers.NoObservers(),
             TestOriginClusterIdResolver.Default());
 
-        var rig = new SplitCompletionRig { Grain = grain, State = state, ShardRoot = shardRoot };
-        rig.Timers.AddRange(timers);
-        registry.RegisterGrainTimer(
-                Arg.Any<IGrainContext>(),
-                Arg.Any<Func<Func<CancellationToken, Task>, CancellationToken, Task>>(),
-                Arg.Any<Func<CancellationToken, Task>>(),
-                Arg.Any<GrainTimerCreationOptions>())
-            .Returns(ci =>
-            {
-                var timer = Substitute.For<IGrainTimer>();
-                rig.Timers.Add(new SplitCompletionTimer(
-                    ci.ArgAt<Func<CancellationToken, Task>>(2),
-                    ci.ArgAt<GrainTimerCreationOptions>(3),
-                    timer));
-                return timer;
-            });
+        var rig = made = new SplitCompletionRig { Grain = grain, State = state, ShardRoot = shardRoot, Timers = timers };
 
         shardRoot.RequestLeafDivisionAsync(Arg.Any<GrainId>(), Arg.Any<bool>())
             .Returns(ci =>
@@ -186,7 +210,7 @@ public partial class BPlusLeafGrainTests
                 var fault = rig.RequestFault;
                 rig.RequestFault = null;
                 return fault is null
-                    ? Task.FromResult(!byWrite || rig.TakesWriteRequests)
+                    ? Task.FromResult(byWrite ? rig.TakesWriteRequests : rig.TakesWatchdogRequests)
                     : Task.FromException<bool>(fault);
             });
 
@@ -312,7 +336,7 @@ public partial class BPlusLeafGrainTests
         var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
         await WriteSplitCompletionKeysAsync(rig, 0, 4);
 
-        await WriteSplitCompletionKeysAsync(rig, 4, 6);
+        await WriteSplitCompletionKeysAsync(rig, 4, 5);
 
         Assert.Multiple(() =>
         {
@@ -424,27 +448,310 @@ public partial class BPlusLeafGrainTests
         rig.Timers.Single().Timer.Received(1).Dispose();
     }
 
+    private static List<KeyValuePair<string, byte[]>> SplitCompletionBatch(int from, int to)
+        => [.. Enumerable.Range(from, to - from).Select(i => new KeyValuePair<string, byte[]>(SplitCompletionKey(i), SplitCompletionValue(i)))];
+
     /// <summary>
-    /// A batch write carries its division even when the shard root would take it.
-    /// A batch write never held the shard root's serial turns off, and a deferred
-    /// division must, so deferring it would make serial turns wait behind batch
-    /// divisions as they never did. Red if a batch write offers it.
+    /// The acceptance test for issue #6942: a batch write that leaves its leaf over
+    /// capacity offers the division and returns. Red on the inline implementation,
+    /// where the batch divided the leaf and carried about 18 dependent writes.
     /// </summary>
     [Test]
-    public async Task SetManyAsync_over_capacity_divides_inline_without_offering_the_division()
+    public async Task SetManyAsync_over_capacity_offers_the_division_to_the_shard_root_and_does_not_divide()
     {
         var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
 
-        var result = await rig.Grain.SetManyAsync(
-            [.. Enumerable.Range(0, 5).Select(i => new KeyValuePair<string, byte[]>(SplitCompletionKey(i), SplitCompletionValue(i)))]);
+        var result = await rig.Grain.SetManyAsync(SplitCompletionBatch(0, 5));
 
         Assert.Multiple(() =>
         {
-            Assert.That(result, Is.Not.Null, "the batch write divides the leaf itself and returns the division to link");
+            Assert.That(result, Is.Null, "the batch write must not carry the division on its latency");
+            Assert.That(rig.Requests, Is.EqualTo(new[] { SplitCompletionLeafId }));
+            Assert.That(rig.RequestsByWrite, Is.EqualTo(new[] { true }));
+            Assert.That(rig.Grain.EntriesForTest, Has.Count.EqualTo(5), "every acknowledged row stays until the leaf divides");
+            Assert.That(rig.State.State.SplitInFlight, Is.False);
+            Assert.That(rig.Grain.DivisionRequestedForTest, Is.True);
+        });
+    }
+
+    /// <summary>
+    /// A batch write divides its own leaf unless the tree turns its deferral on, even
+    /// with a point write's request outstanding, and a point write still offers.
+    /// </summary>
+    [Test]
+    public async Task SetManyAsync_without_batch_completion_divides_inline_and_a_point_write_still_offers()
+    {
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3, asyncBatchCompletion: LatticeOptions.DefaultAsyncBatchLeafSplitCompletion);
+        await WriteSplitCompletionKeysAsync(rig, 0, 4);
+        Assert.That(rig.Requests, Has.Count.EqualTo(1), "a point write still offers its division");
+
+        var result = await rig.Grain.SetManyAsync(SplitCompletionBatch(4, 5));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.Not.Null, "THE ASSERTION. The batch write carries its division.");
+            Assert.That(rig.Requests, Has.Count.EqualTo(1), "and offers none");
             Assert.That(rig.Grain.EntriesForTest, Has.Count.LessThanOrEqualTo(3));
-            Assert.That(rig.Requests, Is.Empty, "a batch write must not offer its division to the shard root");
+        });
+    }
+
+    [Test]
+    public async Task SetManyAsync_divides_inline_when_the_shard_root_declines_the_division()
+    {
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
+        rig.TakesWriteRequests = false;
+
+        var result = await rig.Grain.SetManyAsync(SplitCompletionBatch(0, 5));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.Not.Null, "the batch write carries the division the shard root declined");
+            Assert.That(rig.Requests, Has.Count.EqualTo(1));
+            Assert.That(rig.Grain.EntriesForTest, Has.Count.LessThanOrEqualTo(3));
             Assert.That(rig.Grain.DivisionRequestedForTest, Is.False);
         });
+    }
+
+    [Test]
+    public async Task SetManyWherePredicateAsync_over_capacity_offers_the_division_to_the_shard_root()
+    {
+        // A conditional write only replaces values, so arrange a leaf already over
+        // its key bound with no request outstanding: every division declined to start.
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
+        rig.TakesWriteRequests = false;
+        var gate = LeafSplitGate(rig.Grain);
+        Assert.That(gate.Wait(0), Is.True, "gate should start free");
+        try
+        {
+            await rig.Grain.SetManyAsync([.. Enumerable.Range(0, 4).Select(i =>
+                new KeyValuePair<string, byte[]>(SplitCompletionKey(i), Encoding.UTF8.GetBytes("{\"Score\":1}")))]);
+        }
+        finally
+        {
+            gate.Release();
+        }
+
+        Assert.That(rig.Grain.DivisionRequestedForTest, Is.False, "precondition: no request is outstanding");
+        rig.TakesWriteRequests = true;
+
+        var predicate = LatticePredicateNode.Compare(
+            LatticeComparisonOperator.Equal, LatticePredicateNode.Member("Score"), LatticePredicateNode.Const(LatticeConstant.Integer(1)));
+        var result = await rig.Grain.SetManyWherePredicateAsync(
+            [new(SplitCompletionKey(0), Encoding.UTF8.GetBytes("{\"Score\":2}"))], predicate);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.WrittenKeys, Is.EqualTo(new[] { SplitCompletionKey(0) }), "precondition: the guard matched");
+            Assert.That(result.Split, Is.Null, "the conditional batch write must not carry the division");
+            Assert.That(rig.Requests, Has.Count.EqualTo(2));
+            Assert.That(rig.Grain.DivisionRequestedForTest, Is.True);
+        });
+    }
+
+    /// <summary>
+    /// A merge is a serial turn at the shard root, which takes no division during
+    /// one, so it divides inline without asking.
+    /// </summary>
+    [Test]
+    public async Task MergeManyAsync_over_capacity_divides_inline_without_offering_the_division()
+    {
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
+        var clock = HybridLogicalClock.Tick(HybridLogicalClock.Zero);
+
+        var result = await rig.Grain.MergeManyAsync(Enumerable.Range(0, 5).ToDictionary(
+            SplitCompletionKey, i => LwwValue<byte[]>.Create(SplitCompletionValue(i), clock)));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.Not.Null, "the merge divides the leaf itself and returns the division to link");
+            Assert.That(rig.Requests, Is.Empty);
+        });
+    }
+
+    /// <summary>
+    /// The backpressure bound of issue #6942: a request whose run is parked behind
+    /// serial turns must not let the leaf grow without limit. Red if an outstanding
+    /// request suppresses the inline division at any size.
+    /// </summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task A_write_that_finds_its_leaf_at_twice_its_capacity_divides_inline_with_a_request_outstanding(bool batch)
+    {
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
+        await rig.Grain.SetManyAsync(SplitCompletionBatch(0, 5));
+        Assert.That(rig.Grain.DivisionRequestedForTest, Is.True, "precondition: a request is outstanding");
+
+        var result = batch
+            ? await rig.Grain.SetManyAsync(SplitCompletionBatch(5, 6))
+            : await rig.Grain.SetAsync(SplitCompletionKey(5), SplitCompletionValue(5));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.Not.Null, "THE ASSERTION. The write that takes the leaf to twice its capacity divides it.");
+            Assert.That(rig.Grain.EntriesForTest, Has.Count.EqualTo(3));
+            Assert.That(rig.Requests, Has.Count.EqualTo(1));
+        });
+    }
+
+    /// <summary>
+    /// The writer holds a mutation scope the division under way may be draining, so
+    /// waiting for the split gate would deadlock with it until the drain's deadline.
+    /// </summary>
+    [Test]
+    public async Task A_write_that_finds_its_leaf_at_twice_its_capacity_does_not_wait_for_a_division_under_way()
+    {
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
+        await rig.Grain.SetManyAsync(SplitCompletionBatch(0, 5));
+        var gate = LeafSplitGate(rig.Grain);
+        Assert.That(gate.Wait(0), Is.True, "gate should start free");
+        try
+        {
+            var result = await rig.Grain.SetManyAsync(SplitCompletionBatch(5, 7)).WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result, Is.Null, "the division under way carries the overflow");
+                Assert.That(rig.Grain.EntriesForTest, Has.Count.EqualTo(7));
+                Assert.That(rig.Grain.DivisionRequestedForTest, Is.True, "and the shard root's request stands");
+            });
+        }
+        finally
+        {
+            gate.Release();
+        }
+    }
+
+    [Test]
+    public async Task A_write_that_finds_its_leaf_at_twice_its_byte_bound_divides_inline_with_a_request_outstanding()
+    {
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 100, maxLeafBytes: 1000);
+        await rig.Grain.SetManyAsync([new("k0", new byte[600]), new("k1", new byte[600])]);
+        Assert.That(rig.Grain.DivisionRequestedForTest, Is.True, "precondition: a request is outstanding");
+
+        var result = await rig.Grain.SetManyAsync([new("k2", new byte[900])]);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result, Is.Not.Null);
+            Assert.That(rig.Requests, Has.Count.EqualTo(1));
+        });
+    }
+
+    /// <summary>
+    /// A shard root at its cap refuses the leaf's own re-request too. That is "not
+    /// now", not a division that keeps failing, so it must not use up the attempts
+    /// after which the leaf waits for its next write: here the sibling is not linked,
+    /// and no write is coming. Red if a refusal counts towards that limit.
+    /// </summary>
+    [Test]
+    public async Task An_unlinked_division_refused_at_the_cap_past_the_request_limit_is_linked_once_a_slot_frees()
+    {
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
+        await rig.Grain.SetManyAsync(SplitCompletionBatch(0, 4));
+        var division = await rig.Grain.CompleteRequestedDivisionAsync();
+        Assert.That(division, Is.Not.Null, "precondition: divided, and its link not acknowledged");
+
+        rig.TakesWatchdogRequests = false;
+        for (var i = 0; i < 2 * BPlusLeafGrain.MaxDivisionWatchdogRequests; i++)
+        {
+            await rig.LiveWatchdog().Turn(CancellationToken.None);
+            Assert.That(rig.Grain.DivisionRequestedForTest, Is.True, "a refused request stands");
+        }
+
+        Assert.That(rig.LiveWatchdog().Options.DueTime, Is.GreaterThan(TimeSpan.Zero), "each retry backs off");
+        rig.TakesWatchdogRequests = true;
+        await rig.LiveWatchdog().Turn(CancellationToken.None);
+        Assert.That(rig.Requests, Has.Count.EqualTo(2 + (2 * BPlusLeafGrain.MaxDivisionWatchdogRequests)));
+
+        var linked = await rig.Grain.CompleteRequestedDivisionAsync();
+        Assert.That(linked?.NewSiblingId, Is.EqualTo(division!.NewSiblingId), "THE ASSERTION. The shard root is handed the division to link.");
+        await rig.Grain.AcknowledgeSplitLinkRecordedAsync(linked!.NewSiblingId);
+        Assert.That(await rig.Grain.CompleteRequestedDivisionAsync(), Is.Null);
+        Assert.That(rig.Grain.DivisionRequestedForTest, Is.False);
+    }
+
+    [Test]
+    public async Task A_write_hands_back_an_unlinked_division_the_shard_root_has_refused()
+    {
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
+        await rig.Grain.SetManyAsync(SplitCompletionBatch(0, 4));
+        var division = await rig.Grain.CompleteRequestedDivisionAsync();
+        rig.TakesWatchdogRequests = false;
+        await rig.LiveWatchdog().Turn(CancellationToken.None);
+
+        var refused = await rig.Grain.SetAsync(SplitCompletionKey(0), SplitCompletionValue(100));
+
+        rig.TakesWatchdogRequests = true;
+        await rig.LiveWatchdog().Turn(CancellationToken.None);
+        var driven = await rig.Grain.SetAsync(SplitCompletionKey(0), SplitCompletionValue(101));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused?.NewSiblingId, Is.EqualTo(division!.NewSiblingId), "nothing else is delivering the link");
+            Assert.That(driven, Is.Null, "once taken, the link is the shard root's again");
+        });
+    }
+
+    /// <summary>
+    /// A batch write divides its leaf and then fails, so the division it reports is lost with
+    /// its result (issue #7072). The leaf has it linked with no further write.
+    /// </summary>
+    [Test]
+    public async Task A_division_whose_report_is_lost_with_its_write_is_linked_with_no_further_write()
+    {
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3, asyncBatchCompletion: false, logsWrites: true);
+        await LoseADivisionReportAsync(rig);
+        var lost = rig.State.State.UnlinkedSplitSiblingId!.Value;
+
+        var watchdog = rig.LiveWatchdog();
+        await watchdog.Turn(CancellationToken.None);
+        var division = await rig.Grain.CompleteRequestedDivisionAsync();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(watchdog.Options.DueTime, Is.EqualTo(BPlusLeafGrain.DivisionWatchdogInitialDelay));
+            Assert.That(rig.RequestsByWrite, Is.EqualTo(new[] { false }));
+            Assert.That(division?.NewSiblingId, Is.EqualTo(lost), "THE ASSERTION. The shard root is handed the division to link.");
+        });
+        await rig.Grain.AcknowledgeSplitLinkRecordedAsync(lost);
+        await rig.LiveWatchdog().Turn(CancellationToken.None);
+        Assert.That(rig.Requests, Has.Count.EqualTo(1), "a linked division is not requested again");
+    }
+
+    /// <summary>
+    /// The shard root counts a request, and serial reads there wait for it. A division that a write
+    /// reports, or is running now, needs none, however long its link takes (issues #6951, #6958).
+    /// </summary>
+    [Test]
+    public async Task A_division_that_a_batch_reports_or_is_running_is_not_requested_of_the_shard_root()
+    {
+        var reported = CreateSplitCompletionRig(maxLeafKeys: 3, asyncBatchCompletion: false, logsWrites: true);
+        Assert.That(await reported.Grain.SetManyAsync(SplitCompletionBatch(0, 4)), Is.Not.Null, "precondition: the write divided the leaf itself");
+        Assert.That(reported.State.State.UnlinkedSplitSiblingId, Is.Not.Null, "precondition: not linked yet");
+        reported.AppendFault = new TimeoutException("the append failed");
+        await Assert.ThatAsync(() => reported.Grain.SetManyAsync(SplitCompletionBatch(0, 1)), Throws.TypeOf<TimeoutException>());
+        Assert.That(reported.Timers, Is.Empty, "nor when another batch fails before it is linked");
+
+        var running = CreateSplitCompletionRig(maxLeafKeys: 3, asyncBatchCompletion: false, logsWrites: true);
+        await LoseADivisionReportAsync(running);
+        var gate = LeafSplitGate(running.Grain);
+        Assert.That(gate.Wait(0), Is.True, "gate should start free");
+        await running.LiveWatchdog().Turn(CancellationToken.None);
+        Assert.That(running.Requests, Is.Empty, "another turn is dividing the leaf");
+        gate.Release();
+        await running.LiveWatchdog().Turn(CancellationToken.None);
+        Assert.That(running.Requests, Has.Count.EqualTo(1), "the watchdog has stayed armed");
+    }
+
+    /// <summary>A batch is cut off while it divides the leaf; the next completes the division, then its own append fails.</summary>
+    private static async Task LoseADivisionReportAsync(SplitCompletionRig rig)
+    {
+        rig.TransferFault = new TimeoutException("the new leaf did not answer");
+        await Assert.ThatAsync(() => rig.Grain.SetManyAsync(SplitCompletionBatch(0, 4)), Throws.TypeOf<TimeoutException>());
+        Assert.That(rig.State.State.SplitInFlight, Is.True, "precondition: the division is unfinished");
+        rig.AppendFault = new TimeoutException("the append failed");
+        await Assert.ThatAsync(() => rig.Grain.SetManyAsync(SplitCompletionBatch(0, 1)), Throws.TypeOf<TimeoutException>());
+        Assert.That(rig.State.State.UnlinkedSplitSiblingId, Is.Not.Null, "precondition: divided, and not reported");
     }
 
     /// <summary>

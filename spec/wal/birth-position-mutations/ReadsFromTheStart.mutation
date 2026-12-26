@@ -1,0 +1,11 @@
+# Pairs with BirthLeafOpens. The log is trimmed to the pin, and the next opening finds a gap that holds nothing of the leaf's.
+MODULE: ReadsFromTheStart
+TARGET: BirthLeafOpens
+CLASS: Invariant
+SUMMARY: reproduces production before #7003 was fixed: an opening ignores the birth position, reads from the start of the log and can save a claim below its own pin
+
+--- FIND
+ByB == row.b > Claimed
+--- REPLACE
+ByB == FALSE \* MUTATION
+--- END

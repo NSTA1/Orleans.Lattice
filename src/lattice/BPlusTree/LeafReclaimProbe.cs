@@ -85,4 +85,10 @@ internal readonly record struct LeafReclaimProbe
 
     /// <summary>The leaf following <see cref="PendingReclaimSuccessorId"/> after the committed unlink.</summary>
     [Id(8)] public GrainId? PendingReclaimNextId { get; init; }
+
+    /// <summary>
+    /// How many slots the leaf refuses as moved away. More than its shard lists means that a merge
+    /// has not lifted the seal here (issue #7101). Zero from a leaf that predates the field.
+    /// </summary>
+    [Id(9)] public int SealedSlotCount { get; init; }
 }

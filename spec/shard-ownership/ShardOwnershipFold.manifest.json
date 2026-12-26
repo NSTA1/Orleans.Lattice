@@ -1,13 +1,15 @@
 {
   "mutations": "mutations-fold",
   "refinement": "RefinementFold.md",
-  "nonBehaviouralActions": ["Stutter"],
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
   "counts": {
-    "invariants": 6,
+    "invariants": 8,
     "properties": 3,
-    "actions": 16,
-    "mutations": 20,
-    "behaviourRows": 23,
-    "distinctStates": 4128
+    "actions": 18,
+    "mutations": 31,
+    "behaviourRows": 27,
+    "distinctStates": 403217
   }
 }

@@ -1,0 +1,13 @@
+# Pairs with PinIsCovered.
+MODULE: ClosingLeafFreesTheLog
+TARGET: PinIsCovered
+CLASS: Invariant
+SUMMARY: a leaf that closes gives the whole log free
+PERTURBS: LeafCloses
+
+--- FIND
+    /\ UNCHANGED <<log, stored, store, ends>>
+--- REPLACE
+    /\ pin' = head
+    /\ UNCHANGED <<head, trim, stored, store, ends>>
+--- END

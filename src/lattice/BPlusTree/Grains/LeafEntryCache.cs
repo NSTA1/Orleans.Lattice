@@ -377,8 +377,14 @@ internal sealed partial class LeafEntryCache
         _typedShadows?.Remove(key);
         // A byte-level LWW write supersedes any recorded CRDT mode: the key is
         // now a plain last-writer-wins row, so its snapshot discriminator must
-        // fall back to the declared tree mode.
-        _mergeModes?.Remove(key);
+        // fall back to the declared tree mode. That there was one is kept (issue #7080):
+        // the CRDT paths overwrite the mark with the mode right after this.
+        if (_mergeModes is not null)
+        {
+            ref var mode = ref System.Runtime.InteropServices.CollectionsMarshal.GetValueRefOrNullRef(_mergeModes, key);
+            if (!System.Runtime.CompilerServices.Unsafe.IsNullRef(ref mode))
+                mode = ReplacedCrdtRow;
+        }
     }
 
     /// <summary>
@@ -522,6 +528,19 @@ internal sealed partial class LeafEntryCache
         (_mergeModes ??= new Dictionary<string, LatticeMergeMode>(StringComparer.Ordinal))[key] = mode;
     }
 
+    /// <summary>In <see cref="_mergeModes"/>: the key held a CRDT value, and a delete or a plain value has replaced it.</summary>
+    private const LatticeMergeMode ReplacedCrdtRow = (LatticeMergeMode)(-1);
+
+    private static bool IsRecorded(LatticeMergeMode mode) => mode != ReplacedCrdtRow;
+
+    /// <summary>Whether a delete or a plain value replaced a CRDT value of <paramref name="key"/> while this cache held it.</summary>
+    internal bool HasReplacedCrdtRow(string key) =>
+        _mergeModes is not null && _mergeModes.TryGetValue(key, out var mode) && mode == ReplacedCrdtRow;
+
+    /// <summary>The keys for which <see cref="HasReplacedCrdtRow"/> holds.</summary>
+    internal IEnumerable<string> ReplacedCrdtRows =>
+        _mergeModes is null ? [] : _mergeModes.Where(static m => m.Value == ReplacedCrdtRow).Select(static m => m.Key);
+
     /// <summary>
     /// Returns the recorded per-key <see cref="LatticeMergeMode"/> for
     /// <paramref name="key"/>, or <see langword="null"/> when the key is a plain
@@ -540,7 +559,7 @@ internal sealed partial class LeafEntryCache
     {
         ArgumentNullException.ThrowIfNull(key);
         HydrateForKey(key, pin: false);
-        if (_mergeModes is not null && _mergeModes.TryGetValue(key, out var mode))
+        if (_mergeModes is not null && _mergeModes.TryGetValue(key, out var mode) && IsRecorded(mode))
         {
             return mode;
         }

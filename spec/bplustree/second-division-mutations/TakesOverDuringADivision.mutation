@@ -1,0 +1,17 @@
+# Pairs with OldNextLeafStays.
+MODULE: TakesOverDuringADivision
+TARGET: OldNextLeafStays
+CLASS: Invariant
+SUMMARY: reproduces production before #7100 was fixed: the leaf takes over its next leaf while a division of its own is under way
+PERTURBS: TakeOver
+
+--- FIND
+    /\ split = 0
+    /\ GateIsFree
+    /\ ~Owes(Leaf)
+    /\ retired
+--- REPLACE
+    /\ GateIsFree
+    /\ ~Owes(Leaf)
+    /\ retired
+--- END

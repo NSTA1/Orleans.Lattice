@@ -1,0 +1,12 @@
+# Pairs with NothingComesBack.
+MODULE: TransferNamesNoDelete
+TARGET: NothingComesBack
+CLASS: Invariant
+SUMMARY: the record of the division does not name the delete under the row
+PERTURBS: Divide
+
+--- FIND
+    /\ named' = IF row.deleted THEN 0 ELSE below
+--- REPLACE
+    /\ named' = 0
+--- END

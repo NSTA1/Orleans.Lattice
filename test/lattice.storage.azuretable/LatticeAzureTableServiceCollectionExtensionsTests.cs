@@ -1,5 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using Orleans.Serialization;
 
 namespace Orleans.Lattice.Storage.AzureTable.Tests;
 
@@ -163,6 +166,54 @@ public partial class LatticeAzureTableServiceCollectionExtensionsTests
 
         Assert.That(compressorDescriptors, Has.Count.EqualTo(1),
             "A pre-registered ZstdLatticeCompressor must not be duplicated by the extension fallback.");
+    }
+
+    [Test]
+    public async Task AddAzureTableWalStorage_warns_once_at_start_when_an_append_can_be_confirmed_and_lost([Values] bool pipelined)
+    {
+        var log = new RecordingLoggerProvider();
+        var services = new ServiceCollection();
+        services.AddSerializer();
+        services.AddLogging(logging => logging.AddProvider(log));
+        new StubSiloBuilder(services).AddAzureTableWalStorage(o =>
+        {
+            o.ConnectionString = "UseDevelopmentStorage=true";
+            o.PipelinePhaseTwoCommits = pipelined;
+        });
+        await using var provider = services.BuildServiceProvider();
+
+        provider.GetRequiredService<IWalStorageProvider>();
+        provider.GetRequiredService<IWalStorageProvider>();
+
+        Assert.That(log.Warnings, Has.Count.EqualTo(pipelined ? 1 : 0));
+        if (pipelined)
+        {
+            Assert.That(log.Warnings[0], Does.Contain("PipelinePhaseTwoCommits").And.Contain("acknowledged writes can be lost").And.Contain("#7016"));
+        }
+    }
+
+    private sealed class RecordingLoggerProvider : ILoggerProvider, ILogger
+    {
+        public List<string> Warnings { get; } = [];
+
+        public ILogger CreateLogger(string categoryName) =>
+            categoryName == typeof(AzureTableWalStorageProvider).FullName ? this : NullLogger.Instance;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            if (logLevel == LogLevel.Warning)
+            {
+                Warnings.Add(formatter(state, exception));
+            }
+        }
+
+        public void Dispose()
+        {
+        }
     }
 
     [Test]

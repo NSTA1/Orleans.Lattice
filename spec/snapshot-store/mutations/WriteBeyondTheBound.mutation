@@ -1,0 +1,12 @@
+# Pairs with TypeOK. It shows that places are checked against their domain.
+MODULE: WriteBeyondTheBound
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a write gets a place outside the domain
+PERTURBS: Write
+
+--- FIND
+    /\ head' = head + 1
+--- REPLACE
+    /\ head' = head + 2
+--- END

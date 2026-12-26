@@ -224,110 +224,61 @@ public sealed class AzureTableWalStorageOptions
     public RetryMode? RetryMode { get; set; }
 
     /// <summary>
-    /// When <see langword="true"/>, an <c>AppendBatchAsync</c> call
-    /// returns as soon as its phase-0 candidate-row and phase-1
-    /// entry-row transactions are durable, without waiting for the
-    /// per-shard <c>PhaseTwoWorker</c> to commit the manifest row +
-    /// <c>TAIL</c> upsert. The next call into the same shard awaits
-    /// the previous call's phase-2 task before returning, so failures
-    /// remain sticky and a caller can never advance past an
-    /// unrecovered phase-2 fault undetected. Default is
-    /// <see langword="true"/> - the throughput campaign's measured
-    /// Azure-Tables operating-point default and the second-highest-
-    /// impact entry on the library-default-flip ladder (synchronous
-    /// phase-2 forces every commit to await its own manifest+TAIL
-    /// update, halving the steady-state per-shard request-path
-    /// latency). Set to <see langword="false"/> to restore the
-    /// pre-v6.0 historical behaviour (every <c>AppendBatchAsync</c>
-    /// awaits its own phase-2 commit before returning).
+    /// When <see langword="false"/>, the default, an append is confirmed
+    /// only after its own phase-2 commit - its manifest row and
+    /// <c>TAIL</c> - is stored, so a confirmed append is in the log.
     /// <para>
-    /// <b>Why pipeline.</b> Each call's request-path latency without
-    /// pipelining is <c>max(phase0, phase1) + phase2</c>, and the
-    /// per-shard worker's coalescing window (up to 49 phase-2
-    /// commits collapsed into one transaction) is wasted because it
-    /// never sees more than one pending commit at a time. Pipelining
-    /// overlaps phase 2 of batch <c>N</c> with phase 0+1 of batch
-    /// <c>N+1</c>, which halves the steady-state request-path
-    /// latency per shard and turns the worker's coalescing window
-    /// from "never used" to "saturates under burst".
+    /// <b><see langword="true"/> can lose acknowledged writes (issue
+    /// #7016).</b> An append is then confirmed once its entry rows are
+    /// stored and the phase-2 commit handed over before it has landed,
+    /// while its own commit is still open. When that commit does not
+    /// land, the batch has no manifest row, no reader sees it, and
+    /// recovery deletes its rows if a later batch or another silo that
+    /// has taken the shard over has moved <c>TAIL</c> past it. The
+    /// caller is not told. An atomic
+    /// batch can lose one of its keys this way. The provider logs a
+    /// warning at start while this is on.
     /// </para>
     /// <para>
-    /// <b>What changes.</b> The WAL's all-or-nothing durability
-    /// contract is preserved: phase 0 stamps a candidate-row whose
-    /// <c>Offset</c> column carries <c>endOffsetInclusive</c>, phase
-    /// 1 commits the entry rows atomically, and activation-time
-    /// <see cref="IWalStorageProvider.ReconcileAsync"/> rolls forward
-    /// any candidate-row whose <c>startOffset</c> contiguously
-    /// extends <c>TAIL</c>. A silo crash between phase 1 and phase 2
-    /// leaves the batch as a rollforward-eligible orphan whether or
-    /// not the caller observed phase 2 returning; the only thing
-    /// that moves is when a phase-2 failure surfaces to the caller.
-    /// In pipelined mode it surfaces on the <i>next</i>
-    /// <c>AppendBatchAsync</c> on the same shard rather than the
-    /// failing one. The <c>WalShardGrain</c> sticky-failure resync
-    /// path (<see cref="IWalStorageProvider.GetHighestOffsetAsync"/>
-    /// + <see cref="IWalStorageProvider.ReconcileAsync"/>) is the
-    /// same in both cases because the failed batch's phase 0+1 are
-    /// durable and reconciliation rolls them forward.
+    /// <b>Cost of the default.</b> A single append waits for both
+    /// phases, one after the other, plus
+    /// <see cref="PhaseTwoCoalescingWindow"/>. Under load the per-shard
+    /// worker commits all waiting batches in one transaction, so several
+    /// appends in flight share that cost.
     /// </para>
     /// <para>
-    /// <b>What stays the same.</b> Strict offset-FIFO ordering of
-    /// phase-2 commits (the worker's <c>SortedSet</c> invariant);
-    /// the worker's "fault the in-flight commit and every later
-    /// pending commit" semantics on a phase-2 transaction failure;
-    /// the activation-time orphan recovery contract; the
-    /// <c>GetHighestOffsetAsync</c> point-read against the
-    /// <c>TAIL</c> row.
-    /// </para>
-    /// <para>
-    /// <b>Read visibility lag - the one observable change.</b> A
-    /// batch becomes <i>readable</i> when its phase-2 commit lands,
-    /// not when <c>AppendBatchAsync</c> returns, so between those two
-    /// points the batch is durable but not yet readable.
-    /// <see cref="IWalStorageProvider.ReadAsync"/> /
-    /// <c>ReadEncodedAsync</c> may therefore omit the trailing batch
-    /// entirely, because both scan the shard's manifest partition and
-    /// a batch has no manifest row until phase 2 commits. Nothing is
-    /// lost: phase 0+1 are durable and activation-time
-    /// <see cref="IWalStorageProvider.ReconcileAsync"/> rolls the
-    /// batch forward. <c>WalShardGrain</c> tracks <c>_nextOffset</c>
-    /// in memory and never re-reads <c>TAIL</c> outside of
-    /// activation and post-failure resync, and WAL consumers poll,
-    /// so the lag is invisible to the canonical replication path. A
-    /// caller that genuinely needs read-after-write - a controlled
-    /// hand-off, a consistency probe, or a test - calls
+    /// <b>What <see langword="true"/> changes for readers.</b> A batch
+    /// becomes readable when its phase-2 commit lands, so a read right
+    /// after an append can omit it.
     /// <see cref="AzureTableWalStorageProvider.FlushPhaseTwoAsync"/>
-    /// to drain the outstanding commits rather than sleeping or
-    /// polling.
+    /// waits for the open commits. A failed commit surfaces on the next
+    /// append to the shard, on
+    /// <see cref="PipelinedPhaseTwoFaultHandler"/>, or on that barrier.
+    /// <see cref="IWalStorageProvider.GetHighestOffsetAsync"/> counts the
+    /// contiguous batches the shard's live worker has accepted, so it
+    /// does not lag behind an append that has returned.
     /// </para>
     /// <para>
-    /// <see cref="IWalStorageProvider.GetHighestOffsetAsync"/> does
-    /// <b>not</b> share that lag. It folds the contiguous run of
-    /// already-durable batches the shard's live phase-2 worker has
-    /// accepted over the persisted <c>TAIL</c>, so it never reports
-    /// an offset lower than one a completed append already returned.
-    /// The fold walks upward from <c>TAIL</c> and stops at the first
-    /// gap, which is exactly the run reconciliation would roll
-    /// forward, and it degrades to <c>TAIL</c> alone when the
-    /// provider instance has no live worker for the shard.
+    /// The stored format is the same in both modes, and silos in
+    /// different modes can share the storage, so the option can be
+    /// changed with a rolling restart. A silo keeps the risk until it
+    /// runs with <see langword="false"/>.
     /// </para>
     /// </summary>
     public bool PipelinePhaseTwoCommits { get; set; } = DefaultPipelinePhaseTwoCommits;
 
-    /// <summary>Default value for <see cref="PipelinePhaseTwoCommits"/> (<c>true</c>; the throughput-campaign operating-point default).</summary>
-    public const bool DefaultPipelinePhaseTwoCommits = true;
+    /// <summary>Default value for <see cref="PipelinePhaseTwoCommits"/> (<c>false</c>: an append is confirmed only once it is in the log).</summary>
+    public const bool DefaultPipelinePhaseTwoCommits = false;
 
     /// <summary>
     /// When <see langword="true"/>, <c>AppendBatchAsync</c> and
     /// <c>AppendEncodedBatchAsync</c> skip the phase-0 candidate-row
     /// (C-row) <c>UpsertEntityAsync</c> against the shard's manifest
-    /// partition entirely. Activation-time
-    /// <see cref="IWalStorageProvider.ReconcileAsync"/> falls back to
-    /// a cross-partition discovery scan that enumerates batch
-    /// partitions for the shard with a partition-key range filter
-    /// anchored at <c>TAIL + 1</c>; the C-row scan still runs first so
-    /// any pre-upgrade orphans stamped while the option was off are
-    /// still reconciled. Default is <see langword="true"/> - the
+    /// partition entirely.
+    /// <see cref="IWalStorageProvider.ReconcileAsync"/> finds an
+    /// interrupted batch by its entry rows in either mode: it scans the
+    /// shard's batch partitions with a partition-key range filter
+    /// anchored at <c>TAIL + 1</c>, and the C-rows as well. Default is <see langword="true"/> - the
     /// throughput campaign's measured Azure-Tables operating-point
     /// default. An A/B against real Azure Tables at the 25k-writer
     /// saturation rung moved the sustained-ingest watermark from
@@ -336,8 +287,8 @@ public sealed class AzureTableWalStorageOptions
     /// contends with the per-shard <c>PhaseTwoWorker</c> on the shared
     /// manifest partition. Set to <see langword="false"/> to restore
     /// the pre-v6.0 historical behaviour (C-row written inline on
-    /// every batch; reconciliation discovers orphans via the
-    /// manifest-partition C-row scan).
+    /// every batch). Releases up to 10.6.0 with the option off find an
+    /// interrupted batch by its C-row alone.
     /// <para>
     /// <b>Why elide.</b> The C-row sits in the per-shard manifest
     /// partition, which is the same partition the per-shard
@@ -370,11 +321,10 @@ public sealed class AzureTableWalStorageOptions
     /// the WAL table, filtered to partition keys of the form
     /// <c>{BatchPartitionPrefix}|{encoded-treeId}|{shardIndex}|S*</c>
     /// with row-key bound anchored at <c>TAIL + 1</c>. In steady
-    /// state with no orphans this returns immediately. The discovery
-    /// scan replaces the legacy C-row scan only on shards where every
-    /// in-flight batch was appended with the option on; the legacy
-    /// scan still runs first so a silo upgraded mid-life finds both
-    /// pre- and post-upgrade orphans.
+    /// state with no orphans this returns immediately. The scan runs in
+    /// both modes, because a batch whose C-row write failed has entry
+    /// rows only and would otherwise block its offsets for good (issue
+    /// #7017).
     /// </para>
     /// </summary>
     public bool EliminateCandidateRowOnHotPath { get; set; } = DefaultEliminateCandidateRowOnHotPath;
@@ -392,11 +342,10 @@ public sealed class AzureTableWalStorageOptions
     /// e.g. the producer has just appended its last batch and goes
     /// quiescent - the slot's faulted task would otherwise be
     /// observed only by <see cref="AzureTableWalStorageProvider.DisposeAsync"/>,
-    /// which intentionally swallows the fault. The data itself is
-    /// still recoverable (phase 0+1 are durable and
-    /// <see cref="IWalStorageProvider.ReconcileAsync"/> rolls the
-    /// batch forward at next activation), but the application
-    /// receives no signal that its last phase-2 failed.
+    /// which intentionally swallows the fault. The batch may then be
+    /// rolled forward at the next activation or be lost (issue #7016),
+    /// and the application receives no signal that its last phase-2
+    /// failed.
     /// </para>
     /// <para>
     /// When set, this delegate is invoked exactly once per faulted

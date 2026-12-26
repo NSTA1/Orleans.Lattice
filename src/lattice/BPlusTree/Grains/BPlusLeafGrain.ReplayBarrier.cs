@@ -83,9 +83,24 @@ internal sealed partial class BPlusLeafGrain
     private long _replayBarrierArmedAt;
 
     /// <summary>
+    /// <see cref="Stopwatch.GetTimestamp"/> when the replay last moved on, or was armed
+    /// (issue #7011). A replay is given up for the time it has stood still, never for its
+    /// age: while the leaf's list of deferred records is full a replay that is cut keeps
+    /// next to nothing, so one that needs longer than the age allowed never opened the leaf.
+    /// It ends, because the log it reads ends at the heads it took when it started.
+    /// </summary>
+    private long _replayBarrierProgressAt;
+
+    /// <summary>
+    /// Notes that the replay moved on: it was given its permit, read a slice, came to the next
+    /// record to apply, or heard from the registry how a batch stands.
+    /// </summary>
+    private void NoteReplayBarrierProgress() => _replayBarrierProgressAt = Stopwatch.GetTimestamp();
+
+    /// <summary>
     /// How many <see cref="LatticeOptions.LeafReplayBarrierWaitBudget"/> periods a
-    /// replay may stay pending before a request whose budget fires abandons it and
-    /// lets the next request re-arm it (issue #6447).
+    /// replay may stand still before a request whose budget fires abandons it and
+    /// lets the next request re-arm it (issues #6447, #7011).
     /// </summary>
     internal const int ReplayBarrierAbandonMultiple = 4;
 
@@ -234,6 +249,14 @@ internal sealed partial class BPlusLeafGrain
     private bool _cacheUnanchored;
 
     /// <summary>
+    /// Whether this activation's cache has ever been complete: loaded from a snapshot, or
+    /// rebuilt in full. Unlike <see cref="_cacheUnanchored"/> it survives a re-armed replay.
+    /// Only a cache that was complete may be kept in place of a snapshot (issue #6985): rows
+    /// alone do not prove it, since a partial replay leaves some too.
+    /// </summary>
+    private bool _cacheAnchored;
+
+    /// <summary>
     /// <see langword="true"/> from the moment this activation's replay chooses a
     /// cold rebuild until that rebuild converges (issue #4467). A cold rebuild that
     /// faults part-way leaves a partial cache behind, and a non-empty cache would
@@ -292,13 +315,14 @@ internal sealed partial class BPlusLeafGrain
     {
         _replayBarrierArmed = true;
 
-        if (_replayBarrierSatisfied || _replayBarrierRetired || _replayBarrier is not null)
+        if (_replayBarrierSatisfied || _replayBarrierRetired || _openingGivenUp || _replayBarrier is not null)
             return;
 
         var cts = new CancellationTokenSource();
         _replayBarrierCts = cts;
         _replayRetainedSignal = null;
         _replayBarrierArmedAt = Stopwatch.GetTimestamp();
+        NoteReplayBarrierProgress();
 
         // Until this replay's start decision anchors the cache - a snapshot
         // rehydrate, a pre-populated cache, or a converged cold rebuild - the
@@ -313,14 +337,24 @@ internal sealed partial class BPlusLeafGrain
         // change. The fault is observed twice over - by whoever awaits the barrier,
         // and by the continuation below - so a replay nobody is waiting on cannot
         // become an unobserved task exception.
-        var barrier = RunReplayBarrierAsync(cts.Token);
+        var earlier = _openingAttempts is { IsCompleted: false } running ? running : null;
+        var barrier = RunReplayBarrierAsync(earlier, cts.Token);
         _replayBarrier = barrier;
+        _openingAttempts = earlier is null ? barrier : Task.WhenAll(earlier, barrier);
 
         _ = barrier.ContinueWith(
             static t => _ = t.Exception,
             CancellationToken.None,
             TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
+        if (earlier is not null)
+        {
+            _ = _openingAttempts.ContinueWith(
+                static t => _ = t.Exception,
+                CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+        }
     }
 
     /// <summary>
@@ -365,6 +399,9 @@ internal sealed partial class BPlusLeafGrain
         // capture from the wait (issue #6447).
         var budget = (await GetOptionsAsync()).LeafReplayBarrierWaitBudget;
 
+        if (_openingGivenUp)
+            throw CreateOpeningGivenUpRefusal();
+
         EnsureReplayStarted();
 
         var barrier = _replayBarrier;
@@ -400,14 +437,15 @@ internal sealed partial class BPlusLeafGrain
             // routed to a silo that died, and range reads - every authorized
             // request's membership walk among them - must not be refused for
             // several budgets while it waits that out. Only admitted replays
-            // reach here, so a replay queued for a permit keeps its position.
-            var abandonStalled = stalledFor >= budget * ReplayBarrierAbandonMultiple
-                || ReferenceEquals(_replayStallRefusedBarrier, barrier);
+            // reach here, so a replay queued for a permit keeps its position. One
+            // that still moves is slow rather than lost, and is kept (issue #7011).
+            var stillFor = Stopwatch.GetElapsedTime(_replayBarrierProgressAt);
+            var abandonStalled = stillFor >= budget * ReplayBarrierAbandonMultiple
+                || (stillFor >= budget && ReferenceEquals(_replayStallRefusedBarrier, barrier));
             if (abandonStalled)
             {
                 _replayStallRefusedBarrier = null;
-                _replayBarrier = null;
-                CancelReplayBarrier();
+                GiveUpReplay(stillFor >= budget * ReplayBarrierAbandonMultiple ? "four wait budgets" : "second range read");
             }
             else
             {
@@ -484,18 +522,15 @@ internal sealed partial class BPlusLeafGrain
             // fails; the replay keeps running and keeps its gate position, because
             // cancelling a replay that is merely queued behind a busy gate would
             // send it to the back of the queue on every expiry and could starve it
-            // for ever. Only a replay pending for longer than
+            // for ever. Only a replay that has stood still for longer than
             // ReplayBarrierAbandonMultiple budgets is treated as parked: it is
             // cancelled and disarmed so the next request arms a fresh one. Replay
             // application is idempotent, so the abandoned attempt costs only work.
             var pending = Stopwatch.GetElapsedTime(_replayBarrierArmedAt);
             var abandoned = ReferenceEquals(_replayBarrier, barrier)
-                && pending >= budget * ReplayBarrierAbandonMultiple;
+                && Stopwatch.GetElapsedTime(_replayBarrierProgressAt) >= budget * ReplayBarrierAbandonMultiple;
             if (abandoned)
-            {
-                _replayBarrier = null;
-                CancelReplayBarrier();
-            }
+                GiveUpReplay("four wait budgets");
 
             // Issue #6691. A range read surfaces the expiry as retryable
             // saturation: the read is side-effect free, so the refusal is safe to
@@ -592,6 +627,25 @@ internal sealed partial class BPlusLeafGrain
         // Likewise a replay that parked in the permit queue keeps its place.
         if (parkedWhileWaiting)
             throw CreateParkedForPermitRefusal();
+    }
+
+    /// <summary>Cancels the replay for a caller, so that the next request starts another, and says why.</summary>
+    private void GiveUpReplay(string rule)
+    {
+        var stoodStill = Stopwatch.GetElapsedTime(_replayBarrierProgressAt);
+        var age = Stopwatch.GetElapsedTime(_replayBarrierArmedAt);
+        _replayBarrier = null;
+        CancelReplayBarrier();
+        ResolveLogger()?.LogInformation(
+            "Leaf {LeafId} of tree {TreeId} gave up its catch-up with the log (rule: {Rule}). It had stood still for {StoodStill} and was {Age} old. "
+            + "The leaf's checkpoints were {Checkpoints}, and this activation had applied {Applied} records. The next request starts another (issue #7011).",
+            context.GrainId,
+            MetricTreeId,
+            rule,
+            stoodStill,
+            age,
+            string.Join(',', Enumerable.Range(0, Math.Max(1, _options?.WalPartitions ?? 1)).Select(GetCurrentCheckpointForPartition)),
+            _replayEntriesAppliedThisActivation);
     }
 
     /// <summary>
@@ -697,7 +751,9 @@ internal sealed partial class BPlusLeafGrain
     /// Runs the replay and records its terminal state on
     /// <see cref="LatticeMetrics.LeafReplayBarrierOutcomes"/>.
     /// </summary>
-    private async Task RunReplayBarrierAsync(CancellationToken cancellationToken)
+    /// <param name="earlier">The attempts that have not ended yet, or <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Cancels the replay.</param>
+    private async Task RunReplayBarrierAsync(Task? earlier, CancellationToken cancellationToken)
     {
         // Review S2 of #5830: a replay re-armed by a bulk seed's barrier wait is detached
         // work, and its replayed terminals append; it must not append as the seed.
@@ -731,10 +787,23 @@ internal sealed partial class BPlusLeafGrain
             // cancellation already fails it.
             ThrowIfReplayCoordinatorWithdrawn();
 
-            using (AwaitDiagnostics.Begin("leaf.replay", context.GrainId, "tree=" + treeId))
+            if (earlier is not null)
             {
-                await ExecuteActivationReplayAsync(cancellationToken);
+                await AwaitEarlierOpeningAttemptsAsync(earlier, cancellationToken);
             }
+
+            // An earlier attempt may have read everything after all: a cancellation that comes
+            // after its last check does not stop it.
+            if (!_replayBarrierSatisfied)
+            {
+                using (AwaitDiagnostics.Begin("leaf.replay", context.GrainId, "tree=" + treeId))
+                {
+                    await ExecuteActivationReplayAsync(cancellationToken);
+                }
+            }
+
+            if (_openingGivenUp)
+                throw new OperationCanceledException("The activation was given up while this attempt ran.");
 
             _replayBarrierSatisfied = true;
             _replayRangeWaitSpent = false;
@@ -844,6 +913,56 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// Waits, for at most <see cref="LatticeOptions.LeafReplayBarrierWaitBudget"/>, until the
+    /// leaf has opened, so a starvation drive never replays beside the activation's own replay
+    /// (issue #6985). A drive that did filled the empty cache while the snapshot was loading;
+    /// the leaf then kept those rows in place of the snapshot and lost every row only the
+    /// snapshot held.
+    /// </summary>
+    /// <remarks>
+    /// Starts the replay again if it has failed, as a data operation does, so a leaf without
+    /// traffic is not left closed. A leaf that does not open is reported as refused admission,
+    /// which the WAL GC's sweep retries without charging the leaf; its pin still holds the log.
+    /// </remarks>
+    /// <returns>The verdict to return instead of driving, or <see langword="null"/> when the leaf is open.</returns>
+    private async Task<LeafStarvationDriveOutcome?> AwaitOpenBeforeDriveAsync(LatticeOptions options)
+    {
+        if (_replayBarrierRetired)
+            return LeafStarvationDriveOutcome.AdmissionRefused;
+
+        // Never armed: a directly constructed grain (see _replayBarrierArmed).
+        if (_replayBarrierSatisfied || !_replayBarrierArmed)
+            return null;
+
+        EnsureReplayStarted();
+        if (_replayBarrier is { } barrier)
+        {
+            try
+            {
+                await barrier.WaitAsync(options.LeafReplayBarrierWaitBudget);
+            }
+            catch (TimeoutException) when (!barrier.IsCompleted)
+            {
+                return LeafStarvationDriveOutcome.AdmissionRefused;
+            }
+            catch (Exception ex)
+            {
+                if (ReferenceEquals(_replayBarrier, barrier))
+                    _replayBarrier = null;
+
+                if (ex is LeafProjectionStaleException)
+                    throw;
+
+                return IsReadMemoryPressure(ex) ? LeafStarvationDriveOutcome.MemoryRefused
+                    : ex is ReplaySliceReadDeadlineExceededException ? LeafStarvationDriveOutcome.TimedOut
+                    : LeafStarvationDriveOutcome.AdmissionRefused;
+            }
+        }
+
+        return _replayBarrierSatisfied ? null : LeafStarvationDriveOutcome.AdmissionRefused;
+    }
+
+    /// <summary>
     /// Adds one to the replay-barrier outcome counter, never throwing: this runs on
     /// the terminal path of a background task, where an incidental failure in the
     /// observation would replace the fault the caller needs to see.
@@ -880,6 +999,7 @@ internal sealed partial class BPlusLeafGrain
 
         // The state any cold rebuild was re-reading has been discarded, so its
         // progress claims nothing about the cache any more (issue #4451).
+        _cacheAnchored = false;
         _coldRebuildPending = false;
         _coldRebuildEntryCheckpoints = null;
         _coldReplayFrontierByPartition = null;

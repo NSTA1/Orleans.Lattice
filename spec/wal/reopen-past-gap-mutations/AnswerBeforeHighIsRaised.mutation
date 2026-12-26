@@ -1,0 +1,15 @@
+# Pairs with OpenLeafServesPromised. A leaf that takes its cut in between does not learn of the
+# record.
+MODULE: AnswerBeforeHighIsRaised
+TARGET: OpenLeafServesPromised
+CLASS: Invariant
+SUMMARY: the shard answers before it raises the highest stored offset
+PERTURBS: Settle
+
+--- FIND
+    /\ high' = Max({high, o})
+    /\ sent' = sent \ {o}
+--- REPLACE
+    /\ high' = high \* MUTATION: raised in a later step
+    /\ sent' = sent \ {o}
+--- END

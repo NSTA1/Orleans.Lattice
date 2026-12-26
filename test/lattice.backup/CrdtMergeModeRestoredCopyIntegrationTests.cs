@@ -92,6 +92,30 @@ public sealed class CrdtMergeModeRestoredCopyIntegrationTests
         });
     }
 
+    [Test]
+    public async Task An_increment_on_a_restored_copy_survives_the_next_opening_of_its_leaf()
+    {
+        // #7034: the increment was logged under the logical name, and the copy's leaf opens from the copy's log.
+        var source = _fixture.GrainFactory.GetGrain<ILattice>(Source);
+        await source.ApplyCrdtDeltaAsync("key", LatticeMergeMode.GCounter, DeltaBytes("S"));
+        var backup = await _fixture.Capture.CaptureAsync(
+            new LatticeBackupCaptureRequest("mmr", BackupScopeSelector.WholeTree(Source)));
+        var target = _fixture.GrainFactory.GetGrain<ILattice>(Target);
+        await target.ApplyCrdtDeltaAsync("live", LatticeMergeMode.GCounter, DeltaBytes("L"));
+        var restored = await _fixture.Restore.RestoreAsync(
+            new LatticeRestoreRequest(backup.BackupId, Target, mode: LatticeRestoreMode.ShadowCutover));
+        Assert.That(restored.ShadowPhysicalTreeId, Is.Not.EqualTo(Target), "precondition: the tree resolves to the restored copy");
+
+        await target.ApplyCrdtDeltaAsync("key", LatticeMergeMode.GCounter, DeltaBytes("A"));
+        var routing = await target.GetRoutingAsync(forceRefresh: true);
+        var shard = _fixture.GrainFactory.GetGrain<IShardRootGrain>($"{restored.ShadowPhysicalTreeId}/{routing.Map.Resolve("key")}");
+        await _fixture.GrainFactory.GetGrain<IBPlusLeafGrain>((await shard.GetLeftmostLeafIdAsync())!.Value).ForceDeactivateAsync();
+        await Task.Delay(500);
+
+        var counter = JsonLatticeSerializer<GCounter>.Default.Deserialize((await target.GetAsync("key"))!);
+        Assert.That(counter.Increments.Keys, Is.EquivalentTo(new[] { "S", "A" }), "the acknowledged increment was lost");
+    }
+
     private static HybridLogicalClock Hlc(long ticks) => new() { WallClockTicks = ticks };
 
     private static byte[] DeltaBytes(string replica) =>

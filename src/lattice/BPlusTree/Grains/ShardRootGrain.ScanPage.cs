@@ -146,6 +146,13 @@ internal sealed partial class ShardRootGrain
         internal object? Accumulated;
 
         /// <summary>
+        /// How many of <see cref="Accumulated"/> a cut-off page may hand back, or
+        /// <see langword="null"/> for all: a reverse walk reads a leaf before it knows that no
+        /// rows were still moving to it (#6966).
+        /// </summary>
+        internal int? ProvenRows;
+
+        /// <summary>
         /// The moved-away virtual slots the walk has filtered out so far, or
         /// <see langword="null"/> when it has filtered none.
         /// <para>
@@ -220,6 +227,7 @@ internal sealed partial class ShardRootGrain
             LeafInFlightId = null;
             LeafInFlightOrdinal = 0;
             Accumulated = null;
+            ProvenRows = null;
             MovedAwaySlots = null;
             BankedPartial = null;
             if (!bounds.IsStallGuarded)
@@ -270,6 +278,7 @@ internal sealed partial class ShardRootGrain
             LeafInFlightId = null;
             LeafInFlightOrdinal = 0;
             Accumulated = null;
+            ProvenRows = null;
             MovedAwaySlots = null;
             BankedPartial = null;
             return true;
@@ -631,11 +640,12 @@ internal sealed partial class ShardRootGrain
         }
 
         if (typeof(T) == typeof(EntriesPage)
-            && walk.Accumulated is List<KeyValuePair<string, byte[]>> { Count: > 0 } entries)
+            && walk.Accumulated is List<KeyValuePair<string, byte[]>> { Count: > 0 } entries
+            && walk.ProvenRows is not 0)
         {
             banked = (T)(object)new EntriesPage
             {
-                Entries = new List<KeyValuePair<string, byte[]>>(entries),
+                Entries = entries.GetRange(0, Math.Min(walk.ProvenRows ?? entries.Count, entries.Count)),
                 HasMore = true,
                 MovedAwaySlots = BankedMovedAwaySlots(walk),
             };
@@ -643,11 +653,12 @@ internal sealed partial class ShardRootGrain
         }
 
         if (typeof(T) == typeof(KeysPage)
-            && walk.Accumulated is List<string> { Count: > 0 } keys)
+            && walk.Accumulated is List<string> { Count: > 0 } keys
+            && walk.ProvenRows is not 0)
         {
             banked = (T)(object)new KeysPage
             {
-                Keys = new List<string>(keys),
+                Keys = keys.GetRange(0, Math.Min(walk.ProvenRows ?? keys.Count, keys.Count)),
                 HasMore = true,
                 MovedAwaySlots = BankedMovedAwaySlots(walk),
             };

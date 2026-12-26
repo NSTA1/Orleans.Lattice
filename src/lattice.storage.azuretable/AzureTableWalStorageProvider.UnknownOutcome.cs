@@ -38,8 +38,9 @@ public sealed partial class AzureTableWalStorageProvider
     /// land. The settle signal completes as soon as the batch's first entry row is
     /// present (the transaction is atomic, so the whole batch landed), or once this
     /// horizon has passed with it absent, after which the window is treated as a
-    /// hole. A landing later still lands below every offset the shard allocated
-    /// since, so it cannot collide with one; it is reclaimed with the failed batches.
+    /// hole. A landing later still either collides with the append that took its
+    /// offsets, which then fails once and resyncs, or lies at or below the tail and is
+    /// deleted with the failed batches.
     /// </summary>
     internal TimeSpan PhaseOneUnknownOutcomeSettleHorizon { get; set; } = DefaultPhaseOneUnknownOutcomeSettleHorizon;
 
@@ -120,8 +121,8 @@ public sealed partial class AzureTableWalStorageProvider
     /// in <paramref name="partitionKey"/> has landed, or once
     /// <see cref="PhaseOneUnknownOutcomeSettleHorizon"/> has passed without it.
     /// Probes with a doubling back-off and never faults. Either way the batch is
-    /// then recorded with the shard's failed batches: it has no manifest row, so
-    /// the next reconciliation reclaims its rows if no roll-forward committed it.
+    /// then recorded with the shard's failed batches: the next reconciliation
+    /// commits it above <c>TAIL</c> or deletes its rows at or below it.
     /// </summary>
     private async Task SettleUnknownPhaseOneOutcomeAsync(
         TableClient table,

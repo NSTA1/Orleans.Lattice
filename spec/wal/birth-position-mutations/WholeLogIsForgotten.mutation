@@ -1,0 +1,11 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: WholeLogIsForgotten
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: a leaf rebuilt from an untrimmed log does not know that it needs all of it
+
+--- FIND
+HeldSomething(h) == h >= 0 \/ row.covered \/ row.b = WholeLog
+--- REPLACE
+HeldSomething(h) == h >= 0 \/ row.covered \* MUTATION
+--- END

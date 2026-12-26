@@ -1,0 +1,19 @@
+# Pairs with ReadPositionHonest, and reproduces the last fault of issue #6961. A
+# rebuild whose own write failed left the activation running with an empty
+# projection. It then read on from the log's tail, past rows only the snapshot holds,
+# and served as if the leaf had never held them.
+MODULE: ReadPositionHonestRebuildKeepsActivation
+TARGET: ReadPositionHonest
+CLASS: Invariant
+SUMMARY: an activation whose rebuild could not persist goes on serving
+PERTURBS: RebuildEnded
+BOUNDS: MaxFaults = 0, WithRebuild = TRUE, WithActivationLoss = FALSE, WithAbandonedFlush = FALSE
+
+--- FIND
+    /\ RebuildOpen(l)
+    /\ up' = [up EXCEPT ![l] = FALSE]
+--- REPLACE
+    /\ RebuildOpen(l)
+\* MUTATION: the activation is kept.
+    /\ up' = up
+--- END

@@ -3,11 +3,12 @@ using Microsoft.Extensions.Logging;
 namespace Orleans.Lattice.BPlusTree.Grains;
 
 /// <summary>
-/// Asynchronous leaf-split completion, leaf side (issue #5847): under concurrent
-/// load a point write that leaves the leaf over capacity registers the division
-/// with its shard root and is acknowledged; the shard root drives it (see
-/// <c>ShardRootGrain.LeafDivision.cs</c>). A lone writer divides inline, and so
-/// does every batch or merge write.
+/// Asynchronous leaf-split completion, leaf side (issues #5847 and #6942): a point
+/// write under concurrent load that leaves the leaf over capacity registers the
+/// division with its shard root and is acknowledged; the shard root drives it (see
+/// <c>ShardRootGrain.LeafDivision.cs</c>). A batch write does so only with
+/// <see cref="LatticeOptions.AsyncBatchLeafSplitCompletion"/> on. A lone point
+/// writer divides inline, and so does every merge and typed CRDT write.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -18,28 +19,37 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// issue #4795). What moves is the driver: when the shard root takes the request
 /// it asks for the division (<see cref="CompleteRequestedDivisionAsync"/>)
 /// instead of a write carrying it, and links the result as it links one a write
-/// returns. When it declines - no other write in flight, a serial turn active, a
-/// deactivation pending - the write divides inline exactly as before.
+/// returns. When it declines - a lone point writer, a serial turn active, a
+/// deactivation pending, or as many divisions as it will hold - the write divides
+/// inline exactly as before.
 /// </para>
 /// <para>
-/// <b>Why a batch write carries its division.</b> A point write's latency is the
-/// one a division lifts: the issue's insert p99. A batch write already pays for
-/// its whole fan-out. And a batch write never held the shard root's serial turns
-/// off - only point writes do - whereas a deferred division must hold them off
-/// until it links, or a serial operation issued after the write is acknowledged
-/// can see it half-done. Deferring batch divisions would therefore add a wait
-/// that batch workloads never had: on the local two-silo rig under an
-/// insert-heavy batch load, the shard roots' serial turns waited 24 s at the
-/// median, and up to 105 s, behind deferred batch divisions.
+/// <b>Why a deferred batch division needs bounds.</b> A batch write never held the
+/// shard root's serial turns off, but a deferred division must until it links, or a
+/// serial operation issued after the write is acknowledged can see it half-done.
+/// Unbounded, that wait reached 24 s at the median, and up to 105 s, on the local
+/// two-silo rig under an insert-heavy batch load. The shard root bounds it by
+/// yielding to a waiting serial turn between divisions and by capping how many
+/// divisions it holds. The leaf supplies the third bound: a division whose run is
+/// parked behind serial turns cannot start, so a write that finds the leaf at twice
+/// its capacity (<see cref="IsLeafAtTwiceCapacity"/>) divides it inline even while a
+/// request is outstanding. That write does not wait for a division already under way:
+/// the wait could deadlock with the drain that division runs (issue #5706), so a leaf
+/// can still pass the bound while it is dividing, as it always could.
+/// </para>
+/// <para>
+/// Merges never offer: the shard root runs one as a serial turn, during which it
+/// takes no division. A saga prepare never divides a leaf at all.
 /// </para>
 /// <para>
 /// One request is outstanding per activation: an over-capacity write while one is
-/// outstanding returns at once. A watchdog armed with the request re-requests it
+/// outstanding returns at once, short of twice the capacity. A watchdog armed with the request re-requests it
 /// after a back-off while the leaf still has work - the division declined to start,
 /// the shard root lost it, or its link did not land - so a division completes with
 /// no further write. An activation that finds an unfinished or unlinked division
-/// arms the watchdog too. This is the <c>SplitCompletesWithoutWrite</c> property
-/// of <c>spec/bplustree/SplitLink.tla</c>.
+/// arms the watchdog too, and so does a batch write that fails with a division it has
+/// yet to report (<see cref="WatchUnreportedDivision"/>). This is the
+/// <c>SplitCompletesWithoutWrite</c> property of <c>spec/bplustree/SplitLink.tla</c>.
 /// </para>
 /// </remarks>
 internal sealed partial class BPlusLeafGrain
@@ -60,6 +70,12 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>A division is requested of the shard root and not yet found complete.</summary>
     private bool _divisionRequested;
 
+    /// <summary>
+    /// The shard root had no room for the outstanding request when the watchdog last
+    /// made it, so nothing is driving the division until the next re-request.
+    /// </summary>
+    private bool _divisionRefused;
+
     /// <summary>The watchdog that re-requests an outstanding division.</summary>
     private IGrainTimer? _divisionWatchdog;
 
@@ -76,14 +92,20 @@ internal sealed partial class BPlusLeafGrain
     internal bool DivisionRequestedForTest => _divisionRequested;
 
     /// <summary>
-    /// The over-capacity tail of a point write: when
-    /// <see cref="LatticeOptions.AsyncLeafSplitCompletion"/> is on, offers the
-    /// division to the shard root, which takes it under concurrent load; otherwise,
-    /// or when the shard root declines, divides inline as before.
+    /// The over-capacity tail of a point write, or of a batch write that may offer: when
+    /// <see cref="LatticeOptions.AsyncLeafSplitCompletion"/> is on and the leaf is
+    /// short of twice its capacity, offers the division to the shard root;
+    /// otherwise, or when the shard root declines, divides inline as before.
     /// </summary>
+    /// <remarks>
+    /// Inline beside a division the shard root is driving is safe: the split gate
+    /// admits one, and the other returns at once or finds the leaf already divided.
+    /// </remarks>
     private async Task<SplitResult?> SplitOrRequestCompletionAsync(ResolvedLatticeOptions options)
     {
-        if (options.AsyncLeafSplitCompletion && await TryRequestDivisionAsync())
+        if (options.AsyncLeafSplitCompletion
+            && !IsLeafAtTwiceCapacity(options.MaxLeafKeys, options.MaxLeafBytes)
+            && await TryRequestDivisionAsync())
         {
             return null;
         }
@@ -92,14 +114,35 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// The over-capacity tail of a batch write: as a point write's when
+    /// <see cref="LatticeOptions.AsyncBatchLeafSplitCompletion"/> is on. Otherwise the
+    /// batch divides the leaf itself, also while a point write's request is outstanding.
+    /// </summary>
+    private Task<SplitResult?> SplitOrRequestBatchCompletionAsync(ResolvedLatticeOptions options)
+        => options.AsyncBatchLeafSplitCompletion
+            ? SplitOrRequestCompletionAsync(options)
+            : SplitIfNeededUnderGateAsync(options.MaxLeafKeys, options.MaxLeafBytes, ownMutationScopes: 1);
+
+    /// <summary>
+    /// Whether the leaf holds at least twice either bound
+    /// <see cref="IsLeafOverCapacity"/> checks. Halved rather than doubled, so a
+    /// very large configured bound cannot overflow.
+    /// </summary>
+    private bool IsLeafAtTwiceCapacity(int maxLeafKeys, long maxLeafBytes)
+        => Cache.Count / 2 >= maxLeafKeys
+            || (maxLeafBytes > 0 && Cache.Count > 1 && Cache.StateBytes / 2 >= maxLeafBytes);
+
+    /// <summary>
     /// The split recovery a write runs before it applies (issues #3523 and
     /// #3583), less re-surfacing a completed but unlinked division while the shard
     /// root is driving this leaf's division: it links it, and a write handing it
     /// back would put the link on that write's latency. An interrupted division is
-    /// still completed here, exactly as before.
+    /// still completed here, exactly as before, and so is a link the shard root has
+    /// refused for want of room: nothing else would deliver it until a re-request is
+    /// taken.
     /// </summary>
     private Task<SplitResult?> RecoverSplitForWriteAsync()
-        => !HasInterruptedSplit && _divisionRequested
+        => !HasInterruptedSplit && _divisionRequested && !_divisionRefused
             ? Task.FromResult<SplitResult?>(null)
             : CompleteRecoverySplitUnderGateAsync();
 
@@ -185,15 +228,31 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Arms the watchdog for a division this activation found unfinished or
-    /// unlinked (issue #5847): no write is relied on to re-surface it. The
+    /// unlinked (issue #5847), and for rows above its range (issue #7040): no write is
+    /// relied on to re-surface either. The
     /// watchdog checks the option, so a tree that divides inline is left to its
     /// writes.
     /// </summary>
     private void RequestDivisionOnActivation()
     {
-        if (NeedsSplitRecovery && _divisionWatchdog is null)
+        if ((NeedsSplitRecovery || RangeIsEmpty || HoldsRowsAboveRange) && _divisionWatchdog is null)
         {
             TryArmDivisionWatchdog(TimeSpan.Zero);
+        }
+    }
+
+    /// <summary>
+    /// A batch write has failed. Arms the watchdog if a division completed meanwhile and is not
+    /// linked: its report travels in a write's result and is lost with it, and a repeated batch
+    /// write does not make it again (issue #7072). Not for any other division: the shard root
+    /// counts what the watchdog requests, so serial reads would wait for a merely slow link.
+    /// </summary>
+    /// <param name="unlinkedBefore">The new leaf that was not linked when the write began, if any.</param>
+    private void WatchUnreportedDivision(GrainId? unlinkedBefore)
+    {
+        if (HasUnlinkedSplit && state.State.UnlinkedSplitSiblingId != unlinkedBefore && _divisionWatchdog is null)
+        {
+            TryArmDivisionWatchdog(DivisionWatchdogInitialDelay);
         }
     }
 
@@ -228,6 +287,28 @@ internal sealed partial class BPlusLeafGrain
         try
         {
             await AwaitReplayBarrierAsync();
+            if (HasHandOnToStore)
+            {
+                await TryCaptureSnapshotForAdvisoryAsync();
+            }
+
+            await TryDropRowsAboveRangeAsync();
+            if (HasHandOnToStore)
+            {
+                // Without an end: opened from its old snapshot, the leaf would hand the rows on again (issue #7085).
+                _divisionWatchdogRequests = Math.Min(_divisionWatchdogRequests + 1, WatchdogRequestsWhileWaiting);
+                rearm = true;
+                return;
+            }
+
+            if (RangeIsEmpty && HoldsRowsAboveRange && _divisionWatchdogRequests < MaxDivisionWatchdogRequests)
+            {
+                // The leaf that owns these rows did not take them. Later again, each time after a longer wait.
+                _divisionWatchdogRequests++;
+                rearm = true;
+                return;
+            }
+
             var options = await GetOptionsAsync();
             if (!options.AsyncLeafSplitCompletion
                 || !HasDivisionWork(options)
@@ -239,10 +320,25 @@ internal sealed partial class BPlusLeafGrain
                 return;
             }
 
+            if (!_divisionRequested && _splitGate.CurrentCount == 0)
+            {
+                // A write is dividing the leaf and reports the division itself. The shard root
+                // counts a request, so serial turns there would wait for it as well.
+                rearm = true;
+                return;
+            }
+
             _divisionWatchdogRequests++;
             _divisionRequested = true;
             rearm = true;
-            await DivisionShardRoot().RequestLeafDivisionAsync(context.GrainId, requestedByWrite: false);
+            _divisionRefused = !await DivisionShardRoot().RequestLeafDivisionAsync(context.GrainId, requestedByWrite: false);
+            if (_divisionRefused)
+            {
+                // The shard root holds as many divisions as it will: "not now". A busy
+                // shard root is not a division that keeps failing, so the request stands
+                // and the attempt does not count towards giving up on it.
+                _divisionWatchdogRequests = Math.Max(0, _divisionWatchdogRequests - 1);
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -264,6 +360,7 @@ internal sealed partial class BPlusLeafGrain
     private void ClearDivisionRequest()
     {
         _divisionRequested = false;
+        _divisionRefused = false;
         _divisionWatchdogRequests = 0;
         System.Threading.Interlocked.Exchange(ref _divisionWatchdog, null)?.Dispose();
     }

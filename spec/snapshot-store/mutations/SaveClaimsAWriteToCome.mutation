@@ -1,0 +1,14 @@
+# Pairs with StoredReachesTheLog. The leaf would skip that write when it opens again.
+MODULE: SaveClaimsAWriteToCome
+TARGET: StoredReachesTheLog
+CLASS: Invariant
+SUMMARY: a snapshot in parts claims one write more than the leaf has
+PERTURBS: BeginSending
+
+--- FIND
+    /\ want' = head
+
+--- REPLACE
+    /\ want' = IF head < MaxWrites THEN head + 1 ELSE head
+
+--- END

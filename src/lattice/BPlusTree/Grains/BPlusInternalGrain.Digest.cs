@@ -261,6 +261,20 @@ internal sealed partial class BPlusInternalGrain
             return;
         }
 
+        // #6944: the table already holds this content - typically the digest a link
+        // folded before its write - so only the sequence is newer. Kept in memory, where
+        // the guard above reads it, and carried by the next write. The upward publish is
+        // still owed: it may repair one the parent lost, and it suppresses itself when
+        // the parent holds the same content (#5851).
+        if (!_childDigestWriteOwed
+            && state.State.ChildDigests.TryGetValue(childId, out var stored)
+            && stored.Equals(newSnapshot with { PublishSequence = stored.PublishSequence }))
+        {
+            state.State.ChildDigests[childId] = newSnapshot;
+            MarkUpwardPublishPending();
+            return;
+        }
+
         // Update the per-child snapshot table first - it is the single
         // source of truth for every aggregate derived below.
         state.State.ChildDigests[childId] = newSnapshot;
@@ -302,7 +316,9 @@ internal sealed partial class BPlusInternalGrain
         state.State.SubtreeEntryCount = entryCount;
         state.State.SubtreeHighestCheckpointOffset = maxCheckpoint;
 
+        _childDigestWriteOwed = true;
         await TopologySeedPersist.WriteRecoveringLandedConflictAsync(state, ResolveLogger(), context);
+        _childDigestWriteOwed = false;
 
         // Propagate upward when we have a parent. The published snapshot
         // is our own current subtree state, irrespective of whether the
@@ -466,6 +482,27 @@ internal sealed partial class BPlusInternalGrain
                 + "it stays pending and the next mutation re-drives it.",
                 context.GrainId, state.State.TreeId ?? "<unknown>", operation);
         }
+    }
+
+    /// <summary>
+    /// Whether a fold reached the in-memory table but its write failed, so a repeat of
+    /// the same content must still be written (#6944).
+    /// </summary>
+    private bool _childDigestWriteOwed;
+
+    /// <summary>Puts back the digest row a failed link displaced, or removes the one it added (#6944).</summary>
+    private void RestoreChildDigest(GrainId childId, ChildDigestSnapshot? displaced)
+    {
+        if (displaced is { } row)
+        {
+            state.State.ChildDigests[childId] = row;
+        }
+        else
+        {
+            state.State.ChildDigests.Remove(childId);
+        }
+
+        RecomputeSubtreeAggregatesFromChildDigests();
     }
 
     /// <summary>

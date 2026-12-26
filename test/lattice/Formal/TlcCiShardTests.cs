@@ -221,6 +221,10 @@ public sealed partial class TlcCiShardTests
                             : "a WalLiveAdvanceCore variant shard of the variant's family"
                         : module.Name == "WalLiveAdvanceComposite"
                         ? TlcCiShard.WalLiveAdvanceComposite
+                        : module.Name == "ShardOwnershipCounter"
+                        ? TlcCiShard.ShardOwnershipCounterVariants
+                        : GroupedModules.TryGetValue(module.Name, out var group)
+                        ? group
                         : module.Name == "SchemaViewComposition"
                         ? TlcCiShard.SchemaView
                         : module.Name == "BackupRetention"

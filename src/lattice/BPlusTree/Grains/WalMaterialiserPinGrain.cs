@@ -1004,6 +1004,31 @@ internal sealed partial class WalMaterialiserPinGrain : IGrainBase, IWalMaterial
             () => new Dictionary<string, long>(_state.State.Offsets, StringComparer.Ordinal));
 
     /// <inheritdoc />
+    public Task<IReadOnlyList<MaterialiserPinReport>> GetPinsBelowAsync(int partition, long offset) =>
+        ReadOutsideExclusiveAsync(() => SelectPinsBelow(_state.State.Pins, _state.State.Offsets, partition, offset));
+
+    /// <summary>The selection of <see cref="GetPinsBelowAsync"/>, shared with the GC's fallback for an older silo.</summary>
+    internal static IReadOnlyList<MaterialiserPinReport> SelectPinsBelow(
+        IReadOnlyDictionary<string, HybridLogicalClock> pins,
+        IReadOnlyDictionary<string, long> offsets,
+        int partition,
+        long offset)
+    {
+        List<MaterialiserPinReport>? below = null;
+        foreach (var (consumerId, frontier) in pins)
+        {
+            var position = offsets.GetValueOrDefault(consumerId, -1);
+            if (position < offset
+                && (partition < 0 || !LatticeWalGc.TryParseConsumerPartition(consumerId, out var own) || own == partition))
+            {
+                (below ??= []).Add(new MaterialiserPinReport(consumerId, frontier, position));
+            }
+        }
+
+        return below ?? (IReadOnlyList<MaterialiserPinReport>)[];
+    }
+
+    /// <inheritdoc />
     public async Task RaiseOverrideHoldsAsync(IReadOnlyList<string> consumerIds)
     {
         ArgumentNullException.ThrowIfNull(consumerIds);

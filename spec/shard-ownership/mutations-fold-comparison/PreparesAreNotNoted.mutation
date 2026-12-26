@@ -1,0 +1,14 @@
+# Pairs with NoLiveKeyIsDeleted.
+MODULE: PreparesAreNotNoted
+TARGET: NoLiveKeyIsDeleted
+CLASS: Invariant
+SUMMARY: the last copy does not note the prepares
+PERTURBS: NotePrepares
+
+--- FIND
+    /\ held' = prep
+
+--- REPLACE
+    /\ held' = {}
+
+--- END

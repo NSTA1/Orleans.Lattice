@@ -1,0 +1,12 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: LateTrimHasNoEnd
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: a trim that began before the division goes on past the head it had read
+PERTURBS: LateTrim
+
+--- FIND
+    /\ tail' = Max(tail, t)
+--- REPLACE
+    /\ tail' = head \* MUTATION
+--- END

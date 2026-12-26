@@ -42,6 +42,9 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private int _mutationsInFlight;
 
+    /// <summary>Mutations this activation has admitted so far.</summary>
+    private long _mutationsAdmitted;
+
     /// <summary>
     /// Admits a mutation, or refuses it when this leaf has already been
     /// retired from the tree.
@@ -78,7 +81,65 @@ internal sealed partial class BPlusLeafGrain
         }
 
         _mutationsInCurrentEpoch++;
-        return new MutationScope(this, _mutationEpoch);
+        return new MutationScope(this, _mutationEpoch, ++_mutationsAdmitted, BeginWrite());
+    }
+
+    /// <summary>
+    /// Writes in flight in two groups, by the time they began (issue #7051), each with the leaf's
+    /// clock before the first of them. Two are enough: the recent group becomes the older one once
+    /// that is empty, so the clock follows a leaf that is never idle.
+    /// </summary>
+    private int _olderWrites, _recentWrites;
+
+    private HybridLogicalClock _clockBeforeOlderWrites, _clockBeforeRecentWrites;
+
+    private long _writeGroup;
+
+    /// <summary>
+    /// Begins a write that is no mutation in the sense of <see cref="EnterMutationScope"/>: a saga
+    /// terminal, which nothing may refuse or wait for. Every mutation begins one itself.
+    /// </summary>
+    private WriteInFlight BeginWrite()
+    {
+        if (_recentWrites++ == 0)
+        {
+            _clockBeforeRecentWrites = state.State.Clock;
+        }
+
+        return new WriteInFlight(this, _writeGroup);
+    }
+
+    /// <summary>A write from before it has its stamp until its row is in the cache.</summary>
+    private readonly struct WriteInFlight(BPlusLeafGrain grain, long group) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (group == grain._writeGroup)
+            {
+                grain._recentWrites--;
+            }
+            else
+            {
+                grain._olderWrites--;
+            }
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="clock"/>, or an earlier clock that is below the stamp of every write still
+    /// in flight. Such a write has its stamp, and may have its record in the log, before its row
+    /// is in the cache (issue #7051).
+    /// </summary>
+    private HybridLogicalClock ClockBelowWritesInFlight(HybridLogicalClock clock)
+    {
+        if (_olderWrites == 0 && _recentWrites > 0)
+        {
+            (_olderWrites, _recentWrites) = (_recentWrites, 0);
+            _clockBeforeOlderWrites = _clockBeforeRecentWrites;
+            _writeGroup++;
+        }
+
+        return _olderWrites > 0 && _clockBeforeOlderWrites < clock ? _clockBeforeOlderWrites : clock;
     }
 
     /// <summary>
@@ -86,12 +147,17 @@ internal sealed partial class BPlusLeafGrain
     /// <see cref="IDisposable.Dispose"/>, so the count falls on every exit
     /// path of the mutation body including an exceptional one.
     /// </summary>
-    private readonly struct MutationScope(BPlusLeafGrain grain, long epoch) : IDisposable
+    private readonly struct MutationScope(BPlusLeafGrain grain, long epoch, long number, WriteInFlight write) : IDisposable
     {
+        /// <summary>Which of the activation's mutations this is, in the order they were admitted.</summary>
+        internal long Number => number;
+
         public void Dispose()
         {
             grain._mutationsInFlight--;
             grain.EndMutationInEpoch(epoch);
+            grain.EndMutationUnderDeletes(number);
+            write.Dispose();
         }
     }
 
@@ -177,7 +243,7 @@ internal sealed partial class BPlusLeafGrain
     /// (<c>ApplyPreparedReplayCommitAsync</c>). Two appends are deliberately
     /// unscoped. The saga terminal backstop (<c>ApplyTxTerminalAsync</c>) appends
     /// terminal records, which replay applies whatever the span, so no narrow can
-    /// make a leaf skip one. The tombstone reap (<c>CompactTombstonesCoreAsync</c>)
+    /// make a leaf skip one, and passes a value on when a narrow took its key meanwhile. The tombstone reap (<c>CompactTombstonesCoreAsync</c>)
     /// appends reap records, whose loss only defers a reap.
     /// </para>
     /// </remarks>
@@ -244,6 +310,7 @@ internal sealed partial class BPlusLeafGrain
             SplitTargetSiblingId = HasInterruptedSplit ? state.State.SplitSiblingId : null,
             PendingReclaimSuccessorId = state.State.PendingReclaimSuccessorId,
             PendingReclaimNextId = state.State.PendingReclaimNextId,
+            SealedSlotCount = state.State.MovedAwaySlots?.Length ?? 0,
         };
     }
 
@@ -482,7 +549,10 @@ internal sealed partial class BPlusLeafGrain
         // Issue #3265: HasInterruptedSplit, not the dead equality test, or the
         // window this comment describes stops being detected on exactly the
         // leaves that divide most often.
-        if (HasInterruptedSplit)
+        // Issue #7100: nor may the leaf go while it owes the link of its new
+        // leaf. Nothing else records that debt, and without the link no descent
+        // ever reaches the rows that moved there.
+        if (NeedsSplitRecovery)
             return true;
 
         // The moved-away seal is deliberately sticky: it is what stops a
@@ -607,7 +677,7 @@ internal sealed partial class BPlusLeafGrain
     /// <para>
     /// There are TWO declinations here, not one, and they cover opposite
     /// orderings of the same race. The comparison covers a split that landed
-    /// after the reclaim built its plan. The <c>SplitInProgress</c> check
+    /// after the reclaim built its plan. The <c>NeedsSplitRecovery</c> check
     /// covers a reclaim that built its plan after the split intent landed -
     /// in which case the plan names the split's own new sibling, the
     /// comparison agrees, and only this leaf's split state shows that the
@@ -694,8 +764,13 @@ internal sealed partial class BPlusLeafGrain
             // through a predicate that is false on any leaf which has split
             // before would unlink S on precisely the donors most likely to be
             // mid-division.
-            if (HasInterruptedSplit
-                && state.State.SplitSiblingId == expectedNext)
+            //
+            // Issue #7100: any division, and until its new leaf is linked. Before the
+            // chain names S, the successor is the division's old next leaf, and the
+            // division still has to set that leaf's back link. Afterwards the shard root
+            // still has to link S, even when S has become empty. Either call fails for
+            // good on a leaf that was cleared in between.
+            if (NeedsSplitRecovery)
             {
                 return LeafUnlinkOutcome.DeclinedSplitInFlight;
             }
@@ -742,6 +817,10 @@ internal sealed partial class BPlusLeafGrain
                     || string.CompareOrdinal(absorbHighKeyExclusive, prevHigh) > 0);
             if (widens && HasWidenBlockingState()) return LeafUnlinkOutcome.DeclinedWidenSealed;
 
+            // Issue #7040: a row above the old bound would be readable under the new one. The
+            // successor owned its key and holds no live row, so whatever is left here is old.
+            if (widens && !await DropRowsAboveRangeAsync()) return LeafUnlinkOutcome.DeclinedReclaimPending;
+
             var prevNext = state.State.NextSibling;
             var prevSplitKey = state.State.SplitKey;
             var prevSplitSiblingId = state.State.SplitSiblingId;
@@ -760,7 +839,7 @@ internal sealed partial class BPlusLeafGrain
             // rebuild. One write, no window.
             if (widens)
             {
-                state.State.HighKeyExclusive = absorbHighKeyExclusive;
+                SetHighKeyExclusive(absorbHighKeyExclusive);
 
                 // And drop a split boundary this widen has just absorbed, in
                 // that same write, for the same reason the widen is in it.
@@ -779,7 +858,7 @@ internal sealed partial class BPlusLeafGrain
                 // against a topology no peer shares. The absorbed split
                 // boundary is part of the same decision and reverts with it.
                 state.State.NextSibling = prevNext;
-                state.State.HighKeyExclusive = prevHigh;
+                SetHighKeyExclusive(prevHigh);
                 state.State.SplitKey = prevSplitKey;
                 state.State.SplitSiblingId = prevSplitSiblingId;
                 state.State.PendingReclaimSuccessorId = prevPendingSuccessorId;
@@ -830,7 +909,7 @@ internal sealed partial class BPlusLeafGrain
             var prevSplitKey = state.State.SplitKey;
             var prevSplitSiblingId = state.State.SplitSiblingId;
 
-            state.State.HighKeyExclusive = highKeyExclusive;
+            SetHighKeyExclusive(highKeyExclusive);
 
             // A widen can absorb a split boundary here too, on the resume
             // path, and it has to be cleared in the same persist for the same
@@ -850,7 +929,7 @@ internal sealed partial class BPlusLeafGrain
                 // absorbed split boundary is part of the same decision and
                 // reverts with it, so no observer can see one without the
                 // other.
-                state.State.HighKeyExclusive = prevHighKey;
+                SetHighKeyExclusive(prevHighKey);
                 state.State.SplitKey = prevSplitKey;
                 state.State.SplitSiblingId = prevSplitSiblingId;
                 throw;

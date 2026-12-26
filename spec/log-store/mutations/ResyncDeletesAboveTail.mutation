@@ -1,0 +1,11 @@
+# Pairs with ConfirmedKept. The other silo commits such a batch while its rows are deleted.
+MODULE: ResyncDeletesAboveTail
+TARGET: ConfirmedKept
+CLASS: Invariant
+SUMMARY: reproduces production before #7017 was fixed: a resync adds only batches that follow TAIL without a gap, and deletes the others above it; where there is no TAIL it writes none
+
+--- FIND
+Takes(o, end) == o > end
+--- REPLACE
+Takes(o, end) == o = end + 1 \* MUTATION
+--- END

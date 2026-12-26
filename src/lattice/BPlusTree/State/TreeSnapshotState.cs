@@ -190,6 +190,13 @@ internal sealed class TreeSnapshotState
     /// snapshot starts.
     /// </summary>
     [Id(20)] public string? FailureReason { get; set; }
+
+    /// <summary>
+    /// When the snapshot first had to wait for a running split or consolidation (UTC ticks),
+    /// or <see langword="null"/> when it never had to (issue #6995). Saved so that a restart
+    /// does not begin the bounded wait again; earlier versions ignore it.
+    /// </summary>
+    [Id(21)] public long? MigrationWaitStartedTicks { get; set; }
 }
 
 /// <summary>

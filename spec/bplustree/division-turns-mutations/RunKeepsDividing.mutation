@@ -1,0 +1,15 @@
+# Pairs with TurnWaitsForOneDivisionPerRun. The rule before #6942: a waiting turn waited for up to MaxLeafDivisionsPerRun divisions of every run.
+MODULE: RunKeepsDividing
+TARGET: TurnWaitsForOneDivisionPerRun
+CLASS: Invariant
+SUMMARY: a run that has divided starts another division while a serial turn waits
+PERTURBS: RunBegins
+
+--- FIND
+RunBegins(l) ==
+    /\ MayDivide(l)
+--- REPLACE
+RunBegins(l) ==
+    \* MUTATION: the run does not yield before a further division
+    /\ run[l] \in {"fresh", "between"}
+--- END

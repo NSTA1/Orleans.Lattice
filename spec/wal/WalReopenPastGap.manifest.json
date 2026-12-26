@@ -1,0 +1,15 @@
+{
+  "mutations": "reopen-past-gap-mutations",
+  "refinement": "ReopenPastGapRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 6,
+    "properties": 2,
+    "actions": 17,
+    "mutations": 19,
+    "behaviourRows": 23,
+    "distinctStates": 556109
+  }
+}

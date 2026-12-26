@@ -95,7 +95,9 @@ public sealed class LatticeWalGc(
     /// bounded number of blockers per pass regardless. It is deliberately no
     /// smaller than the scheduler's per-pass touch budget, so the bound that
     /// decides how much healing a pass can do is the scheduler's and not an
-    /// accident of how many ids the GC happened to carry.
+    /// accident of how many ids the GC happened to carry. A leaf has one pin per
+    /// WAL partition and one drive repairs them all, so each blocking leaf is
+    /// named once before any is named twice (issue #6971).
     /// </remarks>
     internal const int MaxReportedBlockingConsumers = 8;
 
@@ -727,8 +729,12 @@ public sealed class LatticeWalGc(
         // retaining q's head on its account retains WAL no consumer needs.
         //
         // Unattributable pins fail closed - see ApplyDurableMaterialiserFloorAsync.
+        //
+        // The minimum is also capped per partition at the pins of the open leaves
+        // that hold nothing durable there (issue #7051). An open leaf reports its
+        // clock before the snapshot that holds its latest writes is stored.
         HybridLogicalClock? PartitionCursor(int partition) =>
-            floorResult.IsPartitionHeldByBlockPin(partition) ? null : floorResult.Floor;
+            floorResult.IsPartitionHeldByBlockPin(partition) ? null : floorResult.CursorFor(partition);
 
         // The retention ceiling a given WAL partition trims against: none where a
         // block pin, or any leaf pin the durable offset floor does not cover,
@@ -787,7 +793,7 @@ public sealed class LatticeWalGc(
             => PartitionOffsetFloor(partition) is { } floor
                 && floorResult.UncoveredCursorComputed
                 && !floorResult.IsPartitionHeldByBlockPin(partition)
-                    ? new WalGcOffsetAdmission(floor, floorResult.UncoveredCursor)
+                    ? new WalGcOffsetAdmission(floor, floorResult.CapAtOpenLeafPins(partition, floorResult.UncoveredCursor))
                     : null;
 
         var anyPartitionHasCursorPredicate = false;
@@ -953,6 +959,12 @@ public sealed class LatticeWalGc(
             };
         }
 
+        // The pins above were read once, and a pass over a backlog takes minutes. A leaf
+        // created since is unknown to them, so each delete asks again (issue #7008).
+        Func<long, Task<long>>? PermittedTrim(int partition) => GrainFactory is { } factory
+            ? target => LowerToNewPinsAsync(factory, treeName, partitions <= 1 ? -1 : partition, offsetCoverage.Offsets, target)
+            : null;
+
         // Durability hold budget (issue #3300), decided once per pass against
         // the pre-trim footprint sampled above, exactly as the byte-pressure
         // trigger is.
@@ -1020,8 +1032,12 @@ public sealed class LatticeWalGc(
             LatticeMetrics.WalGcDurabilityHoldEngaged.Add(1, treeTag, holdEngagedReason, tenantTag);
         }
 
-        for (var partition = 0; partition < partitions; partition++)
+        // Starts with the partition the last pass gave up on because a leaf was created
+        // meanwhile, so a tree that keeps creating shards still gets to every partition.
+        var firstPartition = _yieldedPartition.TryRemove(treeName, out var yielded) ? yielded % partitions : 0;
+        for (var visit = 0; visit < partitions; visit++)
         {
+            var partition = (firstPartition + visit) % partitions;
             cancellationToken.ThrowIfCancellationRequested();
             if (IsShed(shedPartitions, partition))
             {
@@ -1067,7 +1083,12 @@ public sealed class LatticeWalGc(
                     tenantTag);
             }
 
-            var shardScan = await TrimShardAsync(partitionProvider, treeName, partition, PartitionCursor(partition), PartitionTtlCeiling(partition), causalStable, blockedFloor, partitionOffsetFloor, PartitionOffsetAdmission(partition), ConsumerOffsetFloor(partition), holdHasBudget, trimHeadBounds[partition], cancellationToken, BeforeTrim(partition), PressureOf(partitionPressure, partition)).ConfigureAwait(false);
+            var shardScan = await TrimShardAsync(partitionProvider, treeName, partition, PartitionCursor(partition), PartitionTtlCeiling(partition), causalStable, blockedFloor, partitionOffsetFloor, PartitionOffsetAdmission(partition), ConsumerOffsetFloor(partition), holdHasBudget, trimHeadBounds[partition], cancellationToken, BeforeTrim(partition), PressureOf(partitionPressure, partition), PermittedTrim(partition)).ConfigureAwait(false);
+            if (shardScan.Yielded)
+            {
+                _yieldedPartition.TryAdd(treeName, partition);
+            }
+
             totalTrimmed += shardScan.EligibleCount;
             retainedBacklog |= IsRetentionStop(shardScan.StopReason);
             RecordTrimStop(treeName, partition, shardScan.StopReason);
@@ -1436,9 +1457,13 @@ public sealed class LatticeWalGc(
         bool[]? blockedPartitions = null;
         bool[]? zeroPinPartitions = null;
         HybridLogicalClock?[]? uncoveredPinFloors = null;
+        HybridLogicalClock?[]? openLeafPinFloors = null;
         var blockedCount = 0;
         string? blockingConsumerId = null;
         List<string>? blockingConsumerIds = null;
+        List<string>? furtherPinsOfNamedLeaves = null;
+        HashSet<GrainId>? namedLeaves = null;
+        var reportablePins = 0;
         sbyte[]? walEmptyByPartition = walEmptySeed is { } seed && seed.Length == Math.Max(1, partitions) ? seed : null;
 
         foreach (var (consumerId, storedPin) in pins)
@@ -1469,18 +1494,7 @@ public sealed class LatticeWalGc(
             if (pin > HybridLogicalClock.Zero
                 && (coveredConsumerIds is null || !coveredConsumerIds.Contains(consumerId)))
             {
-                uncoveredPinFloors ??= new HybridLogicalClock?[Math.Max(1, partitions)];
-                if (TryResolvePinPartition(consumerId, partitions) is { } uncoveredPartition)
-                {
-                    LowerUncoveredPinFloor(uncoveredPinFloors, uncoveredPartition, pin);
-                }
-                else
-                {
-                    for (var p = 0; p < uncoveredPinFloors.Length; p++)
-                    {
-                        LowerUncoveredPinFloor(uncoveredPinFloors, p, pin);
-                    }
-                }
+                LowerUncoveredPinFloor(ref uncoveredPinFloors, consumerId, partitions, pin);
             }
 
             // A standing block pin holds its partition against every admitting arm,
@@ -1512,6 +1526,16 @@ public sealed class LatticeWalGc(
             // below it.
             if (present.Contains(consumerId) && !held)
             {
+                // Except where the pin says that the leaf holds nothing durable
+                // in the partition (issue #7051). The registry cursor is what the
+                // leaf has applied, and it reports that before it stores the
+                // snapshot. What it wrote above the pin is in the log only, and a
+                // crash before that snapshot would lose it.
+                if (pin > HybridLogicalClock.Zero && abstainedConsumerIds?.Contains(consumerId) == true)
+                {
+                    LowerUncoveredPinFloor(ref openLeafPinFloors, consumerId, partitions, pin);
+                }
+
                 continue;
             }
 
@@ -1643,9 +1667,22 @@ public sealed class LatticeWalGc(
                     }
                     blockingConsumerId ??= consumerId;
                     blockingConsumerIds ??= new List<string>(MaxReportedBlockingConsumers);
+                    reportablePins++;
                     if (blockingConsumerIds.Count < MaxReportedBlockingConsumers)
                     {
-                        blockingConsumerIds.Add(consumerId);
+                        // Naming all eight pins of one leaf on an 8-partition tree
+                        // would hide every other blocked leaf until it is repaired,
+                        // and each leaf must have been named for a minimum age
+                        // before it is driven (issue #6971).
+                        if (WalFloorHolderReader.TryParseConsumerId(treeName, consumerId, partitions, out var leafId, out _)
+                            && !(namedLeaves ??= []).Add(leafId))
+                        {
+                            (furtherPinsOfNamedLeaves ??= []).Add(consumerId);
+                        }
+                        else
+                        {
+                            blockingConsumerIds.Add(consumerId);
+                        }
                     }
                 }
 
@@ -1697,19 +1734,26 @@ public sealed class LatticeWalGc(
             }
         }
 
+        if (furtherPinsOfNamedLeaves is not null)
+        {
+            blockingConsumerIds!.AddRange(
+                furtherPinsOfNamedLeaves.Take(MaxReportedBlockingConsumers - blockingConsumerIds.Count));
+        }
+
         WalGcBlockedConsumerCensus.Record(treeName, blockingPopulation);
         if (populationGap is { } gap)
         {
-            return gap with { ZeroPinPartitions = zeroPinPartitions, UncoveredPinFloors = uncoveredPinFloors };
+            return gap with { ZeroPinPartitions = zeroPinPartitions, UncoveredPinFloors = uncoveredPinFloors, OpenLeafPinFloors = openLeafPinFloors };
         }
         if (blockedCount >= partitions
-            && blockingConsumerIds is { Count: >= MaxReportedBlockingConsumers })
+            && reportablePins >= MaxReportedBlockingConsumers)
         {
             // Preserve the former short-circuit's trim/report shape exactly.
             return new DurableMaterialiserFloor(
                 null, blockedPartitions, true, blockingConsumerId, blockingConsumerIds, null, false,
                 ZeroPinPartitions: zeroPinPartitions,
-                UncoveredPinFloors: uncoveredPinFloors);
+                UncoveredPinFloors: uncoveredPinFloors,
+                OpenLeafPinFloors: openLeafPinFloors);
         }
         return new DurableMaterialiserFloor(
             floor,
@@ -1720,7 +1764,8 @@ public sealed class LatticeWalGc(
             uncovered,
             true,
             ZeroPinPartitions: zeroPinPartitions,
-            UncoveredPinFloors: uncoveredPinFloors);
+            UncoveredPinFloors: uncoveredPinFloors,
+            OpenLeafPinFloors: openLeafPinFloors);
     }
 
     /// <summary>
@@ -1810,14 +1855,21 @@ public sealed class LatticeWalGc(
     }
 
     /// <summary>
-    /// Lowers <paramref name="floors"/>[<paramref name="partition"/>] to <paramref name="pin"/>
-    /// when it is unset or higher (issue #4622).
+    /// Lowers <paramref name="floors"/> to <paramref name="pin"/> in the partition
+    /// <paramref name="consumerId"/> names, or in every partition when it names none
+    /// (issue #4622).
     /// </summary>
-    private static void LowerUncoveredPinFloor(HybridLogicalClock?[] floors, int partition, HybridLogicalClock pin)
+    private static void LowerUncoveredPinFloor(
+        ref HybridLogicalClock?[]? floors, string consumerId, int partitions, HybridLogicalClock pin)
     {
-        if ((uint)partition < (uint)floors.Length && (floors[partition] is not { } current || pin < current))
+        floors ??= new HybridLogicalClock?[Math.Max(1, partitions)];
+        var named = TryResolvePinPartition(consumerId, partitions);
+        for (var p = named ?? 0; p <= (named ?? floors.Length - 1); p++)
         {
-            floors[partition] = pin;
+            if (floors[p] is not { } current || pin < current)
+            {
+                floors[p] = pin;
+            }
         }
     }
 
@@ -1945,6 +1997,10 @@ public sealed class LatticeWalGc(
     /// Diagnostic only; it names the plane in the skipped-pass log.
     /// </param>
     /// <param name="UncoveredPinFloors">The lowest uncovered durable pin timestamp in each partition.</param>
+    /// <param name="OpenLeafPinFloors">
+    /// In each partition, the lowest pin timestamp of the open leaves whose pin says that they hold
+    /// nothing durable there (issue #7051).
+    /// </param>
     /// <param name="ZeroPinPartitions">The partitions with durable pins that have not advanced beyond zero.</param>
     private readonly record struct DurableMaterialiserFloor(
         HybridLogicalClock? Floor,
@@ -1957,7 +2013,8 @@ public sealed class LatticeWalGc(
         bool CensusUnavailable = false,
         bool PinCensusUnreadable = false,
         bool[]? ZeroPinPartitions = null,
-        HybridLogicalClock?[]? UncoveredPinFloors = null)
+        HybridLogicalClock?[]? UncoveredPinFloors = null,
+        HybridLogicalClock?[]? OpenLeafPinFloors = null)
     {
         /// <summary>
         /// The fail-closed floor for a pass on which the durable pin census
@@ -2032,6 +2089,25 @@ public sealed class LatticeWalGc(
                     ? cap
                     : ceiling;
         }
+
+        /// <summary>
+        /// The tree-wide floor, capped by <see cref="CapAtOpenLeafPins"/>. It stays
+        /// <see langword="null"/> without a floor: a cap never grants a trim.
+        /// </summary>
+        public HybridLogicalClock? CursorFor(int partition)
+            => Floor is null ? null : CapAtOpenLeafPins(partition, Floor);
+
+        /// <summary>
+        /// <paramref name="cursor"/>, or the lowest <see cref="OpenLeafPinFloors"/> frontier in
+        /// <paramref name="partition"/> where that is lower or there is no cursor.
+        /// </summary>
+        public HybridLogicalClock? CapAtOpenLeafPins(int partition, HybridLogicalClock? cursor)
+            => OpenLeafPinFloors is { } floors
+                && (uint)partition < (uint)floors.Length
+                && floors[partition] is { } cap
+                && (cursor is not { } c || cap < c)
+                    ? cap
+                    : cursor;
 
         /// <summary>
         /// Whether the retention ceiling of <paramref name="partition"/> is held below
@@ -2588,7 +2664,7 @@ public sealed class LatticeWalGc(
                 }
             }
 
-            return new MaterialiserOffsetCoverage(floor, covered, abstained, byPartition);
+            return new MaterialiserOffsetCoverage(floor, covered, abstained, byPartition, Offsets: offsets);
         }
         catch (Exception ex)
         {
@@ -2680,12 +2756,14 @@ public sealed class LatticeWalGc(
     /// <see cref="Unreadable"/>.
     /// </param>
     /// <param name="FloorsByPartition">The materialiser offset floor for each covered partition.</param>
+    /// <param name="Offsets">Every offset this pass read, by consumer id: the leaves the pass knows.</param>
     private readonly record struct MaterialiserOffsetCoverage(
         long? Floor,
         IReadOnlySet<string>? CoveredConsumerIds,
         IReadOnlySet<string>? AbstainedConsumerIds = null,
         IReadOnlyDictionary<int, long>? FloorsByPartition = null,
-        bool Unavailable = false)
+        bool Unavailable = false,
+        IReadOnlyDictionary<string, long>? Offsets = null)
     {
         /// <summary>
         /// No offset floor on this pass, and therefore no consumer covered by
@@ -3327,7 +3405,86 @@ public sealed class LatticeWalGc(
         => _durableFloorProgress.TryGetValue(treeName, out var progress)
             && progress.HighWaterFloor is not null;
 
-    private async Task<(long EligibleCount, WalGcTrimStopReason StopReason, long FloorHeadDistance)> TrimShardAsync(
+    /// <summary>The first step of a provider that names a bound; later ones aim at <see cref="TrimStepDuration"/>.</summary>
+    private const int FirstTrimStepEntries = 100;
+
+    /// <summary>About how long one trim call may take: a leaf created during it is not asked for (issue #7008).</summary>
+    private static readonly TimeSpan TrimStepDuration = TimeSpan.FromSeconds(1);
+
+    /// <summary>Per tree, the partition the last pass stopped short on for a leaf created meanwhile (issue #7008).</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _yieldedPartition = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// How far a trim through <paramref name="target"/> may go given the pins stored since
+    /// the pass read <paramref name="known"/>: the lowest new position below it, or
+    /// <c>-1</c> when a new leaf has no position yet and so may need anything the log
+    /// holds. Fails closed: <c>-1</c> when the pins cannot be read.
+    /// </summary>
+    private async Task<long> LowerToNewPinsAsync(
+        IGrainFactory factory, string treeName, int partition, IReadOnlyDictionary<string, long>? known, long target)
+    {
+        var shardCount = WalMaterialiserPinRouting.ResolveShardCount(optionsMonitor);
+        var keys = WalMaterialiserPinRouting.EnumerateReadKeys(treeName, shardCount);
+        var reads = new Task<IReadOnlyList<MaterialiserPinReport>?>[keys.Count];
+        for (var i = 0; i < reads.Length; i++)
+        {
+            reads[i] = ReadPinsBelowAsync(factory.GetGrain<IWalMaterialiserPinGrain>(keys[i]), partition, target);
+        }
+
+        try
+        {
+            await Task.WhenAll(reads).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            services.GetService<ILogger<LatticeWalGc>>()?.LogWarning(
+                ex, "WAL GC of tree {Tree} stops trimming partition {Partition} for this pass: the pins stored since it began could not be read.",
+                treeName, partition);
+            return -1;
+        }
+
+        for (var i = 0; i < reads.Length; i++)
+        {
+            foreach (var pin in reads[i].Result ?? [])
+            {
+                var before = known is not null && known.TryGetValue(pin.ConsumerId, out var offset) ? offset : (long?)null;
+
+                // A copy another key has superseded; the pass has judged it already.
+                if (before is not null && WalMaterialiserPinRouting.AuthoritativeKeyIndex(pin.ConsumerId, shardCount) != i)
+                {
+                    continue;
+                }
+
+                if (pin.CheckpointOffset >= 0)
+                {
+                    target = Math.Min(target, pin.CheckpointOffset);
+                }
+                else if (pin.Frontier <= HybridLogicalClock.Zero && before is null or >= 0)
+                {
+                    return -1;
+                }
+            }
+        }
+
+        return target;
+    }
+
+    private static async Task<IReadOnlyList<MaterialiserPinReport>?> ReadPinsBelowAsync(IWalMaterialiserPinGrain grain, int partition, long offset)
+    {
+        try
+        {
+            return await grain.GetPinsBelowAsync(partition, offset).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // A pin grain on a silo built before the call. A fault that is not that fails these too.
+            var pins = await grain.GetPinsAsync().ConfigureAwait(false);
+            var offsets = await grain.GetPinOffsetsAsync().ConfigureAwait(false);
+            return WalMaterialiserPinGrain.SelectPinsBelow(pins, offsets ?? EmptyOffsets, partition, offset);
+        }
+    }
+
+    private async Task<(long EligibleCount, WalGcTrimStopReason StopReason, long FloorHeadDistance, bool Yielded)> TrimShardAsync(
         IWalStorageProvider provider,
         string treeId,
         int shardIndex,
@@ -3342,7 +3499,8 @@ public sealed class LatticeWalGc(
         long scanHeadBound,
         CancellationToken cancellationToken,
         Func<long, Task>? beforeTrim = null,
-        StoragePressureTally? pressure = null)
+        StoragePressureTally? pressure = null,
+        Func<long, Task<long>>? permittedTrim = null)
     {
         var cacheKey = (treeId, shardIndex);
         if (_trimStops.TryRemove(cacheKey, out var cached)
@@ -3361,12 +3519,14 @@ public sealed class LatticeWalGc(
             // is a lower bound until the entry expires and the head is re-read.
             _trimStops[cacheKey] = cached;
             await provider.EvaluateCompactionAsync(treeId, shardIndex, cancellationToken).ConfigureAwait(false);
-            return (0, cachedStop, scanHeadBound - cached.Offset + 1);
+            return (0, cachedStop, scanHeadBound - cached.Offset + 1, false);
         }
 
         long lastEligibleOffset = -1;
         long fromOffsetExclusive = -1;
         long eligibleCount = 0;
+        // The eligible entries as unbroken offset ranges: one, unless the log has holes.
+        var eligible = new List<(long First, long Last)>(1);
         long entriesSeen = 0;
         long retainedFromOffset = -1;
         LatticeMutation? retainedMutation = null;
@@ -3462,6 +3622,15 @@ public sealed class LatticeWalGc(
                         walEntry.Mutation, walEntry.Offset, minCursor, ttlCeiling, causalStable, blockedFloor, offsetAdmission, consumerOffsetFloor);
                     if (eligibility == WalGcTrimEligibility.Eligible)
                     {
+                        if (eligible.Count > 0 && eligible[^1].Last == walEntry.Offset - 1)
+                        {
+                            eligible[^1] = (eligible[^1].First, walEntry.Offset);
+                        }
+                        else
+                        {
+                            eligible.Add((walEntry.Offset, walEntry.Offset));
+                        }
+
                         lastEligibleOffset = walEntry.Offset;
                         eligibleCount++;
                     }
@@ -3623,33 +3792,75 @@ public sealed class LatticeWalGc(
             // prevents from ever being written.
             await provider.EvaluateCompactionAsync(treeId, shardIndex, cancellationToken).ConfigureAwait(false);
             CacheTrimStop(cacheKey, provider, retainedMutation, retainedFromOffset, stopHead);
-            return (0, stopReason, floorHeadDistance);
+            return (0, stopReason, floorHeadDistance, false);
         }
 
-        // A trim that passes an offset-reading consumer's unshipped position
-        // (only the retention ceiling can) records the consumer's purge hold
-        // first (#4534); a failure throws and the trim does not happen.
-        if (beforeTrim is not null)
+        var trimmedThrough = eligible[0].First - 1;
+        var target = lastEligibleOffset;
+        var maxStep = Math.Max(1, provider.TrimStepEntries);
+        var step = maxStep == int.MaxValue ? maxStep : Math.Min(maxStep, FirstTrimStepEntries);
+        while (trimmedThrough < target)
         {
-            await beforeTrim(lastEligibleOffset).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (permittedTrim is not null)
+            {
+                target = Math.Min(target, await permittedTrim(target).ConfigureAwait(false));
+                if (trimmedThrough >= target)
+                {
+                    break;
+                }
+            }
+
+            var stepEnd = target - trimmedThrough > step ? trimmedThrough + step : target;
+
+            // A trim that passes an offset-reading consumer's unshipped position
+            // (only the retention ceiling can) records the consumer's purge hold
+            // first (#4534); a failure throws and the trim does not happen.
+            if (beforeTrim is not null)
+            {
+                await beforeTrim(stepEnd).ConfigureAwait(false);
+            }
+
+            var stepStarted = _time.GetTimestamp();
+            var trimStarted = System.Diagnostics.Stopwatch.GetTimestamp();
+            var trimCompleted = false;
+            try
+            {
+                await provider.TrimAsync(treeId, shardIndex, stepEnd, cancellationToken).ConfigureAwait(false);
+                trimCompleted = true;
+            }
+            finally
+            {
+                RecordBackgroundCall(pressure, trimStarted, trimCompleted, cancellationToken);
+            }
+
+            trimmedThrough = stepEnd;
+            var took = _time.GetElapsedTime(stepStarted);
+            if (maxStep != int.MaxValue)
+            {
+                step = took > TrimStepDuration ? Math.Max(1, step / 2)
+                    : took < TrimStepDuration / 2 ? (int)Math.Min(maxStep, step * 2L)
+                    : step;
+            }
         }
 
-        var trimStarted = System.Diagnostics.Stopwatch.GetTimestamp();
-        var trimCompleted = false;
-        try
+        if (trimmedThrough < lastEligibleOffset)
         {
-            await provider.TrimAsync(treeId, shardIndex, lastEligibleOffset, cancellationToken).ConfigureAwait(false);
-            trimCompleted = true;
-        }
-        finally
-        {
-            RecordBackgroundCall(pressure, trimStarted, trimCompleted, cancellationToken);
+            // A leaf created during the pass holds the rest. Nothing is cached: the first
+            // retained entry is not the one the scan stopped on.
+            var trimmed = eligible.Sum(range => Math.Max(0L, Math.Min(range.Last, trimmedThrough) - range.First + 1));
+            if (trimmed == 0)
+            {
+                await provider.EvaluateCompactionAsync(treeId, shardIndex, cancellationToken).ConfigureAwait(false);
+            }
+
+            return (trimmed, WalGcTrimStopReason.OffsetFloor, Math.Max(scanHeadBound, lastEligibleOffset) - trimmedThrough, true);
         }
 
         // Cached only once the trim has landed: the retained entry is then the
         // shard's first, which is what the next pass's cached check assumes.
         CacheTrimStop(cacheKey, provider, retainedMutation, retainedFromOffset, stopHead);
-        return (eligibleCount, stopReason, floorHeadDistance);
+        return (eligibleCount, stopReason, floorHeadDistance, false);
     }
 
     private void CacheTrimStop((string Tree, int Shard) key, IWalStorageProvider provider, LatticeMutation? mutation, long retainedFromOffset, long head)

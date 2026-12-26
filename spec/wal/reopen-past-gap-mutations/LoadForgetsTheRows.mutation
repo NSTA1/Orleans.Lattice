@@ -1,0 +1,12 @@
+# Pairs with NothingSkipped.
+MODULE: LoadForgetsTheRows
+TARGET: NothingSkipped
+CLASS: Invariant
+SUMMARY: the leaf takes the snapshot's coverage and not its rows
+PERTURBS: Load
+
+--- FIND
+    /\ cache' = snap.rows
+--- REPLACE
+    /\ cache' = {}
+--- END

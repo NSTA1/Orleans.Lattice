@@ -55,6 +55,7 @@ public sealed class ShardRootBootstrapReadFenceClassificationTests
     private static readonly string[] Admitted =
     [
         nameof(IShardRootGrain.AbortSplitAsync),
+        nameof(IShardRootGrain.AdmitFoldAsync),
         nameof(IShardRootGrain.AppendTxTerminalAsync),
         nameof(IShardRootGrain.ArmReplicationFloorEpochAsync),
         nameof(IShardRootGrain.ApplyCrdtDeltaAsync),
@@ -71,12 +72,14 @@ public sealed class ShardRootBootstrapReadFenceClassificationTests
         nameof(IShardRootGrain.ClearShadowForwardAsync),
         // Epic #5605 hand-off markers: fence bookkeeping, no stored value.
         nameof(IShardRootGrain.CloseHandOffMarkerAsync),
+        nameof(IShardRootGrain.CloseRangeDeleteWindowAsync),
         nameof(IShardRootGrain.CompleteSplitAsync),
         nameof(IShardRootGrain.DeleteAsync),
         nameof(IShardRootGrain.DeleteRangeAsync),
         nameof(IShardRootGrain.DeleteRangeBoundedAsync),
         nameof(IShardRootGrain.DeleteRangeBoundedStampedAsync),
         nameof(IShardRootGrain.DiscardUnroutedDirtyLeafAsync),
+        nameof(IShardRootGrain.EndFoldAdmissionAsync),
         nameof(IShardRootGrain.EngageWriteFenceAsync),
         nameof(IShardRootGrain.EnterRejectingAsync),
         nameof(IShardRootGrain.EnterRejectPhaseAsync),
@@ -112,6 +115,7 @@ public sealed class ShardRootBootstrapReadFenceClassificationTests
         nameof(IShardRootGrain.GetShardMaterialiserLagBoundedAsync),
         nameof(IShardRootGrain.GetShardProjectionDigestAsync),
         nameof(IShardRootGrain.GetShardProjectionDigestForRangeAsync),
+        nameof(IShardRootGrain.GetSplitForwardSlotsAsync),
         nameof(IShardRootGrain.GetSplitForwardTargetsAsync),
         nameof(IShardRootGrain.GetStorageUsageAsync),
         nameof(IShardRootGrain.GetTopologySnapshotAsync),

@@ -2128,6 +2128,7 @@ internal sealed partial class LatticeGrain(
             // pre-existing single-retry shape for that catch so a deleted
             // tree surfaces on the second throw, not after 60 seconds.
             var deadline = DateTime.UtcNow + StaleRoutingWriteRetryBudget;
+            var refused = new RefusedCallRetry();
             var invalidOpRetried = false;
 #if LATTICE_DIAG
             var swSetCore = System.Diagnostics.Stopwatch.StartNew();
@@ -2156,13 +2157,14 @@ internal sealed partial class LatticeGrain(
                         await shard.SetAsync(key, value);
                         break;
                     }
-                    catch (StaleShardRoutingException)
+                    catch (StaleShardRoutingException stale)
                     {
 #if LATTICE_DIAG
                         DiagSink.Write($"[DIAG setcore-stale-shard] tree={TreeId} key={key} attempt={setCoreAttempts} elapsedMs={swSetCore.Elapsed.TotalMilliseconds:F0} deadlineRemainMs={(deadline - DateTime.UtcNow).TotalMilliseconds:F0}");
 #endif
                         if (DateTime.UtcNow >= deadline) throw;
                         InvalidateShardMap();
+                        await Task.Delay(refused.NextPause(_physicalTreeId, _staleRoutingMapVersion, stale.IsForwardRefusal, deadline - DateTime.UtcNow), cancellationToken);
                     }
                     catch (StaleTreeRoutingException)
                     {
@@ -2170,7 +2172,9 @@ internal sealed partial class LatticeGrain(
                         DiagSink.Write($"[DIAG setcore-stale-tree] tree={TreeId} key={key} attempt={setCoreAttempts} elapsedMs={swSetCore.Elapsed.TotalMilliseconds:F0} deadlineRemainMs={(deadline - DateTime.UtcNow).TotalMilliseconds:F0}");
 #endif
                         if (DateTime.UtcNow >= deadline) throw;
+                        var refusedTreeId = _physicalTreeId;
                         if (!TryInvalidateStaleAlias()) throw;
+                        await Task.Delay(refused.NextPause(refusedTreeId, deadline - DateTime.UtcNow), cancellationToken);
                     }
                     catch (ShardActivationTimeoutException)
                     {
@@ -3030,11 +3034,25 @@ internal sealed partial class LatticeGrain(
                         // branches had not settled, and reports how each of
                         // them eventually settles, so a stalled shard is
                         // attributable rather than invisible.
-                        var outstanding = DescribeOutstandingFanOutShards(shardBuckets, tasks);
-                        var timedOut = CreateFanOutRefusal(envelope, fanOutWait, shardBuckets.Count, outstanding);
-                        ReportAbandonedFanOutSettlement(all, shardBuckets, tasks, budget);
-                        throw AttributeFanOutRefusal(timedOut, shardBuckets, tasks, entries.Count, boundPhysicalTreeId)
-                            ?? timedOut;
+                        throw RefuseUnsettledFanOut(envelope, fanOutWait, all, shardBuckets, tasks, entries.Count, boundPhysicalTreeId);
+                    }
+                }
+
+                if (settled != all && IsRepeatedAfterRefusal(firstFault.Task.Exception!.InnerException!))
+                {
+                    // Issue #7093. This fault does not reach the caller: the batch is
+                    // sent again and can succeed. A branch of this attempt that is
+                    // still under way would then be stamped on arrival, above writes
+                    // acknowledged since. So wait for the branches, within what is
+                    // left of the same bound, and refuse the batch if that runs out.
+                    try
+                    {
+                        settled = await Task.WhenAny(all).WaitAsync(RemainingFanOutWait(fanOutWait, fanoutStartTicks));
+                    }
+                    catch (TimeoutException)
+                    {
+                        ObserveInBackground(all);
+                        throw RefuseUnsettledFanOut(envelope, fanOutWait, all, shardBuckets, tasks, entries.Count, boundPhysicalTreeId);
                     }
                 }
 
@@ -3072,7 +3090,7 @@ internal sealed partial class LatticeGrain(
                 ObserveInBackground(firstFault.Task);
                 try
                 {
-                    await all;
+                    await (all.IsCompletedSuccessfully ? all : FaultForCaller(all, tasks));
                 }
                 catch (LatticeSaturatedException refused) when (
                     AttributeFanOutRefusal(refused, shardBuckets, tasks, entries.Count, boundPhysicalTreeId) is { } attributed)
@@ -3276,7 +3294,17 @@ internal sealed partial class LatticeGrain(
             var shard = GetShardGrainByIndex(physicalTreeId, shardIdx);
             tasks[t++] = WriteToShardAsync(shard, bucket, predicate);
         }
-        var perShard = await Task.WhenAll(tasks);
+        var all = Task.WhenAll(tasks);
+        IReadOnlyList<string>[] perShard;
+        try
+        {
+            perShard = await all;
+        }
+        catch
+        {
+            await FaultForCaller(all, tasks);
+            throw;
+        }
 
         var total = 0;
         for (int i = 0; i < perShard.Length; i++)
@@ -3747,30 +3775,137 @@ internal sealed partial class LatticeGrain(
             cancellationToken);
     }
 
+    /// <summary>
+    /// Deletes the range on every shard that owns part of it when the call returns. No shard
+    /// refuses a range delete routed by an outdated map, so once its walks have returned the
+    /// delete checks its routing against the registry and walks the owners of every slot that
+    /// moved, under the same stamp, until nothing has (#6962).
+    /// </summary>
     private async Task<int> DeleteRangeAsyncCore(string startInclusive, string endExclusive, LatticePredicateNode? predicate, CancellationToken cancellationToken)
     {
-        var (physicalTreeId, shardMap) = await GetRoutingAsync();
+        var routing = await GetRoutingAsync();
         cancellationToken.ThrowIfCancellationRequested();
-        var physicalShards = shardMap.GetPhysicalShardIndices();
 
-        // Epic #5605, member 2: fence the delete at the tree before any shard appends.
-        // Every shard's walk is stamped with the tree's range-delete generation the
-        // intent hands out; the close re-claims it once per WAL partition when every
-        // walk has returned. With the gate closed, or if the intent cannot be opened,
-        // the walks go through the existing method and are appended unstamped, which
-        // is always safe.
-        var ticket = await OpenRangeDeleteIntentAsync(physicalTreeId, physicalShards, startInclusive, endExclusive);
-        try
+        // Generate a single producer-side issue HLC for the entire range
+        // delete and pin every per-leaf tombstone (across every shard in
+        // the fan-out) to that HLC via LatticeHlcOverrideContext. This
+        // preserves the cross-origin LWW invariant on the receiver side:
+        // a DeleteRange authored at frontier T must not overwrite a
+        // foreign-origin write whose HLC is strictly greater than T. The
+        // single-HLC stamping also makes the producer-side and
+        // receiver-side stamps bit-identical, so leaf-level LWW
+        // resolution at the receiver agrees with the producer for every
+        // key in the range.
+        //
+        // A locally authored delete's stamp is ticked past the highest clock
+        // of every leaf it covers, not just this silo's wall time (issue
+        // #4530): a leaf clock pushed ahead by a future-dated merged or
+        // replicated row, or by clock skew between silos, would otherwise
+        // out-rank it, and the acknowledged delete would sort below a row or a
+        // decided saga's prepare already on the leaf - invisible at once and
+        // lost to the saga's terminal. The same rule stamps a saga terminal
+        // (ComputeTerminalHlcAsync).
+        //
+        // Nested DeleteRange (a user-level DeleteRange invoked from
+        // inside a saga or split coordinator that already pinned an
+        // override) keeps the outer override - the producer's authoring
+        // frontier dominates and the inner walk inherits it. So does a
+        // replicated or idempotency-keyed delete, whose stamp is the
+        // source's or the caller's contract.
+        var pinned = LatticeHlcOverrideContext.Current;
+        HybridLogicalClock stamp;
+        if (pinned is { } given)
         {
-            return await DeleteRangeFencedCoreAsync(
-                physicalTreeId, physicalShards, startInclusive, endExclusive, predicate, ticket, cancellationToken);
+            stamp = given;
         }
-        finally
+        else
         {
-            if (ticket is { } opened)
+            (routing, stamp) = await IssueRangeDeleteStampAsync(routing, startInclusive, endExclusive, cancellationToken);
+        }
+
+        var shards = routing.Map.GetPhysicalShardIndices();
+        var total = 0;
+        var reissues = 0;
+        var carried = 0;
+        long? firstWalksEnded = null;
+        while (true)
+        {
+            var passDeleted = 0;
+            List<FrozenSlotReport>? frozen = null;
+
+            // Epic #5605, member 2: fence each pass at the tree before any shard appends.
+            // Every shard's walk is stamped with the tree's range-delete generation the
+            // intent hands out; the close re-claims it once per WAL partition when every
+            // walk has returned. The close only re-arms leaves, so the delete reports the end
+            // of its walks and does not wait for it (#6940). A later pass opens an intent of
+            // its own, because the first one's markers do not cover the shards it adds.
+            // With the gate closed, or if the intent cannot be opened,
+            // the walks go through the existing method and are appended unstamped, which
+            // is always safe.
+            var ticket = await OpenRangeDeleteIntentAsync(routing.PhysicalTreeId, shards, startInclusive, endExclusive);
+            try
             {
-                await CloseRangeDeleteIntentAsync(physicalTreeId, opened.IntentId);
+                while (true)
+                {
+                    RangeDeleteWalks walks;
+                    WalStampBelowFloorException? refusal;
+                    using (LatticeHlcOverrideContext.With(stamp))
+                    using (pinned is null ? LatticeFreshStampContext.Begin() : NoOpDisposable.Instance)
+                    {
+                        (walks, refusal) = await DeleteRangeFanOutAsync(
+                            routing.PhysicalTreeId, shards, startInclusive, endExclusive, predicate, ticket, cancellationToken);
+                    }
+
+                    passDeleted += walks.Deleted;
+                    if (walks.Frozen is not null)
+                    {
+                        (frozen ??= []).AddRange(walks.Frozen);
+                    }
+
+                    if (refusal is null)
+                    {
+                        break;
+                    }
+
+                    // A replicated tree's WAL partition refuses a fresh stamp below its
+                    // clock floor (issue #4586). A long fan-out can outlive the floor lag,
+                    // so a refusal re-issues a fresh dominating stamp for the remainder: the
+                    // keys already tombstoned keep theirs, and the walk re-runs under the new
+                    // stamp, which skips them. The delete then lands as one stamp per
+                    // uninterrupted run. A pinned stamp is its owner's contract, so a refusal
+                    // propagates to that owner.
+                    if (pinned is not null || reissues++ >= MaxRangeDeleteReissues)
+                    {
+                        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(refusal);
+                    }
+
+                    var clock = await ProbeRangeClockAsync(routing.PhysicalTreeId, shards, startInclusive, endExclusive, cancellationToken);
+                    stamp = HybridLogicalClock.Tick(clock > stamp ? clock : stamp);
+                }
             }
+            finally
+            {
+                if (ticket is { } opened)
+                {
+                    _ = ReportRangeDeleteWalksEndedAsync(routing.PhysicalTreeId, opened.IntentId);
+                }
+            }
+
+            // A frozen slot's keys were reported apart by its old owner. Whichever of the two
+            // shards still finds them live, they are the same keys: count them once (#6963).
+            total += Math.Max(passDeleted, carried);
+            carried = FrozenDeletes(routing, frozen);
+            firstWalksEnded ??= System.Diagnostics.Stopwatch.GetTimestamp();
+            var current = await ConfirmRoutingAsync(routing, cancellationToken);
+            current = await AwaitFrozenSlotsMovedAsync(routing, current, frozen, firstWalksEnded.Value, cancellationToken);
+            shards = ChangedSlotOwners(routing, current);
+            if (shards.Count == 0)
+            {
+                return total;
+            }
+
+            ThrowIfRangeDeleteCannotSettle(firstWalksEnded.Value);
+            routing = current;
         }
     }
 
@@ -3784,8 +3919,9 @@ internal sealed partial class LatticeGrain(
     /// <summary>
     /// Opens a range-delete intent at the tree's fence (epic #5605, member 2), or
     /// returns <see langword="null"/> when the append-fence gate is closed or the open
-    /// fails. A failed open is closed again, best effort; an intent the close misses
-    /// is closed by the fence's reminder at its deadline.
+    /// fails. A failed open is reported ended, best effort: the open may still be queued
+    /// or half done at the fence. An intent the report misses is closed by the fence's
+    /// reminder at its deadline.
     /// </summary>
     private async Task<RangeDeleteFenceTicket?> OpenRangeDeleteIntentAsync(
         string physicalTreeId,
@@ -3818,107 +3954,40 @@ internal sealed partial class LatticeGrain(
                 ex,
                 "Tree {TreeId}: could not open a range-delete intent; the delete runs unfenced and its records are appended unstamped (epic #5605).",
                 physicalTreeId);
-            await CloseRangeDeleteIntentAsync(physicalTreeId, intentId);
+            _ = ReportRangeDeleteWalksEndedAsync(physicalTreeId, intentId);
             return null;
         }
     }
 
     /// <summary>
-    /// Closes range-delete intent <paramref name="intentId"/>, best effort: a failure is
-    /// logged and left to the fence's reminder, which closes the intent at its deadline.
+    /// Reports that every walk of range-delete intent <paramref name="intentId"/> has ended,
+    /// so the fence may close it (#6940). Run in the background, never awaited by the delete.
+    /// A fence on an older build does not know the report, and only on that definite failure
+    /// is it asked to close the intent at once, as that build's own callers do. Any other
+    /// failure is logged and left to the fence's reminder, which closes the intent at its
+    /// deadline. Never throws.
     /// </summary>
-    private async Task CloseRangeDeleteIntentAsync(string physicalTreeId, Guid intentId)
+    private async Task ReportRangeDeleteWalksEndedAsync(string physicalTreeId, Guid intentId)
     {
         try
         {
-            await grainFactory.GetGrain<ITreeRangeDeleteFenceGrain>(physicalTreeId).CloseIntentAsync(intentId);
+            var fence = grainFactory.GetGrain<ITreeRangeDeleteFenceGrain>(physicalTreeId);
+            try
+            {
+                await fence.EndWalksAsync(intentId);
+            }
+            catch (Exception methodUnknown) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(methodUnknown))
+            {
+                await fence.CloseIntentAsync(intentId);
+            }
         }
         catch (Exception ex)
         {
             logger.LogDebug(
                 ex,
-                "Tree {TreeId}: could not close range-delete intent {IntentId}; the fence's reminder closes it at its deadline (epic #5605).",
+                "Tree {TreeId}: could not report the end of range-delete intent {IntentId}; the fence's reminder closes it at its deadline (epic #5605).",
                 physicalTreeId,
                 intentId);
-        }
-    }
-
-    private async Task<int> DeleteRangeFencedCoreAsync(
-        string physicalTreeId,
-        IReadOnlyList<int> physicalShards,
-        string startInclusive,
-        string endExclusive,
-        LatticePredicateNode? predicate,
-        RangeDeleteFenceTicket? ticket,
-        CancellationToken cancellationToken)
-    {
-
-        // Generate a single producer-side issue HLC for the entire range
-        // delete and pin every per-leaf tombstone (across every shard in
-        // the fan-out) to that HLC via LatticeHlcOverrideContext. This
-        // preserves the cross-origin LWW invariant on the receiver side:
-        // a DeleteRange authored at frontier T must not overwrite a
-        // foreign-origin write whose HLC is strictly greater than T. The
-        // single-HLC stamping also makes the producer-side and
-        // receiver-side stamps bit-identical, so leaf-level LWW
-        // resolution at the receiver agrees with the producer for every
-        // key in the range.
-        //
-        // A locally authored delete's stamp is ticked past the highest clock
-        // of every leaf it covers, not just this silo's wall time (issue
-        // #4530): a leaf clock pushed ahead by a future-dated merged or
-        // replicated row, or by clock skew between silos, would otherwise
-        // out-rank it, and the acknowledged delete would sort below a row or a
-        // decided saga's prepare already on the leaf - invisible at once and
-        // lost to the saga's terminal. The same rule stamps a saga terminal
-        // (ComputeTerminalHlcAsync).
-        //
-        // Nested DeleteRange (a user-level DeleteRange invoked from
-        // inside a saga or split coordinator that already pinned an
-        // override) keeps the outer override - the producer's authoring
-        // frontier dominates and the inner walk inherits it. So does a
-        // replicated or idempotency-keyed delete, whose stamp is the
-        // source's or the caller's contract.
-        //
-        // A replicated tree's WAL partition refuses a fresh stamp below its
-        // clock floor (issue #4586). A long fan-out can outlive the floor lag,
-        // so a refusal re-issues a fresh dominating stamp for the remainder: the
-        // keys already tombstoned keep theirs, and the walk re-runs under the new
-        // stamp, which skips them. The delete then lands as one stamp per
-        // uninterrupted run. A nested delete keeps the outer stamp, which is its
-        // owner's contract, so a refusal propagates to that owner.
-        var existingOverride = LatticeHlcOverrideContext.Current;
-        if (existingOverride is { } outer)
-        {
-            using var outerScope = LatticeHlcOverrideContext.With(outer);
-            var (nestedDeleted, nestedRefusal) = await DeleteRangeFanOutAsync(
-                physicalTreeId, physicalShards, startInclusive, endExclusive, predicate, ticket, cancellationToken);
-            if (nestedRefusal is not null)
-            {
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(nestedRefusal);
-            }
-
-            return nestedDeleted;
-        }
-
-        var total = 0;
-        for (var attempt = 0; ; attempt++)
-        {
-            var issueHlc = await IssueDominatingRangeDeleteHlcAsync(physicalTreeId, physicalShards, startInclusive, endExclusive, cancellationToken);
-            using var hlcScope = LatticeHlcOverrideContext.With(issueHlc);
-            using var freshScope = LatticeFreshStampContext.Begin();
-            var (deleted, refusal) = await DeleteRangeFanOutAsync(
-                physicalTreeId, physicalShards, startInclusive, endExclusive, predicate, ticket, cancellationToken);
-            total += deleted;
-            if (refusal is null)
-            {
-                return total;
-            }
-
-            if (attempt >= MaxRangeDeleteReissues)
-            {
-                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(refusal);
-            }
         }
     }
 
@@ -3953,7 +4022,7 @@ internal sealed partial class LatticeGrain(
     /// deleted, so the caller can re-issue for the remainder. Any other failure
     /// is thrown.
     /// </summary>
-    private async Task<(int Deleted, WalStampBelowFloorException? Refusal)> DeleteRangeFanOutAsync(
+    private async Task<(RangeDeleteWalks Walks, WalStampBelowFloorException? Refusal)> DeleteRangeFanOutAsync(
         string physicalTreeId,
         IReadOnlyList<int> physicalShards,
         string startInclusive,
@@ -3973,7 +4042,7 @@ internal sealed partial class LatticeGrain(
         // shard to completion, preserving the end-state guarantee that every
         // key in the range is tombstoned. The enclosing hlcScope stays in force
         // across every batch, so all tombstones keep the single issue HLC.
-        var tasks = new Task<int>[physicalShards.Count];
+        var tasks = new Task<ShardRangeDeleteWalk>[physicalShards.Count];
         for (int i = 0; i < physicalShards.Count; i++)
         {
             var shard = GetShardGrainByIndex(physicalTreeId, physicalShards[i]);
@@ -3992,13 +4061,15 @@ internal sealed partial class LatticeGrain(
         cancellationToken.ThrowIfCancellationRequested();
 
         var total = 0;
+        List<FrozenSlotReport>? frozen = null;
         WalStampBelowFloorException? refusal = null;
         for (int i = 0; i < tasks.Length; i++)
         {
             var task = tasks[i];
             if (task.IsCompletedSuccessfully)
             {
-                total += task.Result;
+                total += task.Result.Deleted;
+                AddFrozen(physicalShards[i], task.Result.Frozen, ref frozen);
                 continue;
             }
 
@@ -4013,7 +4084,7 @@ internal sealed partial class LatticeGrain(
             await task;
         }
 
-        return (total, refusal);
+        return (new RangeDeleteWalks(total, frozen), refusal);
     }
 
     /// <summary>
@@ -4022,7 +4093,7 @@ internal sealed partial class LatticeGrain(
     /// of the range left. Resumption is by key rather than leaf grain id, so a
     /// leaf reclaimed between two batches cannot silently truncate the walk.
     /// </summary>
-    private static async Task<int> DrainShardRangeDeleteAsync(
+    private static async Task<ShardRangeDeleteWalk> DrainShardRangeDeleteAsync(
         IShardRootGrain shard,
         string startInclusive,
         string endExclusive,
@@ -4031,6 +4102,7 @@ internal sealed partial class LatticeGrain(
         CancellationToken cancellationToken)
     {
         var total = 0;
+        List<SealedSlotDeletes>? frozen = null;
         var from = startInclusive;
         while (true)
         {
@@ -4061,31 +4133,35 @@ internal sealed partial class LatticeGrain(
             }
 
             total += page.Deleted;
+            if (page.FrozenSlots is { } met)
+            {
+                (frozen ??= []).Add(met);
+            }
 
             if (page.ResumeFromInclusive is not { } next)
-                return total;
+                return new ShardRangeDeleteWalk(total, frozen);
 
             // The shard guarantees a strictly advancing resume key, but assert
             // it here too: a non-advancing cursor would spin this loop forever
             // against a shard from a build with a different notion of progress.
             if (string.CompareOrdinal(next, from) <= 0)
-                return total;
+                return new ShardRangeDeleteWalk(total, frozen);
 
             from = next;
         }
     }
 
     /// <summary>
-    /// Issues a locally authored range delete's stamp: a tick past the highest
-    /// clock of every leaf the delete covers on every shard the map routes to,
-    /// probed in parallel (issue #4530). A leaf's clock has merged the stamp of
+    /// The highest clock of every leaf a range delete covers on
+    /// <paramref name="physicalShards"/>, probed in parallel; the delete's stamp is a tick
+    /// past it (issue #4530). A leaf's clock has merged the stamp of
     /// every row and prepared bucket it holds, so the delete sorts above
     /// everything already written in its range - including a decided saga's
     /// prepares - wherever the leaf's clock stands against this silo's wall time.
     /// A write that lands on a covered leaf after its probe is concurrent with
     /// the delete, so either order is a valid linearisation.
     /// </summary>
-    private async Task<HybridLogicalClock> IssueDominatingRangeDeleteHlcAsync(
+    private async Task<HybridLogicalClock> ProbeRangeClockAsync(
         string physicalTreeId,
         IReadOnlyList<int> physicalShards,
         string startInclusive,
@@ -4108,7 +4184,7 @@ internal sealed partial class LatticeGrain(
             if (probes[i].Result > max) max = probes[i].Result;
         }
 
-        return HybridLogicalClock.Tick(max);
+        return max;
     }
 
     private static async Task<HybridLogicalClock> DrainShardRangeClockAsync(
@@ -5680,7 +5756,10 @@ internal sealed partial class LatticeGrain(
     /// </para>
     /// </summary>
     private bool TryInvalidateStaleAlias(Exception fault) =>
-        (fault is not ILatticeDomainFault || fault is LatticeTreePurgedException) && TryInvalidateStaleAlias();
+        IsStaleAliasFault(fault) && TryInvalidateStaleAlias();
+
+    private static bool IsStaleAliasFault(Exception fault) =>
+        fault is not ILatticeDomainFault || fault is LatticeTreePurgedException;
 
     /// <summary>
     /// Invalidates the cached <see cref="ShardMap"/> so the next routing call
@@ -5808,7 +5887,10 @@ internal sealed partial class LatticeGrain(
     /// retry hits the same Reject-phase source. The wall-clock budget
     /// (<see cref="StaleRoutingWriteRetryBudget"/>) absorbs that window
     /// and any cascading reshard storm, while still surfacing the original
-    /// throw if the topology never quiesces.
+    /// throw if the topology never quiesces. A write refused again on a map, or by
+    /// a copy of the tree, that has not changed since waits before it is retried
+    /// (issue #7018); see
+    /// <see cref="RefusedCallRetry"/>.
     /// <para>
     /// The <see cref="InvalidOperationException"/> catch keeps the
     /// pre-existing single-retry semantics from <c>SetAsyncCore</c>: it is
@@ -5843,6 +5925,7 @@ internal sealed partial class LatticeGrain(
         CancellationToken cancellationToken)
     {
         var deadline = DateTime.UtcNow + StaleRoutingWriteRetryBudget;
+        var refused = new RefusedCallRetry();
         var invalidOpRetried = false;
         while (true)
         {
@@ -5851,15 +5934,18 @@ internal sealed partial class LatticeGrain(
             {
                 return await operation(state);
             }
-            catch (StaleShardRoutingException)
+            catch (StaleShardRoutingException stale)
             {
                 if (DateTime.UtcNow >= deadline) throw;
                 InvalidateShardMap();
+                await Task.Delay(refused.NextPause(_physicalTreeId, _staleRoutingMapVersion, stale.IsForwardRefusal, deadline - DateTime.UtcNow), cancellationToken);
             }
             catch (StaleTreeRoutingException)
             {
                 if (DateTime.UtcNow >= deadline) throw;
+                var refusedTreeId = _physicalTreeId;
                 if (!TryInvalidateStaleAlias()) throw;
+                await Task.Delay(refused.NextPause(refusedTreeId, deadline - DateTime.UtcNow), cancellationToken);
             }
             catch (ShardActivationTimeoutException)
             {
@@ -5907,6 +5993,7 @@ internal sealed partial class LatticeGrain(
         CancellationToken cancellationToken)
     {
         var deadline = DateTime.UtcNow + StaleRoutingWriteRetryBudget;
+        var refused = new RefusedCallRetry();
         var invalidOpRetried = false;
         while (true)
         {
@@ -5916,15 +6003,18 @@ internal sealed partial class LatticeGrain(
                 await operation(state);
                 return;
             }
-            catch (StaleShardRoutingException)
+            catch (StaleShardRoutingException stale)
             {
                 if (DateTime.UtcNow >= deadline) throw;
                 InvalidateShardMap();
+                await Task.Delay(refused.NextPause(_physicalTreeId, _staleRoutingMapVersion, stale.IsForwardRefusal, deadline - DateTime.UtcNow), cancellationToken);
             }
             catch (StaleTreeRoutingException)
             {
                 if (DateTime.UtcNow >= deadline) throw;
+                var refusedTreeId = _physicalTreeId;
                 if (!TryInvalidateStaleAlias()) throw;
+                await Task.Delay(refused.NextPause(refusedTreeId, deadline - DateTime.UtcNow), cancellationToken);
             }
             catch (ShardActivationTimeoutException)
             {

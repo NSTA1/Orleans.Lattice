@@ -1,0 +1,23 @@
+# Pairs with AckedWriteDurable. The rebuild replays the log, but the snapshot may be
+# the only copy of what the GC has trimmed, so a rebuild keeps one it can read.
+MODULE: AckedWriteDurableRebuildClearsSnapshot
+TARGET: AckedWriteDurable
+CLASS: Invariant
+SUMMARY: a rebuild deletes the leaf's good snapshot
+PERTURBS: Rebuild
+BOUNDS: MaxFaults = 0, WithRebuild = TRUE, WithActivationLoss = FALSE, WithAbandonedFlush = FALSE
+
+--- FIND
+    /\ clk' = [clk EXCEPT ![l] = ClockLive(l)]
+    /\ UNCHANGED walVars
+    /\ UNCHANGED <<up, durCp, cov, snapCov, snapRows, stale, replayRequested>>
+    /\ UNCHANGED pinVars
+--- REPLACE
+    /\ clk' = [clk EXCEPT ![l] = ClockLive(l)]
+    /\ UNCHANGED walVars
+\* MUTATION: the snapshot goes with the projection.
+    /\ snapCov' = [snapCov EXCEPT ![l] = NoSnap]
+    /\ snapRows' = [snapRows EXCEPT ![l] = {}]
+    /\ UNCHANGED <<up, durCp, cov, stale, replayRequested>>
+    /\ UNCHANGED pinVars
+--- END

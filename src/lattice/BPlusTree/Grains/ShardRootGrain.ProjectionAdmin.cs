@@ -282,7 +282,7 @@ internal sealed partial class ShardRootGrain
             if (legacyCheckpoint < minCheckpoint)
                 minCheckpoint = legacyCheckpoint;
 
-            if (!walk.MoveNext(page.Link)) break;
+            if (!await walk.MoveNextAsync(page.Link)) break;
 
             // Bankable checkpoint (issue 2807). perPartitionHeads has to ride
             // along or a banked first batch loses the heads entirely and the

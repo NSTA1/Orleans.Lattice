@@ -111,6 +111,8 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private LwwValue<byte[]> StoreEntry(string key, in LwwValue<byte[]> incoming)
     {
+        if (_appliesOtherShardsRecord || _rowsOfOtherShards is not null)
+            NoteWhoseRow(key);
         if (!_maintainProjectionDigest)
         {
             // Maintenance disabled - take the minimum-cost path: LWW merge
@@ -121,7 +123,7 @@ internal sealed partial class BPlusLeafGrain
             if (Cache.TryGetRow(key, out var existingNoDigest))
             {
                 var mergedNoDigest = LwwValue<byte[]>.Merge(existingNoDigest, incoming);
-                Cache.StoreRow(key, mergedNoDigest);
+                StoreMergedRow(key, mergedNoDigest, incoming);
                 BumpDeliverySequenceFor(key);
                 return mergedNoDigest;
             }
@@ -134,7 +136,7 @@ internal sealed partial class BPlusLeafGrain
         if (Cache.TryGetRow(key, out var existing))
         {
             var merged = LwwValue<byte[]>.Merge(existing, incoming);
-            Cache.StoreRow(key, merged);
+            StoreMergedRow(key, merged, incoming);
             // No-op merges (incoming dominated by existing) leave the
             // entry's contribution bytes unchanged; the equality check
             // inside UpdateProjectionHash skips both XORs and avoids
@@ -155,6 +157,18 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// Stores the row that won. If that is the old one, it is still the kind of value it was, which
+    /// <see cref="LeafEntryCache.StoreRow"/> forgets.
+    /// </summary>
+    private void StoreMergedRow(string key, in LwwValue<byte[]> merged, in LwwValue<byte[]> incoming)
+    {
+        var kind = merged.Timestamp != incoming.Timestamp ? Cache.GetMergeMode(key) : null;
+        Cache.StoreRow(key, merged);
+        if (kind is { } mode)
+            Cache.SetMergeMode(key, mode);
+    }
+
+    /// <summary>
     /// Centralised entry-removal funnel. Removes the entry (if present) and
     /// XOR-folds the removed contribution out of the running projection hash.
     /// Every leaf-state write that physically removes a key must funnel
@@ -162,6 +176,8 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private bool RemoveEntry(string key)
     {
+        _rowsOfOtherShards?.Remove(key);
+        _copiesUnderRows?.Remove(key);
         if (!Cache.TryGetRow(key, out var existing))
         {
             return false;
@@ -441,7 +457,7 @@ internal sealed partial class BPlusLeafGrain
             && _maintainProjectionDigest
             && _digestCoalescingWindowMs > 0
             && _digestPublishTimer is null
-            && state.State.ParentId is not null)
+            && DigestPublishParent is not null)
         {
             _ = PublishDigestUpwardAsync();
         }

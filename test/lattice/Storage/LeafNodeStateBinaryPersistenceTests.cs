@@ -279,6 +279,8 @@ public sealed class LeafNodeStateBinaryPersistenceTests
         DigestPublishSequence = 77,
         UnresolvedReplayWork = BuildLedger(3),
         SnapshotLoadHintBytes = 9090,
+        BirthReadPositions = [-1, 0, 41],
+        BirthReadPositionsRebuilt = true,
     };
 
     private static void AssertMatchesPopulatedState(LeafNodeState restored)
@@ -311,6 +313,8 @@ public sealed class LeafNodeStateBinaryPersistenceTests
                 Is.EqualTo(new long[] { 10, 20, 30 }));
             Assert.That(restored.DigestPublishSequence, Is.EqualTo(77));
             Assert.That(restored.SnapshotLoadHintBytes, Is.EqualTo(9090));
+            Assert.That(restored.BirthReadPositions, Is.EqualTo(new long[] { -1, 0, 41 }));
+            Assert.That(restored.BirthReadPositionsRebuilt, Is.True);
             Assert.That(restored.UnresolvedReplayWork, Is.Not.Null);
             Assert.That(restored.UnresolvedReplayWork!, Has.Count.EqualTo(3));
             Assert.That(restored.UnresolvedReplayWork![1].Offset, Is.EqualTo(1));

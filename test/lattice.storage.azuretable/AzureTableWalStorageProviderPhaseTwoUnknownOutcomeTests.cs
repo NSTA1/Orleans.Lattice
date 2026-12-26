@@ -136,9 +136,8 @@ public class AzureTableWalStorageProviderPhaseTwoUnknownOutcomeTests
             }
         };
 
-        await provider.AppendBatchAsync(TreeId, ShardIndex, Entries(0, 3), CancellationToken.None);
         Assert.That(
-            async () => await provider.FlushPhaseTwoAsync(CancellationToken.None),
+            async () => await provider.AppendBatchAsync(TreeId, ShardIndex, Entries(0, 3), CancellationToken.None),
             Throws.InstanceOf<RequestFailedException>().With.Property(nameof(RequestFailedException.Status)).EqualTo(500));
     }
 }

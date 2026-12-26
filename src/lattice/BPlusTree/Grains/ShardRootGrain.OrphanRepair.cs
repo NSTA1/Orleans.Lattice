@@ -703,7 +703,7 @@ internal sealed partial class ShardRootGrain
             return Finding(OrphanedLeafDisposition.RefusedBlockingState, 0, 0);
         }
 
-        // The predecessor is dividing INTO this leaf, which is the one case
+        // The predecessor may be dividing INTO this leaf, which is the one case
         // neither the blocking-state check above nor the latch below can see.
         // See issue #2160 and ShardRootGrain.TryReclaimLeafAsync, where the
         // same declination carries the full derivation.
@@ -723,12 +723,15 @@ internal sealed partial class ShardRootGrain
         // publishes its separator, so the descent probe that classified it an
         // orphan was correct about what it measured and wrong about what it
         // meant.
-        if (prevProbe.SplitTargetSiblingId == currentId)
+        //
+        // A division into another leaf counts as well (issue #7099): it has recorded
+        // this leaf as the one its new half goes in front of, and still calls it.
+        if (prevProbe.SplitTargetSiblingId is not null)
         {
             logger.LogInformation(
                 "Shard {ShardIndex} of tree '{TreeId}' declined to unsplice leaf {LeafId}: its predecessor "
-                + "{PrevLeaf} is mid-division into it, so it is unrouted only because the division has not "
-                + "published its separator yet. It is not an orphan.",
+                + "{PrevLeaf} has a division that has not ended. Write any key of that leaf again, which "
+                + "finishes the division, and then repeat the repair.",
                 MyShardIndex,
                 TreeId,
                 currentId,
@@ -750,6 +753,7 @@ internal sealed partial class ShardRootGrain
         var contradictions = 0;
         string? firstUnverifiedKey = null;
         var disposition = OrphanedLeafDisposition.Repairable;
+        var owners = new Dictionary<GrainId, OrphanKeyOwner>();
 
         foreach (var key in keys)
         {
@@ -788,10 +792,18 @@ internal sealed partial class ShardRootGrain
             // horizons, so a benign difference in how far each has replayed is
             // expected, and refusing on it would refuse the repair for a
             // reason that is not a data-loss risk.
-            if (await ResolveLeafGrain(ownerId).GetAsync(key) is null)
+            //
+            // The read alone does not say who holds the row (issue #7099): a leaf passes
+            // a read of a key it has given away on to the leaf behind it, which can be
+            // the orphan. Only the leaf that owns the key answers from its own rows.
+            if (await ResolveLeafGrain(ownerId).GetAsync(key) is null
+                || !await OwnsOrphanKeyAsync(owners, ownerId, key))
             {
                 if (!survey)
+                {
+                    LogOrphanInUse(currentId, currentProbe, prevId, key);
                     return Finding(OrphanedLeafDisposition.RefusedUnverifiedKeys, keys.Count, verified, key);
+                }
 
                 if (firstUnverifiedKey is null)
                 {
@@ -806,6 +818,31 @@ internal sealed partial class ShardRootGrain
             if (firstUnverifiedKey is null) verified++;
         }
 
+        // An orphan without rows leaves the loop above nothing to check, but its range has
+        // to be a live leaf's all the same (issue #7099). While it is not, the leaf before the
+        // orphan passes every write to that range on to the orphan, so the orphan is in use.
+        if (firstUnverifiedKey is null)
+        {
+            var lowKey = currentProbe.LowKeyInclusive!;
+            path.Clear();
+            var rangeOwnerId = await ResolveWriteLeafAsync(lowKey, path);
+            if (rangeOwnerId == currentId)
+            {
+                // Linked since the walk found it unreachable.
+                disposition = OrphanedLeafDisposition.RefusedRoutingContradiction;
+                firstUnverifiedKey = lowKey;
+            }
+            else if (!await OwnsOrphanKeyAsync(owners, rangeOwnerId, lowKey))
+            {
+                disposition = OrphanedLeafDisposition.RefusedBlockingState;
+            }
+        }
+
+        if (disposition is OrphanedLeafDisposition.RefusedUnverifiedKeys or OrphanedLeafDisposition.RefusedBlockingState)
+        {
+            LogOrphanInUse(currentId, currentProbe, prevId, firstUnverifiedKey);
+        }
+
         if (survey)
         {
             return Finding(disposition, keys.Count, verified, firstUnverifiedKey) with
@@ -816,9 +853,9 @@ internal sealed partial class ShardRootGrain
             };
         }
 
-        if (dryRun)
+        if (dryRun || disposition != OrphanedLeafDisposition.Repairable)
         {
-            return Finding(OrphanedLeafDisposition.Repairable, keys.Count, verified);
+            return Finding(disposition, keys.Count, verified, firstUnverifiedKey);
         }
 
         // Latch the leaf closed. Everything above was read-only, so a refusal
@@ -832,6 +869,32 @@ internal sealed partial class ShardRootGrain
                 currentId);
 
             return Finding(OrphanedLeafDisposition.RefusedBlockingState, keys.Count, verified);
+        }
+
+        // Asked again now that the orphan takes no more writes (issue #7099). A division that
+        // starts after this loses no row: it copies a row to its new leaf before it removes it,
+        // and that leaf comes between the owner and whatever is behind it.
+        var stillProven = false;
+        try
+        {
+            stillProven = await IsOrphanProofCurrentAsync(prevId, owners);
+        }
+        finally
+        {
+            if (!stillProven) await leaf.AbandonRetirementAsync();
+        }
+
+        if (!stillProven)
+        {
+            logger.LogInformation(
+                "Shard {ShardIndex} of tree '{TreeId}' declined to unsplice orphaned leaf {LeafId}: a leaf that holds "
+                + "copies of its rows, or its predecessor {PrevLeaf}, began to divide during the repair. Repeat the repair.",
+                MyShardIndex,
+                TreeId,
+                currentId,
+                prevId);
+
+            return Finding(OrphanedLeafDisposition.RefusedChainRace, keys.Count, verified);
         }
 
         try
@@ -958,4 +1021,63 @@ internal sealed partial class ShardRootGrain
 
         return Finding(OrphanedLeafDisposition.Repaired, keys.Count, verified);
     }
+
+    /// <summary>A leaf that holds copies of an orphan's rows, and the first and last key it must own for that.</summary>
+    private sealed record OrphanKeyOwner(LeafReclaimProbe Probe, string First, string Last);
+
+    /// <summary>
+    /// Whether the leaf at the end of the descent on <paramref name="key"/> owns it: its range covers the key and it is
+    /// not dividing. Such a leaf passes no read of the key on, so what it answers is its own row (issue #7099). Asks each
+    /// leaf once and notes which keys it was asked for.
+    /// </summary>
+    private async Task<bool> OwnsOrphanKeyAsync(Dictionary<GrainId, OrphanKeyOwner> owners, GrainId ownerId, string key)
+    {
+        owners.TryGetValue(ownerId, out var owner);
+        var probe = owner?.Probe ?? await ResolveLeafGrain(ownerId).GetReclaimProbeAsync();
+        owner ??= new OrphanKeyOwner(probe, key, key);
+        owners[ownerId] = owner with
+        {
+            First = string.CompareOrdinal(key, owner.First) < 0 ? key : owner.First,
+            Last = string.CompareOrdinal(key, owner.Last) > 0 ? key : owner.Last,
+        };
+        return OwnsAlone(probe, key);
+    }
+
+    /// <summary>Whether every leaf in <paramref name="owners"/> still owns its keys, and the predecessor is not dividing.</summary>
+    private async Task<bool> IsOrphanProofCurrentAsync(GrainId prevId, Dictionary<GrainId, OrphanKeyOwner> owners)
+    {
+        if ((await ResolveLeafGrain(prevId).GetReclaimProbeAsync()).SplitTargetSiblingId is not null)
+        {
+            return false;
+        }
+
+        foreach (var (ownerId, owner) in owners)
+        {
+            var probe = await ResolveLeafGrain(ownerId).GetReclaimProbeAsync();
+            if (!OwnsAlone(probe, owner.First) || !OwnsAlone(probe, owner.Last))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static bool OwnsAlone(in LeafReclaimProbe probe, string key) =>
+        probe.SplitTargetSiblingId is null
+        && SplitBoundary.Owns(key, probe.LowKeyInclusive, probe.HighKeyExclusive);
+
+    private void LogOrphanInUse(GrainId leafId, in LeafReclaimProbe probe, GrainId prevId, string? unverifiedKey) =>
+        logger.LogWarning(
+            "Shard {ShardIndex} of tree '{TreeId}' left unreachable leaf {LeafId} covering ['{LowKey}','{HighKey}') in the chain: "
+            + "no other leaf is shown to hold {UnverifiedKey}. The leaf may hold the only copy of its rows, and its predecessor "
+            + "{PrevLeaf} may still pass reads and writes on to it, for example after a division whose link to the parent is still owed. "
+            + "Write a key of that range again, which links such a leaf, and repeat the audit. If the leaf is still reported, leave it in place.",
+            MyShardIndex,
+            TreeId,
+            leafId,
+            probe.LowKeyInclusive ?? "(unbounded)",
+            probe.HighKeyExclusive ?? "(unbounded)",
+            prevId,
+            unverifiedKey is null ? "its key range" : $"key '{unverifiedKey}'");
 }

@@ -155,6 +155,7 @@ public sealed partial class IncrementalDeltaCollectorTests
         {
             TreeId = "orders",
             Kind = MutationKind.Set,
+            Value = [1],
             Key = "k1",
             OriginClusterId = "cluster-neg",
             Timestamp = new HybridLogicalClock { WallClockTicks = -50L },
@@ -241,6 +242,29 @@ public sealed partial class IncrementalDeltaCollectorTests
         Assert.That(entries.Single(e => e.Key == "own").OriginClusterId, Is.Null);
     }
 
+    /// <summary>Issue #7106: the record of a counter's change has no value, or a batch's value and the change.</summary>
+    [TestCase("inside", false, true)]
+    [TestCase("inside", true, true)]
+    [TestCase("outside", false, false)]
+    public void OnEntry_a_change_of_a_crdt_value_in_scope_requires_a_full_backup(string key, bool hasValue, bool isFull)
+    {
+        var collector = MakeCollector(startInclusive: "a", endExclusive: "m");
+
+        collector.OnEntry(MakeEntry(new LatticeMutation
+        {
+            TreeId = "orders",
+            Kind = MutationKind.Set,
+            Key = key,
+            Value = hasValue ? [1] : null,
+            Delta = [2],
+            Mode = LatticeMergeMode.GCounter,
+        }));
+
+        Assert.That(collector.RequiresFullFallback, Is.EqualTo(isFull));
+        Assert.That(collector.FullFallbackReason, isFull ? Does.Contain("counter") : Is.Null);
+        Assert.That(collector.KeyDescriptors, Is.Empty);
+    }
+
     [Test]
     public void OnEntry_positive_origin_ticks_are_stored_as_high_water()
     {
@@ -251,6 +275,7 @@ public sealed partial class IncrementalDeltaCollectorTests
         {
             TreeId = "orders",
             Kind = MutationKind.Set,
+            Value = [1],
             Key = "k2",
             OriginClusterId = "cluster-pos",
             Timestamp = new HybridLogicalClock { WallClockTicks = 77L },
@@ -272,6 +297,7 @@ public sealed partial class IncrementalDeltaCollectorTests
         {
             TreeId = "orders",
             Kind = MutationKind.Set,
+            Value = [1],
             Key = "k-high",
             OriginClusterId = "cluster-c",
             Timestamp = new HybridLogicalClock { WallClockTicks = 200L },
@@ -280,6 +306,7 @@ public sealed partial class IncrementalDeltaCollectorTests
         {
             TreeId = "orders",
             Kind = MutationKind.Set,
+            Value = [1],
             Key = "k-low",
             OriginClusterId = "cluster-c",
             Timestamp = new HybridLogicalClock { WallClockTicks = 5L },

@@ -38,7 +38,10 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <para>
 /// <b>Never deferred.</b> Only the coverage-lag timer's drives consult the gate. The
 /// tick's own bank step, the deactivation checkpoint persist, coverage capture, pin
-/// publish and activation replays do not.
+/// publish and activation replays do not. Nor does the link of a division whose report was
+/// lost: the capture a drive ends in makes it, so a deferred drive makes it itself
+/// (issue #7072). Nor does the read a leaf owes above the head it opened at: until then it
+/// may answer without an acknowledged write (issue #6979).
 /// </para>
 /// <para>
 /// <b>Residency.</b> A deferred drive is owed only in this activation's memory, so a leaf
@@ -65,6 +68,9 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>The coverage-lag tick's arm label for a stalled-checkpoint drive found by the fast stall check (#6145).</summary>
     internal const string FastStalledDriveArm = "arm=stalled-drive-fast";
+
+    /// <summary>The coverage-lag tick's arm label for the read a leaf owes above the head it opened at (#6979), which never yields.</summary>
+    internal const string OwedReadArm = "arm=owed-read";
 
     /// <summary>Whether <see cref="_estateLoadGate"/> and <see cref="_estateLoadTargets"/> have been resolved.</summary>
     private bool _estateLoadSheddingResolved;
@@ -207,6 +213,29 @@ internal sealed partial class BPlusLeafGrain
             if (_diagShedDeferralsThisActivation++ == 0)
                 AwaitDiagnostics.Event("leaf.drive.shed.first-deferral", context.GrainId, string.Concat("tree=", state.State.TreeId ?? "-", " ", arm));
             _diagLastShedArm = arm;
+        }
+    }
+
+    /// <summary>
+    /// Has the shard root link a division whose report was lost, as the snapshot capture of
+    /// the deferred drive would have. The failed appends that lose a report are also what
+    /// makes the storage shed, so without this the parent would miss the new leaf for as
+    /// long as the drive is deferred.
+    /// </summary>
+    private async Task LinkDivisionDespiteSheddingAsync()
+    {
+        if (!HasUnlinkedSplit || _splitGate.CurrentCount == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            await LinkCaptureSplitAsync(UnlinkedSplitResult());
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            LogDivisionRequestFault(ex);
         }
     }
 

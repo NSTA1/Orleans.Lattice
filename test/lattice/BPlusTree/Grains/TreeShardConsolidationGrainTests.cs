@@ -1,6 +1,7 @@
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
+using NSubstitute.Extensions;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
@@ -49,6 +50,8 @@ public partial class TreeShardConsolidationGrainTests
         public required IShardRootGrain Survivor { get; init; }
         public required CallLog Log { get; init; }
         public required FakeTimeProvider Clock { get; init; }
+        public required IReminderRegistry Reminders { get; init; }
+        public required ITimerRegistry Timers { get; init; }
 
         /// <summary>
         /// Live view of the map the fake registry currently holds. Read through
@@ -94,7 +97,8 @@ public partial class TreeShardConsolidationGrainTests
         ShardMap? existingMap = null,
         FakePersistentState<TreeShardConsolidationState>? existingState = null,
         IReadOnlyList<Dictionary<string, LwwValue<byte[]>>>? leafEntries = null,
-        LatticeOptions? options = null)
+        LatticeOptions? options = null,
+        ILatticeMergeModeResolver? mergeModes = null)
     {
         var log = new CallLog();
 
@@ -105,7 +109,9 @@ public partial class TreeShardConsolidationGrainTests
         // activation's service provider, so a test that drives StartAsync
         // end-to-end needs a timer registry wired in.
         var services = Substitute.For<IServiceProvider>();
-        services.GetService(typeof(ITimerRegistry)).Returns(Substitute.For<ITimerRegistry>());
+        var timers = Substitute.For<ITimerRegistry>();
+        services.GetService(typeof(ITimerRegistry)).Returns(timers);
+        services.GetService(typeof(ILatticeMergeModeResolver)).Returns(mergeModes);
         context.ActivationServices.Returns(services);
 
         var grainFactory = Substitute.For<IGrainFactory>();
@@ -163,6 +169,8 @@ public partial class TreeShardConsolidationGrainTests
             .Returns(_ => { log.Record("donor.Retire"); return Task.CompletedTask; });
         donor.AbortSplitAsync()
             .Returns(_ => { log.Record("donor.AbortSplit"); return Task.CompletedTask; });
+        survivor.FenceMovedSlotsAsync(Arg.Any<int[]>(), Arg.Any<int[]>(), Arg.Any<int>())
+            .Returns(_ => { log.Record("survivor.Seal"); return Task.CompletedTask; });
         survivor.ReclaimSlotsAsync(Arg.Any<int[]>(), Arg.Any<int>())
             .Returns(ci => { log.Record("survivor.ReclaimSlots"); return Task.FromResult(((int[])ci[0]).Length); });
         survivor.MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>())
@@ -211,6 +219,8 @@ public partial class TreeShardConsolidationGrainTests
             Survivor = survivor,
             Log = log,
             Clock = clock,
+            Reminders = reminderRegistry,
+            Timers = timers,
             PersistedMapAccessor = () => persistedMap,
             SetPersistedMap = m => persistedMap = m,
         };
@@ -271,6 +281,12 @@ public partial class TreeShardConsolidationGrainTests
                 LowKeyInclusive = DonorLeafResumeKey(index),
                 HighKeyExclusive = index + 1 < leafIds.Length ? DonorLeafResumeKey(index + 1) : null,
             }));
+            // As in production, the last leaf says where it begins too (issue #7098).
+            leaf.Configure().GetKeyRangeAndNextSiblingAsync().Returns(async _ => new LeafChainLink
+            {
+                KeyRange = await leaf.Separate().GetKeyRangeAsync(),
+                NextSibling = await leaf.GetNextSiblingAsync(),
+            });
             donor.GetLeafIdForKeyAsync(DonorLeafResumeKey(index))
                 .Returns(Task.FromResult<GrainId?>(leafIds[index]));
             leaves[i] = leaf;

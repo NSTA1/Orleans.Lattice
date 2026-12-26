@@ -1,0 +1,14 @@
+# Pairs with NoneMissed. The marker transfer alone does not hold them.
+MODULE: DivisionForgetsTheNames
+TARGET: NoneMissed
+CLASS: Invariant
+SUMMARY: a leaf that divides again hands on its markers and not the names from its snapshot
+PERTURBS: DivideAgain
+
+--- FIND
+    /\ names' = names
+    /\ UNCHANGED <<shape, batch,
+--- REPLACE
+    /\ names' = {}
+    /\ UNCHANGED <<shape, batch,
+--- END

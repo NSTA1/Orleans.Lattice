@@ -126,6 +126,13 @@ internal sealed class LatticeOptionsValidator : IValidateOptions<LatticeOptions>
                 + $"rather than treated as disabled - set {nameof(LatticeOptions.ShardHealingEnabled)} to false to "
                 + "switch automatic over-split healing off).");
         }
+        if (options.RangeDeleteWindowIdleTimeout < TimeSpan.Zero)
+        {
+            return ValidateOptionsResult.Fail(
+                $"{nameof(LatticeOptions.RangeDeleteWindowIdleTimeout)} must be greater than or equal to zero "
+                + "(zero opens no range-delete window, so each range delete writes markers of its own; a positive "
+                + "value is how long a window outlives the last range delete that used it).");
+        }
         if (options.ShardHealingCooldown < TimeSpan.Zero)
         {
             return ValidateOptionsResult.Fail(

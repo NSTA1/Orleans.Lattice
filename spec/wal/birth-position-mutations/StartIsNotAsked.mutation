@@ -1,0 +1,14 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: StartIsNotAsked
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: an opening does not ask whether the log still reaches down to where it starts
+
+--- FIND
+    \/ AsksFromNothing /\ Missing(Held)
+    \/ Start2 >= 0 /\ Missing(Start2)
+
+--- REPLACE
+    \/ AsksFromNothing /\ Missing(Held)
+
+--- END

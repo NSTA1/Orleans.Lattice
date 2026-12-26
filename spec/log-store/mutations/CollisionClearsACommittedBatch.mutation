@@ -1,0 +1,12 @@
+# Pairs with ConfirmedKept.
+MODULE: CollisionClearsACommittedBatch
+TARGET: ConfirmedKept
+CLASS: Invariant
+SUMMARY: a batch that finds its place taken clears whatever is there
+PERTURBS: RowsCollide
+
+--- FIND
+    /\ IF MayClear(w)
+--- REPLACE
+    /\ IF TRUE \* MUTATION
+--- END

@@ -1,0 +1,14 @@
+# Pairs with EveryRowArrives.
+MODULE: NothingIsGivenBack
+TARGET: EveryRowArrives
+CLASS: Invariant
+SUMMARY: the donor retires without giving back what a tombstone refused
+PERTURBS: Retire
+
+--- FIND
+    /\ surv' = [k \in Keys |-> IF k \in refused /\ Newest(k) = 3 THEN "new" ELSE surv[k]]
+
+--- REPLACE
+    /\ surv' = surv
+
+--- END

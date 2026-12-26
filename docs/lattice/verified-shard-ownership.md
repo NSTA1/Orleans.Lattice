@@ -16,7 +16,7 @@ stays bound to the physical copy it prepared on. Ownership is what keeps all of
 that consistent: at every moment each key has exactly one place that answers for
 it, and no move loses or resurrects a value.
 
-This document describes the formal coverage of that ownership protocol: five TLA+
+This document describes the formal coverage of that ownership protocol: TLA+
 modules checked by TLC, the pure cores production is routed through, and the
 Coyote models that check those cores. It is an assurance document; the runtime
 behaviour it protects is documented in the pages linked above.
@@ -52,6 +52,11 @@ reader is most likely to over-read are these.
   the previous copy before it decides (#4689, fixed).
 - **Other alias moves are not modelled.** An explicit alias change and schema
   remediation move the alias too, and neither is covered here.
+- **The reuse of a purged tree's id has its own module.** A router can still hold
+  the purged tree's map when a new tree is created under the same id.
+  `ShardOwnershipReuse` checks that every shard of the new tree refuses such a
+  router before it writes anything (#6903, fixed). It assumes that every silo
+  has that fix: while an older one is in the cluster, such a router is still served.
 - **A shard fold is modelled twice.** In `ShardOwnership`, a fold, from
   over-split healing or a shrinking reshard, opens the split's shadow-write
   window and takes the split's own sweep, freeze and commit. Until #5125 the
@@ -66,8 +71,37 @@ reader is most likely to over-read are these.
   copy is an aliased tree's target, and a fold keyed by the copy's own id,
   which committed onto a row no router reads, is refused (#6083, fixed), and
   every fold committed onto the logical row is mirrored onto the copy's own
-  row, which a router addressed by the copy reads (#6089, fixed).
+  row, which a router addressed by the copy reads (#6089, fixed). And it models what
+  an atomic batch leaves on a shard that owns none of its keys, and what a scan and a
+  later fold onto that shard make of it (#6990, #6991, fixed).
   `ShardOwnershipRetention` still models only the split.
+- **Range deletes have a module of their own.** No shard refuses a range delete, so
+  the rules that keep every other call right do not cover it.
+  `ShardOwnershipRangeDelete` checks one beside two moves of a slot, together with
+  what clients write after it and with tombstone compaction (#6962, #6963, #6974,
+  #6976, #6978, #6981, all fixed). One of the writes can be an atomic batch that another cluster
+  sent (#7065, fixed). It assumes that clocks agree; [consistency](consistency.md)
+  names the one case where that matters.
+- **An atomic batch beside a fold onto a sealed slot has a module of its own.**
+  A survivor that gave a slot away refuses it until the fold ends, and used to refuse the
+  batches on its keys too (#6987, fixed). `ShardOwnershipAdmission` checks that it can take
+  the prepares of the fold it has admitted, and no others, and that a commit delivers its
+  values to the shard their slot has moved to (#6991, fixed). It also checks that the
+  clean-up of a fold spares a value that an open batch has just stored (#7001, fixed). It takes
+  a batch to be over within an hour; [#7023](https://github.com/NSTA1/Orleans.Lattice/issues/7023)
+  has the cases in which that does not hold.
+- **A leaf that divides while its shard is folded has a module of its own.** The shard of
+  `ShardOwnershipFold` has no leaves. `FoldComparison` checks that the clean-up at the end of a
+  fold deletes no key that has just moved to a new leaf (#7098, fixed before any release).
+- **A counter that is deleted while it moves has a module of its own.** A copy that
+  lacks an amount can be too old to have it, or the amount can have been deleted.
+  `ShardOwnershipCounter` checks that no copy, no second reading of the log and no
+  opening of a leaf brings a deleted amount back or loses an acknowledged one (#7036,
+  #7050, #7061, #7077, #7079, #7080, all fixed). It follows one counter between two shards,
+  and leaves the clean-up of deleted rows out
+  ([#7078](https://github.com/NSTA1/Orleans.Lattice/issues/7078)). Where the counter
+  comes back to a shard that still holds its old row, the module models the intended design
+  ([#7049](https://github.com/NSTA1/Orleans.Lattice/issues/7049)).
 - **Cross-cluster replication is not modelled.** Unlike the
   [atomic-commit protocol](verified-atomic-commit.md#the-replicated-half), whose
   replicated half has its own module, shard ownership's has no formal artefact.
@@ -96,6 +130,18 @@ reader is most likely to over-read are these.
 | `CommittedBatchOnBoundCopy` | A committed atomic write holds prepared buckets only on the copy it is bound to: every copy it re-bound away from was discarded. | `ShardOwnershipCutover` |
 | `SagaSettles` | An atomic write settles however a restore and its revert interleave with it. | `ShardOwnershipCutover` |
 | `MigrationCompletes` | A split or a shard fold that opened its window finishes, across a fold back onto the split's source. | `ShardOwnershipFold`, which also checks `UniqueOwner`, `NoKeyLost`, `NoResurrection`, `AtomicOnOwner`, `OwnerMonotonic`, `SagaCompletes` and `RoutingConverges` across the round trip |
+| `NoStrayRows` | A batch, a split and a fold leave no live row in view on a shard that neither owns its key nor is being given it. | `ShardOwnershipFold` |
+| `DeletedKeyGone`, `NoOldValue`, `ScanShowsNoOldValue` | A key a range delete removed stays gone, and no older value comes back, by key or in a scan, however its slot moves. While two shards are being merged, a scan can still show the value of an atomic batch (#7069). | `ShardOwnershipRangeDelete`; `ShardOwnershipFold` checks the scan beside atomic batches |
+| `WriteKept` | A write made after a range delete took effect is kept. | `ShardOwnershipRangeDelete` |
+| `DeleteSettles`, `CountedOnce` | A range delete ends, and counts a key once. The count can be wrong for a key whose slot moves meanwhile. | `ShardOwnershipRangeDelete` |
+| `RunningFoldAccepts`, `AdmissionEnds` | A fold does not refuse the atomic writes on the keys it moves, and the permission for that ends with the fold. | `ShardOwnershipAdmission` |
+| `CommittedBatchSeen`, `AcknowledgedKept`, `NothingLeftInView` | A committed batch is seen whole and is kept, and no other shard shows the key, whatever moves its slot meanwhile. | `ShardOwnershipAdmission` |
+| `MoveEnds`, `BatchEnds` | A split or a fold ends, and so does an atomic write on a key it moves. | `ShardOwnershipAdmission` |
+| `NoLiveKeyIsDeleted`, `EveryRowArrives`, `ForgottenKeysGo`, `MergeEnds` | A fold brings every key over and deletes only what the retiring shard has deleted, also while a leaf of that shard divides, and it ends. | `FoldComparison` |
+| `SeededInMap` | A call that a re-created tree refuses creates nothing on a shard outside the new tree's map. | `ShardOwnershipReuse`, which also checks `UniqueOwner` and `NoKeyLost` for the re-created tree |
+| `DeletedStaysDeleted`, `OpeningBringsNothingBack`, `LogBringsNothingBack` | A deleted amount of a counter is not shown again, neither on the open leaf nor after it opens from a snapshot or from the whole log. | `ShardOwnershipCounter` |
+| `IncreasesCount`, `OpeningLosesNothing`, `LogLosesNothing` | An acknowledged increase counts in the same three cases, unless a delete may have come after it. | `ShardOwnershipCounter` |
+| `DivisionHandsOnTheCopy` | A new leaf knows of a counter what the leaf that divided knew. | `ShardOwnershipCounter` |
 
 Every property has a mutation that breaks it: the full-bound clean control
 holds and the targeted mutant fails. If the mutant cfg differs, the clean source
@@ -104,7 +150,7 @@ TypeOK plus the named target; separate base/variant runs check their full cfgs.
 A declared deadlock override adds a deadlock-on mutant control. See the
 [controlled-experiment format](../../spec/atomic-commit/mutations/README.md#each-mutation-is-a-controlled-experiment-not-a-red-run).
 Every action in
-each module is perturbed by at least one mutation. All five run in CI through
+each module is perturbed by at least one mutation. All of them run in CI through
 `TlcModelCheckTests`.
 
 ## Defects the coverage found

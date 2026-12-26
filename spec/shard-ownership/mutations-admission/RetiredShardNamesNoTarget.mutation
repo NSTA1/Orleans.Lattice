@@ -1,0 +1,13 @@
+# Pairs with AcknowledgedKept. The owner has lost its prepare and is folded away while the commit is
+# on its way. The value is dropped, and the survivor was told of the commit without one.
+MODULE: RetiredShardNamesNoTarget
+TARGET: AcknowledgedKept
+CLASS: Invariant
+SUMMARY: a retired shard answers a commit with nothing to do
+
+--- FIND
+Names(s) == IF Frozen(s) THEN dst ELSE sealed[s]
+--- REPLACE
+\* MUTATION: a retired shard has nothing to say.
+Names(s) == IF Frozen(s) THEN dst ELSE IF s \in retired THEN 0 ELSE sealed[s]
+--- END

@@ -1,0 +1,15 @@
+# Pairs with SnapshotIsWhole. The store is replaced after the first part. The second part becomes the
+# first, and the commit stores a snapshot without the rows of the part before it.
+MODULE: LostStoreCountsFromZero
+TARGET: SnapshotIsWhole
+CLASS: Invariant
+SUMMARY: reproduces production before #7000 was fixed: the leaf does not look at the place at which a part was stored
+PERTURBS: SendPart
+
+--- FIND
+          /\ IF place = next
+
+--- REPLACE
+          /\ IF TRUE
+
+--- END

@@ -414,6 +414,13 @@ internal sealed class ShardRootState
     /// </summary>
     [Id(29)] public Guid? IncarnationLineage { get; set; }
 
+    /// <summary>
+    /// The shard fold whose saga prepares this shard takes into slots it still has sealed
+    /// (issue #6987), or <see langword="null"/>. An earlier version ignores and may drop it; the
+    /// prepares are then refused, as on that version, until the fold's coordinator repeats it.
+    /// </summary>
+    [Id(30)] public FoldAdmission? FoldAdmission { get; set; }
+
     // [Id(25)] RESERVED: the retired shard-wide LeafClearsBegun flag (issue #4700).
     // State persisted by an older silo still carries it; never reuse this slot.
 }

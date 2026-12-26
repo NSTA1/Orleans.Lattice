@@ -310,6 +310,8 @@ internal sealed partial class ShardRootGrain
             RequestContext.Get(LatticeEventConstants.RoutedLogicalTreeIdRequestContextKey) is string { Length: > 0 } routedLogical
                 ? routedLogical
                 : TreeId);
+        // A name this shard received is not passed on; ForwardPrepareAsync sets its own (issue #6987).
+        using var fold = LatticeFoldOperationContext.With(null);
         var timeout = (await GetOptionsAsync()).ShardForwardTimeout;
         if (timeout == Timeout.InfiniteTimeSpan)
         {

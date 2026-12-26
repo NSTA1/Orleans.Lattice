@@ -1,0 +1,12 @@
+# Pairs with AcknowledgedKept.
+MODULE: AbortAcknowledged
+TARGET: AcknowledgedKept
+CLASS: Invariant
+SUMMARY: an aborted batch is acknowledged
+PERTURBS: Complete
+
+--- FIND
+    /\ latest' = IF sg = "committed" THEN Newer(latest, Batch) ELSE latest
+--- REPLACE
+    /\ latest' = Newer(latest, Batch)
+--- END

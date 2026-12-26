@@ -1,0 +1,17 @@
+# Pairs with AcknowledgedWorkRecoverable. The snapshot lands after the attempt has applied the
+# record it lacks, and the leaf no longer keeps that record.
+MODULE: SecondAttemptForgetsOffer
+TARGET: AcknowledgedWorkRecoverable
+CLASS: Invariant
+SUMMARY: a second replay attempt forgets the coverage of a snapshot that was offered before it and may still land
+PERTURBS: AttemptAgain
+
+--- FIND
+    /\ faults' = faults + 1
+    /\ UNCHANGED <<up, claimed, row, snap, arrived,
+--- REPLACE
+    /\ faults' = faults + 1
+    \* MUTATION: only the loaded snapshot counts.
+    /\ claimed' = snap.cov
+    /\ UNCHANGED <<up, row, snap, arrived,
+--- END

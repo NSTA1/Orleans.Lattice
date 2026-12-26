@@ -376,8 +376,15 @@ internal sealed partial class BPlusLeafGrain
     /// loads cache rows only and never repopulates <c>_pendingTx</c>, so a
     /// banked frontier ABOVE an unresolved prepare would resume past a prepare
     /// the next activation cannot reconstruct. Because the ceiling is clamped
-    /// below the earliest unresolved prepare, no unresolved prepare can ever lie
-    /// below a banked frontier and the re-read necessarily re-reads it.
+    /// below the earliest unresolved prepare THAT IS NOT RECORDED, every unresolved
+    /// record below a banked frontier stands in the row's
+    /// <c>UnresolvedReplayWork</c> (issue #2165), and the snapshot names it as missing.
+    /// </para>
+    /// <para>
+    /// It outlives an attempt to open the leaf, as does the checkpoint in memory, while the next
+    /// attempt reads from the WAL start again. So that attempt keeps the recorded entries up to
+    /// here (<see cref="UnanchoredCoverageFor"/>, issue #7019): dropped as "read again anyway",
+    /// they were missing from a snapshot taken before that reading had come so far, and lost.
     /// </para>
     /// </summary>
     private long[]? _coldReplayFrontierByPartition;
@@ -457,19 +464,22 @@ internal sealed partial class BPlusLeafGrain
     private long[] BuildUnanchoredCoverage(int partitionCount)
     {
         var offsets = new long[ResolveCoveragePartitionCount(partitionCount)];
-        var entry = _coldRebuildEntryCheckpoints;
         for (var p = 0; p < offsets.Length; p++)
-        {
-            var current = GetCurrentCheckpointForPartition(p);
-            var held = entry is null
-                ? GetPersistedCheckpointForPartition(p)
-                : p < entry.Length ? entry[p] : -1L;
-            offsets[p] = held < 0 || current > held
-                ? current
-                : ColdReplayFrontierForPartition(p);
-        }
+            offsets[p] = UnanchoredCoverageFor(p);
 
         return offsets;
+    }
+
+    /// <summary>What <see cref="BuildUnanchoredCoverage"/> claims for <paramref name="partition"/>.</summary>
+    private long UnanchoredCoverageFor(int partition)
+    {
+        var current = GetCurrentCheckpointForPartition(partition);
+        var held = _coldRebuildEntryCheckpoints is not { } entry
+            ? GetPersistedCheckpointForPartition(partition)
+            : partition < entry.Length ? entry[partition] : -1L;
+        return held < 0 || current > held
+            ? current
+            : ColdReplayFrontierForPartition(partition);
     }
 
     /// <summary>
@@ -1614,6 +1624,11 @@ internal sealed partial class BPlusLeafGrain
             ObserveSnapshotCaptureDecline(LatticeMetrics.SnapshotDeclineNoTreeId);
             return;
         }
+        if (!await MayStoreReplayProgressAsync())
+        {
+            ObserveSnapshotCaptureDecline(LatticeMetrics.SnapshotDeclineNoCoverageClaim);
+            return;
+        }
 
         // The "nothing applied" sentinel (-1) means the leaf has not
         // yet absorbed any WAL entry into its projection; capturing
@@ -1919,7 +1934,21 @@ internal sealed partial class BPlusLeafGrain
                 await TrySplitForByteOverflowAsync(resolved.MaxLeafKeys, resolved.MaxLeafBytes);
             }
 
+            await StoreReplayWorkBeforeCaptureAsync();
+
             captureStartedAt = Stopwatch.GetTimestamp();
+
+            // A projection rebuild or a clear discards this activation's rows, so what is
+            // left in the cache proves nothing about the log (issue #6961). A starvation
+            // drive that overlaps a rebuild replays only the records a trimmed log still
+            // serves and reaches its head, so a capture here would claim full coverage and
+            // replace the stored snapshot that held the rest. Tested after the last await
+            // before the rows are copied; the next activation captures as usual.
+            if (_replayBarrierRetired || _openingGivenUp)
+            {
+                ObserveSnapshotCaptureDecline(LatticeMetrics.SnapshotDeclineNoCoverageClaim);
+                return;
+            }
 
             if (_warmRescueInFlight && CheckWarmRescue(partitionCount, captureOwned: true) is { } rescueDecline)
             {
@@ -1946,6 +1975,26 @@ internal sealed partial class BPlusLeafGrain
                 ?? (_cacheUnanchored
                     ? BuildUnanchoredCoverage(partitionCount)
                     : BuildCheckpointCoverage(partitionCount, checkpoint));
+            if (!WithdrawClaimsBelowOldestRecord(perPartitionOffsets))
+            {
+                ObserveSnapshotCaptureDecline(LatticeMetrics.SnapshotDeclineNoCoverageClaim);
+                return;
+            }
+
+            // The recorded replay work these rows do and do not hold, read in this same
+            // turn for the same reason (issue #6964).
+            HoldClaimBelowUnstoredReplayWork(perPartitionOffsets);
+            HoldClaimBelowDeletesOverWrites(perPartitionOffsets);
+            var unappliedRecords = CollectUnappliedReplayRecords(perPartitionOffsets);
+            var deletesUnderRows = CaptureDeletesUnderRows();
+            var rowsOfOtherShards = CaptureRowsOfOtherShards();
+            var copiesUnderRows = CaptureCopiesUnderRows();
+            var carriedPreparesUpTo = CaptureCarriedPreparesUpTo();
+            var batchesOpenElsewhere = CaptureBatchesOpenElsewhere();
+            var deletesUnknownUpTo = _deletesUnknownUpTo;
+            var replayWorkHeld = _replayWorkAwaitingSnapshot?.ToArray();
+            var handOnsHeld = _handOns;
+            var offeredBefore = OfferSnapshotCoverage(perPartitionOffsets);
             var cacheRows = Cache.EnumerateRows();
             var rowCount = Cache.Count;
             var buffer = ArrayPool<LeafSnapshotRow>.Shared.Rent(rowCount);
@@ -2023,7 +2072,8 @@ internal sealed partial class BPlusLeafGrain
                                     new ReadOnlySpan<LeafSnapshotRow>(buffer, start, runLength));
                                 stagedSegmentCount++;
                                 largestStagedFrameBytes = Math.Max(largestStagedFrameBytes, frame.LongLength);
-                                await snapshotGrain.StageSnapshotSegmentAsync(frame, runLength, cancellationToken);
+                                ThrowIfStagedRunRestarted(
+                                    await snapshotGrain.StageSnapshotSegmentAsync(frame, runLength, cancellationToken), stagedSegmentCount - 1);
 
                                 start = i;
                                 runLength = 0;
@@ -2038,7 +2088,8 @@ internal sealed partial class BPlusLeafGrain
                             new ReadOnlySpan<LeafSnapshotRow>(buffer, start, runLength));
                         stagedSegmentCount++;
                         largestStagedFrameBytes = Math.Max(largestStagedFrameBytes, tail.LongLength);
-                        await snapshotGrain.StageSnapshotSegmentAsync(tail, runLength, cancellationToken);
+                        ThrowIfStagedRunRestarted(
+                            await snapshotGrain.StageSnapshotSegmentAsync(tail, runLength, cancellationToken), stagedSegmentCount - 1);
                     }
                     else
                     {
@@ -2106,6 +2157,13 @@ internal sealed partial class BPlusLeafGrain
                 // rather than re-walking every row at capture time.
                 SnapshotBytes = Cache.StateBytes,
                 SnapshotOffsetsByPartition = perPartitionOffsets,
+                UnappliedReplayRecords = unappliedRecords,
+                DeletesUnderRows = deletesUnderRows,
+                DeletesUnknownUpTo = deletesUnknownUpTo,
+                RowsOfOtherShards = rowsOfOtherShards,
+                CopiesUnderRows = copiesUnderRows,
+                CarriedPreparesUpTo = carriedPreparesUpTo,
+                BatchesOpenElsewhere = batchesOpenElsewhere,
             };
 
             // Record what the store KEPT, never what this capture offered it
@@ -2145,6 +2203,7 @@ internal sealed partial class BPlusLeafGrain
                 // what it did not do is advance durability, which surfaces as
                 // the pin not moving rather than as a storage failure.
                 LogSnapshotCaptureDeclinedByStore(stagedSegmentCount > 0);
+                WithdrawSnapshotOffer(offeredBefore);
                 captureSucceeded = true;
                 return;
             }
@@ -2178,8 +2237,15 @@ internal sealed partial class BPlusLeafGrain
             // tail reads to republish the pin after a capture landed, since its
             // cursor report ran before this capture (issue #3599).
             RecordDurableSnapshotCoverage(blob);
+            ReleaseReplayWorkHeldBySnapshot(replayWorkHeld);
+            _handOnsStored = Math.Max(_handOnsStored, handOnsHeld);
             _snapshotKeptRevision++;
             captureSucceeded = true;
+            if (_storeKeepsUnappliedReplayRecords != true
+                && (unappliedRecords.Length > 0 || HasReplayWorkAwaitingSnapshot))
+            {
+                await LearnWhetherStoreKeepsUnappliedReplayRecordsAsync(snapshotGrain, cancellationToken);
+            }
         }
         finally
         {
@@ -2196,6 +2262,22 @@ internal sealed partial class BPlusLeafGrain
             // - not a spike, not a zero - and was indistinguishable from one
             // that had never attempted a capture.
             ObserveSnapshotCaptureAttempt(captureSucceeded, cancellationToken, captureStartedAt);
+        }
+    }
+
+    /// <summary>
+    /// Gives a staged capture up when the store stored a segment at another index than the one
+    /// this leaf sent (issue #7000). The store counts a run in memory only, so an activation that
+    /// replaced it part-way starts again at zero. A commit would then publish the rest of the
+    /// rows as the whole snapshot, under the full coverage, and retire the previous one.
+    /// </summary>
+    private void ThrowIfStagedRunRestarted(int storedAt, int sent)
+    {
+        if (storedAt != sent)
+        {
+            throw new InvalidOperationException(
+                $"The snapshot store of leaf '{context.GrainId}' stored segment {sent} of a capture at index {storedAt}: "
+                + "its activation was replaced part-way and no longer has the segments before it. The capture is given up; the next one starts again.");
         }
     }
 
@@ -2686,9 +2768,10 @@ internal sealed partial class BPlusLeafGrain
         // partition's current checkpoint against its recorded durable coverage
         // so no partition can be starved of capture, and so a projection that
         // is already fully covered still short-circuits without a redundant
-        // byte-identical blob write.
+        // byte-identical blob write. Applied replay work the stored snapshot
+        // lacks needs one too (issue #6964).
         var recheckPartitionCount = Math.Max(1, resolved.WalPartitions);
-        var anyPartitionNeedsCapture = false;
+        var anyPartitionNeedsCapture = HasReplayWorkAwaitingSnapshot || HasHandOnToStore;
         for (var p = 0; p < recheckPartitionCount; p++)
         {
             if (GetCurrentCheckpointForPartition(p) > DurableSnapshotCoverageForPartition(p))
@@ -2871,7 +2954,9 @@ internal sealed partial class BPlusLeafGrain
         // held. The one shape that could make a -1 rebuild unfaithful - a trimmed
         // WAL prefix with no covering snapshot - throws at activation (the #945
         // fall-off guard) before signal (b) is ever latched.
-        if (!_checkpointAdvancedThisActivation && !_cacheRebuiltFromWalStartThisActivation)
+        // Rows handed on need a new snapshot although neither has happened (issue #7085). The leaf had read its
+        // log when it handed them on, and stores the coverage it opened with.
+        if (!_checkpointAdvancedThisActivation && !_cacheRebuiltFromWalStartThisActivation && !HasHandOnToStore)
         {
             // Instrument the decline (issue #3185). This gate is the minting site
             // of the frozen floor-holder population: a leaf declining here while
@@ -2894,7 +2979,7 @@ internal sealed partial class BPlusLeafGrain
         // not hit this gap) short-circuits here with no allocation.
         var resolved = await GetOptionsAsync();
         var partitionCount = Math.Max(1, resolved.WalPartitions);
-        var anyPartitionNeedsCapture = false;
+        var anyPartitionNeedsCapture = HasReplayWorkAwaitingSnapshot || HasHandOnToStore;
         for (var p = 0; p < partitionCount; p++)
         {
             if (GetCurrentCheckpointForPartition(p) > DurableSnapshotCoverageForPartition(p))
@@ -3116,16 +3201,22 @@ internal sealed partial class BPlusLeafGrain
     /// <see cref="OnCheckpointStallFastTickAsync"/> (issue #6145).
     /// </summary>
     /// <param name="cancellationToken">Cancelled on deactivation.</param>
-    internal Task OnCoverageLagTimerFireAsync(CancellationToken cancellationToken)
+    internal async Task OnCoverageLagTimerFireAsync(CancellationToken cancellationToken)
     {
+        if (OwesReadAboveGap() && await TryDriveReadOwedAboveGapAsync(cancellationToken))
+        {
+            return;
+        }
+
         if (_coverageLagFiresSinceFullPass == 0 || _coverageLagFiresSinceFullPass >= _coverageLagFullPassEvery)
         {
             _coverageLagFiresSinceFullPass = 1;
-            return OnCoverageLagTimerTickAsync(cancellationToken);
+            await OnCoverageLagTimerTickAsync(cancellationToken);
+            return;
         }
 
         _coverageLagFiresSinceFullPass++;
-        return OnCheckpointStallFastTickAsync(cancellationToken).AsTask();
+        await OnCheckpointStallFastTickAsync(cancellationToken);
     }
 
     /// <summary>
@@ -4110,6 +4201,7 @@ internal sealed partial class BPlusLeafGrain
             throw new InvalidOperationException("Cannot replace a leaf cache while its warm stale-cache rescue is persisting.");
         _snapshotLoadFailedThisAttempt = false;
         _snapshotLoadFaultThisAttempt = null;
+        _loadedSnapshotOvertaken = false;
         _warmCacheHydrations++;
         if (state.State.TreeId is null)
         {
@@ -4159,6 +4251,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         LeafSnapshotBlob? blob;
+        var keptWhenRead = _snapshotKeptRevision;
         try
         {
             var snapshotGrain = grainFactory.GetGrain<ILeafSnapshotStorageGrain>(leafKey);
@@ -4411,7 +4504,12 @@ internal sealed partial class BPlusLeafGrain
             // INTO the tree being replayed - the call the #2082 note describes as
             // most likely to fault on exactly the saturated tree where declining
             // costs the most.
-            if (Cache.Count > 0 && !await AnyPartitionWalPrefixTrimmedAsync(cancellationToken))
+            //
+            // Nor is it a cache to preserve unless it was complete once, or is a cold rebuild's
+            // partial remains, which replay from the start again (issue #6985).
+            if (Cache.Count > 0
+                && (_cacheAnchored || _coldRebuildPending)
+                && !await AnyPartitionWalPrefixTrimmedAsync(cancellationToken))
             {
                 return false;
             }
@@ -4441,6 +4539,16 @@ internal sealed partial class BPlusLeafGrain
         // every row before it writes, so a partially hydrated leaf can never
         // stamp coverage for rows it does not hold.
         var hydrationOptions = await GetOptionsAsync();
+        if (_snapshotKeptRevision != keptWhenRead)
+        {
+            _loadedSnapshotOvertaken = true;
+            return false;
+        }
+
+        // From here the rows go. No caller can store a snapshot while they are being replaced:
+        // without the advances forgotten here its claim falls below what is stored. One already
+        // on its way may still be kept, but it strikes only records noted as applied, and none is.
+        ForgetWhatTheRowsHeld();
         var attached = false;
         if (hydrationOptions.LeafPartialHydrationEnabled
             && blob.HasBinaryRowPayload()
@@ -4470,6 +4578,7 @@ internal sealed partial class BPlusLeafGrain
         // are segmented. An ordinary leaf's path is unchanged byte for byte.
         if (!attached && blob.IsSegmented())
         {
+            _cacheAnchored = false;
             Cache.Clear();
             var segmentGrain = grainFactory.GetGrain<ILeafSnapshotStorageGrain>(leafKey);
             long foldedRows = 0;
@@ -4650,6 +4759,13 @@ internal sealed partial class BPlusLeafGrain
         // bit-for-bit; recomputing from scratch is the only way to
         // guarantee equivalence with a from-zero replay.
         state.State.ProjectionHash = null;
+        AdoptUnappliedReplayRecords(blob);
+        AdoptDeletesUnderRows(blob);
+        _copiesUnderRows = blob.CopiesUnderRows is { Count: > 0 } copies ? new(copies) : null;
+        _rowsOfOtherShards = blob.RowsOfOtherShards is { } others ? [.. others] : null;
+        for (var p = 0; p < (blob.CarriedPreparesUpTo?.Length ?? 0); p++)
+            RaiseCarriedPreparesUpTo(p, blob.CarriedPreparesUpTo![p]);
+        AdoptBatchesOpenElsewhere(blob.BatchesOpenElsewhere);
 
         // Drop the cached XxHash128 hasher so the next contribution
         // allocates a fresh instance. Mirrors the rebuild seam in

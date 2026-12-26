@@ -382,19 +382,55 @@ internal sealed partial class LatticeGrain
             CancellationToken.None);
     }
 
+    /// <summary>
+    /// Walks a replicated range delete over every shard that owns part of its range, and again
+    /// over the owners of every slot that moved meanwhile (#6962; see
+    /// <see cref="DeleteRangeAsyncCore"/>). The stamp is the source's, so every pass carries it.
+    /// </summary>
     private async Task ApplyDeleteRangeCoreAsync(string startInclusive, string endExclusive)
     {
-        var (physicalTreeId, shardMap) = await GetRoutingAsync();
-        StampReplicationObserverIdentity(physicalTreeId);
-        var physicalShards = shardMap.GetPhysicalShardIndices();
-        var tasks = new Task<int>[physicalShards.Count];
-        for (var i = 0; i < physicalShards.Count; i++)
+        var routing = await GetRoutingAsync();
+        var shards = routing.Map.GetPhysicalShardIndices();
+        long? firstWalksEnded = null;
+        while (true)
         {
-            var shard = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{physicalShards[i]}");
-            tasks[i] = shard.DeleteRangeAsync(startInclusive, endExclusive);
-        }
+            StampReplicationObserverIdentity(routing.PhysicalTreeId);
+            var tasks = new Task<ShardRangeDeleteWalk>[shards.Count];
+            for (var i = 0; i < shards.Count; i++)
+            {
+                var shard = grainFactory.GetGrain<IShardRootGrain>($"{routing.PhysicalTreeId}/{shards[i]}");
+                tasks[i] = DrainShardRangeDeleteAsync(
+                    shard, startInclusive, endExclusive, predicate: null, ticket: null, CancellationToken.None);
+            }
 
-        await Task.WhenAll(tasks);
+            try
+            {
+                await Task.WhenAll(tasks);
+            }
+            catch (RangeDeleteRefusedException refused)
+            {
+                // The refusal is the caller's to see, as the shard raised it.
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(refused.Refusal);
+            }
+
+            List<FrozenSlotReport>? frozen = null;
+            for (var i = 0; i < tasks.Length; i++)
+            {
+                AddFrozen(shards[i], (await tasks[i]).Frozen, ref frozen);
+            }
+
+            firstWalksEnded ??= System.Diagnostics.Stopwatch.GetTimestamp();
+            var current = await ConfirmRoutingAsync(routing, CancellationToken.None);
+            current = await AwaitFrozenSlotsMovedAsync(routing, current, frozen, firstWalksEnded.Value, CancellationToken.None);
+            shards = ChangedSlotOwners(routing, current);
+            if (shards.Count == 0)
+            {
+                return;
+            }
+
+            ThrowIfRangeDeleteCannotSettle(firstWalksEnded.Value);
+            routing = current;
+        }
     }
 
     /// <inheritdoc />
@@ -589,7 +625,9 @@ internal sealed partial class LatticeGrain
         // wrapped in the source-cluster ambient scopes so the receiver
         // stamps the origin id, vector-clock frontier, and HLC verbatim
         // (LatticeHlcOverrideContext makes AdvanceClockOrOverride re-stamp
-        // the source HLC instead of advancing the local clock). Items are
+        // the source HLC instead of advancing the local clock), except on a
+        // row that is not older, where the leaf raises the stamp above the
+        // row so that the folded state is kept. Items are
         // folded in arrival order; CRDT commutativity makes the converged
         // state independent of that order, and same-key deltas compose
         // because each fold reads the prior post-fold state back out.

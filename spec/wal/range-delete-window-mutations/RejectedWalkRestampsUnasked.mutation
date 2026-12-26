@@ -1,0 +1,17 @@
+# Pairs with HandOffBound. Its delete may have closed meanwhile.
+MODULE: RejectedWalkRestampsUnasked
+TARGET: HandOffBound
+CLASS: Invariant
+SUMMARY: a rejected walk takes the current generation without asking the fence
+PERTURBS: WalkRejected
+
+--- FIND
+    /\ wst' = [wst EXCEPT ![d] = "rejected"]
+    /\ stamp' = [stamp EXCEPT ![d] = 0]
+
+--- REPLACE
+    \* MUTATION: it is stamped again at once
+    /\ wst' = [wst EXCEPT ![d] = "pend"]
+    /\ stamp' = [stamp EXCEPT ![d] = gen]
+
+--- END

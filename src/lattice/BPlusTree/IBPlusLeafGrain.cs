@@ -923,6 +923,11 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     /// Like <see cref="GetKeyRangeAndNextSiblingAsync"/>, it answers from
     /// persisted topology state and does not wait for a WAL replay.
     /// </summary>
+    /// <remarks>
+    /// Interleaves (issue #7084): a leaf that a division has made asks the leaf before it, which
+    /// may be waiting for the new one in the turn that divides it.
+    /// </remarks>
+    [AlwaysInterleave]
     Task<LeafPrevChainLink> GetKeyRangeAndPrevSiblingAsync();
 
     /// <summary>
@@ -1536,10 +1541,9 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     /// <para>
     /// Asynchronous failure mode: a transient storage failure on the
     /// persist surfaces back to the caller with the durable row still in
-    /// its pre-rebuild shape, but with this activation's in-memory
-    /// projection already cleared and the activation not deactivated, so
-    /// the call should be retried. A subsequent successful call completes
-    /// the rebuild from a clean state.
+    /// its pre-rebuild shape. This activation, whose in-memory projection is
+    /// already cleared, is deactivated all the same, so the leaf comes back
+    /// from the stored row and serves as before. The call should be retried.
     /// </para>
     /// <para>
     /// The captured link is returned without reactivating the leaf the rebuild

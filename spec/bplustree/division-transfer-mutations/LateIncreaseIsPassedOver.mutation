@@ -1,0 +1,14 @@
+# Pairs with LateIncreaseCounts.
+MODULE: LateIncreaseIsPassedOver
+TARGET: LateIncreaseCounts
+CLASS: Invariant
+SUMMARY: the leaf reads on and leaves the late increase out
+PERTURBS: FindLate
+
+--- FIND
+       IN  /\ row' = s.row
+
+--- REPLACE
+       IN  /\ row' = row
+
+--- END

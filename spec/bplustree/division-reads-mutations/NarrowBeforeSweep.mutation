@@ -1,0 +1,32 @@
+# Pairs with AcknowledgedKeyNeverAbsent. A row that landed during the transfer would be left behind a bound no read crosses.
+MODULE: NarrowBeforeSweep
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: the donor narrows while it still holds a moved row
+PERTURBS: Narrow
+
+--- FIND
+    /\ copied = 0
+    /\ drow = 0
+    /\ phase' = "narrowed"
+
+--- REPLACE
+    /\ copied = 0
+    \* MUTATION: the rows left are dropped with the range
+    /\ phase' = "narrowed"
+
+--- END
+
+--- FIND
+    /\ UNCHANGED <<durable, run, born, chained, chainDur, linked>>
+    /\ UNCHANGED <<rows, clock, wst, reader, cond, batch, crashes, ghosts>>
+
+\* The narrow is persisted
+--- REPLACE
+    /\ drow' = 0
+    /\ UNCHANGED <<log, srow, copied>>
+    /\ UNCHANGED <<durable, run, born, chained, chainDur, linked>>
+    /\ UNCHANGED <<clock, wst, reader, cond, batch, crashes, ghosts>>
+
+\* The narrow is persisted
+--- END

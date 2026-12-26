@@ -197,20 +197,23 @@ internal interface IShardRootGrain : IGrainWithStringKey
     /// shard root takes it, it returns <see langword="true"/> once the request is
     /// registered; the root then has the leaf divide
     /// (<see cref="IBPlusLeafGrain.CompleteRequestedDivisionAsync"/>) and links the
-    /// result exactly as it links a division a write returns. While the division
-    /// is pending every serial call on this shard root waits for it, as it waited
-    /// for the write that divided inline, so reads, scans, statistics and topology
-    /// operations observe the tree as they did. Idempotent: a request for a leaf
+    /// result exactly as it links a division a write returns. While a division
+    /// runs every serial call on this shard root waits for it, as it waited
+    /// for a point write that divided inline, so reads, scans, statistics and topology
+    /// operations observe the tree as they did; the shard root lets a waiting serial
+    /// call run before it starts another. Idempotent: a request for a leaf
     /// whose division is already pending is absorbed and returns
     /// <see langword="true"/>.
     /// <para>
-    /// A request a write makes (<paramref name="requestedByWrite"/>) is taken only
-    /// when the shard root has another write in flight, so that the division would
-    /// otherwise sit on a write's latency under concurrent load. Otherwise - a lone
-    /// writer, a serial turn in progress, or a deactivation pending - it returns
-    /// <see langword="false"/> and the write divides inline, as it always has.
-    /// A request with no write behind it (the leaf's re-request after a back-off,
-    /// or an activation that found an unfinished division) is always taken.
+    /// A request a write makes (<paramref name="requestedByWrite"/>) is declined -
+    /// it returns <see langword="false"/> and the write divides inline - for a lone
+    /// point writer, while a serial turn is in progress, and while a deactivation is
+    /// pending; a batch write's, offered only with
+    /// <see cref="LatticeOptions.AsyncBatchLeafSplitCompletion"/> on, is otherwise taken
+    /// even with no other write in flight (issue #6942). Any request, including one with no write behind it (the
+    /// leaf's re-request after a back-off, or an activation that found an unfinished
+    /// division), is declined while the shard root already holds as many divisions
+    /// as it will; such a leaf re-requests after a back-off.
     /// </para>
     /// </summary>
     /// <remarks>
@@ -594,6 +597,22 @@ internal interface IShardRootGrain : IGrainWithStringKey
     /// <remarks><see cref="AlwaysInterleaveAttribute"/>, as for <see cref="OpenHandOffMarkerAsync"/>.</remarks>
     [AlwaysInterleave]
     Task CloseHandOffMarkerAsync(string token, long[] heads);
+
+    /// <summary>
+    /// Ends the tree's range-delete window on this shard root (#6941): in one marker write,
+    /// removes the window's <paramref name="token"/> and takes over the closes the fence's row
+    /// held for it, each over its own range. Idempotent.
+    /// </summary>
+    /// <param name="token">The window's marker token.</param>
+    /// <param name="closes">The closes of the deletes under the window, oldest first.</param>
+    /// <param name="compactedHeads">The per-partition maximum of the closes the window no longer retains.</param>
+    /// <remarks>
+    /// <see cref="AlwaysInterleaveAttribute"/>, as for <see cref="OpenHandOffMarkerAsync"/>. A
+    /// shard root on an older build answers with the definite "method unknown" failure, and
+    /// the fence closes the token with <see cref="CloseHandOffMarkerAsync"/> instead.
+    /// </remarks>
+    [AlwaysInterleave]
+    Task CloseRangeDeleteWindowAsync(string token, List<State.HandOffClose> closes, long[] compactedHeads);
 
     /// <summary>
     /// Work-bounded probe for a range delete's issue stamp (issue #4530): walks
@@ -1650,6 +1669,26 @@ internal interface IShardRootGrain : IGrainWithStringKey
     Task<int> ReclaimSlotsAsync(int[] sortedSlots, int virtualShardCount);
 
     /// <summary>
+    /// Has this shard, the survivor of shard fold <paramref name="operationId"/>, take the fold's
+    /// saga prepares into those of <paramref name="sortedSlots"/> it has sealed (issue #6987).
+    /// Without it an atomic write to a folding key is refused until the fold ends. Called before
+    /// the donor starts to forward, and again before each copy pass; a repeat writes nothing.
+    /// Replaces the admission of any other fold. <see cref="ReclaimSlotsAsync"/> ends it.
+    /// </summary>
+    /// <param name="operationId">The fold's operation id, which each of its prepares names.</param>
+    /// <param name="sortedSlots">The sorted, distinct virtual slots the fold brings.</param>
+    /// <param name="virtualShardCount">Virtual shard count the slots are expressed in.</param>
+    /// <returns><see langword="false"/> when none of the slots is sealed here, so nothing needs admitting.</returns>
+    Task<bool> AdmitFoldAsync(string operationId, int[] sortedSlots, int virtualShardCount);
+
+    /// <summary>
+    /// Ends the admission of fold <paramref name="operationId"/>, which was given up. Complete only
+    /// once it is cleared in storage; idempotent, and a no-op for any other fold's admission.
+    /// </summary>
+    /// <param name="operationId">The fold's operation id.</param>
+    Task EndFoldAdmissionAsync(string operationId);
+
+    /// <summary>
     /// Clears an in-flight slot-migration record on this shard without
     /// promoting its slots into the permanent moved-away map, restoring the
     /// shard to the state it had before the migration began.
@@ -2126,6 +2165,31 @@ internal interface IShardRootGrain : IGrainWithStringKey
 #pragma warning restore ORLEANS0113
 
     /// <summary>
+    /// As <see cref="AppendTxTerminalAsync(Guid, bool, IReadOnlyDictionary{string, byte[]}?, CancellationToken, bool)"/>
+    /// for a commit that carries values and appends the terminal itself, and also says which shard
+    /// needs the values of the slots this one is moving or has moved (issue #6991). A batch resolves
+    /// the owners of its keys once. If a split or a merge begins or finishes after that, this answer
+    /// is how it learns where the values belong now.
+    /// </summary>
+    /// <param name="transactionId">The saga's transaction id.</param>
+    /// <param name="committedValues">The values.</param>
+    /// <param name="virtualShardCount">The virtual shard count of the map the owners were resolved by.</param>
+    /// <param name="cancellationToken">Cooperative cancellation.</param>
+    /// <exception cref="InvalidOperationException">
+    /// This shard's records count slots differently from <paramref name="virtualShardCount"/>.
+    /// </exception>
+    /// <remarks>
+    /// <see cref="AlwaysInterleaveAttribute"/>, and atomic against the shard root's serial turns, so
+    /// no slot changes hands between storing the values and answering.
+    /// </remarks>
+    [AlwaysInterleave]
+    Task<TxTerminalAnswer> AppendTxTerminalAsync(
+        Guid transactionId,
+        IReadOnlyDictionary<string, byte[]> committedValues,
+        int virtualShardCount,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Returns this shard's transitive split-forward destination set -
     /// the union of (a) the in-flight split's
     /// <see cref="Orleans.Lattice.BPlusTree.State.ShardSplitInProgress.ShadowTargetShardIndex"/> when one
@@ -2146,6 +2210,22 @@ internal interface IShardRootGrain : IGrainWithStringKey
     /// </remarks>
     [AlwaysInterleave]
     Task<List<int>> GetSplitForwardTargetsAsync();
+
+    /// <summary>
+    /// As <see cref="GetSplitForwardTargetsAsync"/>, and also names the shard that receives each of
+    /// <paramref name="slots"/> this shard is moving or has moved. A saga uses it to send a shard
+    /// that owns none of its keys only the values of the keys that shard is about to own
+    /// (issue #6991). Returns <see langword="null"/> when this shard's records count slots
+    /// differently from <paramref name="virtualShardCount"/>.
+    /// </summary>
+    /// <param name="slots">The virtual slots of the saga's keys.</param>
+    /// <param name="virtualShardCount">The virtual shard count <paramref name="slots"/> were computed under.</param>
+    /// <remarks>
+    /// <see cref="AlwaysInterleaveAttribute"/>, and atomic against the shard root's
+    /// serial turns, as <see cref="AppendTxTerminalAsync"/>.
+    /// </remarks>
+    [AlwaysInterleave]
+    Task<SplitForwardReport?> GetSplitForwardSlotsAsync(int[] slots, int virtualShardCount);
 
     // ==========================================================================
     //  Compaction dirty-leaf fast-path primitive

@@ -26,7 +26,7 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// </para>
 /// <para>
 /// This fixture drives exactly that sequence through the public shard-root
-/// surface on a single-silo cluster with a short response timeout, so the hang
+/// surface on a single-silo cluster with a short silo response timeout, so the hang
 /// surfaces in seconds rather than at the default 30 s.
 /// </para>
 /// </summary>
@@ -34,7 +34,11 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 [Category("Integration")]
 public sealed class ShadowMarkerLeafSplitIntegrationTests
 {
-    private static readonly TimeSpan ClusterResponseTimeout = TimeSpan.FromSeconds(6);
+    /// <summary>The silo derives a read's budget from this: five sixths of it.</summary>
+    private static readonly TimeSpan SiloResponseTimeout = TimeSpan.FromSeconds(6);
+
+    /// <summary>Far beyond the read budget, so that only a read without one runs into it.</summary>
+    private static readonly TimeSpan ClientResponseTimeout = TimeSpan.FromSeconds(30);
 
     private TestCluster _cluster = null!;
 
@@ -222,11 +226,10 @@ public sealed class ShadowMarkerLeafSplitIntegrationTests
         var p = new HybridLogicalClock { WallClockTicks = DateTime.UtcNow.Ticks, Counter = 2 };
         var below = new HybridLogicalClock { WallClockTicks = p.WallClockTicks - 1, Counter = 0 };
 
-        var (failure, read, elapsed) = await ReadUnderOrphanedMarkerAsync(rowStamp: below, prepareStamp: p);
+        var (failure, read, _) = await ReadUnderOrphanedMarkerAsync(rowStamp: below, prepareStamp: p);
 
         Assert.That(read, Is.Null, "a pre-saga row must never be served under a committed saga");
-        Assert.That(failure, Is.Not.Null);
-        Assert.That(elapsed, Is.LessThan(ClusterResponseTimeout), "the read budget bounds the refusal");
+        Assert.That(failure, Is.InstanceOf<StaleShardRoutingException>(), "the read budget ends the read, not the caller's response timeout");
     }
 
     private sealed class SiloConfigurator : ISiloConfigurator
@@ -237,8 +240,8 @@ public sealed class ShadowMarkerLeafSplitIntegrationTests
             siloBuilder.UseInMemoryReminderService();
             siloBuilder.Services.Configure<SiloMessagingOptions>(o =>
             {
-                o.ResponseTimeout = ClusterResponseTimeout;
-                o.SystemResponseTimeout = ClusterResponseTimeout;
+                o.ResponseTimeout = SiloResponseTimeout;
+                o.SystemResponseTimeout = SiloResponseTimeout;
             });
         }
     }
@@ -247,7 +250,7 @@ public sealed class ShadowMarkerLeafSplitIntegrationTests
     {
         public void Configure(IConfiguration configuration, IClientBuilder clientBuilder)
         {
-            clientBuilder.Services.Configure<ClientMessagingOptions>(o => o.ResponseTimeout = ClusterResponseTimeout);
+            clientBuilder.Services.Configure<ClientMessagingOptions>(o => o.ResponseTimeout = ClientResponseTimeout);
         }
     }
 }

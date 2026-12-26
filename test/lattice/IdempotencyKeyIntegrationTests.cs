@@ -42,6 +42,18 @@ public class IdempotencyKeyIntegrationTests
         _cluster.GrainFactory.GetGrain<ILattice>($"idemp-{Guid.NewGuid():N}");
 
     [Test]
+    public async Task Counter_increment_under_a_key_older_than_the_row_is_kept()
+    {
+        var tree = NewTree();
+        var key = LatticeIdempotencyKey.Fresh();
+        await tree.GCounter("k").IncrementAsync("other", 3);
+
+        using (LatticeIdempotencyContext.With(key))
+            await tree.GCounter("k").IncrementAsync("me", 5);
+
+        Assert.That(await tree.GCounter("k").ValueAsync(), Is.EqualTo(8));
+    }
+    [Test]
     public async Task SetAsync_under_same_idempotency_key_stamps_identical_HLC()
     {
         var tree = NewTree();
@@ -78,20 +90,72 @@ public class IdempotencyKeyIntegrationTests
     }
 
     [Test]
-    public async Task PnCounter_IncrementAsync_with_same_idempotency_key_advances_once()
+    public async Task PnCounter_second_IncrementAsync_under_the_same_key_counts_again([Values(1, 5)] int amount)
     {
+        // The accessor reads the counter and mints a new delta on every call. Only a retry of
+        // one apply sends the same delta again (see the test below). Both amounts: at equal
+        // stamps the rows used to be ordered by their bytes, where 5 beats 10 but 1 loses to 2.
         var tree = NewTree();
         var counter = tree.PnCounter("pn");
 
         using (LatticeIdempotencyContext.NewScope())
         {
-            await counter.IncrementAsync("r1", 5);
-            await counter.IncrementAsync("r1", 5);
+            await counter.IncrementAsync("r1", amount);
+            await counter.IncrementAsync("r1", amount);
         }
 
-        var value = await counter.ValueAsync();
-        Assert.That(value, Is.EqualTo(5),
-            "Two increments under the same idempotency key must collapse to one observable advance.");
+        Assert.That(await counter.ValueAsync(), Is.EqualTo(2 * amount));
+    }
+
+    [Test]
+    public async Task Two_elements_added_under_the_same_key_are_both_kept()
+    {
+        var tree = NewTree();
+        using (LatticeIdempotencyContext.NewScope())
+        {
+            await tree.OrSet("s").AddAsync([1], "r1");
+            await tree.OrSet("s").AddAsync([2], "r1");
+        }
+
+        var set = await tree.OrSet("s").GetAsync();
+        Assert.That((set.Contains([1]), set.Contains([2])), Is.EqualTo((true, true)));
+    }
+
+    [Test]
+    public async Task The_same_crdt_apply_sent_again_under_its_key_counts_once(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.PnCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode,
+        [Values] bool otherWriterInBetween)
+    {
+        var tree = NewTree();
+        byte[] Delta(string replica, byte n) => mode switch
+        {
+            LatticeMergeMode.GCounter => JsonLatticeSerializer<GCounterDelta>.Default.Serialize(
+                new GCounterDelta { Increments = new Dictionary<string, long> { [replica] = n } }),
+            LatticeMergeMode.PnCounter => JsonLatticeSerializer<PnCounterDelta>.Default.Serialize(
+                new PnCounterDelta { Increments = new Dictionary<string, long> { [replica] = n }, Decrements = new Dictionary<string, long>() }),
+            _ => JsonLatticeSerializer<OrSetDelta>.Default.Serialize(new OrSetDelta
+            {
+                Adds = [new OrSetDeltaDot { Element = [n], ReplicaId = replica, Counter = 1 }],
+                Removes = [],
+            }),
+        };
+        var key = LatticeIdempotencyKey.Fresh();
+        var mine = Delta("me", 5);
+
+        using (LatticeIdempotencyContext.With(key))
+            await tree.ApplyCrdtDeltaAsync("k", mode, mine);
+        if (otherWriterInBetween)
+            await tree.ApplyCrdtDeltaAsync("k", mode, Delta("other", 3));
+        using (LatticeIdempotencyContext.With(key))
+            await tree.ApplyCrdtDeltaAsync("k", mode, mine);
+
+        long total = mode switch
+        {
+            LatticeMergeMode.GCounter => await tree.GCounter("k").ValueAsync(),
+            LatticeMergeMode.PnCounter => await tree.PnCounter("k").ValueAsync(),
+            _ => (await tree.OrSet("k").GetAsync()).Elements().Sum(e => (long)e[0]),
+        };
+        Assert.That(total, Is.EqualTo(otherWriterInBetween ? 8 : 5));
     }
 
     [Test]

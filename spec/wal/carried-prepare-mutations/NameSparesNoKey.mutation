@@ -1,0 +1,11 @@
+# Pairs with OpeningAgrees. This is #7043 with a name that nobody reads.
+MODULE: NameSparesNoKey
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a delete does not spare the key of a batch of which the leaf has only the name
+
+--- FIND
+Spared == {b \in Known \cup names : ~row[b].live}
+--- REPLACE
+Spared == {b \in Known : ~row[b].live}
+--- END

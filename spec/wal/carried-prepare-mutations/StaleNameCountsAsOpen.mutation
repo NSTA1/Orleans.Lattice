@@ -1,0 +1,11 @@
+# Pairs with OpeningAgrees. The batch has ended here, and its commit is read after the delete.
+MODULE: StaleNameCountsAsOpen
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a delete counts a batch as open of which the leaf has only the name
+
+--- FIND
+open |-> {b \in Known : shape[b].counter}
+--- REPLACE
+open |-> {b \in Known \cup names : shape[b].counter}
+--- END

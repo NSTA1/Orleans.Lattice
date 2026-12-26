@@ -48,7 +48,10 @@ public static class BackupOperationResults
             result.GetValueOrDefault(BackupOperationResultKeys.ShadowPhysicalTreeId),
             result.GetValueOrDefault(BackupOperationResultKeys.PreviousPhysicalTreeId),
             ReadLong(result, BackupOperationResultKeys.DeadLetteredCrossTenant),
-            ReadLong(result, BackupOperationResultKeys.DeadLetteredOverQuota));
+            ReadLong(result, BackupOperationResultKeys.DeadLetteredOverQuota))
+        {
+            KeysWithMissingChanges = ReadLong(result, BackupOperationResultKeys.KeysWithMissingChanges),
+        };
         return true;
     }
 
@@ -189,6 +192,11 @@ public static class BackupOperationResults
             [BackupOperationResultKeys.DeadLetteredCrossTenant] = restore.DeadLetteredCrossTenant.ToString(CultureInfo.InvariantCulture),
             [BackupOperationResultKeys.DeadLetteredOverQuota] = restore.DeadLetteredOverQuota.ToString(CultureInfo.InvariantCulture),
         };
+
+        if (restore.KeysWithMissingChanges > 0)
+        {
+            map[BackupOperationResultKeys.KeysWithMissingChanges] = restore.KeysWithMissingChanges.ToString(CultureInfo.InvariantCulture);
+        }
 
         if (restore.ShadowPhysicalTreeId is { } shadow)
         {

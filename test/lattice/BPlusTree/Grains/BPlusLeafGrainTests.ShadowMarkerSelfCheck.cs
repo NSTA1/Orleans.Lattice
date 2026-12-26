@@ -345,7 +345,7 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
-    public void A_replayed_terminal_backstop_is_witnessed_and_an_ordinary_write_is_not()
+    public void A_replayed_terminal_backstop_is_witnessed_and_an_ordinary_write_is_not([Values] bool isDelete)
     {
         var grain = CreateGrain(new FakePersistentState<LeafNodeState>());
         var txid = Guid.NewGuid();
@@ -353,11 +353,13 @@ public partial class BPlusLeafGrainTests
 
         ((ILeafProjection)grain).Apply(new LatticeMutation
         {
-            Kind = MutationKind.Set, Key = "z", Value = [1], Timestamp = stamp, TransactionId = txid, IsBackstop = true,
+            Kind = isDelete ? MutationKind.Delete : MutationKind.Set, Key = "z", Value = isDelete ? null : [1], IsTombstone = isDelete,
+            Timestamp = stamp, TransactionId = txid, IsBackstop = true,
         });
         ((ILeafProjection)grain).Apply(new LatticeMutation
         {
-            Kind = MutationKind.Set, Key = "y", Value = [2], Timestamp = stamp, TransactionId = txid,
+            Kind = isDelete ? MutationKind.Delete : MutationKind.Set, Key = "y", Value = isDelete ? null : [2], IsTombstone = isDelete,
+            Timestamp = stamp, TransactionId = txid,
         });
 
         Assert.Multiple(() =>
@@ -389,6 +391,56 @@ public partial class BPlusLeafGrainTests
         Assert.That(init.Value.TerminalWitnesses![0].TransactionId, Is.EqualTo(txid));
         Assert.That(init.Value.TerminalWitnesses![0].Keys, Is.EquivalentTo(new[] { "z" }),
             "only the witness for a key that moves rides to the sibling");
+    }
+
+    [Test]
+    public async Task A_resumed_split_lifts_on_its_sibling_only_what_this_leaf_no_longer_has([Values] bool wasSealed)
+    {
+        // Issue #7101: a merge lifted some slots here while the split was interrupted.
+        var state = new FakePersistentState<LeafNodeState>();
+        var sibling = CreateSplitSiblingStub();
+        int[]? lifted = null;
+        sibling.UnmarkSlotsMovedAwayAsync(Arg.Do<int[]>(slots => lifted = slots), 16).Returns(Task.CompletedTask);
+        var grain = CreateGrain(state, siblingStub: sibling);
+        await grain.SetAsync("m", Encoding.UTF8.GetBytes("1"));
+        state.State.MovedAwaySlots = wasSealed ? [3, 9] : null;
+        state.State.MovedAwayVirtualShardCount = wasSealed ? 16 : null;
+        ArmInterruptedSplit(state, sibling, splitKey: "m");
+        state.State.NextSibling = null;
+
+        await grain.SetAsync("b", Encoding.UTF8.GetBytes("3"));
+
+        Assert.That(lifted, Is.EqualTo(wasSealed ? Enumerable.Range(0, 16).Except([3, 9]) : null));
+    }
+
+    [Test]
+    public async Task A_split_that_sends_a_late_witness_does_not_send_the_seal_again()
+    {
+        // Issue #7101: a merge may have lifted the seal on the sibling since its birth.
+        var state = new FakePersistentState<LeafNodeState>();
+        var sibling = CreateSplitSiblingStub();
+        var inits = new List<SiblingInitialization>();
+        sibling.When(s => s.InitializeSiblingAsync(Arg.Any<SiblingInitialization>()))
+            .Do(c => inits.Add(c.Arg<SiblingInitialization>()));
+        var grain = CreateGrain(state, siblingStub: sibling);
+        await grain.SetAsync("m", Encoding.UTF8.GetBytes("1"));
+        state.State.MovedAwaySlots = [ShardMap.GetVirtualSlot("m", 16)];
+        state.State.MovedAwayVirtualShardCount = 16;
+        Task? settled = null;
+        sibling.When(s => s.MergeEntriesAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>()))
+            .Do(_ => settled ??= grain.ApplyTxTerminalAsync(Guid.NewGuid(), committed: true, new Dictionary<string, byte[]> { ["z"] = [2] }));
+
+        ArmInterruptedSplit(state, sibling, splitKey: "m");
+        await grain.SetAsync("b", Encoding.UTF8.GetBytes("3"));
+        await settled!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(inits, Has.Count.EqualTo(2), "precondition: a terminal settled a moved key during the transfer");
+            Assert.That(inits[0].MovedAwaySlots, Is.EqualTo(state.State.MovedAwaySlots), "sealed at its birth");
+            Assert.That(inits[^1].TerminalWitnesses, Is.Not.Empty);
+            Assert.That(inits[^1].MovedAwaySlots, Is.Null);
+        });
     }
 
     [Test]

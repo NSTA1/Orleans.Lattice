@@ -126,6 +126,18 @@ one step, and nothing in it waits on anything.
   `BackupCapture` models the lease and its lapse.
   No production symbol: the behaviour is `BackupCapture`'s, mapped in that
   module's own refinement note.
+- **One log.** The module's tree has one log. In production each physical copy of a tree has
+  its own: an online resize, its undo and a restore by a switch to a copy move the tree to
+  another one. The capture read the log by the tree's logical name, so every increment after such a
+  move was empty (#7110). Now the cut names the copy its offsets belong to, and the capture
+  falls back to a full backup if the tree is on another one, or moves to one during the drain.
+  A full backup whose snapshot was taken from another copy than its offsets names none.
+  Pinned by `LatticeBackupIncrementalSagaConsistencyTests.An_increment_holds_what_was_written_after_the_tree_moved_to_another_copy`.
+  Production symbols: `BackupConsistencyCut.WalTreeId`, `BackupConsistencyCut.WalTreeLineage`.
+- **A change of a counter, set or map.** The module's records hold whole values. In production
+  such a record holds only the change, which an increment cannot store, so the capture falls back
+  to a full backup (#7106). Increments of v10.6.0 and earlier lack these changes.
+  Production symbols: `IncrementalDeltaCollector.OnEntry`, `IncrementalDeltaCollector.RequiresFullFallback`.
 - **A base captured before the fix.** Its cut carries no undecided set
   (`BackupConsistencyCut.UndecidedSagaIds` is null), so an increment on it could
   not look those sagas up, and could restore a batch committed in its decision
