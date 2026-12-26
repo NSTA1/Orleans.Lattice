@@ -107,8 +107,7 @@ public partial class BPlusLeafGrainTests
         await it.OpenAsync();
         if (expired)
         {
-            await it.Leaf.Grain.SetAsync(it.Key, [3], DateTimeOffset.UtcNow.AddMilliseconds(20).UtcTicks);
-            await Task.Delay(50);
+            await it.Leaf.Grain.SetAsync(it.Key, [3], DateTimeOffset.UtcNow.AddSeconds(-1).UtcTicks);
         }
         else
         {

@@ -5,6 +5,7 @@ using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Testing;
 using Orleans.Runtime;
 using Orleans.TestingHost;
 
@@ -79,14 +80,14 @@ public sealed class TrimDuringShardSplitIntegrationTests
         });
 
         // The new shard's first leaf has bound itself and has no position yet.
-        List<KeyValuePair<string, long>> storedMeanwhile;
-        var deadline = Environment.TickCount64 + (long)Limit.TotalMilliseconds;
-        do
-        {
-            Assert.That(Environment.TickCount64, Is.LessThan(deadline), "precondition: a leaf without a position was born during the pass");
-            storedMeanwhile = (await PinsAsync(treeId)).Where(p => !known.ContainsKey(p.Key)).ToList();
-        }
-        while (storedMeanwhile.All(p => p.Value >= 0));
+        List<KeyValuePair<string, long>> storedMeanwhile = [];
+        await TestPoll.UntilAsync(
+            async () =>
+            {
+                storedMeanwhile = (await PinsAsync(treeId)).Where(p => !known.ContainsKey(p.Key)).ToList();
+                return storedMeanwhile.Any(static p => p.Value < 0);
+            },
+            "a leaf without a position to be born during the pass (precondition)", Limit, TimeSpan.Zero);
 
         // A leaf may store a position before the pass asks, and the pass may then trim up to
         // it. Positions only rise, so those at the moment of the trim are the ones to compare.
@@ -113,7 +114,7 @@ public sealed class TrimDuringShardSplitIntegrationTests
         Assert.That(await split.IsIdleAsync(), Is.True, "precondition: the shard is split");
         await UntilTrimmableAsync(treeId);
         Assert.That(report.EntriesTrimmed + (await gc.RunOnceAsync(treeId)).EntriesTrimmed, Is.GreaterThan(0), "a later pass gets through");
-        await ReopenAsync();
+        await ReopenAsync(tree);
         if (withBatch)
         {
             foreach (var key in batchKeys)
@@ -121,8 +122,10 @@ public sealed class TrimDuringShardSplitIntegrationTests
                 expected[key] = "batch";
             }
 
+            // The end goes to the old shard only, so a leaf of the new shard learns it from the log when it
+            // opens. That is why the leaves have to be seen closed: one that is still open shows the old value.
             await _cluster.Client.GetGrain<IShardRootGrain>($"{treeId}/0").AppendTxTerminalAsync(batch, committed: true);
-            await ReopenAsync();
+            await ReopenAsync(tree);
         }
 
         foreach (var (key, value) in expected)
@@ -135,10 +138,13 @@ public sealed class TrimDuringShardSplitIntegrationTests
 
     private static int Partition(string consumerId) => int.Parse(consumerId.AsSpan(consumerId.LastIndexOf('_') + 1), provider: null);
 
-    private async Task ReopenAsync()
+    private async Task ReopenAsync(ILattice tree)
     {
-        await _cluster.Client.GetGrain<IManagementGrain>(0).ForceActivationCollection(TimeSpan.Zero);
-        await Task.Delay(300);
+        var treeId = tree.GetPrimaryKeyString();
+        foreach (var shard in (await tree.GetRoutingAsync(forceRefresh: true)).Map.GetPhysicalShardIndices())
+        {
+            await _cluster.Client.GetGrain<IShardRootGrain>($"{treeId}/{shard}").ReopenLeavesAsync(_cluster.GrainFactory);
+        }
     }
 
     /// <summary>Every pin's position; <c>-1</c> for one that holds its whole partition.</summary>
@@ -163,16 +169,9 @@ public sealed class TrimDuringShardSplitIntegrationTests
     }
 
     /// <summary>No leaf holds a whole partition any more, so a pass has something to delete.</summary>
-    private async Task UntilTrimmableAsync(string treeId)
-    {
-        var deadline = Environment.TickCount64 + (long)Limit.TotalMilliseconds;
-        while ((await PinsAsync(treeId)) is var pins && (pins.Count == 0 || pins.Values.Any(p => p < 1)))
-        {
-            Assert.That(Environment.TickCount64, Is.LessThan(deadline),
-                $"precondition: every leaf has a position; pins: {string.Join(",", pins.Values)}");
-            await Task.Delay(200);
-        }
-    }
+    private Task UntilTrimmableAsync(string treeId) => TestPoll.UntilAsync(
+        async () => await PinsAsync(treeId) is { Count: > 0 } pins && pins.Values.All(static p => p >= 1),
+        "every leaf to have a position (precondition)", Limit, TimeSpan.FromMilliseconds(200));
 
     private async Task PrepareAsync(string treeId, Guid batch, string[] keys)
     {
