@@ -760,8 +760,6 @@ internal sealed partial class BPlusLeafGrain
                     // fold is a join (commutative, associative, idempotent),
                     // so two clusters' concurrent staged writes to the same
                     // key converge on the per-replica union on both sides.
-                    var folded = FoldPreparedCrdtDelta(kvp.Key, dm.Delta, dm.Mode);
-
                     // The folded value is the post-join full state, so it
                     // must DOMINATE the entry currently in the cache: unlike
                     // the verbatim-LWW path, preserving the source HLC here
@@ -789,6 +787,7 @@ internal sealed partial class BPlusLeafGrain
                         WallClockTicks = dominateBase.WallClockTicks,
                         Counter = dominateBase.Counter + 1,
                     };
+                    var folded = FoldPreparedCrdtDelta(kvp.Key, dm.Delta, dm.Mode, foldStamp);
                     toStore = kvp.Value with { Value = folded, Timestamp = foldStamp };
                 }
                 StoreEntry(kvp.Key, toStore);
@@ -948,7 +947,7 @@ internal sealed partial class BPlusLeafGrain
                 if (deltaBucket is not null
                     && deltaBucket.TryGetValue(kvp.Key, out var dmFg))
                 {
-                    var foldedFg = FoldPreparedCrdtDelta(kvp.Key, dmFg.Delta, dmFg.Mode);
+                    var foldedFg = FoldPreparedCrdtDelta(kvp.Key, dmFg.Delta, dmFg.Mode, terminalStamp);
                     StoreEntry(kvp.Key, kvp.Value with { Value = foldedFg, Timestamp = terminalStamp });
                     // CRDT commit: record the per-key merge mode after StoreEntry
                     // so a snapshot capture labels the committed key faithfully.
@@ -1105,8 +1104,9 @@ internal sealed partial class BPlusLeafGrain
     /// shape registry, so OrSet / PnCounter / VersionVector / MvRegister /
     /// OrFlag / RwFlag / Sequence resolve through the global closed-shape
     /// descriptors and OrMap through the per-tree registration.
+    /// <paramref name="stamp"/> is the time the row gets with it: a row that was cleaned up before is noted under it.
     /// </summary>
-    private byte[] FoldPreparedCrdtDelta(string key, byte[] delta, LatticeMergeMode mode, HybridLogicalClock stamp = default)
+    private byte[] FoldPreparedCrdtDelta(string key, byte[] delta, LatticeMergeMode mode, HybridLogicalClock stamp)
     {
         // Before anything is noted: a change without a shape fails.
         var shape = RequireShape(key, mode);
