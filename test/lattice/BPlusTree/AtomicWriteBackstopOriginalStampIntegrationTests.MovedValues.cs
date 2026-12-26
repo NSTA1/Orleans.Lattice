@@ -21,19 +21,17 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
         var (written, deleted) = (onDonor[0], onDonor[1]);
         await router.SetAsync(deleted, Encoding.UTF8.GetBytes("old"));
 
-        CoordinatorHold.Arm();
-        var write = router.SetManyAtomicAsync(
-            [new(written, Encoding.UTF8.GetBytes("saga")), new(onSurvivor, Encoding.UTF8.GetBytes("saga"))], [deleted], Guid.NewGuid().ToString("N"));
-        try
+        var donor = _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{tree}/{Donor}");
+        var write = await StartHeldAsync(() => router.SetManyAtomicAsync(
+            [new(written, Encoding.UTF8.GetBytes("saga")), new(onSurvivor, Encoding.UTF8.GetBytes("saga"))], [deleted], Guid.NewGuid().ToString("N")), async () =>
         {
-            Assert.That(await Task.WhenAny(CoordinatorHold.Reached, write, Task.Delay(TimeSpan.FromSeconds(30))), Is.SameAs(CoordinatorHold.Reached),
-                "PRECONDITION: the batch decided and its commit is held");
-            var donor = _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{tree}/{Donor}");
-            var transaction = (await PendingAsync(donor)).Select(p => p.TransactionId).Distinct().Single();
+            var transaction = await PreparedTransactionAsync(donor);
             await _cluster.GrainFactory.GetGrain<IBPlusLeafGrain>((await donor.GetLeftmostLeafIdAsync())!.Value)
                 .ApplyTxTerminalAsync(transaction, committed: false);
             Assert.That(await PendingAsync(donor), Is.Empty, "PRECONDITION: the prepares are lost");
-
+        });
+        try
+        {
             var fold = _cluster.GrainFactory.GetGrain<ITreeShardConsolidationGrain>($"{tree}/{Donor}");
             await fold.StartAsync(Survivor);
             for (var i = 0; i < 64 && !await fold.IsIdleAsync(); i++) await fold.RunConsolidationPassAsync();

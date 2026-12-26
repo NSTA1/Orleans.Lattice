@@ -28,8 +28,7 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
         }
         else
         {
-            write = await StartHeldDeleteAsync(router, "z", "saga", "m");
-            tx = (await PendingAsync(shard)).Select(p => p.TransactionId).Distinct().Single();
+            write = await StartHeldDeleteAsync(router, "z", "saga", "m", async () => tx = await PreparedTransactionAsync(shard));
         }
 
         try
@@ -126,14 +125,8 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
         (await _cluster.GrainFactory.GetGrain<IBPlusLeafGrain>(leaf).GetPendingMutationsForSlotsAsync([0], 1)).Any(p => p.Key == key);
 
     /// <summary>Starts a batch that sets one key and deletes another, and holds its commit.</summary>
-    private static async Task<Task> StartHeldDeleteAsync(ILattice router, string key, string value, string deleted)
-    {
-        CoordinatorHold.Arm();
-        var write = router.SetManyAtomicAsync([new(key, Encoding.UTF8.GetBytes(value))], [deleted], Guid.NewGuid().ToString("N"));
-        var reached = await Task.WhenAny(CoordinatorHold.Reached, write, Task.Delay(TimeSpan.FromSeconds(30)));
-        Assert.That(reached, Is.SameAs(CoordinatorHold.Reached), "PRECONDITION: the saga decided and reached its broadcast");
-        return write;
-    }
+    private static Task<Task> StartHeldDeleteAsync(ILattice router, string key, string value, string deleted, Func<Task>? beforeDecision = null) =>
+        StartHeldAsync(() => router.SetManyAtomicAsync([new(key, Encoding.UTF8.GetBytes(value))], [deleted], Guid.NewGuid().ToString("N")), beforeDecision);
 
     private static async Task DivideBelowAsync(ILattice router, IShardRootGrain shard, string key)
     {

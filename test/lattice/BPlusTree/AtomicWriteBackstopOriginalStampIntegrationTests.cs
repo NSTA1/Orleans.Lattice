@@ -104,16 +104,47 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
     private static Task<Task> StartHeldAtomicBatchAsync(ILattice router) =>
         StartHeldAtomicBatchAsync(router, Enumerable.Range(0, KeyCount).Select(Key).ToList());
 
-    private static async Task<Task> StartHeldAtomicBatchAsync(ILattice router, IReadOnlyList<string> keys)
+    private static Task<Task> StartHeldAtomicBatchAsync(ILattice router, IReadOnlyList<string> keys, Func<Task>? beforeDecision = null) =>
+        StartHeldAsync(() => router.SetManyAtomicAsync(
+            keys.Select(k => new KeyValuePair<string, byte[]>(k, Encoding.UTF8.GetBytes($"saga-{k}"))).ToList()), beforeDecision);
+
+    /// <summary>
+    /// Whoever needs the prepares looks at them in <paramref name="beforeDecision"/>. Once the batch has
+    /// decided, a leaf that reads its log settles it by itself, although the batch's end is held, and then
+    /// has no prepare any more. The WAL cleaner makes leaves do that at any time.
+    /// </summary>
+    private static async Task<Task> StartHeldAsync(Func<Task> start, Func<Task>? beforeDecision)
     {
+        if (beforeDecision is not null)
+            DecisionHold.Arm();
         CoordinatorHold.Arm();
-        var write = router.SetManyAtomicAsync(
-            keys.Select(k => new KeyValuePair<string, byte[]>(k, Encoding.UTF8.GetBytes($"saga-{k}"))).ToList());
+        var write = start();
+        if (beforeDecision is not null)
+        {
+            try
+            {
+                var prepared = await Task.WhenAny(DecisionHold.Reached, write, Task.Delay(TimeSpan.FromSeconds(30)));
+                Assert.That(prepared, Is.SameAs(DecisionHold.Reached), "PRECONDITION: the saga prepared and reached its decision");
+                await beforeDecision();
+            }
+            catch
+            {
+                CoordinatorHold.Release();
+                throw;
+            }
+            finally
+            {
+                DecisionHold.Release();
+            }
+        }
+
         var reached = await Task.WhenAny(CoordinatorHold.Reached, write, Task.Delay(TimeSpan.FromSeconds(30)));
-        Assert.That(reached, Is.SameAs(CoordinatorHold.Reached),
-            "PRECONDITION: the saga's terminal broadcast must have been reached and held");
+        Assert.That(reached, Is.SameAs(CoordinatorHold.Reached), "PRECONDITION: the saga decided and reached its broadcast");
         return write;
     }
+
+    private async Task<Guid> PreparedTransactionAsync(IShardRootGrain shard) =>
+        (await PendingAsync(shard)).Select(p => p.TransactionId).Distinct().Single();
 
     /// <summary>
     /// Splits shard 0 while the terminal is held, then acknowledges a plain write
@@ -139,8 +170,7 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
     public async Task The_shard_reads_back_the_original_stamp_of_every_marked_prepare()
     {
         var (_, router, shard) = await CreateTreeAsync("readback");
-        var write = await StartHeldAtomicBatchAsync(router);
-        try
+        var write = await StartHeldAtomicBatchAsync(router, Enumerable.Range(0, KeyCount).Select(Key).ToList(), async () =>
         {
             var pending = await PendingAsync(shard);
             var tx = pending.Select(p => p.TransactionId).Distinct().Single();
@@ -156,12 +186,9 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
                 "every prepare the routing tier dispatched here is reported at its bucketed stamp");
             Assert.That(exhaustive, Is.EquivalentTo(expected), "the exhaustive pass reads the same buckets");
             Assert.That(unknown, Is.Empty, "a saga that never prepared here has no bucket on the shard");
-        }
-        finally
-        {
-            CoordinatorHold.Release();
-            await write;
-        }
+        });
+        CoordinatorHold.Release();
+        await write;
     }
 
     [Test]
@@ -377,11 +404,11 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
         // wins. The coordinator's backstop is a carried-stamp delivery, so the
         // value it installs on the sibling must yield the same way.
         var (_, router, shard) = await CreateTreeAsync("backstop-import", maxLeafKeys: 4);
-        var write = await StartHeldAtomicBatchAsync(router, ["m", "z"]);
-        HybridLogicalClock prepareM;
+        HybridLogicalClock prepareM = default;
+        var write = await StartHeldAtomicBatchAsync(router, ["m", "z"],
+            async () => prepareM = (await PendingAsync(shard)).Single(p => p.Key == "m").Timestamp);
         try
         {
-            prepareM = (await PendingAsync(shard)).Single(p => p.Key == "m").Timestamp;
             for (var i = 0; i < 12; i++)
                 await router.SetAsync($"a-{i:D2}", Encoding.UTF8.GetBytes("filler")).WaitAsync(TimeSpan.FromSeconds(30));
         }

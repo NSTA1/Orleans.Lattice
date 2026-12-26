@@ -73,8 +73,7 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
         }
         else
         {
-            write = await StartHeldAtomicBatchAsync(router, [key]);
-            tx = (await PendingAsync(shard)).Select(p => p.TransactionId).Distinct().Single();
+            write = await StartHeldAtomicBatchAsync(router, [key], async () => tx = await PreparedTransactionAsync(shard));
         }
 
         try
@@ -121,10 +120,10 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
     {
         var (key, filler) = moved ? ("m", "a") : ("a", "m");
         var (_, router, shard) = await CreateTreeAsync("prepare-redelivery", maxLeafKeys: 4);
-        var write = await StartHeldAtomicBatchAsync(router, [key]);
+        var tx = Guid.Empty;
+        var write = await StartHeldAtomicBatchAsync(router, [key], async () => tx = await PreparedTransactionAsync(shard));
         try
         {
-            var tx = (await PendingAsync(shard)).Select(p => p.TransactionId).Distinct().Single();
             var donor = (await shard.GetLeafIdForKeyAsync(key))!.Value;
             for (var i = 0; i < 12; i++)
                 await router.SetAsync($"{filler}-{i:D2}", Encoding.UTF8.GetBytes("filler")).WaitAsync(TimeSpan.FromSeconds(30));
