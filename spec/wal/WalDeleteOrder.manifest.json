@@ -8,22 +8,28 @@
     "invariants": 4,
     "properties": 0,
     "actions": 22,
-    "mutations": 39,
+    "mutations": 46,
     "behaviourRows": 24,
     "distinctStates": 207807
   },
   "variants": {
+    "BatchSnapshot": {
+      "distinctStates": 1610766
+    },
     "Batches": {
-      "distinctStates": 1213481
+      "distinctStates": 1276521
     },
     "Copies": {
-      "distinctStates": 69352
+      "distinctStates": 70480
+    },
+    "EarlyCommits": {
+      "distinctStates": 1223411
     },
     "Elsewhere": {
       "distinctStates": 1148847
     },
     "LateEnds": {
-      "distinctStates": 35271
+      "distinctStates": 57479
     },
     "OnTheWay": {
       "distinctStates": 628010
@@ -35,7 +41,7 @@
       "distinctStates": 330914
     },
     "RouterStamp": {
-      "distinctStates": 1591031
+      "distinctStates": 1629943
     }
   }
 }

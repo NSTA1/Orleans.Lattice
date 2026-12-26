@@ -1,0 +1,13 @@
+# Pairs with OpeningAgrees. The batch is asked for again and added above the delete.
+MODULE: SnapshotDoesNotSayWhichPreparesItHolds
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: reproduces production before #7044 was fixed: a snapshot does not say up to where it has taken prepares in
+PERTURBS: Snapshot
+BOUNDS: Batches = TRUE, LateEnds = TRUE, MaxRereads = 0
+
+--- FIND
+                taken |-> IF Batches /\ ~OldSnapshots THEN Len(wal) ELSE 0,
+--- REPLACE
+                taken |-> 0, \* MUTATION
+--- END

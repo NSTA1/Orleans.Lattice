@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees. The change after the delete was read, and the delete, which would drop the batch, was not.
+MODULE: EarlyCommitDoesNotWait
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: an opening applies a commit early although its prepare does not name the delete under the row
+BOUNDS: Batches = TRUE, LateEnds = TRUE, EarlyCommits = TRUE, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+Waits(s, b) == call[b].on < s.below
+--- REPLACE
+Waits(s, b) == FALSE \* MUTATION
+--- END

@@ -19,7 +19,7 @@ cores in the product assembly, and a Coyote model that executes those cores.
 | [`WalHandOffFence.tla`](WalHandOffFence.tla) | The hand-off fence of the fenced live checkpoint advance (epic #5605): a foreign author's writes to a range the owner leaf owns - opened under the owner's durable marker, stamped at admission, and closed by a fence that re-claims the initiator's generation and records the allocator head - with point and batch writes, another shard's range-delete walk and rule 3's re-stamp, a WAL shard restart, and a hand-off in flight across the fence gate's opening. The second module promoted from the design draft. See [below](#walhandofffence). |
 | [`WalRangeDeleteWindow.tla`](WalRangeDeleteWindow.tla) | One range-delete token for a burst of deletes (#6941): the shard's marker and the fence's own row read together, a shard that joins while the window is open, coalesced closes, a take-over of the fence by an older build that does not know the window, and `WalHandOffFence`'s bound over the view of both rows. See [below](#walrangedeletewindow). |
 | [`WalReopenPastGap.tla`](WalReopenPastGap.tla) | A leaf that opens while an earlier append of its log partition is still open or was given up (#6979): the readable end and the highest stored offset, the replay to the one, the read past the gap to the other, an append that lands late, and the checkpoint, the snapshot and a division that all stay below the gap. See [below](#walreopenpastgap). |
-| [`WalDeleteOrder.tla`](WalDeleteOrder.tla) | Counter changes, plain writes, single and range deletes and a batch that overlap on one leaf (#7006, #7021, #7022, #7027, #7036, #7046, #7057), which is stopped at any moment and opens from its log. See [below](#waldeleteorder). |
+| [`WalDeleteOrder.tla`](WalDeleteOrder.tla) | Counter changes, plain writes, single and range deletes and a batch that overlap on one leaf (#7006, #7021, #7022, #7027, #7031, #7036, #7044, #7046, #7057), which is stopped at any moment and opens from its log. See [below](#waldeleteorder). |
 | [`WalCarriedPrepares.tla`](WalCarriedPrepares.tla) | Batches whose prepares bring their stamp from another leaf, shard or cluster, and range deletes over their keys (#7006, #7043): what a leaf records of them, so that an opening from its log neither brings a deleted value back nor loses a later one. See [below](#walcarriedprepares). |
 | [`WalBirthPosition.tla`](WalBirthPosition.tla) | When a leaf may open, and where it reads the log from (#7003, #7009): its birth position, where the log ended when its shard was born, half-saved snapshots, trims up to its pin, past it and while it reads, lost snapshots, operator rebuilds, and silos of an older build. See [below](#walbirthposition). |
 | [`WalDivisionPosition.tla`](WalDivisionPosition.tla) | From where in the log the two halves of a divided leaf read on: a leaf names the end of the log only with a proof that it holds everything, also of its own failed writes (#7042, #7075, #5752). See [below](#waldivisionposition). |
@@ -68,7 +68,7 @@ and its mutations as the record each module took its own from.
 | `WalHandOffFence` | 6 | 1 | 37 | 48 | 42 | 8,826 |
 | `WalRangeDeleteWindow` | 5 | 0 | 25 | 29 | 28 | 53,317 |
 | `WalReopenPastGap` | 6 | 2 | 17 | 19 | 23 | 556,109 |
-| `WalDeleteOrder` | 4 | 0 | 22 | 39 | 24 | 207,807 |
+| `WalDeleteOrder` | 4 | 0 | 22 | 46 | 24 | 207,807 |
 | `WalCarriedPrepares` | 5 | 0 | 12 | 19 | 15 | 2,724,664 |
 | `WalBirthPosition` | 7 | 0 | 20 | 40 | 25 | 6,029,680 |
 | `WalDivisionPosition` | 3 | 2 | 10 | 19 | 13 | 1,097,664 |
@@ -105,8 +105,9 @@ find 4,680,662 (`Free`), 2,386,428 (`FreeKeyMove`), 3,562,343 (`FreeSplitHint`),
 (`FreeReforward`), 1,993,821 (`FreeChainEvict`), 3,045,174 (`FreeOrphanEvict`), 1,032,584
 (`FreeForwardIn`), 712,124 (`FreeEpochOnly`), 1,159,405 (`FreeSplitView`), 1,056,232
 (`FreeOtherLinkRaise`), 8,791 (`FreeKeyFilter`) and 24,397 (`FreeReportFetch`).
-`WalDeleteOrder`'s variants find 1,213,481 (`Batches`), 69,352 (`Copies`), 1,148,847 (`Elsewhere`), 35,271 (`LateEnds`), 93,368 (`OldRecord`), 330,914 (`OldSnapshot`), 628,010 (`OnTheWay`) and
-1,591,031 (`RouterStamp`) distinct states.
+`WalDeleteOrder`'s variants find 1,610,766 (`BatchSnapshot`), 1,276,521 (`Batches`), 70,480 (`Copies`), 1,223,411
+(`EarlyCommits`), 1,148,847 (`Elsewhere`), 57,479 (`LateEnds`), 93,368 (`OldRecord`), 330,914 (`OldSnapshot`), 628,010
+(`OnTheWay`) and 1,629,943 (`RouterStamp`) distinct states.
 `WalCarriedPrepares`'s `Two` variant finds 1,756,108.
 `WalBulkSwitch` searches to depth 31, and its `Skip` variant finds 650,328 distinct
 states to depth 32.
@@ -209,7 +210,7 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | [`reopen-past-gap-mutations/`](reopen-past-gap-mutations/) | One or more deliberate defects per property and per action of `WalReopenPastGap`. |
 | [`ReopenPastGapRefinement.md`](ReopenPastGapRefinement.md) | `WalReopenPastGap` mapped to production. |
 | `WalDeleteOrder.tla` / `.cfg` / `.manifest.json` | The delete order module, its TLC model and its manifest. |
-| `WalDeleteOrder.Batches.cfg` / `.Copies.cfg` / `.Elsewhere.cfg` / `.LateEnds.cfg` / `.OldRecord.cfg` / `.OldSnapshot.cfg` / `.OnTheWay.cfg` / `.RouterStamp.cfg` | The same with batches, with a prepare that a shard split logs a second time, with values and range deletes from another shard or region, with batches that reads show before their end arrives, with a range delete that v10.6.0 has logged, with a snapshot of an older build, with a range delete that is on its way while the counter changes, and with deletes that bring an older stamp along. |
+| `WalDeleteOrder.BatchSnapshot.cfg` / `.Batches.cfg` / `.Copies.cfg` / `.EarlyCommits.cfg` / `.Elsewhere.cfg` / `.LateEnds.cfg` / `.OldRecord.cfg` / `.OldSnapshot.cfg` / `.OnTheWay.cfg` / `.RouterStamp.cfg` | The same with batches and a snapshot, with batches alone, with a prepare that a shard split logs a second time, with commits that an opening applies before it has read every delete, with values and range deletes from another shard or region, with batches that reads show before their end arrives, with a range delete that v10.6.0 has logged, with a snapshot of an older build, with a range delete that is on its way while the counter changes, and with deletes that bring an older stamp along. |
 | [`delete-order-mutations/`](delete-order-mutations/) | One or more deliberate defects per property and per action of `WalDeleteOrder`. |
 | [`DeleteOrderRefinement.md`](DeleteOrderRefinement.md) | `WalDeleteOrder` mapped to production. |
 | `WalCarriedPrepares.tla` / `.cfg` / `.manifest.json` | The carried prepares module, its TLC model and its manifest. |
@@ -740,6 +741,8 @@ that claims less than its rows hold, and a running leaf may read records again.
 | #7022 | A counter changed while its delete was being logged kept the deleted amount. **Fixed**: the change waits. | `ChangeDoesNotWaitForADelete`, `CommitDoesNotWaitForADelete` |
 | #7027 | A new key written while a range delete was being logged was gone after an opening. **Fixed**: the record names the keys the delete found, and this is none of them. | `RecordNamesTheWholeRange` |
 | #7046, #7057 | A value with an older stamp came after a range delete that had not found the key. The leaf showed it, and an opening or the next reading of the log removed it, or the other way round. **Fixed** by the same rule. | `RecordNamesTheWholeRange`, `NamedKeyNeedsARow` |
+| #7031 | An opening holds back only its newest commits. One it applied earlier gave the counter a new stamp, and a delete it had come after no longer removed what lay under it. **Fixed**: a commit that lands above a delete its prepare did not name logs the row it leaves, and that record names the delete. | `CommitDoesNotLogItsRow`, `CommitLogsItsRowOnlyOverATombstone`, `RowOfACommitIsAlwaysJoined`, `EarlyCommitDoesNotWait`, `EarlyCommitHidesTheOldStamp` |
+| #7044 | A snapshot claimed a delete, but not the prepare of a batch that had ended before it. An opening read the prepare again and added the change above the delete. **Fixed**: the snapshot says up to where it has taken prepares in, and which batches it does not hold yet. | `SnapshotDoesNotSayWhichPreparesItHolds`, `SnapshotNamesNoOpenBatch` |
 | #7136 | A read showed the value of a batch before its end had reached the leaf, and a delete that came then left it. **Fixed**: a delete first applies the batches that are decided. | `DeleteDoesNotAskHowABatchEnded` |
 | #7033 | A counter that was changed while a range delete was on its way kept the deleted amount, and an opening could show another one than the leaf. **Fixed**: the leaf leaves such a counter alone and reports it, and the router deletes it. | `NewerCounterIsNotReported`, `ReportIsDropped`, `OlderRowGoesBesideANewerChange`, `CounterIsDeletedAfterTheCallerGaveUp` |
 | #7036 | Of two changes logged at the same time one was lost. **Fixed**: a change is added to what the row holds when it lands. | `ChangeIsAddedToWhatItRead`, `OlderChangeLosesInTheLog` |
@@ -747,8 +750,8 @@ that claims less than its rows hold, and a running leaf may read records again.
 
 ### What it covers, and what it does not
 
-It covers one leaf and one log partition. Batches are checked without a snapshot, because together
-they show a known issue (#7044). Of what comes from a split, a
+It covers one leaf and one log partition. If the leaf stops between a commit and the record of the row it
+leaves, only an opening that holds the commit back is right (#7031). Of what comes from a split, a
 merge or another cluster it covers plain values and range deletes; the refinement note says more.
 
 ```powershell
