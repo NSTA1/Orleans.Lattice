@@ -809,7 +809,6 @@ public partial class TreeShardConsolidationGrainTests
 
         await h.Registry.Received(1).ReassignSlotsAsync(
             TreeId, Arg.Any<int[]>(), Arg.Any<int>(), Arg.Any<ShardMap>(), TreeId);
-        await h.Registry.DidNotReceive().GetShardMapAsync(TreeId);
         await h.Registry.DidNotReceive().SetShardMapAsync(TreeId, Arg.Any<ShardMap>());
     }
 

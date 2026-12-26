@@ -207,7 +207,6 @@ public partial class TreeShardSplitGrainTests
         // A get-modify-set composed at the call site is exactly the defect this
         // seam replaced: non-reentrancy serialises each individual grain call,
         // not a sequence of two, so a concurrent fold could be clobbered.
-        await registry.DidNotReceive().GetShardMapAsync(TreeId);
         await registry.DidNotReceive().SetShardMapAsync(TreeId, Arg.Any<ShardMap>());
         Assert.That(state.State.Phase, Is.EqualTo(ShardSplitPhase.Reject));
     }
@@ -289,7 +288,7 @@ public partial class TreeShardSplitGrainTests
         state.State.Phase = ShardSplitPhase.Drain;
         state.State.SourceShardIndex = 0;
         state.State.TargetShardIndex = 2;
-        state.State.MovedSlots = [1, 3];
+        state.State.MovedSlots = [2, 4];
         state.State.OriginalShardMap = ShardMap.CreateDefault(16, 2);
 
         await grain.RunSplitPassAsync();

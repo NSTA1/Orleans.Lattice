@@ -982,6 +982,15 @@ internal sealed partial class TreeShardConsolidationGrain(
             return;
         }
 
+        // An earlier pass changed the map and could not note it. The survivor has taken writes
+        // since, and may have handed slots on itself: a copy would put the donor's rows over them,
+        // and the map change below would take the slots back (issue #7067). Nothing is left to do.
+        if (await HasMapChangedAsync())
+        {
+            await AdvancePhaseAsync(ShardConsolidationPhase.Reject);
+            return;
+        }
+
         // Before the freeze, so waiting for a running compaction batch delays no write.
         await HoldSurvivorCompactionAsync();
 
@@ -1083,15 +1092,10 @@ internal sealed partial class TreeShardConsolidationGrain(
     /// delete, then stands where the tombstone was (issue #7071). Such a row is marked as a copy,
     /// so the donor's newer row is simply imported again.
     /// </para>
-    /// <para>
-    /// A swap that is repeated after its map change gives nothing back: the first one did, and
-    /// the survivor has taken writes of its own since, which can be stamped below a delete that
-    /// has reached the donor.
-    /// </para>
     /// </summary>
     private async Task RestoreRowsWrittenAfterARangeDeleteAsync(Dictionary<string, RefusedImport> refused)
     {
-        if (refused.Count == 0 || await HasMapChangedAsync()) return;
+        if (refused.Count == 0) return;
 
         var slots = DonorSlots;
         var vsc = VirtualShardCount;
@@ -1151,11 +1155,11 @@ internal sealed partial class TreeShardConsolidationGrain(
         }
     }
 
-    /// <summary>Whether the map no longer gives the folding slots to the donor.</summary>
+    /// <summary>Whether the map gives none of the folding slots to the donor any more. They change owner in one write.</summary>
     private async Task<bool> HasMapChangedAsync()
     {
         var map = await grainFactory.GetLatticeRegistry().GetShardMapAsync(TreeId);
-        return map is not null && Array.Exists(DonorSlots, slot => map.Slots[slot] != state.State.DonorShardIndex);
+        return map is not null && DonorSlots is { Length: > 0 } slots && !Array.Exists(slots, slot => map.Slots[slot] == state.State.DonorShardIndex);
     }
 
     /// <summary>

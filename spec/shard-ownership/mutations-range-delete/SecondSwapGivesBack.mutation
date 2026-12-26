@@ -7,11 +7,11 @@ PERTURBS: SwapAgain
 BOUNDS: MaxStamp = 5, Batches = 0
 
 --- FIND
-    /\ row' = [row EXCEPT ![2] = Import(2, row[1])]
-    /\ Logs
-    /\ UNCHANGED <<migration, last, batch, latest, deletion>>
+    /\ phase[m] = "moved"
+    /\ UNCHANGED vars
 --- REPLACE
-    /\ row' = [row EXCEPT ![2] = IF row[1].at > row[2].at THEN [row[1] EXCEPT !.copy = TRUE] ELSE @]
+    /\ phase[m] = "moved"
+    /\ row' = [row EXCEPT ![m + 1] = IF row[m].at > @.at THEN [row[m] EXCEPT !.copy = TRUE] ELSE @]
     /\ Logs
     /\ UNCHANGED <<migration, last, batch, latest, deletion>>
 --- END
