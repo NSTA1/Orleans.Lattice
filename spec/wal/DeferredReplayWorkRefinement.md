@@ -110,7 +110,7 @@ other. An effect is named after the record that caused it.
   (`BPlusLeafGrain.NoteReplayStoppedAtLimit`). Pinned by
   `BPlusLeafGrainTests.Deferred_terminal_at_cap_is_retained_and_drained_by_pass_two` and
   `BPlusLeafGrainTests.Applied_records_that_wait_for_a_snapshot_take_no_ledger_slot`.
-  Production symbols: `LatticeOptions.MaxDurableUnresolvedReplayWork`.
+  Production symbols: `LatticeOptions.MaxDurableUnresolvedReplayWork`, `BPlusLeafGrain.NoteReplayStoppedAtLimit`.
 - **Prepares the leaf appended itself, and prepares whose key has moved.** The model's leaf
   learns of the prepare by replaying it, and its division moves no undecided prepare. A leaf
   that divides records the prepares it no longer declares whatever its checkpoint says

@@ -77,13 +77,13 @@ A stop between the steps is safe: what is not corrected yet is found again, whil
   what lies below it, as v10.6.0 does. A resize of the tree is the repair. The model promises nothing then
   (`blind`).
   No production symbol: the gap is a limit of the repair.
-- **What was trimmed before the correction** is lost (`lost`). The leaf's log line names the oldest record left.
+- **What was trimmed before the correction.** It is lost (`lost`). The leaf's log line names the oldest record left.
   No production symbol: the gap is a limit of the repair.
-- **A trim that is under way** while the pin is lowered can end after the oldest record was asked for. The leaf
+- **A trim that is under way.** While the pin is lowered it can end after the oldest record was asked for. The leaf
   then refuses to open instead of showing less (`BPlusLeafGrain.ThrowIfRecordsAreMissingAsync`).
   Production symbols: `BPlusLeafGrain.ThrowIfRecordsAreMissingAsync`.
-- **Snapshots of a build before #2725** can claim nothing as well, and stayed in storage when their leaf was cleared. The
-  model has none. In production a snapshot without a claim is loaded only if it is marked as lowered, so a leaf that gets
+- **Snapshots of a build before #2725.** They can claim nothing as well, and stayed in storage when their leaf was cleared.
+  The model has none. In production a snapshot without a claim is loaded only if it is marked as lowered, so a leaf that gets
   such an id again sees none of the old rows.
   Production symbols: `LeafSnapshotBlob.ClaimsWereLowered`.
 - **Several partitions.** The leaf corrects all partitions with a false position in one go.
