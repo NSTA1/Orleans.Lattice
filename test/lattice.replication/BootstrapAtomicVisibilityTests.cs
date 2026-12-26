@@ -429,6 +429,7 @@ public partial class BootstrapAtomicVisibilityTests
         {
             siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
             siloBuilder.UseInMemoryReminderService();
+            siloBuilder.AddIncomingGrainCallFilter<LeafSettlementHold>();
             // One tree with a sub-second decision retention so a test can age a
             // recorded terminal past its window without sleeping for the default.
             siloBuilder.ConfigureLattice(

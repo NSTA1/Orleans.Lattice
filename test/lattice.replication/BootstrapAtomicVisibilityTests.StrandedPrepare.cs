@@ -129,7 +129,8 @@ public partial class BootstrapAtomicVisibilityTests
     /// <summary>
     /// Issue #7103: the scan finds the row, and then a batch commits a new value whose delivery does not
     /// come and whose decision ages out. A plain read hides the row from then on. The export has to read it by
-    /// its own decisions, which do not know the batch.
+    /// its own decisions, which do not know the batch. The leaf ends such a batch by itself once it reads its log
+    /// again, which a timer makes it do at any time, so the test keeps it from that.
     /// </summary>
     [Test]
     public async Task Export_ships_the_row_it_found_when_a_later_batch_hides_it_from_a_plain_read()
@@ -138,6 +139,7 @@ public partial class BootstrapAtomicVisibilityTests
         var (tree, registry) = await WriteRowsAsync(key);
         var prepared = 0;
         byte[]? plain = [0];
+        LeafSettlementHold.Armed = true;
         _provider.BeforeCommittedEntryForTesting = async next =>
         {
             if (next != key || Interlocked.Exchange(ref prepared, 1) != 0)
@@ -158,8 +160,24 @@ public partial class BootstrapAtomicVisibilityTests
         }
         finally
         {
+            LeafSettlementHold.Armed = false;
             _provider.BeforeCommittedEntryForTesting = null;
         }
+    }
+
+    /// <summary>
+    /// While armed, a leaf that asks for a decision in order to end a batch by itself gets no answer. It then
+    /// leaves the batch as it is.
+    /// </summary>
+    private sealed class LeafSettlementHold : IIncomingGrainCallFilter
+    {
+        internal static volatile bool Armed;
+
+        public Task Invoke(IIncomingGrainCallContext context) =>
+            Armed && context.InterfaceMethod?.Name == nameof(ITxRegistryGrain.GetStatusForSettlementAsync)
+                && context.SourceId?.Type.ToString()?.Contains("bplusleaf", StringComparison.OrdinalIgnoreCase) == true
+                ? throw new TimeoutException("Held by the test.")
+                : context.Invoke();
     }
 
     private async Task<(ILattice Tree, ITxRegistryGrain Registry)> WriteRowsAsync(string key)
