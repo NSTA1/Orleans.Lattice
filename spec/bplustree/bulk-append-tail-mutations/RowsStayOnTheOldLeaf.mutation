@@ -6,10 +6,10 @@ SUMMARY: the append goes on without handing over the rows
 PERTURBS: Deliver
 
 --- FIND
-    /\ rows' = Given(graft)
-    /\ step' = "enter"
+    /\ rows' = Given(tail[c])
+    /\ Goes(c, "enter")
     /\ UNCHANGED <<opened, start, end, next,
 --- REPLACE
-    /\ step' = "enter"
+    /\ Goes(c, "enter")
     /\ UNCHANGED <<opened, start, end, next, rows,
 --- END

@@ -16,12 +16,15 @@ EXTENDS Naturals, FiniteSets
 \* is given up, and the entries are written like any others.
 \*
 \* A division begins, bears its new half and links it, and ends (#7084). It can stop before the end and go
-\* on later. Until then the new half does not divide, and an append does not go past the leaf. A division
-\* that cannot end now does not hold the shard up: the graft is given up. But only while the new leaf is
-\* not in the chain. If it is, an earlier attempt has attached it, the leaf may still owe it rows, and the
-\* graft stays.
+\* on later. Until then the new half does not divide, and an append does not go past the leaf.
 \*
-\* A new leaf whose graft was given up is cleared once the entries are written.
+\* Writes run beside the append, and every one that finds a graft stored completes it too. So two callers
+\* can do that at once, each with its own view of where the graft is. A graft is therefore given up only
+\* for what cannot change: a leaf that begins inside its range. A division that has not ended is no reason.
+\* The other caller can still see it end, and attach. And whoever has completed a graft removes only that
+\* one from the store, not the one of a later append.
+\*
+\* The append clears its new leaf if its graft was given up, once the entries are written.
 \*
 \* A leaf that opens again gets rows back that it has handed over (#7090). It drops them before it is
 \* first counted or scanned, but not while an append is unfinished: they can be the only ones then.
@@ -30,7 +33,7 @@ EXTENDS Naturals, FiniteSets
 \* BulkAppendTailRefinement.md.
 CONSTANTS
     MaxDivisions,   \* divisions, of any leaf
-    MaxCrashes      \* times the append breaks off and is made again
+    MaxCrashes      \* times the append fails, or the shard root stops
 
 Keys == 1..5
 End == 6                          \* above every key
@@ -41,6 +44,9 @@ Leaves == {Old, Added} \cup Halves
 None == "none"
 Counted == "counted"
 Brought == {3, 4}
+Append == "append"
+Beside == "beside"                \* a write beside the append that found its graft stored
+Callers == {Append, Beside}
 
 VARIABLES
     start,    \* the first key of each leaf's range, or 0 while there is no such leaf
@@ -51,20 +57,19 @@ VARIABLES
     owing,    \* new halves the parent does not know: their report was lost, or is only recorded
     open,     \* each leaf's division that has begun and not ended: split key, new half, the leaf behind it then
     made,     \* divisions begun
-    step,     \* the append's next step
-    tail,     \* the leaf it takes for the last one
+    step,     \* the next step of the append, and of the write beside it
+    tail,     \* the leaf each takes for the last one, or for the one that the graft goes behind
     sep,      \* the first key of its new leaf
     graft,    \* stored with the shard root: the leaf to attach behind, or none
-    other,    \* another append is completing the graft
     acked,    \* the acknowledged keys
     opened,   \* the leaf that has opened again and has not been counted since; one opening in all
     crashes
 
 chain == <<start, end, next, rows>>
-append == <<step, tail, sep, graft, other>>
-vars == <<chain, parent, owing, open, made, append, acked, opened, crashes>>
+graftVars == <<step, tail, sep, graft>>
+vars == <<chain, parent, owing, open, made, graftVars, acked, opened, crashes>>
 
-Steps == {"idle", "walk", "read", "fill", "make", "store", "look", "narrow", "deliver", "move", "enter", "merge", "giveup", "done"}
+Steps == {"idle", "walk", "read", "fill", "make", "store", "look", "narrow", "deliver", "move", "enter", "merge", "giveup", "done", "earlier"}
 NoDivision == [key |-> 1, half |-> None, behind |-> None]
 InUse == {l \in Leaves : start[l] # 0}
 
@@ -89,9 +94,10 @@ RECURSIVE Holds(_, _, _)
 Holds(l, k, n) == n > 0 /\ Covers(l, k)
     /\ (k \in rows[l] \/ (Born(l) /\ k >= open[l].key /\ Holds(Dest(open[l].half, k), k, n - 1)))
 Finds(l, k) == Holds(l, k, Cardinality(Leaves))
-\* The rows a leaf holds above its range. The append hands them to its new leaf.
+\* The rows a leaf holds above its range. The append hands them to its new leaf. A caller that has narrowed
+\* the leaf has a copy of them until then.
 Above(l) == {k \in rows[l] : k >= end[l]}
-OnItsWay(k) == graft # None /\ \E l \in InUse : k \in Above(l)
+OnItsWay(k) == (graft # None \/ \E c \in Callers : step[c] = "deliver") /\ \E l \in InUse : k \in Above(l)
 
 TypeOK ==
     /\ start \in [Leaves -> 0..5]
@@ -102,11 +108,10 @@ TypeOK ==
     /\ owing \subseteq Halves
     /\ open \in [Leaves -> [key : Keys, half : Halves \cup {None}, behind : Leaves \cup {None}]]
     /\ made \in 0..MaxDivisions
-    /\ step \in Steps
-    /\ tail \in Leaves
+    /\ step \in [Callers -> Steps]
+    /\ tail \in [Callers -> Leaves]
     /\ sep \in Brought
     /\ graft \in Leaves \cup {None}
-    /\ other \in BOOLEAN
     /\ acked \subseteq Keys
     /\ opened \in Leaves \cup {None, Counted}
     /\ crashes \in 0..MaxCrashes
@@ -129,9 +134,9 @@ ChainIsInOrder == \A l \in InChain :
 NoLeafDropsOut == {parent[k] : k \in Entries} \cup owing \subseteq InChain
 
 \* A count and a scan find no key twice: a leaf holds no row above its range, unless an append is unfinished.
-NoRowTwice == graft = None => \A l \in InChain \ {opened} : Above(l) = {}
+NoRowTwice == (graft = None /\ \A c \in Callers : step[c] # "deliver") => \A l \in InChain \ {opened} : Above(l) = {}
 
-AppendEnds == <>(step = "done")
+AppendEnds == <>(step[Append] = "done")
 
 Init ==
     /\ start = [l \in Leaves |-> IF l = Old THEN 1 ELSE 0]
@@ -142,11 +147,10 @@ Init ==
     /\ owing = {}
     /\ open = [l \in Leaves |-> NoDivision]
     /\ made = 0
-    /\ step = "idle"
-    /\ tail = Old
+    /\ step = [c \in Callers |-> IF c = Append THEN "idle" ELSE "earlier"]
+    /\ tail = [c \in Callers |-> Old]
     /\ sep = 4
     /\ graft = None
-    /\ other = FALSE
     /\ acked = {1, 2}
     /\ opened = None
     /\ crashes = 0
@@ -159,7 +163,7 @@ Write ==
     /\ 5 \notin acked
     /\ rows' = [rows EXCEPT ![Dest(Route(5), 5)] = @ \cup {5}]
     /\ acked' = acked \cup {5}
-    /\ UNCHANGED <<opened, start, end, next, parent, owing, open, made, append, crashes>>
+    /\ UNCHANGED <<opened, start, end, next, parent, owing, open, made, graftVars, crashes>>
 
 \* A leaf divides at a key inside its range. It stores that it does, and its silo can stop then. A new
 \* half waits until the division that made it has ended, and the new leaf of the append until it is attached.
@@ -174,7 +178,7 @@ BeginDivision(l, s) ==
     /\ s \in rows[l] /\ start[l] < s /\ s < end[l]
     /\ made' = made + 1
     /\ open' = [open EXCEPT ![l] = [key |-> s, half |-> IF made = 0 THEN "first" ELSE "second", behind |-> next[l]]]
-    /\ UNCHANGED <<opened, chain, parent, owing, append, acked, crashes>>
+    /\ UNCHANGED <<opened, chain, parent, owing, graftVars, acked, crashes>>
 
 \* The upper rows of its range go to the new half, which goes behind it. The leaf keeps its end until the
 \* division ends, so what is written there in between stays with it.
@@ -188,7 +192,7 @@ Birth(l) ==
 BearHalf(l) ==
     /\ open[l] # NoDivision /\ ~Born(l)
     /\ Birth(l)
-    /\ UNCHANGED <<opened, parent, made, append, acked, crashes>>
+    /\ UNCHANGED <<opened, parent, made, graftVars, acked, crashes>>
 
 \* It ends, perhaps in another activation than the one that began it. The rows that came late go to the
 \* new half. The report can be lost.
@@ -202,7 +206,7 @@ Ended(l) ==
 EndDivision(l) ==
     /\ Born(l)
     /\ Ended(l)
-    /\ UNCHANGED <<opened, parent, made, append, acked, crashes>>
+    /\ UNCHANGED <<opened, parent, made, graftVars, acked, crashes>>
 GoOn(l) == IF Born(l) THEN Ended(l) ELSE Birth(l)
 
 \* The parent takes a new half.
@@ -211,7 +215,7 @@ Link(h) ==
     /\ h \in owing
     /\ parent' = Linked(h)
     /\ owing' = owing \ {h}
-    /\ UNCHANGED <<opened, chain, open, made, append, acked, crashes>>
+    /\ UNCHANGED <<opened, chain, open, made, graftVars, acked, crashes>>
 
 \* A leaf opens again, from rows stored before it handed some of them over. Any row that it does not
 \* cover and another leaf holds can be among them.
@@ -222,7 +226,7 @@ OpenAgain(l) ==
     /\ Back(l) # {}
     /\ rows' = [rows EXCEPT ![l] = @ \cup Back(l)]
     /\ opened' = l
-    /\ UNCHANGED <<start, end, next, parent, owing, open, made, append, acked, crashes>>
+    /\ UNCHANGED <<start, end, next, parent, owing, open, made, graftVars, acked, crashes>>
 
 \* It is counted or scanned for the first time since, and asks the shard root first.
 FirstCount(l) ==
@@ -230,171 +234,186 @@ FirstCount(l) ==
     /\ graft = None
     /\ rows' = [rows EXCEPT ![l] = @ \ Above(l)]
     /\ opened' = Counted
-    /\ UNCHANGED <<start, end, next, parent, owing, open, made, append, acked, crashes>>
+    /\ UNCHANGED <<start, end, next, parent, owing, open, made, graftVars, acked, crashes>>
 
 ---------------------------------------------------------------------------
-\* The append.
+\* The append, and the write that completes its graft too.
+At(c, x) == step[c] = x
+Goes(c, x) == step' = [step EXCEPT ![c] = x]
+Takes(c, l) == tail' = [tail EXCEPT ![c] = l]
+\* The write is done with the graft and has no view of it any more.
+LetsGo(c) == IF c = Beside THEN Takes(c, Old) ELSE UNCHANGED tail
 
-\* It begins, or is made again. A stored graft is completed first. Another append does that as well, and
-\* then goes on with its own entries. The caller of this one has still to make it again.
+\* The append begins, or is made again. A stored graft is completed first.
 Begin ==
-    /\ step = "idle"
+    /\ At(Append, "idle")
     /\ IF graft # None
-       THEN step' = "look" /\ other' \in BOOLEAN /\ UNCHANGED tail
-       ELSE step' = "walk" /\ tail' = LastByTheParent /\ UNCHANGED other
+       THEN Goes(Append, "look") /\ Takes(Append, graft)
+       ELSE Goes(Append, "walk") /\ Takes(Append, LastByTheParent)
     /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, graft, acked, crashes>>
+
+\* A write finds the graft stored and completes it too, beside the append or after it has failed.
+Join ==
+    /\ At(Beside, "idle")
+    /\ graft # None
+    /\ Goes(Beside, "look")
+    /\ Takes(Beside, graft)
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, graft, acked, crashes>>
+
+\* A slow write has completed the graft of an earlier append and comes to its end only now. The graft
+\* that is stored by then is another one, and stays.
+EndEarlier ==
+    /\ At(Beside, "earlier")
+    /\ Goes(Beside, "idle")
+    /\ graft' = graft
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, tail, sep, acked, crashes>>
 
 \* The leaf the parent names last may have a next one. Its division is completed, the next one is linked,
 \* and is looked at then.
 Waits(l) == open[l] # NoDivision
 Walk ==
-    /\ step = "walk"
-    /\ LET n == next[tail]
-       IN  IF n # None /\ Waits(tail)
-           THEN GoOn(tail) /\ UNCHANGED <<parent, step, tail>>
-           ELSE /\ IF n = None THEN step' = "read" /\ UNCHANGED tail ELSE tail' = n /\ UNCHANGED step
+    /\ At(Append, "walk")
+    /\ LET t == tail[Append]
+           n == next[t]
+       IN  IF n # None /\ Waits(t)
+           THEN GoOn(t) /\ UNCHANGED <<parent, step, tail>>
+           ELSE /\ IF n = None THEN Goes(Append, "read") /\ UNCHANGED tail ELSE Takes(Append, n) /\ UNCHANGED step
                 /\ IF n \in owing THEN parent' = Linked(n) /\ owing' = owing \ {n} ELSE UNCHANGED <<parent, owing>>
                 /\ UNCHANGED <<chain, open>>
-    /\ UNCHANGED <<opened, made, sep, graft, other, acked, crashes>>
-
-\* If a recorded link cannot be carried out, the append fails and has added nothing.
-LinkRefused ==
-    /\ step = "walk"
-    /\ owing # {}
-    /\ crashes < MaxCrashes
-    /\ crashes' = crashes + 1
-    /\ step' = "idle"
-    /\ tail' = Old
-    /\ other' = FALSE
-    /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, graft, acked>>
+    /\ UNCHANGED <<opened, made, sep, graft, acked, crashes>>
 
 \* It reads what the leaf holds. Entries below its last key are written like any others, and so are all
 \* if the leaf begins above them. The leaf may have room for key 3 or not. A new leaf that an earlier
 \* attempt has made keeps the range it has.
-Layouts == IF start[Added] # 0 THEN {start[Added]} ELSE IF 3 \in rows[tail] THEN {4} ELSE Brought
+Layouts == IF start[Added] # 0 THEN {start[Added]} ELSE IF 3 \in rows[tail[Append]] THEN {4} ELSE Brought
 ReadTail ==
-    /\ step = "read"
+    /\ At(Append, "read")
     /\ sep' \in Layouts
-    /\ step' = IF sep' <= start[tail] \/ (start[Added] = 0 /\ 5 \in rows[tail]) THEN "merge"
-               ELSE IF sep' = 4 THEN "fill" ELSE "make"
-    /\ UNCHANGED <<opened, chain, parent, owing, open, made, tail, graft, other, acked, crashes>>
+    /\ Goes(Append, IF sep' <= start[tail[Append]] \/ (start[Added] = 0 /\ 5 \in rows[tail[Append]]) THEN "merge"
+                     ELSE IF sep' = 4 THEN "fill" ELSE "make")
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, tail, graft, acked, crashes>>
 
 \* The leaf takes key 3, or passes it on.
 Fill ==
-    /\ step = "fill"
-    /\ rows' = [rows EXCEPT ![Dest(tail, 3)] = @ \cup {3}]
-    /\ step' = "make"
-    /\ UNCHANGED <<opened, start, end, next, parent, owing, open, made, tail, sep, graft, other, acked, crashes>>
+    /\ At(Append, "fill")
+    /\ rows' = [rows EXCEPT ![Dest(tail[Append], 3)] = @ \cup {3}]
+    /\ Goes(Append, "make")
+    /\ UNCHANGED <<opened, start, end, next, parent, owing, open, made, tail, sep, graft, acked, crashes>>
 
 \* The new leaf gets its range, once, and its rows, and stands outside the chain.
 Make ==
-    /\ step = "make"
+    /\ At(Append, "make")
     /\ start' = [start EXCEPT ![Added] = IF @ = 0 THEN sep ELSE @]
     /\ rows' = [rows EXCEPT ![Added] = @ \cup {k \in Brought : k >= sep}]
-    /\ step' = "store"
-    /\ UNCHANGED <<opened, end, next, parent, owing, open, made, tail, sep, graft, other, acked, crashes>>
+    /\ Goes(Append, "store")
+    /\ UNCHANGED <<opened, end, next, parent, owing, open, made, tail, sep, graft, acked, crashes>>
 
 \* The shard root stores what it is about to do.
 Store ==
-    /\ step = "store"
-    /\ graft' = tail
-    /\ step' = "look"
-    /\ UNCHANGED <<opened, chain, parent, owing, open, made, tail, sep, other, acked, crashes>>
-
-\* It looks at the leaf before it attaches. One that begins inside the new leaf's range means that a
-\* client's write and a division have come in between: the graft is given up.
-Look ==
-    /\ step = "look"
-    /\ IF start[graft] >= sep
-       THEN IF Added \in From(next[graft])
-            THEN step' = "enter" /\ UNCHANGED <<graft, other>>
-            ELSE step' = (IF other THEN "idle" ELSE "giveup") /\ other' = FALSE /\ graft' = None
-       ELSE /\ step' = IF next[graft] \in {None, Added} THEN "narrow" ELSE "move"
-            /\ UNCHANGED <<graft, other>>
+    /\ At(Append, "store")
+    /\ graft' = tail[Append]
+    /\ Goes(Append, "look")
     /\ UNCHANGED <<opened, chain, parent, owing, open, made, tail, sep, acked, crashes>>
+
+\* A caller looks at the leaf before it attaches. One that begins inside the new leaf's range means that a
+\* client's write and a division have come in between: the graft is given up. That stays so, and a second
+\* caller comes to the same.
+Look(c) ==
+    /\ At(c, "look")
+    /\ IF start[tail[c]] >= sep
+       THEN IF Added \in From(next[tail[c]])
+            THEN Goes(c, "enter") /\ UNCHANGED <<tail, graft>>
+            ELSE Goes(c, IF c = Append THEN "giveup" ELSE "idle") /\ LetsGo(c) /\ graft' = None
+       ELSE /\ Goes(c, IF next[tail[c]] \in {None, Added} THEN "narrow" ELSE "move")
+            /\ UNCHANGED <<tail, graft>>
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, acked, crashes>>
 
 \* The leaf ends where the new one begins, and that one goes behind it, in one write. The leaf decides
 \* while it holds its gate, and refuses if it has another next leaf or is about to get one.
 Refuses(l) == next[l] \notin {None, Added} \/ open[l] # NoDivision
-Narrow ==
-    /\ step = "narrow"
-    /\ IF Refuses(graft)
-       THEN step' = "move" /\ UNCHANGED <<end, next>>
-       ELSE /\ end' = [end EXCEPT ![graft] = IF @ > sep THEN sep ELSE @]
-            /\ next' = [next EXCEPT ![graft] = Added]
-            /\ step' = "deliver"
-    /\ UNCHANGED <<opened, start, rows, parent, owing, open, made, tail, sep, graft, other, acked, crashes>>
+Narrow(c) ==
+    /\ At(c, "narrow")
+    /\ IF Refuses(tail[c])
+       THEN Goes(c, "move") /\ UNCHANGED <<end, next>>
+       ELSE /\ end' = [end EXCEPT ![tail[c]] = IF @ > sep THEN sep ELSE @]
+            /\ next' = [next EXCEPT ![tail[c]] = Added]
+            /\ Goes(c, "deliver")
+    /\ UNCHANGED <<opened, start, rows, parent, owing, open, made, tail, sep, graft, acked, crashes>>
 
 \* The rows the leaf holds above the new leaf's first key go to that leaf, or to the half of it that covers
 \* them.
 Stranded(l) == {k \in Above(l) : k >= sep}
 Given(l) == [m \in Leaves |->
     IF m = l THEN rows[m] \ Stranded(l) ELSE rows[m] \cup {k \in Stranded(l) : Dest(Added, k) = m}]
-Deliver ==
-    /\ step = "deliver"
-    /\ rows' = Given(graft)
-    /\ step' = "enter"
-    /\ UNCHANGED <<opened, start, end, next, parent, owing, open, made, tail, sep, graft, other, acked, crashes>>
+Deliver(c) ==
+    /\ At(c, "deliver")
+    /\ rows' = Given(tail[c])
+    /\ Goes(c, "enter")
+    /\ UNCHANGED <<opened, start, end, next, parent, owing, open, made, tail, sep, graft, acked, crashes>>
 
 \* The leaf has another next leaf. Its division is completed, and the graft is stored anew with that
-\* one. An attempt that attached the graft here may not have handed over the rows: they go first.
-Move ==
-    /\ step = "move"
-    /\ IF Waits(graft)
-       THEN GoOn(graft) /\ UNCHANGED <<step, graft>>
-       ELSE /\ IF next[graft] \in {None, Added} THEN UNCHANGED <<rows, graft>>
-               ELSE rows' = Given(graft) /\ graft' = next[graft]
-            /\ step' = "look"
+\* one, unless the other caller has completed it. An attempt that attached the graft here may not have
+\* handed over the rows: they go first.
+Move(c) ==
+    /\ At(c, "move")
+    /\ IF Waits(tail[c])
+       THEN GoOn(tail[c]) /\ UNCHANGED <<step, tail, graft>>
+       ELSE /\ IF next[tail[c]] \in {None, Added} THEN UNCHANGED <<rows, tail, graft>>
+               ELSE /\ rows' = Given(tail[c])
+                    /\ Takes(c, next[tail[c]])
+                    /\ graft' = IF graft = None THEN None ELSE next[tail[c]]
+            /\ Goes(c, "look")
             /\ UNCHANGED <<start, end, next, owing, open>>
-    /\ UNCHANGED <<opened, parent, made, tail, sep, other, acked, crashes>>
+    /\ UNCHANGED <<opened, parent, made, sep, acked, crashes>>
 
-\* The division of the leaf cannot end now. The graft is given up, unless its leaf is in the chain already.
-\* The code waits for a next leaf before it does; the model allows it earlier as well.
-GiveUp ==
-    /\ step = "move"
-    /\ Waits(graft)
-    /\ Added \notin From(next[graft])
-    /\ step' = IF other THEN "idle" ELSE "giveup"
-    /\ other' = FALSE
-    /\ graft' = None
-    /\ UNCHANGED <<opened, chain, parent, owing, open, made, tail, sep, acked, crashes>>
-
-\* The parent takes the new leaf, and the append is acknowledged if it is the one that ran.
-Enter ==
-    /\ step = "enter"
+\* The parent takes the new leaf. The append is acknowledged if it is the one that did it.
+Enter(c) ==
+    /\ At(c, "enter")
     /\ parent' = [parent EXCEPT ![start[Added]] = Added]
-    /\ IF other THEN step' = "idle" /\ UNCHANGED acked ELSE step' = "done" /\ acked' = acked \cup Brought
     /\ graft' = None
-    /\ other' = FALSE
-    /\ UNCHANGED <<opened, chain, owing, open, made, tail, sep, crashes>>
+    /\ Goes(c, IF c = Append THEN "done" ELSE "idle")
+    /\ LetsGo(c)
+    /\ acked' = IF c = Append THEN acked \cup Brought ELSE acked
+    /\ UNCHANGED <<opened, chain, owing, open, made, sep, crashes>>
 
 \* Every entry is written like any other. The new leaf of a graft that was given up is cleared then.
 Written == [l \in Leaves |-> rows[l] \cup {k \in Brought : Dest(Route(k), k) = l}]
 Merge ==
-    /\ step \in {"merge", "giveup"}
-    /\ IF step = "giveup"
+    /\ step[Append] \in {"merge", "giveup"}
+    /\ IF At(Append, "giveup")
        THEN /\ rows' = [Written EXCEPT ![Added] = {}]
             /\ start' = [start EXCEPT ![Added] = 0]
             /\ end' = [end EXCEPT ![Added] = End]
             /\ next' = [next EXCEPT ![Added] = None]
        ELSE rows' = Written /\ UNCHANGED <<start, end, next>>
     /\ acked' = acked \cup Brought
-    /\ step' = "done"
-    /\ UNCHANGED <<opened, parent, owing, open, made, tail, sep, graft, other, crashes>>
+    /\ Goes(Append, "done")
+    /\ UNCHANGED <<opened, parent, owing, open, made, tail, sep, graft, crashes>>
 
-\* The shard root stops. Only what it has stored is left.
-Crash ==
-    /\ step \notin {"idle", "done"}
+\* A call of the append fails: a recorded link cannot be carried out, or a division does not end in time. What
+\* is stored stays, and the write beside it goes on.
+Fail ==
+    /\ step[Append] \notin {"idle", "done"}
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
-    /\ step' = "idle"
-    /\ tail' = Old
-    /\ other' = FALSE
+    /\ Goes(Append, "idle")
+    /\ Takes(Append, Old)
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, graft, acked>>
+
+\* The shard root stops, and both callers with it. Only what it has stored is left.
+Crash ==
+    /\ step[Append] \notin {"idle", "done"} \/ ~At(Beside, "idle")
+    /\ crashes < MaxCrashes
+    /\ crashes' = crashes + 1
+    /\ step' = [c \in Callers |-> IF c = Append /\ At(c, "done") THEN "done" ELSE "idle"]
+    /\ tail' = [c \in Callers |-> Old]
     /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, graft, acked>>
 
 Stutter == UNCHANGED vars
 
-Append == Begin \/ Walk \/ ReadTail \/ Fill \/ Make \/ Store \/ Look \/ Narrow \/ Deliver \/ Move \/ GiveUp \/ Enter \/ Merge
+AppendGoesOn ==
+    \/ Begin \/ Walk \/ ReadTail \/ Fill \/ Make \/ Store \/ Merge
+    \/ Look(Append) \/ Narrow(Append) \/ Deliver(Append) \/ Move(Append) \/ Enter(Append)
 
 Next ==
     \/ Write
@@ -405,22 +424,23 @@ Next ==
     \/ \E l \in Leaves : OpenAgain(l)
     \/ \E l \in Leaves : FirstCount(l)
     \/ Begin
+    \/ Join
+    \/ EndEarlier
     \/ Walk
-    \/ LinkRefused
     \/ ReadTail
     \/ Fill
     \/ Make
     \/ Store
-    \/ Look
-    \/ Narrow
-    \/ Deliver
-    \/ Move
-    \/ GiveUp
-    \/ Enter
+    \/ \E c \in Callers : Look(c)
+    \/ \E c \in Callers : Narrow(c)
+    \/ \E c \in Callers : Deliver(c)
+    \/ \E c \in Callers : Move(c)
+    \/ \E c \in Callers : Enter(c)
     \/ Merge
+    \/ Fail
     \/ Crash
     \/ Stutter
 
 \* An append that goes on ends.
-Spec == Init /\ [][Next]_vars /\ WF_vars(Append)
+Spec == Init /\ [][Next]_vars /\ WF_vars(AppendGoesOn)
 ====

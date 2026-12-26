@@ -2,24 +2,14 @@
 MODULE: FailedAppendIsAcknowledged
 TARGET: ReadFindsEveryKey
 CLASS: Invariant
-SUMMARY: an append that fails over a refused link is acknowledged
-PERTURBS: LinkRefused
+SUMMARY: an append that fails is acknowledged
+PERTURBS: Fail
 
 --- FIND
-    /\ owing # {}
-    /\ crashes < MaxCrashes
-    /\ crashes' = crashes + 1
-    /\ step' = "idle"
-    /\ tail' = Old
-    /\ other' = FALSE
+    /\ Takes(Append, Old)
     /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, graft, acked>>
 --- REPLACE
-    /\ owing # {}
-    /\ crashes < MaxCrashes
-    /\ crashes' = crashes + 1
-    /\ step' = "idle"
-    /\ tail' = Old
-    /\ other' = FALSE
+    /\ Takes(Append, Old)
     /\ acked' = acked \cup Brought
     /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, graft>>
 --- END

@@ -6,7 +6,8 @@ SUMMARY: the graft is not moved to the leaf that was named, and is refused again
 PERTURBS: Move
 
 --- FIND
-rows' = Given(graft) /\ graft' = next[graft]
+/\ Takes(c, next[tail[c]])
+                    /\ graft' = IF graft = None THEN None ELSE next[tail[c]]
 --- REPLACE
-rows' = Given(graft) /\ UNCHANGED graft
+/\ UNCHANGED <<tail, graft>>
 --- END

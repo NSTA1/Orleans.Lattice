@@ -7,9 +7,9 @@ PERTURBS: BearHalf
 
 --- FIND
     /\ Birth(l)
-    /\ UNCHANGED <<opened, parent, made, append, acked, crashes>>
+    /\ UNCHANGED <<opened, parent, made, graftVars, acked, crashes>>
 --- REPLACE
     /\ Birth(l)
     /\ made' = made + 1
-    /\ UNCHANGED <<opened, parent, append, acked, crashes>>
+    /\ UNCHANGED <<opened, parent, graftVars, acked, crashes>>
 --- END

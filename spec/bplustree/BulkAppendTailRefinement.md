@@ -11,22 +11,28 @@ chain (`AttachesBehindTheOldHalf`). It could happen when a division had not been
 append (#7076), and when large values or a write beside the append divided the leaf during it (#7090).
 Both were found by tests. The model came with the fix.
 
-Two orders are in it because the review of the fix asked for them. The leaf can divide after it has
+One order is in it because the review of the fix asked for it. The leaf can divide after it has
 linked the new leaf and before the parent knows that one: the new half then stands between them, and an
-append that is made again moves the graft behind it. And another append can complete the graft or
-give it up: the caller of the first one then makes it again under the same id.
+append that is made again moves the graft behind it.
+
+**Two callers can complete one graft at once.** Writes interleave with the append, and every call to the shard
+completes a stored graft first. So a write beside the append does what the append does, with its own view of where
+the graft is. Three rules follow from it, and each was found by this model or while it was written:
+
+- A graft is given up only for what cannot change: a leaf that begins inside its range. A division that does not
+  end is no such reason. The other caller can still see it end and attach the leaf. The append then cleared a
+  leaf of the tree (`GivenUpForAnOpenDivisionAndCleared`), or, without any clear, rows of a client were left where no
+  read looks once the shard root stopped (`GivenUpForAnOpenDivision`). Neither was released.
+- Only the append itself clears its leaves, and only once its entries are written. A clear by the write beside it
+  can come when the leaf is in the tree (`ClearedByTheWriteBesideIt`).
+- A caller that comes to its end late removes only its own graft from the store, not the one of a later append
+  (`RemovesTheGraftOfALaterAppend`). v10.6.0 did not look.
 
 A division can stop before its end and go on later, in another activation of the leaf. Two rules keep what is
 behind the new half as it was until then (#7084). The new half does not divide before the division that made it has
 ended (`NewHalfDoesNotWait`), and an append goes past a leaf only once its division has ended
 (`GraftPassesAnOpenDivision`). [`ResumedDivision`](ResumedDivisionRefinement.md) has the first rule in more detail,
 also with leaves that v10.6.0 divided too early.
-
-A division that cannot end must not block the shard. After some attempts the append gives its graft up, and its
-entries are written like any others. **It may do that only while its new leaf is not in the chain.** An earlier
-attempt can have attached the leaf and broken off: the old leaf then still holds rows above its range that only the
-graft knows of, and an acknowledged key was lost (`AttachedGraftIsGivenUp`, found by this model before the rule was
-released). Such a graft stays, and the call fails.
 
 A leaf that opens again can get rows back that it has handed over, from a snapshot that is older. It was then
 counted with them (`OpenedLeafKeepsItsOldRows`). It drops them before its first count or scan, and asks the shard
@@ -37,7 +43,7 @@ with a running cluster, after the first version of this model had taken a divisi
 The leaf's refusal is the rule that the others lean on. Without the walk to the last leaf the model stays
 clean, and so it does without the shard root's look at the next leaf, as long as the leaf can refuse. So
 neither has a mutation of its own. The look is there for a leaf on v10.6.0, which cannot refuse, and leaves
-a small gap there (`OldLeafCannotRefuse`).
+a small gap there (`OpenDivisionIsNotNamed`).
 
 ## Variable mapping
 
@@ -48,12 +54,11 @@ a small gap there (`OldLeafCannotRefuse`).
 | `parent` | The parent's entries. | `InternalNodeState.Children`. |
 | `owing` | New halves that the parent does not know. | `LeafNodeState.UnlinkedSplitSiblingId` and `ShardRootState.PendingChildLinks`. |
 | `open`, `made` | A division that has begun and not ended, and how many have begun. | `LeafNodeState.SplitKey`, `LeafNodeState.SplitSiblingId` and `LeafNodeState.OldNextSibling`. |
-| `step`, `tail`, `sep` | The append's next step, the leaf it takes for the last one, and the first key of its new leaf. | The local state of `ShardRootGrain.BulkAppendAsync`. |
+| `step`, `tail`, `sep` | The next step of the append and of the write beside it, the leaf each takes for the last one, and the first key of the new leaf. | The local state of `ShardRootGrain.BulkAppendAsync` and, for each caller, of `ShardRootGrain.CompleteBulkGraftAsync`. |
 | `graft` | The leaf to attach behind, as it is stored. | `ShardRootState.PendingBulkGraft`. |
-| `other` | Another append completes the graft. | A call of `ShardRootGrain.BulkAppendAsync` with another operation id. |
 | `opened` | The leaf that has opened again and has not been counted since. | The flag beside `BPlusLeafGrain.TryDropRowsAboveRangeAsync` that says whether a count need not look any more. |
 | `acked` | The acknowledged keys. | A modelling device: what the callers know. |
-| `crashes` | Attempts that broke off. | A bound of the instance. |
+| `crashes` | Attempts that failed, and stops of the shard root. | A bound of the instance. |
 
 ## Action mapping
 
@@ -66,21 +71,22 @@ a small gap there (`OldLeafCannotRefuse`).
 | `Link(h)` | The parent takes a new half. | `ShardRootGrain.LinkSplitAsync` into `BPlusInternalGrain.AcceptSplitAsync`. | Yes: `ShardRootGrainBulkLoadGraftTests.An_append_carries_out_a_recorded_link_first_and_goes_behind_the_new_half`. |
 | `OpenAgain(l)` | A leaf opens again and gets rows back that it does not cover any more. | The activation of `BPlusLeafGrain`, from an older snapshot. **Environment action.** | Yes: `RepeatedBulkAppendRowsAboveRangeIntegrationTests.Count_and_scan_are_right_after_the_old_last_leaf_opens_again`. |
 | `FirstCount(l)` | Before its first count or scan the leaf drops those rows, unless an append is unfinished. | `BPlusLeafGrain.TryDropRowsAboveRangeAsync` with `ShardRootGrain.GetSamplingStatusAsync`. | Yes: `BPlusLeafGrainTests.Counts_and_scans_leave_out_rows_above_the_range` and `RepeatedBulkAppendRowsAboveRangeIntegrationTests.Count_and_scan_are_right_after_the_old_last_leaf_opens_again`. |
-| `Begin` | The append begins or is made again. A stored graft is completed first, also by another append. | `ShardRootGrain.BulkAppendAsync` with `ShardRootState.PendingBulkGraft`. | Yes: `ShardRootGrainBulkLoadGraftTests.A_redelivered_append_for_the_pending_operation_completes_the_graft_and_stops` and `ShardRootGrainBulkLoadGraftTests.A_resumed_graft_goes_behind_the_new_half_of_a_leaf_that_has_divided`. |
+| `Begin` | The append begins or is made again. A stored graft is completed first. | `ShardRootGrain.BulkAppendAsync` with `ShardRootState.PendingBulkGraft`. | Yes: `ShardRootGrainBulkLoadGraftTests.A_redelivered_append_for_the_pending_operation_completes_the_graft_and_stops` and `ShardRootGrainBulkLoadGraftTests.A_resumed_graft_goes_behind_the_new_half_of_a_leaf_that_has_divided`. |
+| `Join` | A write finds the graft stored and completes it too, beside the append or after it. | `ShardRootGrain.ResumePendingBulkGraftAsync`, which every call to the shard makes first. | Yes: `BulkAppendDividedTailIntegrationTests.A_stored_append_waits_for_a_division_that_stays_open_and_loses_no_key_beside_a_write`. |
+| `EndEarlier` | A slow write that has completed the graft of an earlier append comes to its end. The graft that is stored by then stays. | The end of `ShardRootGrain.CompleteBulkGraftAsync`, which compares the operation. | Yes: `ShardRootGrainBulkLoadGraftTests.A_slow_second_completion_does_not_remove_the_stored_graft_of_a_later_append`. |
 | `Walk` | A leaf that the parent names last and that has a next one is not the last. The next one is linked and looked at. | The loop at the start of `ShardRootGrain.BulkAppendAsync` with `ShardRootGrain.LinkLeavesBehindAsync`. | Yes: `ShardRootGrainBulkLoadGraftTests.An_append_follows_the_chain_past_new_halves_that_no_parent_names` and `ShardRootGrainBulkLoadGraftTests.An_append_carries_out_a_recorded_link_first_and_goes_behind_the_new_half` and `ShardRootGrainBulkLoadGraftTests.An_append_goes_past_a_leaf_only_once_its_division_has_ended`. |
-| `LinkRefused` | A recorded link cannot be carried out. The append fails and has added nothing. | `ShardRootGrain.LinkLeavesBehindAsync`. | Yes: `ShardRootGrainBulkLoadGraftTests.An_append_whose_recorded_link_cannot_be_carried_out_fails_and_appends_nothing`. |
 | `ReadTail` | The append reads what the last leaf holds and decides what goes where. A new leaf that exists keeps its range. | `ShardRootGrain.ReadAppendTailAsync`, `ShardRootGrain.CountBelowEdge` and `ShardRootGrain.PriorAttemptLayoutLowAsync`. | Yes: `BulkAppendDividedTailIntegrationTests.An_append_whose_last_leaf_divides_beside_it_loses_no_key`. |
 | `Fill` | The last leaf takes a key, or passes it on. | `ShardRootGrain.FillRightmostLeafAsync` into `BPlusLeafGrain.MergeManyStampedAsync`. | Yes: `BulkAppendDividedTailIntegrationTests.Appends_of_large_values_that_divide_the_last_leaf_lose_no_key`. |
 | `Make` | The new leaf gets its range and its rows, outside the chain. | `BPlusLeafGrain.InitializeSiblingAsync` and `BPlusLeafGrain.MergeBulkSeedAsync`. | Yes: `ShardRootGrainBulkLoadGraftTests.A_redelivered_append_for_the_pending_operation_completes_the_graft_and_stops`. |
 | `Store` | The shard root stores the graft. | The write of `ShardRootState.PendingBulkGraft`. | Yes: `ShardRootGrainBulkLoadGraftTests.A_redelivered_append_for_the_pending_operation_completes_the_graft_and_stops`. |
-| `Look` | The shard root looks at the leaf before it attaches. It gives the graft up if the leaf begins inside the range of the new one. | `ShardRootGrain.AttachBulkGraftAsync` and `ShardRootGrain.GiveUpBulkGraftAsync`. | Yes: `ShardRootGrainBulkLoadGraftTests.A_graft_that_a_new_leaf_begins_inside_of_is_given_up_and_its_entries_are_merged` and `ShardRootGrainBulkLoadGraftTests.A_resumed_graft_goes_behind_the_new_half_of_a_leaf_that_has_divided`. |
-| `Narrow` | The leaf ends where the new one begins and links it, or refuses and names its next leaf. | `BPlusLeafGrain.NarrowHighKeyAsync` with `BPlusLeafGrain.SuccessorOtherThan`. | Yes: `BPlusLeafGrainTests.Graft_narrow_of_a_leaf_that_has_divided_changes_nothing_and_names_the_new_half`. |
-| `Deliver` | The rows above the new end go to the new leaf, or to the half of it that covers them. | `ShardRootGrain.RelocateStrandedRowsAsync`. | Yes: `ShardRootGrainBulkLoadGraftTests.The_graft_relocates_the_rows_the_narrowed_leaf_hands_back_into_the_appended_leaf_declaring_each` and `ShardRootGrainBulkLoadGraftTests.Rows_moved_into_an_appended_leaf_that_has_divided_reach_the_half_that_declares_them`. |
-| `Move` | The leaf that was named takes the place of the old one in the graft. A division that is open is completed first. | `ShardRootGrain.MoveGraftBehindNewHalfAsync`. | Yes: `ShardRootGrainBulkLoadGraftTests.A_resumed_graft_goes_behind_the_new_half_of_a_leaf_that_has_divided`. |
-| `Enter` | The parent takes the new leaf, and the append is acknowledged. | The descent in `ShardRootGrain.CompleteBulkGraftAsync`. | Yes: `BulkAppendDividedTailIntegrationTests.Appends_of_large_values_that_divide_the_last_leaf_lose_no_key` and `ShardRootGrainBulkLoadGraftTests.A_redelivered_append_for_the_pending_operation_completes_the_graft_and_stops`. |
-| `GiveUp` | The leaf's division cannot end now, and the new leaf is not in the chain. The graft is given up. | `ShardRootGrain.AttachBulkGraftAsync` with `ShardRootGrain.GiveUpUnlinkedBulkGraftAsync`. | Yes: `ShardRootGrainBulkLoadGraftTests.A_stored_graft_is_given_up_when_its_leaf_keeps_the_keys_of_the_next_one` and `ShardRootGrainBulkLoadGraftTests.A_stored_graft_that_is_already_linked_is_never_given_up`. |
+| `Look(c)` | The shard root looks at the leaf before it attaches. It gives the graft up if the leaf begins inside the range of the new one. | `ShardRootGrain.AttachBulkGraftAsync` and `ShardRootGrain.GiveUpBulkGraftAsync`. | Yes: `ShardRootGrainBulkLoadGraftTests.A_graft_that_a_new_leaf_begins_inside_of_is_given_up_and_its_entries_are_merged` and `ShardRootGrainBulkLoadGraftTests.A_resumed_graft_goes_behind_the_new_half_of_a_leaf_that_has_divided` and `ShardRootGrainBulkLoadGraftTests.A_stored_graft_is_given_up_only_for_what_does_not_change`. |
+| `Narrow(c)` | The leaf ends where the new one begins and links it, or refuses and names its next leaf. | `BPlusLeafGrain.NarrowHighKeyAsync` with `BPlusLeafGrain.SuccessorOtherThan`. | Yes: `BPlusLeafGrainTests.Graft_narrow_of_a_leaf_that_has_divided_changes_nothing_and_names_the_new_half`. |
+| `Deliver(c)` | The rows above the new end go to the new leaf, or to the half of it that covers them. | `ShardRootGrain.RelocateStrandedRowsAsync`. | Yes: `ShardRootGrainBulkLoadGraftTests.The_graft_relocates_the_rows_the_narrowed_leaf_hands_back_into_the_appended_leaf_declaring_each` and `ShardRootGrainBulkLoadGraftTests.Rows_moved_into_an_appended_leaf_that_has_divided_reach_the_half_that_declares_them`. |
+| `Move(c)` | The leaf that was named takes the place of the old one in the graft. A division that is open is completed first, and rows that an earlier attempt left on the old leaf are handed over. If the leaf cannot do either, the graft stays where it is. | `ShardRootGrain.MoveGraftBehindNewHalfAsync`. | Yes: `ShardRootGrainBulkLoadGraftTests.A_resumed_graft_goes_behind_the_new_half_of_a_leaf_that_has_divided`. |
+| `Enter(c)` | The parent takes the new leaf, and the append is acknowledged. | The descent in `ShardRootGrain.CompleteBulkGraftAsync`. | Yes: `BulkAppendDividedTailIntegrationTests.Appends_of_large_values_that_divide_the_last_leaf_lose_no_key` and `ShardRootGrainBulkLoadGraftTests.A_redelivered_append_for_the_pending_operation_completes_the_graft_and_stops`. |
 | `Merge` | Every entry is written like any other. The new leaf of a graft that was given up is cleared then. | `ShardRootGrain.AppendByMergingAsync` with `ShardRootState.PendingLeafClears`, and `ShardRootGrain.ResolveBelowEdgeAsync`. | Yes: `ShardRootGrainBulkLoadGraftTests.A_graft_that_a_new_leaf_begins_inside_of_is_given_up_and_its_entries_are_merged`. |
-| `Crash` | The shard root stops. What it has stored is left. | The loss of the shard root. **Environment action.** | Yes: `ShardRootGrainBulkLoadGraftTests.A_resumed_graft_goes_behind_the_new_half_of_a_leaf_that_has_divided`. |
+| `Fail` | A call of the append fails, for example because a recorded link cannot be carried out or a division does not end in time. What is stored stays, and nothing is acknowledged. | `ShardRootGrain.LinkLeavesBehindAsync` and `ShardRootGrain.AttachBulkGraftAsync`. | Yes: `ShardRootGrainBulkLoadGraftTests.An_append_whose_recorded_link_cannot_be_carried_out_fails_and_appends_nothing` and `ShardRootGrainBulkLoadGraftTests.A_stored_graft_that_is_already_linked_is_never_given_up`. |
+| `Crash` | The shard root stops, and both callers with it. What it has stored is left. | The loss of the shard root. **Environment action.** | Yes: `ShardRootGrainBulkLoadGraftTests.A_resumed_graft_goes_behind_the_new_half_of_a_leaf_that_has_divided`. |
 | `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock. | Not applicable: a modelling device with no production step. | Not applicable |
 
 ## Property mapping
@@ -110,9 +116,13 @@ a small gap there (`OldLeafCannotRefuse`).
   ten minutes, and one on v10.6.0 does not ask. [`ResumedDivision`](ResumedDivisionRefinement.md) has what follows.
   Production symbols: `BPlusLeafGrain.IsDonorStillDividingAsync`, `BPlusLeafGrain.DonorDivisionWaitLimit`, `BPlusLeafGrain.HandOnAsync`.
 - **A damaged chain.** One that turns back or runs in a circle is not in the model, nor are the limits of the walk
-  along it. A leaf also keeps rows above its range if the next leaf does not begin where it ends; in a whole
-  chain that does not happen, so the model has no such question.
-  Production symbols: `BPlusLeafGrain.DropRowsAboveRangeAsync`.
+  along it. For a stored graft the walk stops only at a leaf it has reached before. In a circle every leaf has a
+  next leaf and refuses the graft, so no caller can attach it, and it is given up. By reading. A leaf also keeps
+  rows above its range if the next leaf does not begin where it ends; in a whole chain that does not happen.
+  Production symbols: `ShardRootGrain.AttachBulkGraftAsync`, `BPlusLeafGrain.DropRowsAboveRangeAsync`.
+- **A division that never ends.** A stored graft waits for it, and until then every call to the shard fails, but for
+  a projection rebuild. `AppendEnds` takes for granted that a division can be completed.
+  Production symbols: `ShardRootGrain.HoldGraft`, `ShardRootGrain.PrepareForRebuildAsync`.
 - **The layout of an append that is made again.** The model takes for granted that it always finds the first key
   its new leaf was born with (`LayoutIsMadeAnew`). Production looks for it only if the last leaf already holds a
   key at or above the first entry. It normally does: it has read the new leaf's rows from the log. By reading, it does not if that
@@ -127,19 +137,16 @@ a small gap there (`OldLeafCannotRefuse`).
   leaf holds. That is more than an old snapshot can hold.
   Production symbols: `BPlusLeafGrain.DropRowsAboveRangeAsync`.
 - **A leaf on an older build.** One on v10.6.0 cannot refuse. The shard root looks at it right before it
-  attaches, and a division between the two calls goes unseen. `OldLeafCannotRefuse` shows it.
+  attaches, and a division between the two calls goes unseen. `OpenDivisionIsNotNamed` shows it.
   Production symbols: `ShardRootGrain.AttachBulkGraftAsync`.
 - **A leaf that cannot drain in time.** It then links the new leaf without narrowing. The model has no such
   step. [`WalBulkSwitch`](../wal/BulkSwitchRefinement.md) has it, for the log positions.
   Production symbols: `BPlusLeafGrain.NarrowHighKeyAsync`.
-- **A new leaf that divides before it is attached.** The model takes for granted that it does not, and
+- **A new leaf waits until it is attached.** The model takes for granted that it does not divide before that, and
   `DividesBeforeItIsAttached` shows what follows if it does: the parent takes the half of a leaf that is not
-  in the tree. By reading, production can get there if an append breaks off after it has made its leaves,
-  one of them is over its byte limit, and nothing completes the append for about a minute. Not fixed (#7095).
-  The rule that a new half waits for the leaf that made it does not help: the first new leaf is born without a
-  leaf before it, and the leaf before each other one ends where that one begins, which counts as an ended division.
-  If a new leaf waited until it is attached, the model would describe the repair as it is.
-  Production symbols: `ShardRootGrain.LinkLeafSplitFromCaptureAsync`, `BPlusLeafGrain.TrySplitForByteOverflowAsync`, `BPlusLeafGrain.IsDonorStillDividingAsync`.
+  in the tree (#7095). In production a leaf without a parent divides only once the tree leads to it. One on v10.6.0
+  does not ask.
+  Production symbols: `BPlusLeafGrain.MayBeUnattachedAsync`, `BPlusLeafGrain.TrySplitForByteOverflowAsync`.
 - **What a division does inside.** It begins, bears its new half and ends, each in one step. The rows move in
   two parts, at the birth and at the end, and a read finds a moved row in the new half. How it does is
   [`DivisionReads`](DivisionReadsRefinement.md)'s subject.
@@ -148,9 +155,10 @@ a small gap there (`OldLeafCannotRefuse`).
   newer value is not looked at. Which leaf exceeds its byte limit is not modelled either: any leaf can
   divide. The positions in the log are `WalBulkSwitch`'s subject.
   Production symbols: `ShardRootGrain.FillRightmostLeafAsync`.
-- **The other append's entries.** Another append that completes the graft goes on with entries of its own.
-  The model leaves those out.
-  Production symbols: `ShardRootGrain.BulkAppendAsync`.
+- **One write at a time.** One write completes the graft beside the append. In production there can be several, and
+  another append can complete it as well, before it goes on with entries of its own. Leaves of a graft that such a
+  call has given up are not cleared if the append is never made again (#7121).
+  Production symbols: `ShardRootGrain.ResumePendingBulkGraftAsync`, `ShardRootGrain.BulkAppendAsync`.
 - **The instance is small.** Five keys, one new leaf, one client write, two divisions and two attempts that
-  break off, under one parent.
+  fail or stop, under one parent.
   No production symbol: the gap bounds the checked instance.

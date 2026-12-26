@@ -2,13 +2,13 @@
 MODULE: BreaksOffWithoutEnd
 TARGET: TypeOK
 CLASS: Invariant
-SUMMARY: an append is broken off once more than the model allows
+SUMMARY: the shard root stops once more than the model allows
 PERTURBS: Crash
 
 --- FIND
-    /\ step \notin {"idle", "done"}
+~At(Beside, "idle")
     /\ crashes < MaxCrashes
 --- REPLACE
-    /\ step \notin {"idle", "done"}
+~At(Beside, "idle")
     /\ crashes <= MaxCrashes
 --- END

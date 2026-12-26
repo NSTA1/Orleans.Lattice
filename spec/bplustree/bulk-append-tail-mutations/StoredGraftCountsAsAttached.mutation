@@ -1,0 +1,14 @@
+# Pairs with NoLeafDropsOut.
+MODULE: StoredGraftCountsAsAttached
+TARGET: NoLeafDropsOut
+CLASS: Invariant
+SUMMARY: a write that finds the graft stored takes it for attached, and the parent gets the leaf
+PERTURBS: Join
+
+--- FIND
+/\ graft # None
+    /\ Goes(Beside, "look")
+--- REPLACE
+/\ graft # None
+    /\ Goes(Beside, "enter")
+--- END

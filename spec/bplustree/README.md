@@ -22,7 +22,7 @@ refinement note mapping each construct to production and to detector tests.
 | [`RebuildDivision.tla`](RebuildDivision.tla) | An operator's projection rebuild beside a division of the same leaf: the lock both take, the activation the rebuild has emptied, a drive that puts rows back, and lost silos. |
 | [`DivisionTransfer.tla`](DivisionTransfer.tla) | A counter that a division hands over: the whole row, logged once more with its old stamp, after the last increases a new leaf may have read already, beside deletes and an increase that is stored late. |
 | [`ResumedDivision.tla`](ResumedDivision.tla) | A leaf division that stops while its rows are still moving and goes on later, beside writes, deletes, create-only writes and compaction: when the new leaf may divide itself, what is behind it then, and where a late row goes. |
-| [`BulkAppendTail.tla`](BulkAppendTail.tla) | A bulk append whose last leaf divides at any moment: the walk to the real last leaf, the fill, the leaf's refusal, a graft that moves on to the new half or is given up, an append that breaks off and is made again, a division that stops before its end and goes on later, and a leaf that opens again with rows it had handed over. |
+| [`BulkAppendTail.tla`](BulkAppendTail.tla) | A bulk append whose last leaf divides at any moment: the walk to the real last leaf, the fill, the leaf's refusal, a graft that moves on to the new half or is given up, a write that completes the same graft beside the append, an append that breaks off and is made again, a division that stops before its end and goes on later, and a leaf that opens again with rows it had handed over. |
 
 ## Counts
 
@@ -40,6 +40,7 @@ refinement note mapping each construct to production and to detector tests.
 | `RebuildDivision` | 3 | 2 | 15 | 15 | 18 | 58369 |
 | `DivisionTransfer` | 5 | 0 | 9 | 21 | 12 | 32487 |
 | `ResumedDivision` | 8 | 1 | 11 | 20 | 18 | 3696 |
+| `BulkAppendTail` | 6 | 1 | 24 | 34 | 29 | 997067 |
 
 `Actions` counts the disjuncts of `Next`, including the non-behavioural `Stutter`.
 `Behaviour rows` counts the action rows of the refinement note, excluding
@@ -89,7 +90,7 @@ for the module's cfg.
 | [`ResumedDivision.OldHalf.cfg`](ResumedDivision.OldHalf.cfg) / [`ResumedDivision.OldGap.cfg`](ResumedDivision.OldGap.cfg) | What v10.6.0 can have left: a new leaf that has divided early, and a gap in the chain. |
 | [`resumed-division-mutations/`](resumed-division-mutations/) | Controlled defects for every behavior in `ResumedDivision`. |
 | [`ResumedDivisionRefinement.md`](ResumedDivisionRefinement.md) | The model of a division that goes on later mapped to production and detector tests. |
-| [`BulkAppendTail.cfg`](BulkAppendTail.cfg) / [`BulkAppendTail.manifest.json`](BulkAppendTail.manifest.json) | The instance with one append, two divisions, two attempts that break off and one leaf that opens again, and its verified gate counts. |
+| [`BulkAppendTail.cfg`](BulkAppendTail.cfg) / [`BulkAppendTail.manifest.json`](BulkAppendTail.manifest.json) | The instance with one append, one write that completes its graft too, two divisions, two attempts that break off and one leaf that opens again, and its verified gate counts. |
 | [`bulk-append-tail-mutations/`](bulk-append-tail-mutations/) | Controlled defects for every behavior in `BulkAppendTail`. |
 | [`BulkAppendTailRefinement.md`](BulkAppendTailRefinement.md) | The model of a bulk append mapped to production and detector tests. |
 
@@ -201,7 +202,8 @@ for the module's cfg.
 | #7119 | A plain write came after a batch had prepared the key, and its row had moved to a new leaf. Once the batch had committed, a read at the old leaf returned the batch's older value until it was delivered: that leaf compared the prepared value with its own rows only (found by this model, then shown by a test). Fixed: it asks the leaf that has the row, and the newer value counts. | `OlderPreparedValueServed` |
 | #7076, #7090 | A bulk append took the old half of a divided leaf for the shard's last leaf. It stored keys there, where no read looks, and attached its leaves behind it, so that the new half dropped out of the chain (found by tests; the model came with the fix). Fixed: the append follows the chain, goes past a leaf only once its division has ended, and a leaf that has divided refuses the new leaves and names its half. | `AttachesBehindTheOldHalf`, `FillIgnoresTheRange`, `OpenDivisionIsNotNamed`, `GraftPassesAnOpenDivision` |
 | #7090 | The leaf that a bulk append had gone behind got rows back that it had handed over, when it opened again, and was counted with them (found by a search with a running cluster; the model came with the fix). Fixed: it drops them before its first count or scan, unless an append is unfinished. | `OpenedLeafKeepsItsOldRows`, `DropsRowsOfAnUnfinishedAppend` |
-| #7095 | If a bulk append breaks off before it has attached its new leaves, one of them can divide, and the parent takes its half although the leaf is not in the tree (found by the model; that production gets there is by reading; known, not fixed) | `DividesBeforeItIsAttached` |
+| #7095 | If a bulk append broke off before it had attached its new leaves, one of them could divide, and the parent took its half although the leaf was not in the tree (found by the model; that production got there is by reading). Fixed: a leaf without a parent divides only once the tree leads to it. | `DividesBeforeItIsAttached` |
+| #7090 | A write that completed the graft of an earlier append and came to its end late removed the graft of a later one from the store. If the shard root stopped then, rows were left where no read looks (found by reading while the model got its second caller). Fixed: it removes only its own. | `RemovesTheGraftOfALaterAppend` |
 
 ## What the assurance covers, and what it does not
 
@@ -228,7 +230,8 @@ divides twice hands on no row it had given away before (#7040), and that its par
 still leads to the owner of every key when two calls or two activations divide it. `DivisionTransfer`
 checks that a counter keeps its amounts, and gets back none that was deleted, when a
 division hands it over (#7080). `ResumedDivision` checks that no leaf drops out, no deleted key
-comes back and no value is replaced when a division stops and goes on later (#7084, #7109). The models do not
+comes back and no value is replaced when a division stops and goes on later (#7084, #7109). `BulkAppendTail`
+checks that a bulk append loses no key when the last leaf divides beside it (#7076, #7090). The models do not
 cover the orphan audit/repair algorithm itself. The existing `ShardOwnership`
 models cover range ownership through adaptive shard split, online reshard and
 resize. See the refinement notes for bounded claims and abstraction gaps.

@@ -6,7 +6,7 @@ SUMMARY: the graft moves on to the next leaf, and the rows an earlier attempt le
 PERTURBS: Move
 
 --- FIND
-rows' = Given(graft) /\ graft' = next[graft]
+ELSE /\ rows' = Given(tail[c])
 --- REPLACE
-graft' = next[graft] /\ UNCHANGED rows
+ELSE /\ UNCHANGED rows
 --- END

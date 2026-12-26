@@ -1,0 +1,18 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: GivenUpForAnOpenDivisionAndCleared
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the append gives its graft up because a division has not ended, and clears the leaf that the write has attached
+PERTURBS: Move
+
+--- FIND
+THEN GoOn(tail[c]) /\ UNCHANGED <<step, tail, graft>>
+--- REPLACE
+THEN \/ GoOn(tail[c]) /\ UNCHANGED <<step, tail, graft>>
+            \/ /\ c = Append
+               /\ Added \notin From(next[tail[c]])
+               /\ Goes(c, IF c = Append THEN "giveup" ELSE "idle")
+               /\ LetsGo(c)
+               /\ graft' = None
+               /\ UNCHANGED <<chain, owing, open>>
+--- END

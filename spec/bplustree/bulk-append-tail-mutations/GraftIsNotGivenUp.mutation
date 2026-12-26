@@ -6,7 +6,7 @@ SUMMARY: the new leaf is attached behind one that begins inside its range
 PERTURBS: Look
 
 --- FIND
-IF start[graft] >= sep
+IF start[tail[c]] >= sep
 --- REPLACE
 IF FALSE
 --- END

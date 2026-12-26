@@ -8,10 +8,10 @@ PERTURBS: EndDivision
 --- FIND
     /\ Born(l)
     /\ Ended(l)
-    /\ UNCHANGED <<opened, parent, made, append, acked, crashes>>
+    /\ UNCHANGED <<opened, parent, made, graftVars, acked, crashes>>
 --- REPLACE
     /\ Born(l)
     /\ Ended(l)
     /\ made' = made + 1
-    /\ UNCHANGED <<opened, parent, append, acked, crashes>>
+    /\ UNCHANGED <<opened, parent, graftVars, acked, crashes>>
 --- END

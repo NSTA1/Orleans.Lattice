@@ -6,12 +6,12 @@ SUMMARY: an append that is made again starts anew, although a graft is stored
 PERTURBS: Begin
 
 --- FIND
-       THEN step' = "look" /\ other' \in BOOLEAN /\ UNCHANGED tail
-       ELSE step' = "walk" /\ tail' = LastByTheParent /\ UNCHANGED other
+THEN Goes(Append, "look") /\ Takes(Append, graft)
+       ELSE Goes(Append, "walk") /\ Takes(Append, LastByTheParent)
     /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, graft, acked, crashes>>
 --- REPLACE
-       THEN step' = "walk" /\ tail' = LastByTheParent /\ UNCHANGED other
-       ELSE step' = "walk" /\ tail' = LastByTheParent /\ UNCHANGED other
+THEN Goes(Append, "walk") /\ Takes(Append, LastByTheParent)
+       ELSE Goes(Append, "walk") /\ Takes(Append, LastByTheParent)
     /\ graft' = None
     /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, acked, crashes>>
 --- END

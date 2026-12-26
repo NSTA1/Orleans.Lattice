@@ -1,0 +1,14 @@
+# Pairs with ReadFindsEveryKey. The end of a completion in v10.6.0.
+MODULE: RemovesTheGraftOfALaterAppend
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: a slow write that has completed an earlier graft removes the one that is stored now
+PERTURBS: EndEarlier
+
+--- FIND
+    /\ graft' = graft
+
+--- REPLACE
+    /\ graft' = None
+
+--- END

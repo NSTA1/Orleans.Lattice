@@ -6,9 +6,7 @@ SUMMARY: the new leaf is cleared although the append found it in the tree
 PERTURBS: Merge
 
 --- FIND
-IF step = "giveup"
-       THEN /\ rows'
+IF At(Append, "giveup")
 --- REPLACE
 IF TRUE
-       THEN /\ rows'
 --- END

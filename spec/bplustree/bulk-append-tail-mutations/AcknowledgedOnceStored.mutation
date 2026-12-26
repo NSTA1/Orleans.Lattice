@@ -6,12 +6,10 @@ SUMMARY: the append is acknowledged as soon as its graft is stored
 PERTURBS: Store
 
 --- FIND
-    /\ graft' = tail
-    /\ step' = "look"
-    /\ UNCHANGED <<opened, chain, parent, owing, open, made, tail, sep, other, acked, crashes>>
+    /\ Goes(Append, "look")
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, tail, sep, acked, crashes>>
 --- REPLACE
-    /\ graft' = tail
-    /\ step' = "look"
+    /\ Goes(Append, "look")
     /\ acked' = acked \cup Brought
-    /\ UNCHANGED <<opened, chain, parent, owing, open, made, tail, sep, other, crashes>>
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, tail, sep, crashes>>
 --- END

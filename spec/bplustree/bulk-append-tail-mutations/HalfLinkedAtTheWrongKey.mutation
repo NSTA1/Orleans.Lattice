@@ -8,9 +8,9 @@ PERTURBS: Link
 --- FIND
     /\ parent' = Linked(h)
     /\ owing' = owing \ {h}
-    /\ UNCHANGED <<opened, chain, open, made, append
+    /\ UNCHANGED <<opened, chain, open, made, graftVars
 --- REPLACE
     /\ parent' = [parent EXCEPT ![start[h] - 1] = h]
     /\ owing' = owing \ {h}
-    /\ UNCHANGED <<opened, chain, open, made, append
+    /\ UNCHANGED <<opened, chain, open, made, graftVars
 --- END

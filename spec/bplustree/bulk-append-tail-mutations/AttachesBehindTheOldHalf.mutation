@@ -1,4 +1,4 @@
-# Pairs with NoLeafDropsOut. This is #7076 and #7090, as in v10.6.0.
+# Pairs with NoLeafDropsOut.
 MODULE: AttachesBehindTheOldHalf
 TARGET: NoLeafDropsOut
 CLASS: Invariant
@@ -6,17 +6,15 @@ SUMMARY: the append takes the leaf the parent names last, and attaches behind it
 PERTURBS: Walk, Look
 
 --- FIND
-IF n = None THEN step' = "read" /\ UNCHANGED tail ELSE tail' = n /\ UNCHANGED step
+IF n = None THEN Goes(Append, "read") /\ UNCHANGED tail ELSE Takes(Append, n) /\ UNCHANGED step
 --- REPLACE
-step' = "read" /\ UNCHANGED tail
+Goes(Append, "read") /\ UNCHANGED tail
 --- END
-
 --- FIND
-step' = IF next[graft] \in {None, Added} THEN "narrow" ELSE "move"
+Goes(c, IF next[tail[c]] \in {None, Added} THEN "narrow" ELSE "move")
 --- REPLACE
-step' = "narrow"
+Goes(c, "narrow")
 --- END
-
 --- FIND
 Refuses(l) == next[l] \notin {None, Added} \/ open[l] # NoDivision
 --- REPLACE
