@@ -160,6 +160,12 @@ internal sealed partial class ReplicationShipperGrain
         // must be re-seeded from one taken after it: take the hold again and
         // re-mark at the current export epoch, in the same write (#4533).
         PrepareOutsidePump();
+        if (IsCrdtTree)
+        {
+            // While it was not replicated the tree may have taken deletes, which the log still has (#7026).
+            await ShipOnlyWhatComesNextAsync(_partitionCount);
+        }
+
         await TakePeerOffLogStateAsync();
         state.State.DetachedFromLog = false;
         state.State.SuspendedForWriteClass = false;
