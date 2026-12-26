@@ -624,9 +624,12 @@ internal sealed partial class ShardRootGrain
             var shadowTxId = LatticeTransactionContext.Current;
             // Issue #4522: carry the local prepare's original stamp, so the
             // destination buckets it AT that stamp and marks it.
-            var (originalStamps, markerStamps) = await ResolveOriginalPrepareStampAsync(key, shadowTxId);
+            // Issue #7129: and its CRDT change. A batch names its changes per key, which a
+            // write of a single key does not look at.
+            var (originalStamps, markerStamps, delta) = await ResolveOriginalPrepareStampAsync(key, shadowTxId);
             using (LatticeOriginalPrepareStampContext.WithoutPreparedRoute())
             using (LatticeOriginalPrepareStampContext.With(originalStamps))
+            using (delta is null ? null : LatticeDeltaContext.With(delta))
             {
                 if (expiresAtTicks > 0L)
                     await ForwardPrepareAsync(() => target.SetAsync(key, value, expiresAtTicks));
@@ -790,7 +793,7 @@ internal sealed partial class ShardRootGrain
         }
 
         var shadowTxId = LatticeTransactionContext.Current;
-        var (originalStamps, markerStamps) = await ResolveOriginalPrepareStampAsync(key, shadowTxId);
+        var (originalStamps, markerStamps, _) = await ResolveOriginalPrepareStampAsync(key, shadowTxId);
 
         // Forward the prepared tombstone (registers the destination as a
         // participant and buckets the tombstone into _pendingTx[txid][key]),
@@ -935,12 +938,17 @@ internal sealed partial class ShardRootGrain
     /// above its P does not show that the delta was folded in, and its marker
     /// keeps the pre-#4545 gate.
     /// </para>
+    /// <para>
+    /// The third value is that CRDT delta (issue #7129), or <see langword="null"/>. Without it the
+    /// destination would store the prepare's whole value as a plain one: under a later change of
+    /// another replica it is dropped, and over an earlier one it hides that.
+    /// </para>
     /// </summary>
-    private async Task<(Dictionary<string, HybridLogicalClock>? Forward, Dictionary<string, HybridLogicalClock>? Marker)> ResolveOriginalPrepareStampAsync(string key, Guid transactionId)
+    private async Task<(Dictionary<string, HybridLogicalClock>? Forward, Dictionary<string, HybridLogicalClock>? Marker, byte[]? Delta)> ResolveOriginalPrepareStampAsync(string key, Guid transactionId)
     {
         var vsc = state.State.SplitInProgress?.VirtualShardCount ?? state.State.MovedAwayVirtualShardCount;
         if (vsc is not > 0)
-            return (null, null);
+            return (null, null, null);
 
         var leafId = RootIsLeafTyped
             ? state.State.RootNodeId!.Value
@@ -959,14 +967,15 @@ internal sealed partial class ShardRootGrain
                     continue;
                 }
 
+                var delta = snapshot.Mode != LatticeMergeMode.LwwRegister ? snapshot.Delta : null;
                 if (!snapshot.StampIsOriginal)
-                    return (null, null);
+                    return (null, null, delta);
 
                 var stamps = new Dictionary<string, HybridLogicalClock>(1, StringComparer.Ordinal)
                 {
                     [key] = snapshot.Timestamp,
                 };
-                return (stamps, PreparedBucketSweep.IsLastWriterWins(snapshot) ? stamps : null);
+                return (stamps, PreparedBucketSweep.IsLastWriterWins(snapshot) ? stamps : null, delta);
             }
         }
 

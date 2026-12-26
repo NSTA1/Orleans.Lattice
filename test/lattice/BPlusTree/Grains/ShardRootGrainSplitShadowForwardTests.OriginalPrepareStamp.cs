@@ -15,24 +15,31 @@ public partial class ShardRootGrainSplitShadowForwardTests
 {
     private static readonly HybridLogicalClock ForwardedP = new() { WallClockTicks = 638_000_000_000_000_000, Counter = 9 };
 
-    private sealed record ForwardCapture(bool Forwarded, bool CarriedStamp, HybridLogicalClock Stamp, string? Route);
+    private sealed record ForwardCapture(bool Forwarded, bool CarriedStamp, HybridLogicalClock Stamp, string? Route, byte[]? Delta = null);
 
-    private static async Task<ForwardCapture> PreparedForwardAsync(bool localPrepareMarked, bool delete = false)
+    private static async Task<ForwardCapture> PreparedForwardAsync(
+        bool localPrepareMarked, bool delete = false, LatticeMergeMode mode = LatticeMergeMode.LwwRegister, byte[]? delta = null)
     {
         var h = CreateHarness(NewSplit(ShardSplitPhase.BeginShadowWrite));
         var txid = Guid.NewGuid();
         h.Leaf.GetPendingMutationsForSlotsAsync(Arg.Any<int[]>(), Arg.Any<int>()).Returns(new List<PendingMutationSnapshot>
         {
-            new() { TransactionId = txid, Key = "k", Value = [1, 2], Timestamp = ForwardedP, StampIsOriginal = localPrepareMarked },
+            new()
+            {
+                TransactionId = txid, Key = "k", Value = [1, 2], Timestamp = ForwardedP,
+                StampIsOriginal = localPrepareMarked, Mode = mode, Delta = delta,
+            },
         });
 
         var forwarded = false;
         var carried = false;
         HybridLogicalClock stamp = default;
         string? route = null;
+        byte[]? forwardedDelta = null;
         void Capture()
         {
             forwarded = true;
+            forwardedDelta = LatticeDeltaContext.Current;
             carried = LatticeOriginalPrepareStampContext.TryGetStamp("k", out stamp);
             route = LatticeOriginalPrepareStampContext.PreparedRoute;
         }
@@ -64,7 +71,7 @@ public partial class ShardRootGrainSplitShadowForwardTests
             LatticeTransactionContext.Set(Guid.Empty);
         }
 
-        return new ForwardCapture(forwarded, carried, stamp, route);
+        return new ForwardCapture(forwarded, carried, stamp, route, forwardedDelta);
     }
 
     [Test]
@@ -85,6 +92,20 @@ public partial class ShardRootGrainSplitShadowForwardTests
 
         Assert.That(capture.Forwarded, Is.True);
         Assert.That(capture.CarriedStamp, Is.False);
+    }
+
+    /// <summary>
+    /// Issue #7129: a batch names its CRDT changes per key, and the destination's write of a single key does
+    /// not look there, so the forward hands the key's change on by itself.
+    /// </summary>
+    [Test]
+    public async Task A_prepared_shadow_forward_carries_the_local_prepares_crdt_delta([Values] bool localPrepareMarked)
+    {
+        var capture = await PreparedForwardAsync(localPrepareMarked, mode: LatticeMergeMode.GCounter, delta: [7]);
+
+        Assert.That(capture.Forwarded, Is.True);
+        Assert.That(capture.Delta, Is.EqualTo(new byte[] { 7 }));
+        Assert.That(LatticeDeltaContext.Current, Is.Null, "it names this key's change only");
     }
 
     [Test]

@@ -204,8 +204,8 @@ public sealed class CrdtBackstopJoinIntegrationTests
             Removes = [],
         }));
 
-    private static Task IncrementOfBAsync(ILattice tree) =>
-        tree.ApplyCrdtDeltaAsync(Key, LatticeMergeMode.GCounter, JsonLatticeSerializer<GCounterDelta>.Default.Serialize(
+    private static Task IncrementOfBAsync(ILattice tree, string key = Key) =>
+        tree.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, JsonLatticeSerializer<GCounterDelta>.Default.Serialize(
             new GCounterDelta { Increments = new Dictionary<string, long> { ["B"] = 1 } }));
 
     /// <summary>
@@ -229,6 +229,40 @@ public sealed class CrdtBackstopJoinIntegrationTests
         for (var i = 0; i < 64 && !await fold.IsIdleAsync(); i++) await fold.RunConsolidationPassAsync();
 
         Assert.That((await tree.GetRoutingAsync(forceRefresh: true)).Map.Resolve(key), Is.Zero, "precondition: the merge finished");
+        Assert.That(await tree.GCounter(key).ValueAsync(), Is.EqualTo(2));
+    }
+
+    /// <summary>
+    /// A batch that is prepared while its key's shard is being merged away hands each prepare on to the shard
+    /// that takes over. If the change arrives there as a plain value, another replica's later change drops it,
+    /// and it hides one that came after the batch had read the key (issue #7129).
+    /// </summary>
+    [Test]
+    public async Task An_increment_prepared_while_its_shard_is_merged_away_counts_beside_another([Values] bool later)
+    {
+        var treeId = $"{GCounterPrefix}{Guid.NewGuid():N}";
+        await _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
+            .RegisterAsync(treeId, new TreeRegistryEntry { ShardCount = 2 });
+        var tree = _cluster.GrainFactory.GetGrain<ILattice>(treeId);
+        var map = (await tree.GetRoutingAsync(forceRefresh: true)).Map;
+        var key = Enumerable.Range(0, 100).Select(i => $"c-{i}").First(k => map.Resolve(k) == 1);
+        var fold = _cluster.GrainFactory.GetGrain<ITreeShardConsolidationGrain>($"{treeId}/1");
+        var staged = await tree.GCounter(key).StageIncrementAsync("A", 1);
+
+        if (!later)
+            await IncrementOfBAsync(tree, key);
+        await fold.StartAsync(0);
+        await CommitWithHeldTerminalAsync(treeId, staged, async () =>
+        {
+            for (var i = 0; i < 64 && (await tree.GetRoutingAsync(forceRefresh: true)).Map.Resolve(key) != 0; i++)
+                await fold.RunConsolidationPassAsync();
+            Assert.That((await tree.GetRoutingAsync(forceRefresh: true)).Map.Resolve(key), Is.Zero,
+                "precondition: the other shard owns the key before the batch's end comes");
+            if (later)
+                await IncrementOfBAsync(tree, key);
+        });
+        for (var i = 0; i < 64 && !await fold.IsIdleAsync(); i++) await fold.RunConsolidationPassAsync();
+
         Assert.That(await tree.GCounter(key).ValueAsync(), Is.EqualTo(2));
     }
 
