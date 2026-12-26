@@ -25,6 +25,7 @@ public class LatticeCommittedWriteBoundaryTests
         LatticeEventConstants.HlcOverrideRequestContextKey,
         LatticeEventConstants.ApplyOffsetRequestContextKey,
         LatticeEventConstants.CrdtJoinMergeRequestContextKey,
+        LatticeEventConstants.SilentMergeRequestContextKey,
         LatticeEventConstants.PredicateRequestContextKey,
         LatticeEventConstants.IdempotencyKeyRequestContextKey,
     ];

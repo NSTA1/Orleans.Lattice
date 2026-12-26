@@ -46,6 +46,7 @@ public sealed class LatticeCapabilityStrippingCallFilterTests
         LatticeEventConstants.MissingValueRequestContextKey,
         LatticeEventConstants.NewLeafIntentRequestContextKey,
         LatticeEventConstants.CrdtJoinMergeRequestContextKey,
+        LatticeEventConstants.SilentMergeRequestContextKey,
         LatticeEventConstants.PreparedRequestContextKey,
         LatticeEventConstants.RegistrySnapshotRequestContextKey,
         LatticeEventConstants.RegistrySnapshotUnavailableRequestContextKey,

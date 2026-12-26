@@ -1358,11 +1358,14 @@ internal sealed partial class ShardRootGrain
     /// The leaf can have divided since the append looked it up. A merge passes on what its range
     /// no longer covers and reports a division the fill itself causes; the leaf-to-leaf transfer
     /// used before checked no range, so such rows were stored where no read looks (issue #7090).
+    /// That transfer told no mutation observer, and a bulk load documents that it tells none, so
+    /// the merge is sent as a silent one.
     /// </para>
     /// </summary>
     private async Task FillRightmostLeafAsync(IBPlusLeafGrain rightmostLeaf, Dictionary<string, LwwValue<byte[]>> batch)
     {
         await EnsureRoutingGenerationAsync();
+        using var silent = LatticeSilentMergeContext.BeginScope();
         var routing = AdmissionRoutingStamp();
         WalFenceSeamRetry? fenceRetry = null;
         while (!routing.ForcesUnstamped)

@@ -62,6 +62,7 @@ internal static class LatticeCommittedWriteBoundary
         LatticeEventConstants.ApplyOffsetRequestContextKey,
         LatticeEventConstants.ApplyOffsetPartitionRequestContextKey,
         LatticeEventConstants.CrdtJoinMergeRequestContextKey,
+        LatticeEventConstants.SilentMergeRequestContextKey,
         LatticeEventConstants.PredicateRequestContextKey,
         LatticeEventConstants.IdempotencyKeyRequestContextKey,
     ];

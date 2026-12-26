@@ -5695,10 +5695,12 @@ internal sealed partial class BPlusLeafGrain(
         // the common single-cluster case (no auth, no replication - no
         // observer registered) at a single branch check with no added cost,
         // and local foreground writes never reach this method, so no write
-        // is double-published. The publish runs under a commit-log scope so
+        // is double-published. A bulk append that fills a leaf through this
+        // method stays silent, as its seeded leaves are
+        // (LatticeSilentMergeContext). The publish runs under a commit-log scope so
         // a replication-aware observer recognises the source and does not
         // treat the apply as a fresh local authored write.
-        if (!isCrossShardMigration && appliedAny && mutationObservers.HasObservers)
+        if (!isCrossShardMigration && appliedAny && mutationObservers.HasObservers && !LatticeSilentMergeContext.Current)
         {
             using (LatticeCommitLogContext.BeginScope())
             {

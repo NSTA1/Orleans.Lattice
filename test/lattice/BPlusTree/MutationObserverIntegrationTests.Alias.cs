@@ -110,6 +110,26 @@ public sealed partial class MutationObserverIntegrationTests
         Assert.That(MutationObserverClusterFixture.Drain(), Is.Empty);
     }
 
+    [Test]
+    public async Task Bulk_append_publishes_only_what_it_merges_among_the_keys_a_shard_holds()
+    {
+        var tree = await _fixture.CreateTreeAsync($"observer-append-{Guid.NewGuid():N}");
+        static List<KeyValuePair<string, byte[]>> Keys(int from, int to) =>
+            Enumerable.Range(from, to - from).Select(i => new KeyValuePair<string, byte[]>($"k{i:D3}", [(byte)i])).ToList();
+        await tree.BulkLoadAsync(Keys(0, 25));
+        MutationObserverClusterFixture.Drain();
+
+        await tree.BulkAppendChunkAsync("above", Keys(100, 160));
+        Assert.That(MutationObserverClusterFixture.Drain(), Is.Empty, "filled or attached at the right edge");
+
+        await tree.BulkAppendChunkAsync("among", [new("k003", [77])]);
+        Assert.That(MutationObserverClusterFixture.Drain().Select(m => (m.Key, m.Kind)), Is.EqualTo(new[] { ("k003", MutationKind.Set) }));
+
+        await tree.SetAsync("k004", [78]);
+        Assert.That(MutationObserverClusterFixture.Drain().Select(m => m.Key), Is.EqualTo(new[] { "k004" }));
+        Assert.That(await tree.CountAsync(), Is.EqualTo(85));
+    }
+
     [TestCase("set")]
     [TestCase("delete")]
     [TestCase("range")]

@@ -373,6 +373,13 @@ public static class LatticeEventConstants
     internal const string CrdtJoinMergeRequestContextKey = "ol.crdt.join";
 
     /// <summary>
+    /// <see cref="Orleans.Runtime.RequestContext"/> key that keeps a whole-row merge from the
+    /// mutation observers: a bulk append that fills the shard's last leaf. Internal - set through
+    /// <see cref="LatticeSilentMergeContext"/>, and stripped from external clients.
+    /// </summary>
+    internal const string SilentMergeRequestContextKey = "ol.merge.silent";
+
+    /// <summary>
     /// Orleans <c>RequestContext</c> key used to communicate the WAL
     /// offset of the mutation currently being driven through
     /// <c>ILeafProjection.Apply</c>. The replay coordinator stamps the
