@@ -58,8 +58,10 @@ public partial class PublicReplicationApiContractTests
         Assert.That(Str(await lwwOnA.GetAsync("ballot")), Is.EqualTo("cast"));
     }
 
-    [Test]
-    public async Task Set_staged_crdt_writes_from_both_sites_converge_to_the_typed_delta_union()
+    // The second tree is replicated without a kind of value: the changes say themselves what they are for (issue #7094).
+    [TestCase("crdt-pncounter-bothsites")]
+    [TestCase("undeclared-bothsites")]
+    public async Task Set_staged_crdt_writes_from_both_sites_converge_to_the_typed_delta_union(string label)
     {
         // Each site couples its own increment to the SAME counter key in an
         // independent cross-tree atomic write. The prepared/terminal
@@ -69,7 +71,7 @@ public partial class PublicReplicationApiContractTests
         // converge by the per-replica UNION (5 + 3 = 8) on BOTH sites -
         // identical to the live (non-atomic) accessor path - rather than by
         // last-writer-wins of their merged states {5, 3}.
-        var counterTree = NextTreeId("crdt-pncounter-bothsites");
+        var counterTree = NextTreeId(label);
         var lwwTree = NextTreeId("lww-bothsites-sibling");
         var counterOnA = await CreateReplicatedTreeAsync(counterTree);
         await CreateReplicatedTreeAsync(lwwTree);

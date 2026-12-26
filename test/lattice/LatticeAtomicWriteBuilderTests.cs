@@ -367,7 +367,8 @@ public sealed class LatticeAtomicWriteBuilderTests
 
         var builder = factory.BeginAtomicWrite("op")
             .ForTree("orders")
-            .Set(new LatticeStagedCrdtWrite("k", value, delta));
+            .Set(new LatticeStagedCrdtWrite("k", value, delta, LatticeMergeMode.GCounter))
+            .Set("plain", value);
         value[0] = (byte)'X';
         delta[0] = (byte)'Y';
         await builder.CommitAsync();
@@ -375,8 +376,9 @@ public sealed class LatticeAtomicWriteBuilderTests
         var batch = captured.Single().Single();
         Assert.Multiple(() =>
         {
-            Assert.That(Encoding.UTF8.GetString(batch.Entries.Single().Value), Is.EqualTo("v1"));
-            Assert.That(Encoding.UTF8.GetString(batch.EntryDeltas!.Single()!), Is.EqualTo("d1"));
+            Assert.That(Encoding.UTF8.GetString(batch.Entries[0].Value), Is.EqualTo("v1"));
+            Assert.That(Encoding.UTF8.GetString(batch.EntryDeltas![0]!), Is.EqualTo("d1"));
+            Assert.That(batch.ChangeKinds, Is.EqualTo(new Dictionary<string, LatticeMergeMode> { ["k"] = LatticeMergeMode.GCounter }));
         });
     }
 }

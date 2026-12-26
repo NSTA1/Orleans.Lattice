@@ -25,7 +25,11 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>What a reader gets for the key once the leaf has read its log in this way.</summary>
-    private static async Task<int?> ReadAfterAsync(DeletedBatchLeaf it, string how, string key)
+    private static async Task<int?> ReadAfterAsync(DeletedBatchLeaf it, string how, string key) =>
+        await ReadBytesAfterAsync(it, how, key) is { } value ? it.Decode(value) : null;
+
+    /// <summary>The same as it is stored.</summary>
+    private static async Task<byte[]?> ReadBytesAfterAsync(DeletedBatchLeaf it, string how, string key)
     {
         switch (how)
         {
@@ -44,7 +48,7 @@ public partial class BPlusLeafGrainTests
                 var frozen = await it.Leaf.Grain.FreezeProjectionAsync(CancellationToken.None);
                 frozen.FrontierPerPartition = [-1, -1];
                 var rows = await it.Leaf.Grain.FoldTailOntoFrozenAsync(frozen, [.. it.Leaf.Wal.Select(static wal => wal.NewestOffset + 1)], CancellationToken.None);
-                return rows.FirstOrDefault(row => row.Key == key).Value is { IsTombstone: false, Value: { } value } copy && !copy.IsExpired(DateTimeOffset.UtcNow.Ticks) ? it.Decode(value) : null;
+                return rows.FirstOrDefault(row => row.Key == key).Value is { IsTombstone: false, Value: { } value } copy && !copy.IsExpired(DateTimeOffset.UtcNow.Ticks) ? value : null;
             default:
                 if (how.Contains("snapshot"))
                     await StoreSnapshotAsync(it);
@@ -56,7 +60,7 @@ public partial class BPlusLeafGrainTests
                 break;
         }
 
-        return await it.ReadAsync(key);
+        return await it.Leaf.Grain.GetAsync(key);
     }
 
     [Test]

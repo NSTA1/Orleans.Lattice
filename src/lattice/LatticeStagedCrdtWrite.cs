@@ -7,38 +7,34 @@ namespace Orleans.Lattice;
 /// <see cref="PnCounterAccessor.StageIncrementAsync(string, long, CancellationToken)"/>)
 /// so the mutation can ride a cross-tree atomic write instead of being applied on
 /// its own. Add the token to a builder slice via
-/// <see cref="LatticeAtomicWriteBuilder.Set(LatticeStagedCrdtWrite)"/> on a tree
-/// configured with the matching CRDT merge mode; the whole cross-tree batch then
+/// <see cref="LatticeAtomicWriteBuilder.Set(LatticeStagedCrdtWrite)"/> on the tree
+/// it was staged from; the whole cross-tree batch then
 /// commits all-or-nothing.
 /// <para>
 /// The token carries two byte payloads minted once at stage time from a single
 /// read of the current state: <see cref="Value"/> is the <em>merged</em> CRDT
 /// state (so local last-writer-wins reads decode the post-mutation value without
 /// replaying the delta), and <see cref="Delta"/> is the opaque typed CRDT delta
-/// that ships alongside the value so remote clusters fold it through the
-/// primitive's <c>MergeDelta</c> and converge. The token is purely client-side and
+/// that ships alongside the value, and that the commit adds through the
+/// primitive's <c>MergeDelta</c> to what the key holds then, on every cluster. The token is purely client-side and
 /// consumed synchronously by the builder; it never crosses the wire, so it carries
 /// no Orleans serialization metadata.
 /// </para>
 /// <para>
-/// <b>Caller contract.</b> The <see cref="LatticeAtomicWriteBuilder.ForTree(string)"/>
-/// tree a token is added under must be configured with the CRDT merge mode that
-/// matches the accessor the token came from (an OR-Set add must be added under an
-/// OR-Set-mode tree, a PN-counter increment under a PN-counter-mode tree, and so
-/// on): the replication receiver dispatches the delta on the tree's configured
-/// mode. The accessor was obtained from that same tree's <see cref="ILattice"/>,
+/// <b>Caller contract.</b> If the <see cref="LatticeAtomicWriteBuilder.ForTree(string)"/>
+/// tree a token is added under is configured with a CRDT merge mode, it must be the one
+/// that matches the accessor the token came from (a PN-counter increment under a
+/// PN-counter-mode tree, and so on). A tree without one takes the change by
+/// <see cref="Mode"/>. The accessor was obtained from that same tree's <see cref="ILattice"/>,
 /// so the caller is responsible for keeping the tree ids matching, mirroring the
 /// single-key accessor contract.
 /// </para>
 /// <para>
-/// <b>Single-cluster concurrent-writer caveat.</b> <see cref="Value"/> is computed
-/// from a snapshot taken at stage time and stored last-writer-wins by HLC at
-/// commit; the local cluster never folds the staged delta (only remote clusters
-/// do). So two concurrent atomic CRDT writes to the same key in the same cluster
-/// last-writer-wins-clobber the locally stored value - one contribution can be
-/// missing from a local read - while the typed deltas still converge across
-/// clusters. This is the same reconcile / eventual-heals fallback the single-tree
-/// saga gives for CRDT keys.
+/// <b>Concurrent writers.</b> <see cref="Value"/> is computed from a snapshot taken at
+/// stage time, and other writes of the key can come before the commit. The commit adds
+/// the change to what the key holds by then, so none of them is lost. If the key holds
+/// a plain value or one of another kind by then, <see cref="Value"/> counts as a plain
+/// value too, and the newer of the two stays.
 /// </para>
 /// <para>
 /// <b>Compensation.</b> An aborting saga drops the staged value write and its delta
@@ -49,29 +45,34 @@ namespace Orleans.Lattice;
 /// </summary>
 public readonly record struct LatticeStagedCrdtWrite
 {
-    internal LatticeStagedCrdtWrite(string key, byte[] value, byte[] delta)
+    internal LatticeStagedCrdtWrite(string key, byte[] value, byte[] delta, LatticeMergeMode mode)
     {
         Key = key;
         Value = value;
         Delta = delta;
+        Mode = mode;
     }
 
     /// <summary>The key the staged CRDT mutation targets within its tree.</summary>
     public string Key { get; }
 
     /// <summary>
-    /// The merged CRDT state serialized for the local last-writer-wins value
-    /// write, so local reads decode the post-mutation value without replaying
-    /// <see cref="Delta"/>.
+    /// The merged CRDT state as it was at stage time, serialized. A silo that does not
+    /// know <see cref="Mode"/> stores it as the key's value.
     /// </summary>
     public byte[] Value { get; }
 
     /// <summary>
     /// The opaque, already-serialized typed CRDT delta that rides the atomic write
-    /// alongside <see cref="Value"/> and is folded by remote clusters for
-    /// cross-cluster convergence.
+    /// alongside <see cref="Value"/> and is added to the key on every cluster.
     /// </summary>
     public byte[] Delta { get; }
+
+    /// <summary>
+    /// The kind of value the mutation changes, as the accessor it came from knows it. The commit adds
+    /// <see cref="Delta"/> by it to what the key holds then, also in a tree that declares no merge mode.
+    /// </summary>
+    public LatticeMergeMode Mode { get; }
 
     /// <summary>
     /// Compares two staged writes by value, with <see cref="Value"/> and
@@ -85,6 +86,7 @@ public readonly record struct LatticeStagedCrdtWrite
     /// <param name="other">The staged write to compare against.</param>
     public bool Equals(LatticeStagedCrdtWrite other) =>
         string.Equals(Key, other.Key, StringComparison.Ordinal)
+        && Mode == other.Mode
         && ByteArrayEquality.ContentEquals(Value, other.Value)
         && ByteArrayEquality.ContentEquals(Delta, other.Delta);
 
@@ -93,6 +95,7 @@ public readonly record struct LatticeStagedCrdtWrite
     {
         var hash = new HashCode();
         hash.Add(Key, StringComparer.Ordinal);
+        hash.Add(Mode);
         if (Value is { } value)
         {
             hash.AddBytes(value);

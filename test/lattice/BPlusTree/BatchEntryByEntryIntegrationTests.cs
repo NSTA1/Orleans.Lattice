@@ -54,10 +54,11 @@ public sealed class BatchEntryByEntryIntegrationTests
     }
 
     [Test]
-    public async Task Changes_of_a_counter_that_two_batches_staged_are_both_there()
+    public async Task Changes_of_a_counter_that_two_batches_staged_are_both_there([Values] bool declared)
     {
         var id = $"one-by-one-{Guid.NewGuid():N}";
-        Counters[id] = true;
+        if (declared)
+            Counters[id] = true;
         var tree = _cluster.GrainFactory.GetGrain<ILattice>(id);
         var one = await tree.GCounter("n").StageIncrementAsync("one", 2);
         var two = await tree.GCounter("n").StageIncrementAsync("two", 16);

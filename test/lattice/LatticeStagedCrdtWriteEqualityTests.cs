@@ -11,8 +11,8 @@ namespace Orleans.Lattice.Tests;
 [TestFixture]
 public sealed class LatticeStagedCrdtWriteEqualityTests
 {
-    private static LatticeStagedCrdtWrite Sample(string key = "k", byte[]? value = null, byte[]? delta = null) =>
-        new(key, value ?? [1, 2, 3], delta ?? [4, 5, 6]);
+    private static LatticeStagedCrdtWrite Sample(string key = "k", byte[]? value = null, byte[]? delta = null, LatticeMergeMode mode = LatticeMergeMode.GCounter) =>
+        new(key, value ?? [1, 2, 3], delta ?? [4, 5, 6], mode);
 
     [Test]
     public void Equal_when_key_and_byte_payloads_match_across_distinct_arrays()
@@ -47,6 +47,10 @@ public sealed class LatticeStagedCrdtWriteEqualityTests
 
         Assert.That(a.Equals(b), Is.False);
     }
+
+    [Test]
+    public void Not_equal_when_mode_differs() =>
+        Assert.That(Sample().Equals(Sample(mode: LatticeMergeMode.PnCounter)), Is.False);
 
     [Test]
     public void Not_equal_when_delta_bytes_differ()

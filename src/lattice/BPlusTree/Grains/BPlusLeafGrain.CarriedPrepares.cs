@@ -22,7 +22,7 @@ internal sealed partial class BPlusLeafGrain
             return;
         if (CarriedPrepareRecord.Is(entry))
             NoteCarriedPrepare(entry.TransactionId, entry.Key, new(entry.ShardIndex, OverrideHoldPartitionOf(entry, Math.Max(1, _options?.WalPartitions ?? 1)), offset));
-        else if (HoldsWhatItsOldLeafTookIn(entry.IsMerge))
+        else if (HoldsWhatItsOldLeafTookIn(entry.IsMerge, entry.JoinedAs))
             RaiseCarriedPreparesUpTo(OverrideHoldPartitionOf(entry, Math.Max(1, _options?.WalPartitions ?? 1)), offset);
     }
 
@@ -33,12 +33,13 @@ internal sealed partial class BPlusLeafGrain
     /// later. A batch still open there is named by its marker. A plain value needs none of this:
     /// the row itself keeps the older prepare out, and the deletes stay as small as they are.
     /// </summary>
-    private bool HoldsWhatItsOldLeafTookIn(bool isMerge) => isMerge && IsCrdtTree;
+    private bool HoldsWhatItsOldLeafTookIn(bool isMerge, LatticeMergeMode? joinedAs) =>
+        isMerge && (IsCrdtTree || joinedAs is { } kind && kind != LatticeMergeMode.LwwRegister);
 
     /// <summary>Notes a row that moved here and is read from the log.</summary>
     private void NoteMovedRowRead(in LatticeMutation row)
     {
-        if (LatticeApplyOffsetContext.Current is { } offset && !IsOtherShards(row) && HoldsWhatItsOldLeafTookIn(row.IsMerge))
+        if (LatticeApplyOffsetContext.Current is { } offset && !IsOtherShards(row) && HoldsWhatItsOldLeafTookIn(row.IsMerge, row.JoinedAs))
             RaiseCarriedPreparesUpTo(LatticeApplyOffsetContext.CurrentPartition ?? 0, offset);
     }
 

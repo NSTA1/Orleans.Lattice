@@ -79,6 +79,7 @@ internal static class WalRecordConverter
             BuildsOnDelete = mutation.BuildsOnDelete,
             JoinedAs = mutation.JoinedAs,
             KnowsDeletes = mutation.KnowsDeletes,
+            StagedAs = mutation.StagedAs,
         };
     }
 
@@ -138,6 +139,7 @@ internal static class WalRecordConverter
             BuildsOnDelete = entry.BuildsOnDelete,
             JoinedAs = entry.JoinedAs,
             KnowsDeletes = entry.KnowsDeletes,
+            StagedAs = entry.StagedAs,
         };
     }
 }

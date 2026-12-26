@@ -1968,14 +1968,11 @@ delete; the whole list is `null` for an upsert-only slice.
 The `Set(LatticeStagedCrdtWrite)` overload couples a typed CRDT mutation
 (prepared by a CRDT accessor's `Stage*` method) into the cross-tree saga
 so it commits all-or-nothing alongside sibling LWW writes. The
-`ForTree(...)` it is added under must be the same CRDT-mode tree the
-accessor was obtained from. The staged merged state is stored locally and
-replicated through the prepared/terminal path, which now also carries the
-staged typed delta and merge mode to the receiver: the receiver folds the
-delta into its current visible state on the saga's terminal commit, so
-concurrent same-key writes from multiple clusters converge by the
-per-replica typed-delta union (a `+5` and a `+3` reach `8` on both
-clusters), identical to the live accessor path. See
+`ForTree(...)` it is added under must be the same tree the accessor was
+obtained from. On the saga's terminal commit every cluster folds the staged
+typed delta into what the key holds then, so concurrent writes of the same
+key, in one cluster or in several, converge by the per-replica typed-delta
+union (a `+5` and a `+3` reach `8`), identical to the live accessor path. See
 [Atomic Writes - Coupling a CRDT mutation into an atomic write](atomic-writes.md#coupling-a-crdt-mutation-into-an-atomic-write).
 
 ## CRDT value-surface accessors
@@ -2191,7 +2188,7 @@ state, and returns a `LatticeStagedCrdtWrite` carrying the key, the
 serialized merged state, and the serialized typed delta. It performs no
 durable write - hand the token to
 `LatticeAtomicWriteBuilder.Set(LatticeStagedCrdtWrite)` under the
-matching CRDT-mode tree so the mutation rides a cross-tree atomic write.
+tree it was staged from so the mutation rides a cross-tree atomic write.
 See [Atomic Writes - Coupling a CRDT mutation into an atomic write](atomic-writes.md#coupling-a-crdt-mutation-into-an-atomic-write).
 
 | Accessor | Staging method |
@@ -2214,7 +2211,7 @@ See [Atomic Writes - Coupling a CRDT mutation into an atomic write](atomic-write
 | `RwFlagAccessor` | `Task<LatticeStagedCrdtWrite> StageDisableAsync(string replicaId, CancellationToken = default)` |
 
 `LatticeStagedCrdtWrite` is a client-side staging token (`Key`,
-`Value`, `Delta`) consumed synchronously by the atomic-write builder. It
+`Value`, `Delta`, `Mode`) consumed synchronously by the atomic-write builder. It
 never crosses the wire and is not an Orleans-serializable type.
 
 No accessor runs a compare-and-swap retry loop. Every write - `MergeAsync`

@@ -433,4 +433,10 @@ internal sealed class AtomicWriteState
     /// predates the snapshot.
     /// </summary>
     [Id(29)] public List<int> WalPartitions { get; set; } = [];
+
+    /// <summary>
+    /// The kind of value each entry of <see cref="EntryDeltas"/> is for, by key (issue #7094), or
+    /// <see langword="null"/> if the coordinator did not say, as one of v10.6.0.
+    /// </summary>
+    [Id(30)] public Dictionary<string, LatticeMergeMode>? ChangeKinds { get; set; }
 }

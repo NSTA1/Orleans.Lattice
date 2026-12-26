@@ -248,7 +248,7 @@ public readonly record struct PnCounterAccessor
         snapshot.MergeDelta(delta);
         var value = JsonLatticeSerializer<PnCounter>.Default.Serialize(snapshot);
         var deltaBytes = JsonLatticeSerializer<PnCounterDelta>.Default.Serialize(delta);
-        return new LatticeStagedCrdtWrite(_key, value, deltaBytes);
+        return new LatticeStagedCrdtWrite(_key, value, deltaBytes, LatticeMergeMode.PnCounter);
     }
 
     private void EnsureInitialised()

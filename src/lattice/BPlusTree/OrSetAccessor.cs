@@ -279,7 +279,7 @@ public readonly record struct OrSetAccessor
         snapshot.MergeDelta(delta);
         var value = JsonLatticeSerializer<OrSet>.Default.Serialize(snapshot);
         var deltaBytes = JsonLatticeSerializer<OrSetDelta>.Default.Serialize(delta);
-        return new LatticeStagedCrdtWrite(_key, value, deltaBytes);
+        return new LatticeStagedCrdtWrite(_key, value, deltaBytes, LatticeMergeMode.OrSet);
     }
 
     private void EnsureInitialised()

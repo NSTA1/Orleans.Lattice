@@ -1657,7 +1657,7 @@ internal sealed partial class BPlusLeafGrain
             mutation.Key,
             incoming,
             delta: mutation.Delta,
-            mode: mutation.Mode,
+            mode: mutation.ChangeKind,
             batch: (mutation.AtomicBatchSize, mutation.AtomicBatchIndex),
             stampOriginal: mutation.PrepareStampOriginal,
             replayedFromShard: mutation.ShardIndex);

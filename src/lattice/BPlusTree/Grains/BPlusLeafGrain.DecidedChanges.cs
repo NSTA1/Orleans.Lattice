@@ -12,10 +12,11 @@ internal sealed partial class BPlusLeafGrain
     private bool HasChange(Guid batch, string key) =>
         _pendingTxDeltas?.TryGetValue(batch, out var deltas) == true && deltas.ContainsKey(key);
 
-    /// <summary>Whether the change can be added here. Without a shape for its kind the commit fails, and a read shows the value it brought.</summary>
+    /// <summary>Whether the change can be added here. Without a shape for its kind the commit fails, and a read shows the value it brought, as over a value of another kind.</summary>
     private bool CanShowChange(Guid batch, string key) =>
         HasChange(batch, key) && state.State.TreeId is { Length: > 0 } treeId
-        && ResolveCrdtShapeRegistry().TryGet(LogicalTreeId(treeId), _pendingTxDeltas![batch][key].Mode) is not null;
+        && ResolveCrdtShapeRegistry().TryGet(LogicalTreeId(treeId), _pendingTxDeltas![batch][key].Mode) is not null
+        && !IsOverAnotherValue(key, _pendingTxDeltas![batch][key].Mode);
 
     /// <summary>
     /// <paramref name="prepared"/> of a committed batch as its commit will leave it. Changes of other committed batches

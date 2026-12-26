@@ -122,15 +122,11 @@ public sealed class LatticeAtomicWriteBuilder
 
     /// <summary>
     /// Couples a typed CRDT mutation prepared by a CRDT accessor's <c>Stage*</c>
-    /// method into the atomic write on the current tree. The staged
-    /// <see cref="LatticeStagedCrdtWrite.Value"/> (merged CRDT state) is written
-    /// last-writer-wins for local reads and the staged
-    /// <see cref="LatticeStagedCrdtWrite.Delta"/> rides alongside it so remote
-    /// clusters fold the typed delta and converge. The current tree must be
-    /// configured with the CRDT merge mode that matches the accessor the token
-    /// came from. See <see cref="LatticeStagedCrdtWrite"/> for the full caller
-    /// contract, including the single-cluster concurrent-writer caveat and the
-    /// drop-the-delta compensation behaviour on abort.
+    /// method into the atomic write on the current tree. The commit adds the staged
+    /// <see cref="LatticeStagedCrdtWrite.Delta"/> to what the key holds then, on every
+    /// cluster. If the current tree is configured with a CRDT merge mode, it must match
+    /// the accessor the token came from. See <see cref="LatticeStagedCrdtWrite"/> for the
+    /// full caller contract, including what an abort drops.
     /// </summary>
     /// <param name="staged">The staging token returned by a CRDT accessor's <c>Stage*</c> method.</param>
     public LatticeAtomicWriteBuilder Set(LatticeStagedCrdtWrite staged)
@@ -145,6 +141,7 @@ public sealed class LatticeAtomicWriteBuilder
         slice.Entries.Add(new KeyValuePair<string, byte[]>(staged.Key, (byte[])staged.Value.Clone()));
         slice.EntryDeltas.Add((byte[])staged.Delta.Clone());
         slice.EntryDeletes.Add(false);
+        slice.ChangeKinds[staged.Key] = staged.Mode;
         return this;
     }
 
@@ -256,7 +253,10 @@ public sealed class LatticeAtomicWriteBuilder
             var entryDeletes = slice.EntryDeletes.Exists(static d => d)
                 ? slice.EntryDeletes
                 : null;
-            batches.Add(new LatticeTreeBatch(slice.TreeId, slice.Entries, slice.Predicate, entryDeltas, entryDeletes));
+            batches.Add(new LatticeTreeBatch(slice.TreeId, slice.Entries, slice.Predicate, entryDeltas, entryDeletes)
+            {
+                ChangeKinds = slice.ChangeKinds.Count > 0 ? slice.ChangeKinds : null,
+            });
         }
         return _factory.SetManyAtomicAsync(batches, _operationId, cancellationToken);
     }
@@ -271,6 +271,7 @@ public sealed class LatticeAtomicWriteBuilder
         public List<KeyValuePair<string, byte[]>> Entries { get; } = [];
         public List<byte[]?> EntryDeltas { get; } = [];
         public List<bool> EntryDeletes { get; } = [];
+        public Dictionary<string, LatticeMergeMode> ChangeKinds { get; } = new(StringComparer.Ordinal);
         public LatticePredicateNode? Predicate { get; set; }
     }
 }

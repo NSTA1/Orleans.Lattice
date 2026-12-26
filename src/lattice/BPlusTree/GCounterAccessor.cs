@@ -186,7 +186,7 @@ public readonly record struct GCounterAccessor
         snapshot.MergeDelta(delta);
         var value = JsonLatticeSerializer<GCounter>.Default.Serialize(snapshot);
         var deltaBytes = JsonLatticeSerializer<GCounterDelta>.Default.Serialize(delta);
-        return new LatticeStagedCrdtWrite(_key, value, deltaBytes);
+        return new LatticeStagedCrdtWrite(_key, value, deltaBytes, LatticeMergeMode.GCounter);
     }
 
     private void EnsureInitialised()

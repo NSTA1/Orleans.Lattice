@@ -220,6 +220,13 @@ public static class LatticeEventConstants
     internal const string AtomicBatchDeltaMapRequestContextKey = "ol.batch.delta";
 
     /// <summary>
+    /// Beside a staged CRDT change: the kind of value it is for, by key (issue #7094). A tree that declares no
+    /// merge mode does not know it otherwise. A caller that could assert it could have a plain value read as a
+    /// CRDT, so it is stripped from external clients. Set through <see cref="LatticeStagedKindContext"/>.
+    /// </summary>
+    internal const string AtomicBatchKindMapRequestContextKey = "ol.batch.kind";
+
+    /// <summary>
     /// Orleans <c>RequestContext</c> key used to carry an optional
     /// per-saga set of keys that the in-flight atomic-write batch applies as
     /// <b>tombstone (delete)</b> writes rather than value (set) writes,

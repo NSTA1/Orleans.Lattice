@@ -236,7 +236,7 @@ public readonly record struct RwFlagAccessor
         snapshot.MergeDelta(delta);
         var value = JsonLatticeSerializer<RwFlag>.Default.Serialize(snapshot);
         var deltaBytes = JsonLatticeSerializer<RwFlagDelta>.Default.Serialize(delta);
-        return new LatticeStagedCrdtWrite(_key, value, deltaBytes);
+        return new LatticeStagedCrdtWrite(_key, value, deltaBytes, LatticeMergeMode.RwFlag);
     }
 
     private void EnsureInitialised()

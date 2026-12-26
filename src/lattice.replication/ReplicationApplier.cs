@@ -1254,7 +1254,7 @@ internal sealed partial class ReplicationApplier(
                 // prepared LWW value verbatim. A null delta / LwwRegister mode
                 // (the common case) keeps the byte-for-byte unchanged LWW path.
                 entry.Delta,
-                entry.Mode);
+                entry.ChangeKind);
         }
 
         return apply.ApplyPreparedDeleteAsync(

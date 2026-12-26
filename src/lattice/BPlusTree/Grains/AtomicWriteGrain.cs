@@ -589,6 +589,7 @@ internal sealed partial class AtomicWriteGrain(
             state.State.EntryDeltas = entryDeltas is not null && entryDeltas.Exists(static d => d is not null)
                 ? entryDeltas
                 : null;
+            state.State.ChangeKinds = state.State.EntryDeltas is null ? null : LatticeStagedKindContext.Current;
             // Capture the per-entry delete (tombstone) channel once, before
             // Prepare, mirroring the EntryDeltas capture. Stored only when at
             // least one entry is a delete; an all-upsert slice leaves it null.
@@ -3812,6 +3813,7 @@ internal sealed partial class AtomicWriteGrain(
                         indexMap,
                         deltaMap,
                         deleteSet))
+                    using (LatticeStagedKindContext.With(deltaMap is null ? null : state.State.ChangeKinds))
                     {
                         // The saga's per-batch write leg is system-origin
                         // infrastructure: the caller was already authorized per
@@ -4155,6 +4157,7 @@ internal sealed partial class AtomicWriteGrain(
         var prevPreValues = state.State.PreValues;
         var prevEntryDeltas = state.State.EntryDeltas;
         var prevEntryDeletes = state.State.EntryDeletes;
+        var prevChangeKinds = state.State.ChangeKinds;
         var prevDelta = state.State.Delta;
         state.State.Phase = AtomicWritePhase.Completed;
         state.State.RetriesOnCurrentStep = 0;
@@ -4187,6 +4190,7 @@ internal sealed partial class AtomicWriteGrain(
             state.State.PreValues = prevPreValues;
             state.State.EntryDeltas = prevEntryDeltas;
             state.State.EntryDeletes = prevEntryDeletes;
+            state.State.ChangeKinds = prevChangeKinds;
             state.State.Delta = prevDelta;
             System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(terminalFault);
         }
@@ -4324,6 +4328,7 @@ internal sealed partial class AtomicWriteGrain(
         state.State.PreValues = [];
         state.State.EntryDeltas = null;
         state.State.EntryDeletes = null;
+        state.State.ChangeKinds = null;
         state.State.Delta = null;
     }
 

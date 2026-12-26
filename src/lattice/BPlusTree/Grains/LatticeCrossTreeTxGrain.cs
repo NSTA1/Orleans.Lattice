@@ -352,8 +352,11 @@ internal sealed class LatticeCrossTreeTxGrain(
         {
             var p = participants[i];
             var saga = grainFactory.GetGrain<IAtomicWriteGrain>($"{p.TreeId}/{OperationId}");
-            voteTasks[i] = saga.PrepareForCoordinatorAsync(
-                p.TreeId, p.Entries, p.Predicate, OperationId, participantTreeIds, p.EntryDeltas, p.EntryDeletes);
+            using (LatticeStagedKindContext.With(p.ChangeKinds))
+            {
+                voteTasks[i] = saga.PrepareForCoordinatorAsync(
+                    p.TreeId, p.Entries, p.Predicate, OperationId, participantTreeIds, p.EntryDeltas, p.EntryDeletes);
+            }
         }
 
         CrossTreePrepareVote[] votes;
@@ -857,8 +860,7 @@ internal sealed class LatticeCrossTreeTxGrain(
                 newEntries[writeIndices[w]] = effective[w];
             }
 
-            rewritten.Add(new LatticeTreeBatch(
-                batch.TreeId, newEntries, batch.Predicate, batch.EntryDeltas, batch.EntryDeletes));
+            rewritten.Add(batch with { Entries = newEntries });
         }
 
         return rewritten ?? batches;
@@ -1206,6 +1208,7 @@ internal sealed class LatticeCrossTreeTxGrain(
                 Predicate = batch.Predicate,
                 EntryDeltas = entryDeltas,
                 EntryDeletes = entryDeletes,
+                ChangeKinds = batch.ChangeKinds is { } kinds ? new(kinds, StringComparer.Ordinal) : null,
             });
         }
 

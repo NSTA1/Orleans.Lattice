@@ -57,4 +57,12 @@ public readonly record struct LatticeTreeBatch(
     [property: Id(1)] List<KeyValuePair<string, byte[]>> Entries,
     [property: Id(2)] LatticePredicateNode? Predicate = null,
     [property: Id(3)] List<byte[]?>? EntryDeltas = null,
-    [property: Id(4)] List<bool>? EntryDeletes = null);
+    [property: Id(4)] List<bool>? EntryDeletes = null)
+{
+    /// <summary>
+    /// The kind of value each staged CRDT change is for, by key (issue #7094). A tree that declares no merge mode
+    /// does not know it otherwise. A silo of v10.6.0 passes it over.
+    /// </summary>
+    [Id(5)]
+    internal Dictionary<string, LatticeMergeMode>? ChangeKinds { get; init; }
+}

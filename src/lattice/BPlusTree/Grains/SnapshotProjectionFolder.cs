@@ -248,7 +248,7 @@ internal sealed class SnapshotProjectionFolder(
         {
             case MutationKind.Set:
                 if (mutation.IsPrepared)
-                    AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone), mutation.Delta, mutation.Mode, mutation.PrepareStampOriginal && !mutation.IsMigrated);
+                    AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone), mutation.Delta, mutation.ChangeKind, mutation.PrepareStampOriginal && !mutation.IsMigrated);
                 else if ((mutation.Delta is not null && mutation.Mode != LatticeMergeMode.LwwRegister
                     || mutation.JoinedAs is { } loggedAs && (loggedAs != LatticeMergeMode.LwwRegister || GetMode(mutation.Key) is not null))
                     && (IsOlderThanCopyUnder(mutation) || WasDeletedSince(mutation)))
@@ -609,7 +609,7 @@ internal sealed class SnapshotProjectionFolder(
             else if (!_entries.ContainsKey(key))
                 _rowsOfOtherShards.Add(key);
 
-            if (deltaBucket is not null && deltaBucket.TryGetValue(key, out var dm))
+            if (deltaBucket is not null && deltaBucket.TryGetValue(key, out var dm) && !IsOverAnotherValue(key, dm.Mode))
             {
                 // The change is added to whatever the row holds now, so the sum has to win over it
                 // even where the row is newer than the prepare, as on the live leaf.
@@ -625,6 +625,26 @@ internal sealed class SnapshotProjectionFolder(
                 MergeIntoEntries(key, value);
                 _modes.Remove(key);
             }
+        }
+    }
+
+    /// <summary>
+    /// Whether the row holds something a staged change of <paramref name="kind"/> cannot be added to, as on the live leaf.
+    /// </summary>
+    private bool IsOverAnotherValue(string key, LatticeMergeMode kind)
+    {
+        if (!_entries.TryGetValue(key, out var row) || row.IsTombstone || row.Value is not { Length: > 0 } held)
+            return false;
+        if (GetMode(key) is { } mode && mode != LatticeMergeMode.LwwRegister)
+            return mode != kind;
+        try
+        {
+            crdtShapes.TryGet(_shapeTreeId, kind)?.DeserializeState(StripForFold(held));
+            return false;
+        }
+        catch (Exception)
+        {
+            return true;
         }
     }
 
@@ -774,7 +794,7 @@ internal sealed class SnapshotProjectionFolder(
     {
         if (!_entries.TryGetValue(key, out var row) || row.IsMigrated)
             return false;
-        if (_pendingTxDeltas.TryGetValue(txId, out var deltas) && deltas.ContainsKey(key))
+        if (_pendingTxDeltas.TryGetValue(txId, out var deltas) && deltas.TryGetValue(key, out var change) && !IsOverAnotherValue(key, change.Mode))
             return false;
         return row.Timestamp.CompareTo(value.Timestamp) > 0;
     }
@@ -796,7 +816,7 @@ internal sealed class SnapshotProjectionFolder(
             };
         }
 
-        if (_pendingTxDeltas.TryGetValue(txId, out var deltas) && deltas.TryGetValue(key, out var dm))
+        if (_pendingTxDeltas.TryGetValue(txId, out var deltas) && deltas.TryGetValue(key, out var dm) && !IsOverAnotherValue(key, dm.Mode))
         {
             var folded = FoldPreparedCrdtDelta(key, dm.Delta, dm.Mode);
             _entries[key] = value with { Value = folded, Timestamp = stamp, IsTombstone = false };

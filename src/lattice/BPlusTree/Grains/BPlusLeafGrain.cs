@@ -1455,7 +1455,7 @@ internal sealed partial class BPlusLeafGrain(
                 state.State.ShardIndex ?? 0,
                 key,
                 newEntry,
-                isPrepared) with { PrepareStampOriginal = stampOriginal };
+                isPrepared) with { PrepareStampOriginal = stampOriginal, StagedAs = isPrepared && LatticeAtomicBatchContext.ChangeOf(key) is not null ? StagedAs(key) : null };
             appendedOffset = await AppendRoutedAsync(writer, entry, routing);
             appendedEntry = entry;
         }
@@ -1482,7 +1482,7 @@ internal sealed partial class BPlusLeafGrain(
             var preparedDelta = LatticeAtomicBatchContext.ChangeOf(key);
             var preparedMode = preparedDelta is null
                 ? LatticeMergeMode.LwwRegister
-                : ResolveMergeMode();
+                : KindOfStagedChange(key);
             if (!HasEndedWhileItsPrepareWasLogged(LatticeTransactionContext.Current))
             {
                 AddPreparedMutation(
@@ -2047,6 +2047,7 @@ internal sealed partial class BPlusLeafGrain(
                 PrepareStampOriginal = isPrepared && stampOriginal,
                 IsMigrated = lww.IsMigrated,
                 Principal = principal,
+                StagedAs = isPrepared && atomicBatchDeltaMap?.ContainsKey(key) == true ? StagedAs(key) : null,
             };
         }
 
@@ -2120,9 +2121,6 @@ internal sealed partial class BPlusLeafGrain(
             // replicated fold of a remote site's staged delta, so the two
             // clusters converge on the per-replica union regardless of the
             // order in which the local and replicated terminals drain.
-            var preparedMode = atomicBatchDeltaMap is not null
-                ? ResolveMergeMode()
-                : LatticeMergeMode.LwwRegister;
             var kept = HasEndedWhileItsPrepareWasLogged(transactionId) ? 0 : count;
             for (var i = 0; i < kept; i++)
             {
@@ -2144,7 +2142,7 @@ internal sealed partial class BPlusLeafGrain(
                     values[i],
                     count,
                     delta: perEntryDelta,
-                    mode: perEntryDelta is not null ? preparedMode : LatticeMergeMode.LwwRegister,
+                    mode: perEntryDelta is not null ? KindOfStagedChange(key) : LatticeMergeMode.LwwRegister,
                     batch: membership,
                     stampOriginal: walEntries[i].PrepareStampOriginal);
             }

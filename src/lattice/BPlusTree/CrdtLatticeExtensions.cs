@@ -103,7 +103,8 @@ public static class CrdtLatticeExtensions
             staged.Add(new LatticeStagedCrdtWrite(
                 key,
                 JsonLatticeSerializer<OrFlag>.Default.Serialize(flag),
-                JsonLatticeSerializer<OrFlagDelta>.Default.Serialize(delta)));
+                JsonLatticeSerializer<OrFlagDelta>.Default.Serialize(delta),
+                LatticeMergeMode.OrFlag));
         }
 
         return staged;

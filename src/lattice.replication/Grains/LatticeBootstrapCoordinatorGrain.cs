@@ -3389,6 +3389,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             // through the fold; a plain LWW prepare carries Delta=null and
             // stays on the unchanged path.
             Delta = entry.Delta,
+            StagedAs = isPrepared && entry.Delta is not null && entry.Mode != mergeMode ? entry.Mode : null,
         };
     }
 }

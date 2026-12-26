@@ -232,7 +232,7 @@ public readonly record struct MvRegisterAccessor<T>
         snapshot.MergeDelta(delta);
         var value = JsonLatticeSerializer<MvRegister>.Default.Serialize(snapshot);
         var deltaBytes = JsonLatticeSerializer<MvRegisterDelta>.Default.Serialize(delta);
-        return new LatticeStagedCrdtWrite(_key, value, deltaBytes);
+        return new LatticeStagedCrdtWrite(_key, value, deltaBytes, LatticeMergeMode.MvRegister);
     }
 
     private void EnsureInitialised()

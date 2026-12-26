@@ -589,5 +589,17 @@ public readonly record struct WalRecord
     [Id(36)]
     [Newtonsoft.Json.JsonProperty]
     internal bool KnowsDeletes { get; init; }
+
+    /// <summary>
+    /// On a prepare that stages a CRDT change in a tree that declares no merge mode: the kind of value the change is for
+    /// (issue #7094). <see cref="Mode"/> stays as the tree has it, since a peer region refuses a record whose mode is
+    /// not the one it has for the tree. An older decoder skips it and takes the prepare for a plain value.
+    /// </summary>
+    [Id(37)]
+    [Newtonsoft.Json.JsonProperty]
+    internal LatticeMergeMode? StagedAs { get; init; }
+
+    /// <summary>The kind of the CRDT change the record carries. What the tree declares goes before what the record says.</summary>
+    internal LatticeMergeMode ChangeKind => Mode != LatticeMergeMode.LwwRegister ? Mode : StagedAs ?? LatticeMergeMode.LwwRegister;
 }
 

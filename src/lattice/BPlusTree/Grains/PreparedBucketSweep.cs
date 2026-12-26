@@ -450,6 +450,7 @@ internal static class PreparedBucketSweep
                     && snapshot.Delta is not null
                 ? LatticeDeltaContext.With(snapshot.Delta)
                 : null;
+            using var kindScope = LatticeStagedKindContext.With(snapshot.Key, snapshot.Mode);
 
             if (snapshot.IsTombstone)
             {

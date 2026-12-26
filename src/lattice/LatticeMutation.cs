@@ -408,4 +408,12 @@ public readonly record struct LatticeMutation
     [Id(31)]
     [Newtonsoft.Json.JsonProperty]
     internal bool KnowsDeletes { get; init; }
+
+    /// <summary>Mirrors <see cref="WalRecord.StagedAs"/> (issue #7094).</summary>
+    [Id(32)]
+    [Newtonsoft.Json.JsonProperty]
+    internal LatticeMergeMode? StagedAs { get; init; }
+
+    /// <summary>The kind of the CRDT change the record carries. What the tree declares goes before what the record says.</summary>
+    internal LatticeMergeMode ChangeKind => Mode != LatticeMergeMode.LwwRegister ? Mode : StagedAs ?? LatticeMergeMode.LwwRegister;
 }

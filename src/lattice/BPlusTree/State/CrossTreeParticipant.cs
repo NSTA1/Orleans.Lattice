@@ -66,4 +66,7 @@ internal sealed class CrossTreeParticipant
     /// state decodes to <see langword="null"/>.
     /// </summary>
     [Id(5)] public List<bool>? EntryDeletes { get; set; }
+
+    /// <summary>The kind of value each staged CRDT change is for, by key (issue #7094), or <see langword="null"/>.</summary>
+    [Id(6)] public Dictionary<string, LatticeMergeMode>? ChangeKinds { get; set; }
 }

@@ -464,7 +464,7 @@ public readonly record struct RgaAccessor<T>
         snapshot.MergeDelta(delta);
         var value = JsonLatticeSerializer<Rga>.Default.Serialize(snapshot);
         var deltaBytes = JsonLatticeSerializer<RgaDelta>.Default.Serialize(delta);
-        return new LatticeStagedCrdtWrite(_key, value, deltaBytes);
+        return new LatticeStagedCrdtWrite(_key, value, deltaBytes, LatticeMergeMode.Sequence);
     }
 
     private void EnsureInitialised()

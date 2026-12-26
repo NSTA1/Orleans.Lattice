@@ -296,7 +296,7 @@ public readonly record struct OrFlagAccessor
         snapshot.MergeDelta(delta);
         var value = JsonLatticeSerializer<OrFlag>.Default.Serialize(snapshot);
         var deltaBytes = JsonLatticeSerializer<OrFlagDelta>.Default.Serialize(delta);
-        return new LatticeStagedCrdtWrite(_key, value, deltaBytes);
+        return new LatticeStagedCrdtWrite(_key, value, deltaBytes, LatticeMergeMode.OrFlag);
     }
 
     private void EnsureInitialised()

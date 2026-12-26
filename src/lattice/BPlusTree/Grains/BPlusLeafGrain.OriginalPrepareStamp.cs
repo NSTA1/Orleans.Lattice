@@ -202,7 +202,7 @@ internal sealed partial class BPlusLeafGrain
 
         var original = LatticeHlcOverrideContext.Current is null
             && IsPreparedRouteToThisShard();
-        return (AdvanceClockOrOverride(), original, IsReplicatedPreparePassedOn());
+        return (AdvanceClockOrOverride(), original, IsReplicatedPreparePassedOn(key));
     }
 
     /// <summary>
@@ -213,11 +213,11 @@ internal sealed partial class BPlusLeafGrain
     /// too. As the row of a post-split write it would refuse those copies (issue #7065). A CRDT
     /// change is left out: its commit adds it with a stamp of this leaf.
     /// </summary>
-    private bool IsReplicatedPreparePassedOn() =>
+    private bool IsReplicatedPreparePassedOn(string key) =>
         LatticeHlcOverrideContext.Current is not null
         && string.IsNullOrEmpty(LatticeOriginalPrepareStampContext.PreparedRoute)
         && !string.IsNullOrEmpty(LatticeOriginContext.Current)
-        && (LatticeDeltaContext.Current is null || !IsCrdtTree);
+        && (LatticeAtomicBatchContext.ChangeOf(key) is null || KindOfStagedChange(key) == LatticeMergeMode.LwwRegister);
 
     /// <summary>
     /// Whether the routing tier stamped this leaf's own shard as the target of

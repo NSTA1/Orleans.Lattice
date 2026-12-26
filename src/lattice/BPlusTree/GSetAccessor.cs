@@ -178,7 +178,7 @@ public readonly record struct GSetAccessor
         snapshot.MergeDelta(delta);
         var value = JsonLatticeSerializer<GSet>.Default.Serialize(snapshot);
         var deltaBytes = JsonLatticeSerializer<GSetDelta>.Default.Serialize(delta);
-        return new LatticeStagedCrdtWrite(_key, value, deltaBytes);
+        return new LatticeStagedCrdtWrite(_key, value, deltaBytes, LatticeMergeMode.GSet);
     }
 
     private void EnsureInitialised()

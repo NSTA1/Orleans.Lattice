@@ -713,6 +713,11 @@ internal sealed partial class BPlusLeafGrain
         Dictionary<string, (byte[] Delta, LatticeMergeMode Mode)>? deltaBucket = null;
         _pendingTxDeltas?.Remove(transactionId, out deltaBucket);
         _pendingTxBatches?.Remove(transactionId);
+        foreach (var (key, change) in deltaBucket ?? [])
+        {
+            if (IsOverAnotherValue(key, change.Mode))
+                deltaBucket!.Remove(key);
+        }
 
         // Keys the caller re-routes to the leaf that declares them (a split
         // narrowed this leaf's span after their prepare landed) are never

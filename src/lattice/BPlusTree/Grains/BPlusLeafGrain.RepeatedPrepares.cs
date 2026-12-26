@@ -117,7 +117,7 @@ internal sealed partial class BPlusLeafGrain
             return false;
 
         var (old, now) = (earlier.Mutation, later.Mutation);
-        if (old.Delta is not null && (now.Delta is null || now.Mode != old.Mode))
+        if (old.Delta is not null && (now.Delta is null || now.ChangeKind != old.ChangeKind))
             return false;
 
         var byStamp = now.Timestamp.CompareTo(old.Timestamp);

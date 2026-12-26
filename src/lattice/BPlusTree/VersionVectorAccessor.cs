@@ -159,7 +159,7 @@ public readonly record struct VersionVectorAccessor
         snapshot.MergeDelta(delta);
         var value = JsonLatticeSerializer<VersionVector>.Default.Serialize(snapshot);
         var deltaBytes = JsonLatticeSerializer<VersionVectorDelta>.Default.Serialize(delta);
-        return new LatticeStagedCrdtWrite(_key, value, deltaBytes);
+        return new LatticeStagedCrdtWrite(_key, value, deltaBytes, LatticeMergeMode.VersionVector);
     }
 
     private void EnsureInitialised()

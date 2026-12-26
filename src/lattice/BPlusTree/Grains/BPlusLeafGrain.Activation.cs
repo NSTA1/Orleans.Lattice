@@ -8819,8 +8819,8 @@ internal sealed partial class BPlusLeafGrain
         ReplayReadCap readCap,
         CancellationToken cancellationToken)
     {
-        // In a tree of CRDT values, the leaf's newest commits wait for a delete right behind them.
-        var recentCommits = drainDeferredInline && IsCrdtTree ? new List<DeferredTerminal>() : null;
+        // The leaf's newest commits that change a CRDT value wait for a delete right behind them.
+        var recentCommits = drainDeferredInline ? new List<DeferredTerminal>() : null;
         var coordinator = grainFactory.GetGrain<ILeafReplayCoordinatorGrain>(
             $"{treeId}/{partition}");
 
@@ -9472,7 +9472,8 @@ internal sealed partial class BPlusLeafGrain
                     // the rest of the scan (issue #1831).
                     var waitsForDeletes = recentCommits is not null
                         && entry.Mutation.Kind == MutationKind.TxCommit
-                        && _pendingTx?.ContainsKey(entry.Mutation.TransactionId) == true;
+                        && _pendingTx?.ContainsKey(entry.Mutation.TransactionId) == true
+                        && (recentCommits.Count > 0 || IsCrdtTree || _pendingTxDeltas?.ContainsKey(entry.Mutation.TransactionId) == true);
                     if (drainDeferredInline && !waitsForDeletes && entry.Mutation.Kind == MutationKind.TxCommit)
                         SettleHeldRangeDeletesFor(entry.Mutation.TransactionId, deferredTerminals);
 

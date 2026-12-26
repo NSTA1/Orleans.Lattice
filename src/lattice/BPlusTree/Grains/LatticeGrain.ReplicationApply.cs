@@ -791,9 +791,9 @@ internal sealed partial class LatticeGrain
         var judgement = WriteInterceptionActive ? new WriteJudgement() : null;
         if (await TrySettleReplicatedPrepareAsync(
                 transactionId,
-                () => mode != LatticeMergeMode.LwwRegister && delta is not null
+                async () => await (mode != LatticeMergeMode.LwwRegister && delta is not null && await CanAddStagedChangeAsync(key, mode)
                     ? ApplyCrdtDeltaPreparedCommittedAsync(key, mode, delta, expiresAtTicks, originClusterId, judgement)
-                    : ApplyLwwPreparedCommittedAsync()))
+                    : ApplyLwwPreparedCommittedAsync())))
         {
             return;
         }
@@ -808,6 +808,7 @@ internal sealed partial class LatticeGrain
         using (mode != LatticeMergeMode.LwwRegister && delta is not null
             ? LatticeDeltaContext.With(delta)
             : null)
+        using (LatticeStagedKindContext.With(key, delta is null ? LatticeMergeMode.LwwRegister : mode))
         {
             await StagePreparedWithBootstrapMirrorAsync(StageAsync);
         }

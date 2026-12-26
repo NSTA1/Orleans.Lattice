@@ -1637,11 +1637,12 @@ A `Stage*` call:
 
 It performs **no** durable write - the saga owns the commit. Hand the
 token to the builder's `Set(LatticeStagedCrdtWrite)` overload under the
-`ForTree(...)` whose configured merge mode matches the accessor's
-primitive (the accessor was obtained from that same tree).
+`ForTree(...)` of the tree the accessor was obtained from. If that tree is
+configured with a merge mode, it must match the accessor's primitive. A tree
+without one takes the change by the kind the token carries (`Mode`).
 
 ```csharp verify
-// Stage a PnCounter increment from a CRDT-mode tree's accessor. Staging
+// Stage a PnCounter increment from the tree's accessor. Staging
 // mints the typed delta once and folds it into a merged snapshot; it does
 // not write durably - the saga owns the commit.
 var metrics = grainFactory.GetGrain<ILattice>("metrics");
@@ -1663,12 +1664,18 @@ if (outcome == CrossTreeAtomicWriteOutcome.Committed)
 }
 ```
 
-**Convergence and consistency contract.** The merged value stored by the
-saga is computed from a stage-time snapshot and stored LWW by HLC. Reads
-on the authoring cluster see that merged value immediately, and it
-replicates to every peer through the cross-tree saga's prepared /
-terminal path. A single authoring cluster's staged CRDT write therefore
-converges everywhere on its merged value.
+**Convergence and consistency contract.** The merged value is computed from
+a stage-time snapshot. The commit does not store it: it adds the staged delta
+to what the key holds by then, so changes that came in between stay. This
+holds on every cluster, and also in a tree that is configured with no merge
+mode, since the token says what kind of value it changes. If such a key holds
+a plain value or one of another kind by the time of the commit, the merged
+value counts as a plain value too, and the newer of the two stays.
+
+A silo of v10.6.0 does not know the kind a token names. In a tree without a
+merge mode it stores the merged value last-writer-wins, as it always has, and
+a change that came between staging and commit can be lost. This lasts until
+the last silo is upgraded, and until each region is.
 
 Two concurrent staged CRDT writes to the **same key** - whether in the
 same cluster or on different clusters - converge by the **per-replica

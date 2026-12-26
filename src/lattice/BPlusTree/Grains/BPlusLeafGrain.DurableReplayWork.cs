@@ -797,7 +797,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private static bool IsHarmlessToApplyAgain(in LatticeMutation mutation) =>
         mutation.IsPrepared
-            ? mutation.PrepareStampOriginal && mutation.Mode == LatticeMergeMode.LwwRegister
+            ? mutation.PrepareStampOriginal && mutation.ChangeKind == LatticeMergeMode.LwwRegister
             : mutation.Kind is MutationKind.DeleteRange or MutationKind.TxCommit;
 
     private bool MayBeClaimedBySnapshot(int partition, long offset) =>
