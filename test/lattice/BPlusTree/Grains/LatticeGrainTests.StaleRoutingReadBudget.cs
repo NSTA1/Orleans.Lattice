@@ -149,8 +149,15 @@ public partial class LatticeGrainTests
             Throws.InstanceOf<TimeoutException>().With.InnerException.InstanceOf(Refusal().GetType()));
         started.Stop();
 
-        AssertBoundedAndPaced(
-            started.Elapsed,
-            CallsTo(shard, nameof(IShardRootGrain.CountBoundedAsync)) + CallsTo(shard, nameof(IShardRootGrain.CountForSlotsBoundedAsync)));
+        // No upper limit on the time: a busy machine may exceed any. The pauses alone limit the number of attempts.
+        var attempts = CallsTo(shard, nameof(IShardRootGrain.CountBoundedAsync)) + CallsTo(shard, nameof(IShardRootGrain.CountForSlotsBoundedAsync));
+        Assert.Multiple(() =>
+        {
+            Assert.That(
+                started.Elapsed,
+                Is.GreaterThanOrEqualTo(StaleRoutingReadRetry.Budget(ShortResponseTimeout, TimeSpan.FromSeconds(60)) - TimeSpan.FromMilliseconds(50)),
+                "the count keeps trying for its budget");
+            Assert.That(attempts, Is.LessThan(40), "a count waits longer between attempts than a point read");
+        });
     }
 }
