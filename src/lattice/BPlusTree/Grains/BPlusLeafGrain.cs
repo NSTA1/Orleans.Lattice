@@ -988,15 +988,8 @@ internal sealed partial class BPlusLeafGrain(
         await AwaitReplayBarrierAsync();
 
         EnsureInternalOrigin(LatticeOperation.Write);
-        var nowTicks = DateTimeOffset.UtcNow.Ticks;
-        // Short-circuit: if the key already exists and is live (and not expired)
-        // AND has no pending-tx mutation, return its value without writing.
-        // A pending mutation makes the key invisible, so we must fall through
-        // to the write path to record the caller's intent.
-        if (!IsKeyPending(key)
-            && Cache.TryGetRow(key, out var existing)
-            && !existing.IsTombstone
-            && !existing.IsExpired(nowTicks))
+        // A row that is here and that no batch touches is the answer, also during a division.
+        if (TryReadUntouchedByBatch(key, out var here) && here is { } existing)
         {
             return new GetOrSetResult { ExistingValue = existing.Value };
         }
@@ -1004,27 +997,19 @@ internal sealed partial class BPlusLeafGrain(
         // The leaf that commits the write must be the one that finds the key absent
         // (issue #6951): a division can have moved the row, and a plain set forwarded to
         // where it went would overwrite an acknowledged value.
-        SplitResult? recovered = null;
-        if (MayBeDecidedElsewhere(key))
+        var (seen, recovered, decider) = await DecideConditionalWriteAsync(key);
+        if (decider is { } target)
         {
-            (recovered, var decider) = await ResolveConditionalWriteLeafAsync(key);
-            if (decider is { } target)
-            {
-                var decided = await ForwardGetOrSetAsync(target, key, value, routing);
-                return decided with { Split = SplitResult.Combine(recovered, SplitResult.Forward(decided.Split)) };
-            }
-
-            // The wait let other calls in, so the key is looked up again.
-            if (!IsKeyPending(key)
-                && Cache.TryGetRow(key, out existing)
-                && !existing.IsTombstone
-                && !existing.IsExpired(DateTimeOffset.UtcNow.Ticks))
-            {
-                return new GetOrSetResult { ExistingValue = existing.Value, Split = recovered };
-            }
+            var decided = await ForwardGetOrSetAsync(target, key, value, routing);
+            return decided with { Split = SplitResult.Combine(recovered, SplitResult.Forward(decided.Split)) };
         }
 
-        // Key is absent, tombstoned, expired, or pending - delegate to the write path and wrap the result.
+        if (seen is { } found)
+        {
+            return new GetOrSetResult { ExistingValue = found.Value, Split = recovered };
+        }
+
+        // Key is absent, tombstoned or expired - delegate to the write path and wrap the result.
         return await GetOrSetWriteAsync(key, value, recovered, routing);
     }
 
@@ -1050,44 +1035,17 @@ internal sealed partial class BPlusLeafGrain(
 
         // As GetOrSetCoreAsync: the leaf that commits is the one that checks the version
         // (issue #6951).
-        SplitResult? recovered = null;
-        if (MayBeDecidedElsewhere(key))
+        var (seen, recovered, decider) = await DecideConditionalWriteAsync(key);
+        if (decider is { } target)
         {
-            (recovered, var decider) = await ResolveConditionalWriteLeafAsync(key);
-            if (decider is { } target)
-            {
-                var decided = await ForwardSetIfVersionAsync(target, key, value, expectedVersion, routing);
-                return decided with { Split = SplitResult.Combine(recovered, SplitResult.Forward(decided.Split)) };
-            }
+            var decided = await ForwardSetIfVersionAsync(target, key, value, expectedVersion, routing);
+            return decided with { Split = SplitResult.Combine(recovered, SplitResult.Forward(decided.Split)) };
         }
 
-        var nowTicks = DateTimeOffset.UtcNow.Ticks;
-        // Pending-tx isolation: a key with an in-flight saga prepare is
-        // invisible to CAS - treat it as absent so expectedVersion must
-        // be Zero. The CAS write itself races with the saga's terminal
-        // mark; LWW resolves the conflict deterministically via HLC.
-        var pending = IsKeyPending(key);
-
-        // Check current entry version. Treat expired live entries as absent
-        // for CAS purposes (same as tombstones) so a fresh write with
-        // expectedVersion == Zero succeeds after expiry.
-        if (!pending
-            && Cache.TryGetRow(key, out var existing)
-            && !existing.IsTombstone
-            && !existing.IsExpired(nowTicks))
+        var current = seen?.Timestamp ?? HybridLogicalClock.Zero;
+        if (current != expectedVersion)
         {
-            if (existing.Timestamp != expectedVersion)
-            {
-                return new CasResult { Success = false, CurrentVersion = existing.Timestamp, Split = recovered };
-            }
-        }
-        else
-        {
-            // Key is absent, tombstoned, or pending - expectedVersion must be Zero.
-            if (expectedVersion != HybridLogicalClock.Zero)
-            {
-                return new CasResult { Success = false, CurrentVersion = HybridLogicalClock.Zero, Split = recovered };
-            }
+            return new CasResult { Success = false, CurrentVersion = current, Split = recovered };
         }
 
         // Version matches - delegate to the async write path.

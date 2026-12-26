@@ -3,6 +3,7 @@ using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
 using Orleans.Lattice.Testing;
 using Orleans.TestingHost;
 
@@ -23,7 +24,7 @@ public sealed class MarkerOfAbortedBatchIntegrationTests
 
     private TestCluster _cluster = null!;
 
-    /// <summary>The three reads that look at a marker.</summary>
+    /// <summary>The calls that look at a marker.</summary>
     public enum ReadOf
     {
         /// <summary>One key.</summary>
@@ -34,6 +35,12 @@ public sealed class MarkerOfAbortedBatchIntegrationTests
 
         /// <summary>Rows with their stamps.</summary>
         Rows,
+
+        /// <summary>A write that asks for the key to be absent, and returns the value otherwise.</summary>
+        GetOrSet,
+
+        /// <summary>A write that asks for the key to have no version.</summary>
+        SetIfAbsent,
     }
 
     [OneTimeSetUp]
@@ -204,7 +211,7 @@ public sealed class MarkerOfAbortedBatchIntegrationTests
         var (treeId, _) = await CreateTreeAsync(maxLeafKeys: 4);
         var tree = _cluster.GrainFactory.GetGrain<ILattice>(treeId);
         var shard = Shard(treeId, 0);
-        const string key = "z0";
+        const string key = "z9";
         await tree.SetAsync(key, Encoding.UTF8.GetBytes("old"));
         var (batch, decisions) = await BeginBatchAsync(treeId);
         await PrepareAsync(shard, batch, key);
@@ -233,7 +240,9 @@ public sealed class MarkerOfAbortedBatchIntegrationTests
             {
                 ReadOf.OneKey => await shard.GetAsync(key),
                 ReadOf.ManyKeys => (await shard.GetManyAsync([key])).GetValueOrDefault(key),
-                _ => (await shard.GetVisibleRawEntriesAsync([key]))[0]?.Value,
+                ReadOf.Rows => (await shard.GetVisibleRawEntriesAsync([key]))[0]?.Value,
+                ReadOf.GetOrSet => await shard.GetOrSetAsync(key, Encoding.UTF8.GetBytes("other")),
+                _ => await shard.SetIfVersionAsync(key, Encoding.UTF8.GetBytes("other"), HybridLogicalClock.Zero) ? null : await shard.GetAsync(key),
             };
             return value is null ? "absent" : Encoding.UTF8.GetString(value);
         }
