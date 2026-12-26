@@ -1276,6 +1276,33 @@ row nor its snapshot names a position there; the other partitions are stored as
 usual. A read that is interrupted there starts again, and does not make the leaf
 refuse later.
 
+### A stored position beyond the end of the log
+
+A leaf stores how far it has read each log partition. In v10.3.0 to v10.6.0,
+that position could come from another, longer log
+([#7034](https://github.com/NSTA1/Orleans.Lattice/issues/7034)). It happened in
+trees with CRDT values that were resized online, or restored by a switch to a
+copy. The leaf then skipped what was written below that position, and the log
+was trimmed up to it.
+
+A leaf that finds such a position when it opens corrects it
+([#7037](https://github.com/NSTA1/Orleans.Lattice/issues/7037)): it takes back
+its pin, its snapshot's claim and its row, and reads the partition again from
+the oldest record left. Its rows stay. It logs one warning per partition with
+the wrong position and the end of the log. Nothing has to be done.
+
+**What it cannot repair:**
+
+- **A log that has already grown past the wrong position.** Nothing tells the
+  position from a true one any more, so there is no warning either.
+- **Records that were trimmed before.** They are gone.
+- **A snapshot that is kept by a silo of v10.6.0 or earlier** during a rolling
+  upgrade. The leaf opens correctly and logs a second warning. The next opening
+  corrects the snapshot, if the log is still shorter then.
+
+For a tree that one of these versions resized or restored that way, resize it
+online once more after the upgrade: the new copy starts with new positions.
+
 ### A lost leaf state row
 
 A leaf's own state row holds its tree binding, key range, projection
