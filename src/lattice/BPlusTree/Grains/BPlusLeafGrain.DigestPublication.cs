@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Orleans.Runtime;
 using Orleans.Timers;
 
@@ -488,6 +489,34 @@ internal sealed partial class BPlusLeafGrain
 
         LatticeMetrics.LeafDigestPublishes.Add(1, LeafTreeTag(), LatticeMetrics.PathInlineTag, LeafTenantTag());
         return PublishCurrentDigestAndClearDirtyAsync(parentId);
+    }
+
+    /// <summary>
+    /// Tells the parent what the leaf holds after it has read its log, if that is still owed (issues
+    /// #7039 and #7063). The positions a read stores send the digest as well, but it can change rows
+    /// after the last of them: range deletes that were held back come at the very end. Without this
+    /// call a quiet leaf's parent kept the older digest until the leaf's next write.
+    /// </summary>
+    /// <remarks>
+    /// It goes through the coalescing window, so a position that is stored right after the read sends
+    /// both with one call. A failure does not fail the read: the digest stays owed.
+    /// </remarks>
+    private async Task ReportDigestAfterLogReadAsync()
+    {
+        if (!_digestDirty || !_maintainProjectionDigest)
+            return;
+
+        try
+        {
+            await PublishDigestUpwardAsync();
+        }
+        catch (Exception ex)
+        {
+            ResolveLogger()?.LogWarning(
+                ex,
+                "Leaf {GrainId} could not tell its parent the digest of the rows it read from its log. Its next write or stored position sends it.",
+                context.GrainId);
+        }
     }
 
     /// <summary>

@@ -5694,6 +5694,7 @@ internal sealed partial class BPlusLeafGrain
                 AwaitDiagnostics.Event("leaf.activation.replay", context.GrainId, string.Concat("tree=", state.State.TreeId ?? "-", checkpointOverride == -1L ? " cold=1 " : " cold=0 ", replayDetail));
             }
 
+            await ReportDigestAfterLogReadAsync();
             return advanced;
         }
         catch (Exception interruption) when (IsBankableReplayInterruption(interruption))
