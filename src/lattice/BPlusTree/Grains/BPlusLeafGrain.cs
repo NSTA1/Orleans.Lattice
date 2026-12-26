@@ -731,7 +731,7 @@ internal sealed partial class BPlusLeafGrain(
 
     public async Task<byte[]?> GetAsync(string key)
     {
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
 
         EnsureInternalOrigin(LatticeOperation.Read);
         // Moved-away seal: a slot recorded on this leaf as having
@@ -853,7 +853,7 @@ internal sealed partial class BPlusLeafGrain(
 
     public async Task<VersionedValue> GetWithVersionAsync(string key)
     {
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
 
         EnsureInternalOrigin(LatticeOperation.Read);
         // Moved-away seal. See GetAsync for the rationale.
@@ -948,7 +948,7 @@ internal sealed partial class BPlusLeafGrain(
 
     public async Task<bool> ExistsAsync(string key)
     {
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
 
         EnsureInternalOrigin(LatticeOperation.Read);
         // Moved-away seal. See GetAsync for the rationale.
@@ -1005,7 +1005,7 @@ internal sealed partial class BPlusLeafGrain(
 
     private async Task<GetOrSetResult> GetOrSetCoreAsync(string key, byte[] value, WalRoutingStamp routing)
     {
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
 
         EnsureInternalOrigin(LatticeOperation.Write);
         // A row that is here and that no batch touches is the answer, also during a division.
@@ -1049,7 +1049,7 @@ internal sealed partial class BPlusLeafGrain(
 
     private async Task<CasResult> SetIfVersionCoreAsync(string key, byte[] value, HybridLogicalClock expectedVersion, WalRoutingStamp routing)
     {
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
 
         EnsureInternalOrigin(LatticeOperation.Write);
 
@@ -1089,7 +1089,7 @@ internal sealed partial class BPlusLeafGrain(
     public async Task<Dictionary<string, byte[]>> GetManyAsync(List<string> keys)
     {
 
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
 
         EnsureInternalOrigin(LatticeOperation.Read);
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
@@ -1222,21 +1222,21 @@ internal sealed partial class BPlusLeafGrain(
 
     public async Task<SplitResult?> SetAsync(string key, byte[] value)
     {
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
         return await SetCoreAsync(key, value, 0L, WalRoutingStamp.Unstamped);
     }
 
     /// <inheritdoc />
     public async Task<SplitResult?> SetAsync(string key, byte[] value, long expiresAtTicks)
     {
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
         return await SetCoreAsync(key, value, expiresAtTicks, WalRoutingStamp.Unstamped);
     }
 
     /// <inheritdoc />
     public async Task<SplitResult?> SetStampedAsync(string key, byte[] value, long expiresAtTicks, WalRoutingStamp routing)
     {
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
         return await SetCoreAsync(key, value, expiresAtTicks, StampedRouting(routing));
     }
 
@@ -1258,7 +1258,7 @@ internal sealed partial class BPlusLeafGrain(
     /// <inheritdoc />
     public async Task<List<LwwEntry?>> GetRawEntriesAsync(List<string> keys)
     {
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
 
         EnsureInternalOrigin(LatticeOperation.Read);
         // Pure in-memory dictionary lookup loop; no I/O, no allocation
@@ -2297,7 +2297,7 @@ internal sealed partial class BPlusLeafGrain(
     /// </summary>
     private async Task<LeafDeleteResult> DeleteCoreAsync(string key, bool tracked, WalRoutingStamp routing)
     {
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
 
         EnsureInternalOrigin(LatticeOperation.Delete);
         using var _mutationScope = EnterMutationScope();

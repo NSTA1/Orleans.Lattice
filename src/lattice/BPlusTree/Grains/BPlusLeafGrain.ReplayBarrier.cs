@@ -122,6 +122,13 @@ internal sealed partial class BPlusLeafGrain
     private bool _replayRangeWaitSpent;
 
     /// <summary>
+    /// Set once an operation has waited a whole budget for this leaf to open, and cleared when it
+    /// is open (issue #7015). Calls to a leaf, and most calls to its shard root, are served one at
+    /// a time, so a wait per call would keep the other leaves of the shard from being read.
+    /// </summary>
+    private bool _replayWaitSpent;
+
+    /// <summary>
     /// Set when the replay has been deliberately retired for the remainder of this
     /// activation, because the state it would rebuild has been discarded. Distinct
     /// from <see cref="_replayBarrierSatisfied"/>: nothing replayed, and nothing
@@ -371,7 +378,12 @@ internal sealed partial class BPlusLeafGrain
     /// compounds into a non-retryable caller timeout. Such a read is refused fast
     /// instead. Every other entry point keeps the single bounded wait.
     /// </param>
-    private ValueTask AwaitReplayBarrierAsync(bool refuseWhileParkedForPermit = false)
+    /// <param name="refuseOnceWaitSpent">
+    /// True for an operation on given keys that a caller of the tree asks for: once one wait
+    /// has run out, it is refused at once until the leaf is open (issue #7015). The steps of
+    /// splits, merges and batches keep their wait, because some give up after a few attempts.
+    /// </param>
+    private ValueTask AwaitReplayBarrierAsync(bool refuseWhileParkedForPermit = false, bool refuseOnceWaitSpent = false)
     {
         // A leaf with no state row that was not reached through a path creating
         // it may be one whose row was lost, and has nothing to serve but an empty
@@ -385,7 +397,7 @@ internal sealed partial class BPlusLeafGrain
         if (_replayBarrierSatisfied || _replayBarrierRetired || !_replayBarrierArmed)
             return ValueTask.CompletedTask;
 
-        return new ValueTask(JoinReplayBarrierAsync(refuseWhileParkedForPermit));
+        return new ValueTask(JoinReplayBarrierAsync(refuseWhileParkedForPermit, refuseOnceWaitSpent));
     }
 
     /// <summary>
@@ -393,7 +405,7 @@ internal sealed partial class BPlusLeafGrain
     /// is not armed, waits for it, and - on a failure - disarms it so the next
     /// request re-attempts rather than inheriting a dead barrier.
     /// </summary>
-    private async Task JoinReplayBarrierAsync(bool refuseWhileParkedForPermit)
+    private async Task JoinReplayBarrierAsync(bool refuseWhileParkedForPermit, bool refuseOnceWaitSpent)
     {
         // Read before the barrier is captured, so no await separates the
         // capture from the wait (issue #6447).
@@ -466,6 +478,16 @@ internal sealed partial class BPlusLeafGrain
         if (refuseWhileParkedForPermit && _replayRangeWaitSpent && !barrier.IsCompleted)
             throw CreateRearmedReplayRefusal(Stopwatch.GetElapsedTime(_replayBarrierArmedAt));
 
+        if (refuseOnceWaitSpent && _replayWaitSpent && !barrier.IsCompleted)
+        {
+            // Nobody waits here any more, so the rule for a replay that stands still applies here.
+            var pendingFor = Stopwatch.GetElapsedTime(_replayBarrierArmedAt);
+            var givenUp = Stopwatch.GetElapsedTime(_replayBarrierProgressAt) >= budget * ReplayBarrierAbandonMultiple;
+            if (givenUp)
+                GiveUpReplay("four wait budgets");
+            throw CreateWaitSpentRefusal(pendingFor, givenUp);
+        }
+
         // Wait on the barrier's OWN cancellation token rather than on the replay
         // task alone. Awaiting the task by itself makes acceptance criterion 3 -
         // "a cancelled wait fails the request and leaves the activation usable" -
@@ -526,6 +548,7 @@ internal sealed partial class BPlusLeafGrain
             // ReplayBarrierAbandonMultiple budgets is treated as parked: it is
             // cancelled and disarmed so the next request arms a fresh one. Replay
             // application is idempotent, so the abandoned attempt costs only work.
+            _replayWaitSpent = !_replayBarrierSatisfied;
             var pending = Stopwatch.GetElapsedTime(_replayBarrierArmedAt);
             var abandoned = ReferenceEquals(_replayBarrier, barrier)
                 && Stopwatch.GetElapsedTime(_replayBarrierProgressAt) >= budget * ReplayBarrierAbandonMultiple;
@@ -704,6 +727,20 @@ internal sealed partial class BPlusLeafGrain
             deadline);
 
     /// <summary>
+    /// The retryable refusal an operation on given keys receives while the leaf opens, after an
+    /// earlier one has waited a whole budget (issue #7015). It carries no
+    /// <see cref="TimeoutException"/>: the shard root would repeat the call at once.
+    /// </summary>
+    private LatticeSaturatedException CreateWaitSpentRefusal(TimeSpan pending, bool abandoned)
+        => new(
+            $"Leaf {context.GrainId} is still reading its log: its WAL replay has been pending for {pending}, and an earlier " +
+            "request has already waited a whole LeafReplayBarrierWaitBudget for it" +
+            (abandoned ? "; the replay was abandoned and the next request re-arms it. " : "; the replay is still running. ") +
+            "Refusing the request at once, before it applied anything, so that the other leaves of the shard stay reachable. Retry with backoff.",
+            state.State.TreeId ?? string.Empty,
+            LatticeSaturationSource.ReplayPermitAdmission);
+
+    /// <summary>
     /// The retryable refusal a range read receives when this activation's replay
     /// was re-armed after an earlier one stalled or failed transiently, and has
     /// not yet completed (issue #6691).
@@ -807,6 +844,7 @@ internal sealed partial class BPlusLeafGrain
 
             _replayBarrierSatisfied = true;
             _replayRangeWaitSpent = false;
+            _replayWaitSpent = false;
             _replayWorkMayPassLimit = false;
             RecordReplayBarrierOutcome(treeId, LatticeMetrics.ReplayBarrierCompleted);
             RequestDivisionIfOverLimit();

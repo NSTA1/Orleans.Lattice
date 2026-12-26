@@ -267,9 +267,8 @@ public partial class BPlusLeafGrainTests
         }
         catch (LatticeSaturatedException)
         {
-            // A refused range read comes back after a pause, as its retry layers do.
-            if (rangeReads)
-                await Task.Delay(50);
+            // A refused read comes back after a pause, as its retry layers do.
+            await Task.Delay(50);
             return false;
         }
     }

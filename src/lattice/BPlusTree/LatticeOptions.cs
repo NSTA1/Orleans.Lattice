@@ -4216,6 +4216,11 @@ public class LatticeOptions
     /// its activation and opens in a new one (issue #7004).
     /// </para>
     /// <para>
+    /// Once one operation has waited a whole budget, an operation on given keys is refused at
+    /// once until the leaf is open, except <c>SetManyAsync</c> (issue #7015). A shard serves most of its calls one at a time,
+    /// so a wait per call would hold up the other leaves of the shard.
+    /// </para>
+    /// <para>
     /// Must be positive. There is no supported way to switch the bound off,
     /// because an unbounded wait restores the wedge this option exists to close.
     /// Keep it below <see cref="MaxScanPageStallDuration"/> so a scan page sees the

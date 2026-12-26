@@ -131,6 +131,8 @@ public partial class BPlusLeafGrainTests
             wal.OnRead = null;
             Assert.ThrowsAsync<LatticeSaturatedException>(async () => await grain.GetAsync("k1"));
             Assert.That(grain.ReplayBarrierForTest, Is.Null, "the failed opening is disarmed");
+            Assert.ThrowsAsync<LatticeSaturatedException>(async () => await grain.GetAsync("k1"), "refused at once (issue #7015)");
+            await grain.ReplayBarrierForTest!.WaitAsync(TimeSpan.FromSeconds(30));
             Assert.That(await grain.GetAsync("k1"), Is.EqualTo(Encoding.UTF8.GetBytes("v1")));
         }
         finally

@@ -252,7 +252,7 @@ internal sealed partial class BPlusLeafGrain
     /// <inheritdoc />
     public async Task<CrdtApplyResult> ApplyCrdtDeltaAsync(string key, LatticeMergeMode mode, byte[] deltaBytes)
     {
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
         return await ApplyCrdtDeltaAsync(key, mode, deltaBytes, expiresAtTicks: 0);
     }
 
@@ -266,7 +266,7 @@ internal sealed partial class BPlusLeafGrain
 
     private async Task<CrdtApplyResult> ApplyCrdtDeltaRoutedAsync(string key, LatticeMergeMode mode, byte[] deltaBytes, long expiresAtTicks, WalRoutingStamp routing)
     {
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(deltaBytes);
         SplitResult? recovered = null;
@@ -777,7 +777,7 @@ internal sealed partial class BPlusLeafGrain
     private async Task<SplitResult?> ApplyCrdtDeltaManyCoreAsync(
         List<KeyValuePair<string, byte[]>> deltas, LatticeMergeMode mode, WalRoutingStamp routing)
     {
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
 
         EnsureInternalOrigin(LatticeOperation.CrdtApply);
         ArgumentNullException.ThrowIfNull(deltas);

@@ -44,6 +44,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Core - A leaf that cannot open no longer blocks the rest of its shard.** After one caller has waited in vain for the leaf, reads, writes and deletes of its keys are refused at once until it is open. Before, each one waited up to 15 seconds and held up the shard. ([#7015](https://github.com/NSTA1/Orleans.Lattice/issues/7015)) (`Orleans.Lattice`)
 - **Core - A slow log read no longer throws away a leaf's progress while it opens.** The leaf makes the read again instead of starting over. If an opening is cut short because too many records wait to be applied, the next one may hold more. ([#7014](https://github.com/NSTA1/Orleans.Lattice/issues/7014)) (`Orleans.Lattice`)
 - **Core - A leaf with many atomic batches to catch up on no longer stays closed.** If every opening was cut short, for example by a slow log, a leaf with over about 1,000 batches could start at the same place each time. A warning now names the leaf when the limit costs it progress. ([#7030](https://github.com/NSTA1/Orleans.Lattice/issues/7030)) (`Orleans.Lattice`)
 - **Core - A resize leaves no leaf above the new size.** After an online resize, an online snapshot or a shard split, leaves could hold several times `MaxLeafKeys` until somebody wrote to them. They now divide further by themselves in the background. ([#6997](https://github.com/NSTA1/Orleans.Lattice/issues/6997)) (`Orleans.Lattice`)

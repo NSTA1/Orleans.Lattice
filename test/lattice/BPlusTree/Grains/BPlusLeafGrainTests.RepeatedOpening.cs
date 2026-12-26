@@ -569,7 +569,11 @@ public partial class BPlusLeafGrainTests
         await slow.Entered;
         var (next, _) = await GiveUpAndCallAgainAsync(leaf);
         for (var waited = 0; waited < 200 && !leaf.Deactivated; waited++)
+        {
             await leaf.Grain.GetAsync("any").ContinueWith(_ => { }, TaskScheduler.Current);
+            await Task.Delay(50);
+        }
+
         Assert.That(leaf.Deactivated, Is.True, "the next activation opens the leaf");
 
         // Whatever the old attempt still does, it opens nothing and stores no snapshot.
@@ -616,8 +620,11 @@ public partial class BPlusLeafGrainTests
         next.Release();
         await opening.ContinueWith(_ => { }, TaskScheduler.Current);
         await caller;
-        for (var calls = 0; calls < 50 && !leaf.Grain.ReplayBarrierSatisfiedForTest; calls++)
+        for (var calls = 0; calls < 200 && !leaf.Grain.ReplayBarrierSatisfiedForTest; calls++)
+        {
             await leaf.Grain.GetAsync("any").ContinueWith(_ => { }, TaskScheduler.Current);
+            await Task.Delay(50);
+        }
 
         Assert.That(Waits(), Has.Length.EqualTo(1));
         Assert.That(int.Parse(Waits()[0].Split(" waited ")[1].Split(' ')[0]), Is.InRange(25, 60_000));

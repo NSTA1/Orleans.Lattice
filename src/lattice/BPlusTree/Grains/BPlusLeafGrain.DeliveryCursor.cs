@@ -161,7 +161,7 @@ internal sealed partial class BPlusLeafGrain
     /// <inheritdoc />
     public async Task<(List<string> PendingKeys, StateDelta Delta)> GetCacheRefreshAsync(LeafDeliveryCursor sinceCursor)
     {
-        await AwaitReplayBarrierAsync();
+        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
 
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         var pendingKeys = GetPendingKeysCore();
