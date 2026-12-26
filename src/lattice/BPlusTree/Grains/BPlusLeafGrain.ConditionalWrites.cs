@@ -70,7 +70,7 @@ internal sealed partial class BPlusLeafGrain
     private bool TryReadUntouchedByBatch(string key, out LwwValue<byte[]>? seen)
     {
         var found = Cache.TryGetRow(key, out var row);
-        if (IsKeyPending(key) || (!(found && !row.IsMigrated) && TryGetShadowedSagas(key, out _)))
+        if (IsKeyPending(key) || TryGetMarkersAgainst(key, found, row, out _))
         {
             seen = null;
             return false;

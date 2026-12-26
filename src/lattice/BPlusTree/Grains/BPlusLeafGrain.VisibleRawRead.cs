@@ -48,7 +48,7 @@ internal sealed partial class BPlusLeafGrain
                 continue;
             }
 
-            if (row.IsMigrated && TryGetShadowedSagas(key, out var shadowSagas)
+            if (TryGetMarkersAgainst(key, found: true, row, out var shadowSagas)
                 && !await IsShadowedReadSafeAsync(key, row.Timestamp, shadowSagas))
             {
                 throw new StaleShardRoutingException(-1, -1, -1);

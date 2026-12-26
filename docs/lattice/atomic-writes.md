@@ -829,10 +829,20 @@ and the library asks again. So it returns the committed value a little later
 A scan or a count waits for such values for ten seconds in all. If one does not
 come by then, it answers without it and logs a warning: the key then shows its
 value from before the saga, or not at all, or a count counts it twice. This can
-happen while a cluster is
-being upgraded, because a leaf of an older build does not pass on a delete whose
-key has moved. A read of the key itself does not give up like that; it fails with
-`StaleShardRoutingException`.
+happen while a cluster is being upgraded, because a leaf of an older build does
+not pass on a delete whose key has moved. A read of the key itself does not give
+up like that; it fails with `StaleShardRoutingException`.
+
+The same holds for the typed writes that read the key first, such as
+`GCounter(key).IncrementAsync` and `OrSet(key).RemoveAsync`. They build their
+change on what they read. Without the saga's change, a second increment of the
+same replica would carry the count of the first, and the join would keep only one
+of them; a remove would not see the element. So they wait as well, normally for
+milliseconds. If the saga's coordinator is lost, its reminder resumes it after
+about one to two minutes, and until then such a write fails with
+`StaleShardRoutingException` after about 25 seconds. It has changed nothing then
+and can be repeated. A delta sent with `ApplyCrdtDeltaAsync` does not read first
+and does not wait.
 
 A saga that commits while a scan runs is another matter: later pages can show it
 although earlier ones did not

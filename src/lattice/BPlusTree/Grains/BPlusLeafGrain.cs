@@ -772,7 +772,7 @@ internal sealed partial class BPlusLeafGrain(
             // raises StaleShardRoutingException for the Committed-no-
             // backstop case so the LatticeGrain deadline-bounded retry
             // loop re-fans under a fresh snapshot.
-            if (lww.IsMigrated && TryGetShadowedSagas(key, out var sagas))
+            if (TryGetMarkersAgainst(key, found, lww, out var sagas))
             {
                 return await GetWithShadowedMigratedAsync(key, lww.Value, lww.Timestamp, sagas);
             }
@@ -873,7 +873,7 @@ internal sealed partial class BPlusLeafGrain(
         if (found && !lww.IsTombstone && !lww.IsExpired(nowTicks))
         {
             // Shadowed migrated values need the serial read's registry check.
-            if (lww.IsMigrated && TryGetShadowedSagas(key, out _))
+            if (TryGetMarkersAgainst(key, found, lww, out _))
             {
                 canStamp = false;
                 await ThrowIfCommittedValueIsMissingAsync(key, found, lww);
@@ -966,8 +966,10 @@ internal sealed partial class BPlusLeafGrain(
         if (!found && TryResolveMovedReadTarget(key, out _))
             return await ExistsMovedAsync(key);
 
-        await ThrowIfCommittedValueIsMissingAsync(key, found, lww);
-        return found && !lww.IsTombstone && !lww.IsExpired(nowTicks);
+        var exists = found && !lww.IsTombstone && !lww.IsExpired(nowTicks);
+        if (!exists || lww.IsMigrated)
+            await ThrowIfCommittedValueIsMissingAsync(key, found, lww);
+        return exists;
     }
 
     private async Task<bool> ExistsWithPendingAsync(string key, Guid txid, LwwValue<byte[]> pendingValue)
@@ -1183,7 +1185,7 @@ internal sealed partial class BPlusLeafGrain(
                 // snapshot. Cheap on the steady-state path: a single
                 // null check plus a dictionary miss when no marker
                 // is installed.
-                if (lww.IsMigrated && TryGetShadowedSagas(key, out var shadowSagas))
+                if (TryGetMarkersAgainst(key, found: true, lww, out var shadowSagas))
                 {
                     if (!await IsShadowedReadSafeAsync(key, lww.Timestamp, shadowSagas))
                     {
@@ -4989,7 +4991,7 @@ internal sealed partial class BPlusLeafGrain(
         // Issue #2786: the earliest instant at which this answer could change
         // with nothing written. See PublishLeafExpiryHorizon.
         var earliestExpiry = long.MaxValue;
-        var (outcomes, pendingKeys) = await SnapshotForRangeReadAsync(startInclusive, endExclusive);
+        var (outcomes, pendingKeys) = await SnapshotForRangeReadAsync(startInclusive, endExclusive, values: true);
 
         // Pre-size the result list to bound the small-end resize chain, mirroring
         // the sibling GetKeysAsync path above: capped at 256 so small leaves

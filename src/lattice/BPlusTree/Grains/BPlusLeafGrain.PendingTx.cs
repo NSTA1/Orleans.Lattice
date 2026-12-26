@@ -2355,11 +2355,10 @@ internal sealed partial class BPlusLeafGrain
                 unique.Add(key);
         }
 
-        // A marker counts unless the key was written here since. A cache does not know of one for a key
-        // without a row.
+        // A cache does not know of a marker for a key without a row, or beside a CRDT value.
         foreach (var key in _shadowedSagas?.Keys ?? Enumerable.Empty<string>())
         {
-            if (!Cache.TryGetRow(key, out var row) || row.IsMigrated)
+            if (TryGetMarkersAgainst(key, Cache.TryGetRow(key, out var row), row, out _))
                 unique.Add(key);
         }
 
@@ -3435,13 +3434,21 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Refuses a read of a key that a marker names if a batch has committed a value for it that has not come
-    /// here yet. Also for a key without a row: a batch may create it (issue #7117). A row written here is
-    /// newer than what moved, so no marker holds it back.
+    /// here yet. Also for a key without a row: a batch may create it (issue #7117).
     /// </summary>
     private ValueTask ThrowIfCommittedValueIsMissingAsync(string key, bool found, in LwwValue<byte[]> row) =>
-        (found && !row.IsMigrated) || !TryGetShadowedSagas(key, out var sagas)
-            ? ValueTask.CompletedTask
-            : new(ThrowUnlessShadowedReadIsSafeAsync(key, row.Timestamp, sagas));
+        TryGetMarkersAgainst(key, found, row, out var sagas)
+            ? new(ThrowUnlessShadowedReadIsSafeAsync(key, row.Timestamp, sagas))
+            : ValueTask.CompletedTask;
+
+    /// <summary>
+    /// The batches whose markers a read of the key has to ask about. A plain row that was written here is newer
+    /// than what moved, so no marker holds it back. A CRDT value is joined with the batch's change, whichever
+    /// is newer, so without it the value is not whole. A write that starts from such a read would
+    /// count one change of the same replica twice, and the join would keep only one of them.
+    /// </summary>
+    private bool TryGetMarkersAgainst(string key, bool found, in LwwValue<byte[]> row, out HashSet<Guid> sagas) =>
+        TryGetShadowedSagas(key, out sagas) && (!found || row.IsMigrated || IsCrdtRow(key));
 
     /// <summary>In <see cref="_scansRefusedFor"/>: scans no longer wait for the batch.</summary>
     private const long ScansGaveUp = 0;
@@ -3480,12 +3487,13 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// <see cref="SnapshotPendingForReadAsync"/> for a scan or a count of [<paramref name="from"/>,
     /// <paramref name="to"/>). If its caller asks again, it also refuses the read while a committed value is
-    /// missing in the range. Nothing is awaited between the last look at markers and prepares and the
+    /// missing in the range; for a CRDT value that has a row here only if it hands out
+    /// <paramref name="values"/>. Nothing is awaited between the last look at markers and prepares and the
     /// return, so the rows the caller reads in the same turn are the ones judged here. Costs two checks
     /// unless this leaf has markers or prepares.
     /// </summary>
     private async ValueTask<(Dictionary<Guid, TxStatus> outcomes, Dictionary<string, (Guid txid, LwwValue<byte[]> value)> pendingKeys)>
-        SnapshotForRangeReadAsync(string? from, string? to)
+        SnapshotForRangeReadAsync(string? from, string? to, bool values = false)
     {
         Dictionary<Guid, TxStatus>? asked = null;
         while (true)
@@ -3505,7 +3513,7 @@ internal sealed partial class BPlusLeafGrain
             if (!LatticeMissingValueContext.IsActive)
                 return read;
 
-            if (UnaskedMarkersInRange(from, to, read.outcomes, asked) is { } unasked)
+            if (UnaskedMarkersInRange(from, to, values, read.outcomes, asked) is { } unasked)
             {
                 await EnsureTerminalWitnessHydratedAsync();
                 asked ??= [];
@@ -3541,7 +3549,7 @@ internal sealed partial class BPlusLeafGrain
     /// committed a value that has not come here.
     /// </summary>
     private HashSet<Guid>? UnaskedMarkersInRange(
-        string? from, string? to, Dictionary<Guid, TxStatus> outcomes, Dictionary<Guid, TxStatus>? asked)
+        string? from, string? to, bool values, Dictionary<Guid, TxStatus> outcomes, Dictionary<Guid, TxStatus>? asked)
     {
         HashSet<Guid>? unasked = null;
         HashSet<Guid>? aborted = null;
@@ -3550,7 +3558,7 @@ internal sealed partial class BPlusLeafGrain
             if ((from is not null && string.CompareOrdinal(key, from) < 0)
                 || (to is not null && string.CompareOrdinal(key, to) >= 0)
                 || !DeclaresKey(key)
-                || (Cache.TryGetRow(key, out var row) && !row.IsMigrated))
+                || (Cache.TryGetRow(key, out var row) && !row.IsMigrated && !(values && IsCrdtRow(key))))
             {
                 continue;
             }

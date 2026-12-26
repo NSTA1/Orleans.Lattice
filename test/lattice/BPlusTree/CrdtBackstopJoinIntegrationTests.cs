@@ -90,9 +90,9 @@ public sealed class CrdtBackstopJoinIntegrationTests
     }
 
     /// <summary>Splits the key's leaf: fills it from below with CRDT writes until it divides.</summary>
-    private static async Task SplitBelowKeyAsync(ILattice tree, Func<string, Task> write)
+    private static async Task SplitBelowKeyAsync(ILattice tree, Func<string, Task> write, int fillers = 12)
     {
-        for (var i = 0; i < 12; i++)
+        for (var i = 0; i < fillers; i++)
             await write($"a-{i:D2}");
     }
 
@@ -106,7 +106,7 @@ public sealed class CrdtBackstopJoinIntegrationTests
         await CommitWithHeldTerminalAsync(treeId, staged, async () =>
         {
             await SplitBelowKeyAsync(tree, filler => tree.OrSet(filler).AddAsync(Encoding.UTF8.GetBytes("f"), "r3"));
-            await tree.OrSet(Key).AddAsync(Encoding.UTF8.GetBytes("y"), "r2");
+            await AddYOfR2Async(tree);
         });
 
         Assert.Multiple(async () =>
@@ -127,12 +127,86 @@ public sealed class CrdtBackstopJoinIntegrationTests
         await CommitWithHeldTerminalAsync(treeId, staged, async () =>
         {
             await SplitBelowKeyAsync(tree, filler => tree.GCounter(filler).IncrementAsync("C", 1));
-            await tree.GCounter(Key).IncrementAsync("B", 1);
+            await IncrementOfBAsync(tree);
         });
 
         Assert.That(await tree.GCounter(Key).ValueAsync(), Is.EqualTo(2),
             "A's committed increment and B's acknowledged increment must both count");
     }
+
+    /// <summary>
+    /// An increment mints its delta from what it reads. If the read misses the batch's committed increment of
+    /// the same replica, both carry the same count, and the join keeps one of them (issue #7117). Whether or
+    /// not another replica's change has already given the key a row on the new leaf.
+    /// </summary>
+    [Test]
+    public async Task An_increment_of_the_replica_whose_committed_increment_is_on_its_way_counts([Values] bool hasOwnRow)
+    {
+        var treeId = $"{GCounterPrefix}{Guid.NewGuid():N}";
+        var tree = await CreateTreeAsync(treeId);
+        var staged = await tree.GCounter(Key).StageIncrementAsync("A", 1);
+
+        var increment = Task.CompletedTask;
+        await CommitWithHeldTerminalAsync(treeId, staged, async () =>
+        {
+            await SplitBelowKeyAsync(tree, filler => tree.GCounter(filler).IncrementAsync("C", 1), fillers: 11);
+            if (hasOwnRow)
+                await WriteRowThatStaysAsync(treeId, () => IncrementOfBAsync(tree));
+            increment = tree.GCounter(Key).IncrementAsync("A", 1);
+            await Task.WhenAny(increment, Task.Delay(TimeSpan.FromSeconds(2)));
+        });
+        await increment;
+
+        Assert.That(await tree.GCounter(Key).ValueAsync(), Is.EqualTo(hasOwnRow ? 3 : 2));
+    }
+
+    /// <summary>The same for a remove: if it misses the committed add, it removes nothing.</summary>
+    [Test]
+    public async Task A_remove_takes_out_the_element_whose_committed_add_is_on_its_way([Values] bool hasOwnRow)
+    {
+        var treeId = $"{OrSetPrefix}{Guid.NewGuid():N}";
+        var tree = await CreateTreeAsync(treeId);
+        var staged = await tree.OrSet(Key).StageAddAsync(Encoding.UTF8.GetBytes("x"), "r1");
+
+        var remove = Task.CompletedTask;
+        await CommitWithHeldTerminalAsync(treeId, staged, async () =>
+        {
+            await SplitBelowKeyAsync(tree, filler => tree.OrSet(filler).AddAsync(Encoding.UTF8.GetBytes("f"), "r3"), fillers: 11);
+            if (hasOwnRow)
+                await WriteRowThatStaysAsync(treeId, () => AddYOfR2Async(tree));
+            remove = tree.OrSet(Key).RemoveAsync(Encoding.UTF8.GetBytes("x"));
+            await Task.WhenAny(remove, Task.Delay(TimeSpan.FromSeconds(2)));
+        });
+        await remove;
+
+        Assert.That(await tree.OrSet(Key).ContainsAsync(Encoding.UTF8.GetBytes("x")), Is.False);
+        Assert.That(await tree.OrSet(Key).ContainsAsync(Encoding.UTF8.GetBytes("y")), Is.EqualTo(hasOwnRow));
+    }
+
+    /// <summary>
+    /// Gives the key a row on its new leaf. If that divided the leaf again, the row would have moved, and a
+    /// moved row is held back by a marker whatever its type.
+    /// </summary>
+    private async Task WriteRowThatStaysAsync(string treeId, Func<Task> write)
+    {
+        var shard = _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{treeId}/0");
+        var leaf = await shard.GetLeafIdForKeyAsync(Key);
+        await write();
+        Assert.That(await shard.GetLeafIdForKeyAsync(Key), Is.EqualTo(leaf), "precondition: the row was written where it is");
+    }
+
+    // The accessors read the key before they write, and that read waits for the batch's end. These write to the new
+    // leaf before the end comes, so they send the delta that the accessor would mint.
+    private static Task AddYOfR2Async(ILattice tree) =>
+        tree.ApplyCrdtDeltaAsync(Key, LatticeMergeMode.OrSet, JsonLatticeSerializer<OrSetDelta>.Default.Serialize(new OrSetDelta
+        {
+            Adds = [new OrSetDeltaDot { Element = Encoding.UTF8.GetBytes("y"), ReplicaId = "r2", Counter = 1 }],
+            Removes = [],
+        }));
+
+    private static Task IncrementOfBAsync(ILattice tree) =>
+        tree.ApplyCrdtDeltaAsync(Key, LatticeMergeMode.GCounter, JsonLatticeSerializer<GCounterDelta>.Default.Serialize(
+            new GCounterDelta { Increments = new Dictionary<string, long> { ["B"] = 1 } }));
 
     /// <summary>
     /// A value that reaches the owner while it is being merged away, and also the shard that takes
