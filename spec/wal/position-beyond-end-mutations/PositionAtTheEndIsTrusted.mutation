@@ -6,7 +6,7 @@ SUMMARY: a position exactly at the end counts as true, and the next record is sk
 PERTURBS: Open
 
 --- FIND
-BeyondTheEnd == Highest > head - 1
+    /\ IF BeyondTheEnd
 --- REPLACE
-BeyondTheEnd == Highest > head
+    /\ IF Highest > head \* MUTATION
 --- END

@@ -1,5 +1,5 @@
 # Pairs with OpenLeafIsWhole.
-MODULE: OtherWriteMovesAnOpening
+MODULE: BeyondEndOtherWriteMovesAnOpening
 TARGET: OpenLeafIsWhole
 CLASS: Invariant
 SUMMARY: a write of another leaf moves the read position of a leaf that is still reading

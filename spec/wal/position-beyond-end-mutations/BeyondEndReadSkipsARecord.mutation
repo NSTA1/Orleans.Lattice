@@ -1,5 +1,5 @@
 # Pairs with OpenLeafIsWhole.
-MODULE: ReadSkipsARecord
+MODULE: BeyondEndReadSkipsARecord
 TARGET: OpenLeafIsWhole
 CLASS: Invariant
 SUMMARY: an opening passes over a record of the leaf

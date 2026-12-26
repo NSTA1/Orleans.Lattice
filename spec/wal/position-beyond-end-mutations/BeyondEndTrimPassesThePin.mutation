@@ -1,5 +1,5 @@
 # Pairs with TrimmedIsStored.
-MODULE: TrimPassesThePin
+MODULE: BeyondEndTrimPassesThePin
 TARGET: TrimmedIsStored
 CLASS: Invariant
 SUMMARY: the trim takes the record after the pin too

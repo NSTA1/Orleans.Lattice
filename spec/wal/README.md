@@ -73,7 +73,7 @@ and its mutations as the record each module took its own from.
 | `WalBirthPosition` | 7 | 0 | 20 | 40 | 25 | 6,029,680 |
 | `WalDivisionPosition` | 3 | 2 | 10 | 19 | 13 | 1,097,664 |
 | `WalEmptyPin` | 4 | 0 | 11 | 15 | 13 | 18,599,402 |
-| `WalPositionBeyondEnd` | 5 | 0 | 16 | 19 | 19 | 350,122 |
+| `WalPositionBeyondEnd` | 5 | 0 | 16 | 20 | 19 | 350,122 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 8 | 1 | 23 | 32 | 30 | 4,624,752 |
 | `WalLiveAdvanceCore` | 18 | 2 | 59 | 138 | 77 | 2,021,047 |
