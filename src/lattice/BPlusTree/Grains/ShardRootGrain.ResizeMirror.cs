@@ -35,10 +35,12 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// </description></item>
 /// </list>
 /// <para>
-/// Range deletes and merges already carry their stamps (the routing tier issues
-/// a range delete's stamp under an override; a merge ships its rows' own
-/// stamps), so they forward the operation unchanged. With R on this copy's
-/// lineage, the stamps a saga's terminal carries are carried to R too.
+/// A merge already carries its rows' own stamps, so it forwards the operation
+/// unchanged. A range delete is forwarded as the tombstones it left here (issue
+/// #7062). R may not have the keys yet, and a range delete leaves nothing where
+/// it finds no row, so the page of the copy that arrives later would bring them
+/// back. With R on this copy's lineage, the stamps a saga's terminal carries are
+/// carried to R too.
 /// </para>
 /// </summary>
 internal sealed partial class ShardRootGrain
@@ -123,6 +125,34 @@ internal sealed partial class ShardRootGrain
                 rows,
                 static (t, s) => t.MergeManyAsync(s),
                 static s => ShadowForwardRefusal.PerEntry(s));
+        }
+    }
+
+    /// <summary>
+    /// Mirrors the tombstones a range delete has left on <paramref name="leaf"/> to the resize
+    /// destination (issue #7062). Every tombstone of the range, not only those of this call: a
+    /// repeated delete finds nothing left on a leaf whose first mirror failed. A no-op when no
+    /// resize mirror is active.
+    /// <para>
+    /// <paramref name="walkEnds"/> says that the walk does not go on behind this leaf. The leaf may
+    /// have divided while the delete was being logged, and then the next one holds the rest of the range.
+    /// </para>
+    /// </summary>
+    private async Task MirrorRangeDeleteToCopyAsync(IBPlusLeafGrain leaf, string startInclusive, string endExclusive, bool walkEnds)
+    {
+        while (HasShadowTarget())
+        {
+            var page = await leaf.GetDeltaSinceAndNextSiblingAsync(new VersionVector());
+            await MirrorRowsAsync(page.Delta.Entries
+                .Where(entry => entry.Value.IsTombstone
+                    && string.CompareOrdinal(entry.Key, startInclusive) >= 0
+                    && string.CompareOrdinal(entry.Key, endExclusive) < 0)
+                .ToDictionary(StringComparer.Ordinal));
+            if (!walkEnds || page.NextSibling is not { } next
+                || page.KeyRange.HighKeyExclusive is not { } high || string.CompareOrdinal(high, endExclusive) >= 0)
+                return;
+
+            leaf = grainFactory.GetGrain<IBPlusLeafGrain>(next);
         }
     }
 
