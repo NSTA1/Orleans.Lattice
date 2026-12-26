@@ -44,6 +44,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Core - A resize leaves no leaf above the new size.** After an online resize, an online snapshot or a shard split, leaves could hold several times `MaxLeafKeys` until somebody wrote to them. The copy now divides them itself, so it takes longer: about twice as long in a test on in-memory storage. ([#6997](https://github.com/NSTA1/Orleans.Lattice/issues/6997)) (`Orleans.Lattice`)
 - **Core - After a resize, leaves no longer flood the old copy with questions.** Every leaf asked all shards of the old copy until its purge, and the calls piled up where a shard was slow. Now a few calls serve all leaves. A purge can release waiting shard merges a few seconds later. ([#7083](https://github.com/NSTA1/Orleans.Lattice/issues/7083)) (`Orleans.Lattice`)
 - **Core - A late log record no longer ends the process.** If Orleans logged its first connection warning after the silo's services were closed, Lattice's log filter threw an unhandled `ObjectDisposedException`. Other silos in that process went down too. ([#7056](https://github.com/NSTA1/Orleans.Lattice/issues/7056)) (`Orleans.Lattice`)
 - **Atomic - A key stays readable after a batch aborted.** A key that moved to another shard or leaf while the batch was undecided could refuse every read once `TxDecisionRetention` was over, or read as absent if the new leaf's silo was lost. ([#7114](https://github.com/NSTA1/Orleans.Lattice/issues/7114), [#7118](https://github.com/NSTA1/Orleans.Lattice/issues/7118)) (`Orleans.Lattice`)

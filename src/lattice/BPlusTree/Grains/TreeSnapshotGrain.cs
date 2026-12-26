@@ -1504,10 +1504,15 @@ internal sealed partial class TreeSnapshotGrain(
         return new LeafChainLink { KeyRange = page.KeyRange, NextSibling = page.NextSibling };
     }
 
+    /// <summary>The most rows one merge of an online copy carries, as many as a shard division's drain sends by default.</summary>
+    private const int MaxRowsPerCopyMerge = LatticeOptions.DefaultSplitDrainBatchSize;
+
     /// <summary>
     /// Merges <paramref name="entries"/> into <paramref name="destination"/>. Both halves of a dividing
     /// leaf can hold a key, the old one the newer row. The destination gets each by itself, so it takes
-    /// the newer one, or joins them.
+    /// the newer one, or joins them. It divides its leaves within the call (issue #6997), so a call
+    /// carries at most <see cref="MaxRowsPerCopyMerge"/> rows: a pass can read many more, and small
+    /// leaves would then mean hundreds of divisions before the call answers.
     /// </summary>
     private static async Task MergeCopiedRowsAsync(IShardRootGrain destination, List<LwwEntry> entries)
     {
@@ -1516,10 +1521,10 @@ internal sealed partial class TreeSnapshotGrain(
         // below that stamp still carries contributions the fold lacks; join
         // CRDT rows instead of keeping only the last-writer-wins winner.
         using var join = LatticeCrdtJoinMergeContext.BeginScope();
-        var merge = new Dictionary<string, LwwValue<byte[]>>(entries.Count);
+        var merge = new Dictionary<string, LwwValue<byte[]>>(Math.Min(entries.Count, MaxRowsPerCopyMerge));
         foreach (var entry in entries)
         {
-            if (merge.ContainsKey(entry.Key))
+            if (merge.Count >= MaxRowsPerCopyMerge || merge.ContainsKey(entry.Key))
             {
                 await destination.MergeManyAsync(merge);
                 merge.Clear();

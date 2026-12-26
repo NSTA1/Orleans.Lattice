@@ -3945,7 +3945,7 @@ internal sealed partial class ShardRootGrain(
         // grouped internal-routing path below instead of blind-casting.
         if (RootIsLeafTyped)
         {
-            await MergeGroupAsync(entries, isCrossShardMigration, routing,
+            await MergeGroupInLeafSizesAsync(entries, isCrossShardMigration, routing,
                 Volatile.Read(ref _routingGeneration), state.State.RootNodeId);
             return;
         }
@@ -3987,7 +3987,53 @@ internal sealed partial class ShardRootGrain(
 
         foreach (var group in groups.Values)
         {
+            await MergeGroupInLeafSizesAsync(group, isCrossShardMigration, routing, groupedAtGeneration, groupedAtRoot);
+        }
+    }
+
+    /// <summary>
+    /// <see cref="MergeGroupAsync"/> for a group that may hold more than a leaf does. A merge divides the
+    /// leaf it writes to once, so a larger group left halves far over their limit, and nothing divided
+    /// those until the next write (issue #6997). Sent in the order of the keys and one leaf's worth at a
+    /// time, no leaf is ever over twice its limit, and one division is enough. After a division
+    /// <see cref="MergeGroupAsync"/> routes the keys anew.
+    /// </summary>
+    private async Task MergeGroupInLeafSizesAsync(
+        Dictionary<string, LwwValue<byte[]>> group, bool isCrossShardMigration, WalRoutingStamp routing, long groupedAtGeneration, GrainId? groupedAtRoot)
+    {
+        var options = await GetOptionsAsync();
+        if (group.Count <= options.MaxLeafKeys && (options.MaxLeafBytes <= 0 || BytesOf(group) <= options.MaxLeafBytes))
+        {
             await MergeGroupAsync(group, isCrossShardMigration, routing, groupedAtGeneration, groupedAtRoot);
+            return;
+        }
+
+        var keys = group.Keys.ToArray();
+        Array.Sort(keys, StringComparer.Ordinal);
+        var part = new Dictionary<string, LwwValue<byte[]>>(Math.Min(group.Count, options.MaxLeafKeys));
+        var bytes = 0L;
+        foreach (var key in keys)
+        {
+            var row = group[key];
+            var size = LeafEntryCache.EntryBytes(key, row.Value);
+            if (part.Count > 0 && (part.Count >= options.MaxLeafKeys || (options.MaxLeafBytes > 0 && bytes + size > options.MaxLeafBytes)))
+            {
+                await MergeGroupAsync(part, isCrossShardMigration, routing, groupedAtGeneration, groupedAtRoot);
+                part = new Dictionary<string, LwwValue<byte[]>>(part.Count);
+                bytes = 0;
+            }
+
+            part[key] = row;
+            bytes += size;
+        }
+
+        await MergeGroupAsync(part, isCrossShardMigration, routing, groupedAtGeneration, groupedAtRoot);
+
+        static long BytesOf(Dictionary<string, LwwValue<byte[]>> rows)
+        {
+            var sum = 0L;
+            foreach (var (key, row) in rows) sum += LeafEntryCache.EntryBytes(key, row.Value);
+            return sum;
         }
     }
 

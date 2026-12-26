@@ -1,0 +1,117 @@
+using Orleans.Lattice.BPlusTree;
+using Orleans.TestingHost;
+
+namespace Orleans.Lattice.Tests.BPlusTree;
+
+/// <summary>
+/// Issue #6997: rows that arrive in one large merge are spread over leaves of the configured size.
+/// A merge divides its leaf once, so an online copy or the drain of a dividing shard used to leave
+/// leaves of several times the limit until somebody wrote to them. Nothing here writes afterwards.
+/// </summary>
+[TestFixture]
+[Category("Integration")]
+public class LargeMergeLeafSizeIntegrationTests
+{
+    private const int Keys = 1_600;
+    private const int LeafKeys = 32;
+
+    private FourShardClusterFixture _fixture = null!;
+    private TestCluster _cluster = null!;
+
+    [OneTimeSetUp]
+    public async Task OneTimeSetUp()
+    {
+        _fixture = new FourShardClusterFixture();
+        await _fixture.InitializeAsync();
+        _cluster = _fixture.Cluster;
+    }
+
+    [OneTimeTearDown]
+    public Task OneTimeTearDown() => _fixture.DisposeAsync();
+
+    private ILatticeRegistry Registry => _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
+
+    private static string Key(int i) => $"key-{i:D5}";
+
+    private async Task<ILattice> CreateTreeAsync(string treeId)
+    {
+        var tree = await _fixture.CreateTreeAsync(treeId);
+        foreach (var part in Enumerable.Range(0, Keys).Chunk(400))
+            await tree.SetManyAsync([.. part.Select(i => new KeyValuePair<string, byte[]>(Key(i), BitConverter.GetBytes(i)))]);
+        return tree;
+    }
+
+    private async Task<List<int>> LeafSizesAsync(string physicalTreeId, int firstShard = 0)
+    {
+        var sizes = new List<int>();
+        foreach (var index in await TopologyDrivers.PhysicalShardsAsync(_cluster.GrainFactory, physicalTreeId))
+        {
+            if (index < firstShard) continue;
+            var shard = _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{index}");
+            for (var leaf = await shard.GetLeftmostLeafIdAsync(); leaf is { } id;)
+            {
+                var grain = _cluster.GrainFactory.GetGrain<IBPlusLeafGrain>(id);
+                sizes.Add(await grain.CountAsync());
+                leaf = await grain.GetNextSiblingAsync();
+            }
+        }
+
+        TestContext.Out.WriteLine($"{physicalTreeId}: {sizes.Count} leaves, largest {sizes.Max()}, {string.Join(' ', sizes)}");
+        return sizes;
+    }
+
+    private static async Task AssertHoldsEveryKeyAsync(ILattice tree)
+    {
+        Assert.That(await tree.CountAsync(), Is.EqualTo(Keys));
+        var read = await tree.GetManyAsync([.. Enumerable.Range(0, Keys).Select(Key)]);
+        Assert.That(Enumerable.Range(0, Keys).Where(i => read.GetValueOrDefault(Key(i)) is not { } v || BitConverter.ToInt32(v) != i), Is.Empty);
+    }
+
+    [Test]
+    public async Task An_online_resize_leaves_no_leaf_above_the_new_size()
+    {
+        var treeId = $"leaf-size-resize-{Guid.NewGuid():N}";
+        var tree = await CreateTreeAsync(treeId);
+
+        var resize = _cluster.GrainFactory.GetGrain<ITreeResizeGrain>(treeId);
+        await resize.ResizeAsync(LeafKeys, 16);
+        await resize.RunResizePassAsync();
+        Assert.That(await resize.IsIdleAsync(), Is.True, "precondition: the resize completed");
+
+        var copy = await Registry.ResolveAsync(treeId);
+        Assert.That(copy, Is.Not.EqualTo(treeId), "precondition");
+        Assert.That(await LeafSizesAsync(copy), Is.All.LessThanOrEqualTo(LeafKeys));
+        await AssertHoldsEveryKeyAsync(tree);
+    }
+
+    [Test]
+    public async Task An_online_snapshot_leaves_no_leaf_above_the_size_of_its_tree()
+    {
+        var treeId = $"leaf-size-snapshot-{Guid.NewGuid():N}";
+        var tree = await CreateTreeAsync(treeId);
+        var copy = $"{treeId}-copy";
+
+        var snapshot = _cluster.GrainFactory.GetGrain<ITreeSnapshotGrain>(treeId);
+        await snapshot.SnapshotAsync(copy, SnapshotMode.Online, maxLeafKeys: LeafKeys, maxInternalChildren: 16);
+        await snapshot.RunSnapshotPassAsync();
+
+        Assert.That(await LeafSizesAsync(copy), Is.All.LessThanOrEqualTo(LeafKeys));
+        await AssertHoldsEveryKeyAsync(_cluster.GrainFactory.GetGrain<ILattice>(copy));
+    }
+
+    [Test]
+    public async Task A_dividing_shard_leaves_no_leaf_above_the_size_on_the_new_shard()
+    {
+        // The drain sends up to 1,024 rows at once, however small the leaves are.
+        var treeId = $"leaf-size-split-{Guid.NewGuid():N}";
+        var tree = await CreateTreeAsync(treeId);
+
+        var split = _cluster.GrainFactory.GetGrain<ITreeShardSplitGrain>($"{treeId}/0");
+        await split.SplitAsync(sourceShardIndex: 0);
+        await split.RunSplitPassAsync();
+        Assert.That(await split.IsIdleAsync(), Is.True, "precondition: the shard has divided");
+
+        Assert.That(await LeafSizesAsync(treeId, firstShard: FourShardClusterFixture.TestShardCount), Is.Not.Empty.And.All.LessThanOrEqualTo(FourShardClusterFixture.SmallMaxLeafKeys));
+        await AssertHoldsEveryKeyAsync(tree);
+    }
+}
