@@ -344,14 +344,15 @@ check inside the harness's per-run budget.
   Their composition with this module's retention events is checked: see the
   composition bullet above. That composition also checks this module's read
   gate against production's. `LeafGated` gates the split destination's row
-  whatever its provenance, but production consults a shadow marker only for a
-  migrated row (`BPlusLeafGrain` tests `lww.IsMigrated` before
-  `IsShadowedReadSafeAsync`). Gating more hides more reads, and a hidden read
-  excuses the safety properties, so the composition gates as production does.
+  whatever its provenance. For a plain value that has a row, production consults a
+  shadow marker only if the row is a migrated one (`BPlusLeafGrain.TryGetMarkersAgainst`
+  comes before `BPlusLeafGrain.IsShadowedReadSafeAsync`). Since #7117 it also does so for a
+  key without a row and for every CRDT value. Gating more hides more reads, and a hidden read
+  excuses the safety properties, so the composition gates as production does for a plain value.
   Every safety property holds there, and the wider gate still satisfies
   `ReadableOnceComplete` with stamps present, so the difference loses nothing
   in this instance.
-  Production symbols: `BPlusLeafGrain`,
+  Production symbols: `BPlusLeafGrain.TryGetMarkersAgainst`,
   `BPlusLeafGrain.IsShadowedReadSafeAsync`.
 - **Time.** Retention windows, deadlines and the purge's delay are not modelled.
   No production symbol: the gap is the model's absence of time, not a production

@@ -146,8 +146,10 @@ is shared and replay looks at the key and never at who appended the record.
   and lets a row move before its key is marked. Production marks a row's key before the row moves
   (`BPlusLeafGrain.TransferShadowMarkersToSiblingAsync`), which is stricter. The model has no step
   that removes a mark. A mark stops to count when the new leaf has a row as new as the prepared
-  value, or when the batch has aborted.
-  Production symbols: `BPlusLeafGrain.TransferShadowMarkersToSiblingAsync`.
+  value, or when the batch has aborted. That holds for the plain values the model has. A CRDT value is
+  joined with the batch's change, whichever is newer, so a newer row written at the new leaf does not
+  let a read of it pass (`BPlusLeafGrain.TryGetMarkersAgainst`, #7117). The model does not check that.
+  Production symbols: `BPlusLeafGrain.TransferShadowMarkersToSiblingAsync`, `BPlusLeafGrain.TryGetMarkersAgainst`.
 - **Asking for a newer row.** The donor reads its own prepared value and the sibling's row in one
   step. Production needs a call for it. The sibling's row only gets newer meanwhile, so the answer
   can only be newer than the model's. The comparison itself is

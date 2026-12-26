@@ -194,14 +194,15 @@ because its values are stamps in commit order. So a stamp or import defect
 **together with** a retention event is checked too. (d) ports
 `ShardOwnership`'s definitions verbatim rather than restating them. It changes
 one retention definition to match production: `LeafGated`, the read gate on
-the split destination, requires a migrated row (production consults a shadow
-marker only for an `IsMigrated` row: `BPlusLeafGrain`'s
-`lww.IsMigrated && TryGetShadowedSagas`). It also compares the row's stamp, not
+the split destination, requires a migrated row (for a plain value that has a row,
+production consults a shadow marker only if the row is an `IsMigrated` one:
+`BPlusLeafGrain.TryGetMarkersAgainst`. Since #7117 it also does so for a key without a
+row and for every CRDT value). It also compares the row's stamp, not
 its rank, with the saga's prepare stamp
 (`ShadowedMigrationReadGuard.RowIncorporatesMarkedPrepare`). The retention
 module alone gates every row there. That hides more reads, and a hidden read
 excuses the safety properties. (d) shows this loses nothing in this instance,
-in both directions: every safety property holds under production's narrower
+in both directions: every safety property holds under the narrower
 gate, and a probe that restores the wider gate in (d) still satisfies
 `ReadableOnceComplete` (814,034 distinct states).
 
