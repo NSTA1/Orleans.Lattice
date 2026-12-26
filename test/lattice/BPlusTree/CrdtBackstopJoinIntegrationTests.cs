@@ -160,6 +160,30 @@ public sealed class CrdtBackstopJoinIntegrationTests
         Assert.That(await tree.GCounter(Key).ValueAsync(), Is.EqualTo(hasOwnRow ? 3 : 2));
     }
 
+    /// <summary>
+    /// The batch's end is held back for good (issue #7128): the increment gets the batch's change from the old
+    /// leaf and finishes before the end comes. Then the end brings the same change once more, and it counts once.
+    /// </summary>
+    [Test]
+    public async Task An_increment_finishes_although_the_end_of_the_batch_before_it_is_held_back([Values] bool hasOwnRow)
+    {
+        var treeId = $"{GCounterPrefix}{Guid.NewGuid():N}";
+        var tree = await CreateTreeAsync(treeId);
+        var staged = await tree.GCounter(Key).StageIncrementAsync("A", 1);
+        var expected = hasOwnRow ? 3 : 2;
+
+        await CommitWithHeldTerminalAsync(treeId, staged, async () =>
+        {
+            await SplitBelowKeyAsync(tree, filler => tree.GCounter(filler).IncrementAsync("C", 1), fillers: 11);
+            if (hasOwnRow)
+                await WriteRowThatStaysAsync(treeId, () => IncrementOfBAsync(tree));
+            await tree.GCounter(Key).IncrementAsync("A", 1).WaitAsync(TimeSpan.FromSeconds(20));
+            Assert.That(await tree.GCounter(Key).ValueAsync(), Is.EqualTo(expected), "before the end has come");
+        });
+
+        Assert.That(await tree.GCounter(Key).ValueAsync(), Is.EqualTo(expected), "after the end has come as well");
+    }
+
     /// <summary>The same for a remove: if it misses the committed add, it removes nothing.</summary>
     [Test]
     public async Task A_remove_takes_out_the_element_whose_committed_add_is_on_its_way([Values] bool hasOwnRow)

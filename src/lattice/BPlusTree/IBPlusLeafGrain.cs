@@ -1634,6 +1634,15 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
         int remainingForwards = 64);
 
     /// <summary>
+    /// Carries out the batch <paramref name="transactionId"/> on this leaf if the leaf holds prepares of it and
+    /// the registry reports it as committed, and hands the values of keys that a division has moved on to their leaves
+    /// (issue #7128). Does nothing otherwise. A leaf to the right asks for it when it has refused reads for such
+    /// a value for a while. The batch's own end may come before, at the same time or later.
+    /// </summary>
+    /// <returns>The leaf to the left, or <see langword="null"/> for the first one.</returns>
+    Task<GrainId?> CarryOutCommittedBatchAsync(Guid transactionId);
+
+    /// <summary>
     /// Returns the leaf's current
     /// <see cref="Orleans.Lattice.HybridLogicalClock"/>. Used by
     /// <see cref="Orleans.Lattice.BPlusTree.IShardRootGrain.AppendTxTerminalAsync"/> to compute a

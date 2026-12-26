@@ -99,6 +99,58 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         AskNewLeafAfterCommitAsync(ask, existed: true);
 
     /// <summary>
+    /// The batch's end does not come, as when its coordinator is lost (issue #7128). The new leaf gets the
+    /// value from the old one after a moment, and the end, when it comes at last, changes nothing.
+    /// </summary>
+    [Test]
+    public async Task Committed_value_comes_to_the_new_leaf_although_the_batchs_end_is_held_back([Values] Ask ask, [Values] bool existed)
+    {
+        using var origin = LatticeAccessGateContext.EnterSystemOrigin();
+        var (tree, _, batch, end) = await CommitOnADividedLeafAsync(existed);
+
+        var answer = await AskAsync(tree, ask).WaitAsync(Limit);
+        Assert.That(batch.IsCompleted, Is.False, "precondition: the end has not come");
+        Assert.That(answer, Is.EqualTo(AnswerAfterCommit(ask)));
+
+        await tree.SetAsync(Key, Bytes("later"));
+        end.LetGo();
+        await batch.WaitAsync(Limit);
+
+        Assert.That((Text(await tree.GetAsync("a")), Text(await tree.GetAsync(Key))), Is.EqualTo(("new", "later")), "the end came after a later write");
+    }
+
+    /// <summary>The key moves on once more before anybody asks, so the prepare is two leaves away.</summary>
+    [Test]
+    public async Task Committed_value_comes_to_the_new_leaf_after_a_second_division([Values] bool oldLeafDividesToo)
+    {
+        using var origin = LatticeAccessGateContext.EnterSystemOrigin();
+        var (tree, shard, batch, _) = await CommitOnADividedLeafAsync(existed: true);
+        var firstNewLeaf = await LeafOfAsync(shard);
+        await tree.SetManyAsync(Rows("ijklmn")).WaitAsync(Limit);
+        await TestPoll.UntilAsync(async () => await LeafOfAsync(shard) != firstNewLeaf, "the second division to take the key", timeout: Limit);
+        if (oldLeafDividesToo)
+            await tree.SetManyAsync([.. Enumerable.Range(0, 8).Select(i => new KeyValuePair<string, byte[]>($"a{i}", Bytes("row")))]).WaitAsync(Limit);
+
+        Assert.That(await AskAsync(tree, Ask.Read).WaitAsync(Limit), Is.EqualTo("new"));
+        Assert.That(batch.IsCompleted, Is.False, "precondition: the end has not come");
+    }
+
+    /// <summary>The same for a delete in the batch, which older builds do not pass on.</summary>
+    [Test]
+    public async Task Committed_delete_comes_to_the_new_leaf_although_the_batchs_end_is_held_back()
+    {
+        using var origin = LatticeAccessGateContext.EnterSystemOrigin();
+        var (tree, _, batch, end) = await CommitOnADividedLeafAsync(existed: true, deletes: true);
+
+        Assert.That(await AskAsync(tree, Ask.Read).WaitAsync(Limit), Is.EqualTo("absent"));
+        Assert.That(batch.IsCompleted, Is.False, "precondition: the end has not come");
+        Assert.That(await AskAsync(tree, Ask.CountAll), Is.EqualTo("8"));
+        end.LetGo();
+        await batch.WaitAsync(Limit);
+        Assert.That(await AskAsync(tree, Ask.Read), Is.EqualTo("absent"));
+    }
+
+    /// <summary>
     /// A caller of an older build does not say that it asks again, so a scan or a count must not refuse it:
     /// it gets what the leaf has, as before. The shard root is asked directly, as such a caller does.
     /// </summary>
@@ -303,18 +355,20 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         var stored = Text(await tree.GetAsync(Key));
 
         TestContext.Out.WriteLine($"{ask}: answered {answer}, value at the end {stored}");
-        Assert.That((answer, stored), Is.EqualTo((ask switch
-        {
-            Ask.ReadBoth => "new, new",
-            Ask.EntryScan => "new, new",
-            Ask.Exists => "True",
-            Ask.Count => "1",
-            Ask.CountAll => "9",
-            Ask.KeyScan => Key,
-            Ask.SetIfAbsent => "False",
-            _ => "new",
-        }, "new")));
+        Assert.That((answer, stored), Is.EqualTo((AnswerAfterCommit(ask), "new")));
     }
+
+    private static string AnswerAfterCommit(Ask ask) => ask switch
+    {
+        Ask.ReadBoth => "new, new",
+        Ask.EntryScan => "new, new",
+        Ask.Exists => "True",
+        Ask.Count => "1",
+        Ask.CountAll => "9",
+        Ask.KeyScan => Key,
+        Ask.SetIfAbsent => "False",
+        _ => "new",
+    };
 
     /// <summary>Commits a batch whose key a division has taken to a new leaf, and holds the delivery of its values.</summary>
     private async Task<(ILattice Tree, IShardRootGrain Shard, Task Batch, HeldCall End)> CommitOnADividedLeafAsync(

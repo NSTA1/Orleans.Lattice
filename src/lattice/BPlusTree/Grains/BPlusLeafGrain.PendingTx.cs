@@ -2506,7 +2506,7 @@ internal sealed partial class BPlusLeafGrain
         bool alreadyFlipped) =>
         (bucket is not null && bucket.ContainsKey(key) && (strandedPrepared is null || !strandedPrepared.Contains(key)))
         || (alreadyBackstoppedKeys is not null && alreadyBackstoppedKeys.Contains(key))
-        || (alreadyFlipped && IsRowNewerThanTerminalLanding(transactionId, key));
+        || (alreadyFlipped && !AwaitsValue(transactionId, key) && IsRowNewerThanTerminalLanding(transactionId, key));
 
     /// <summary>
     /// Whether a stranded prepared value with no committed-values payload can
@@ -3326,6 +3326,7 @@ internal sealed partial class BPlusLeafGrain
     {
         ForgetBatchOpenElsewhere(transactionId);
         _scansRefusedFor?.Remove(transactionId);
+        _missingValues?.Remove(transactionId);
         if (_shadowMarkerStamps is not null)
         {
             List<string>? emptyStampKeys = null;
@@ -3445,7 +3446,11 @@ internal sealed partial class BPlusLeafGrain
             var incorporated = ShadowedMigrationReadGuard.RowIncorporatesMarkedPrepare(
                 rowStamp, ShadowMarkerStamp(key, txid));
             if (!ShadowedMigrationReadGuard.IsSagaSafe(status, terminalApplied, incorporated))
+            {
+                if (status == TxStatus.Committed)
+                    NoteMissingValue(txid);
                 return false;
+            }
 
             // Nothing else may remove it any more. A marker of this batch that came during the call is
             // as void, and one of another batch stays.
@@ -3558,6 +3563,7 @@ internal sealed partial class BPlusLeafGrain
                     && !IsRecentlyTerminal(batch)
                     && !ScansGiveUpOn(batch))
                 {
+                    NoteMissingValue(batch);
                     throw new StaleShardRoutingException(-1, -1, -1);
                 }
             }
@@ -3608,7 +3614,11 @@ internal sealed partial class BPlusLeafGrain
 
                 var incorporated = ShadowedMigrationReadGuard.RowIncorporatesMarkedPrepare(row.Timestamp, ShadowMarkerStamp(key, batch));
                 if (!ShadowedMigrationReadGuard.IsSagaSafe(status, IsTerminalWitnessed(batch, key), incorporated) && !ScansGiveUpOn(batch))
+                {
+                    if (status == TxStatus.Committed)
+                        NoteMissingValue(batch);
                     throw new StaleShardRoutingException(-1, -1, -1);
+                }
             }
         }
 

@@ -149,6 +149,8 @@ public partial class BPlusLeafGrainTests
         "GetChildDigestSnapshotAsync", "SetParentAndGetChildDigestSnapshotAsync", "GetTopologyNodeAsync",
         // Saga and transaction terminals.
         "ApplyTxTerminalAsync", "ApplyPreparedReplayCommitAsync", "MarkSagaShadowAsync",
+        // Carries out what the replay found prepared (issue #7128).
+        "CarryOutCommittedBatchAsync",
         // Drops replayed pending buckets and records the discard marker that
         // replay consults, so it must run against the fully replayed buckets.
         "DiscardPendingTransactionsAndGetNextSiblingAsync",

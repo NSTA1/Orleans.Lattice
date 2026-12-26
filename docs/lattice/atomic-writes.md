@@ -826,6 +826,14 @@ a count that reaches the key there is refused until the value has arrived,
 and the library asks again. So it returns the committed value a little later
 (issue [#7117](https://github.com/NSTA1/Orleans.Lattice/issues/7117)).
 
+The value normally arrives within milliseconds. If the saga's coordinator is
+lost, its reminder resumes it only after about one to two minutes. So a leaf
+that has refused reads for a second asks the leaf that holds the prepare to
+carry the committed saga out, and the waiting reads then return
+(issue [#7128](https://github.com/NSTA1/Orleans.Lattice/issues/7128)). That needs
+the leaf with the prepare on a silo of this version. An older one does not know
+the question, and the key waits for the coordinator.
+
 A scan or a count waits for such values for ten seconds in all. If one does not
 come by then, it answers without it and logs a warning: the key then shows its
 value from before the saga, or not at all, or a count counts it twice. This can
@@ -838,8 +846,8 @@ The same holds for the typed writes that read the key first, such as
 change on what they read. Without the saga's change, a second increment of the
 same replica would carry the count of the first, and the join would keep only one
 of them; a remove would not see the element. So they wait as well, normally for
-milliseconds. If the saga's coordinator is lost, its reminder resumes it after
-about one to two minutes, and until then such a write fails with
+milliseconds, and for a second or two if the saga's coordinator is lost. If the
+change still does not come, such a write fails with
 `StaleShardRoutingException` after about 25 seconds. It has changed nothing then
 and can be repeated. A delta sent with `ApplyCrdtDeltaAsync` does not read first
 and does not wait.

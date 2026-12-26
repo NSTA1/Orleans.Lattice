@@ -201,7 +201,7 @@ internal sealed partial class BPlusLeafGrain
                 && Cache.TryGetRow(record.Key, out var row) && row.Timestamp > visibleStamp)
                 visibleStamp = row.Timestamp;
         PublishVersionAdvance(visibleStamp);
-        ClearSagaShadow(transactionId);
+        ClearSagaShadow(transactionId, preparedMutations.Select(static mutation => mutation.Key));
         // The re-appended records are applied (issue #5572).
         if (replayedOffsets is not null)
         {
