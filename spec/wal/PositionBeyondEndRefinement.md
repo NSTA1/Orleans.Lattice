@@ -26,7 +26,7 @@ A stop between the steps is safe: what is not corrected yet is found again, whil
 
 | Spec variable | Protocol role | Code counterpart |
 |---------------|---------------|------------------|
-| `head`, `tail` | The next offset of the log partition, and the oldest one it still has. | `WalSplitCut.Head`, and `ILeafReplayCoordinatorGrain.GetTailOffsetAsync`. |
+| `head`, `tail` | The next offset of the log partition, and the oldest one it still has. | The readable head that `WalSplitCut` carries, and `ILeafReplayCoordinatorGrain.GetTailOffsetAsync`. |
 | `pin` | The leaf's pin. | The entry of the leaf and partition in `WalMaterialiserPinState`. |
 | `mine` | What the leaf has acknowledged. | Not applicable: a modelling device. |
 | `row` | The position in the row. | `LeafNodeState.ProjectionCheckpointOffset` and `LeafNodeState.ProjectionCheckpointOffsetsByPartition`. |
