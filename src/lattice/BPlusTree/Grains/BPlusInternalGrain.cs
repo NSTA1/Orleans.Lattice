@@ -422,6 +422,9 @@ internal sealed partial class BPlusInternalGrain(
         => state.State.SplitState == Primitives.SplitState.SplitInProgress
             || state.State.SplitRightChildren is not null;
 
+    private bool LeadsToFirstChild(string key) =>
+        state.State.Children.Count == 1 || string.CompareOrdinal(key, state.State.Children[1].SeparatorKey) < 0;
+
     private async Task<SplitResult?> AcceptSplitCoreAsync(string promotedKey, GrainId newChild)
     {
         SplitResult? pendingRecovery = null;
@@ -508,11 +511,13 @@ internal sealed partial class BPlusInternalGrain(
         }
 
         // Idempotency check: if this separator+child pair already exists, this is a
-        // duplicate delivery (e.g. crash recovery re-emit). Skip the insert.
+        // duplicate delivery (e.g. crash recovery re-emit). Skip the insert. The first child is kept
+        // without a key, so it is known by the key leading to it (issue #7127): a child that a
+        // division has made the first one of this node would otherwise be entered again.
         for (int i = 0; i < state.State.Children.Count; i++)
         {
-            if (state.State.Children[i].SeparatorKey == promotedKey &&
-                state.State.Children[i].ChildId == newChild)
+            if (state.State.Children[i].ChildId == newChild
+                && (state.State.Children[i].SeparatorKey == promotedKey || (i == 0 && LeadsToFirstChild(promotedKey))))
             {
                 await ReseedRedeliveredChildAsync(newChild);
                 return pendingRecovery;

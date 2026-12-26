@@ -155,6 +155,47 @@ public partial class BPlusInternalGrainTests
     }
 
     [Test]
+    public async Task AcceptSplit_does_not_enter_the_first_child_again()
+    {
+        var state = new FakePersistentState<InternalNodeState>();
+        var grain = CreateGrain(state);
+        await grain.InitializeAsync("mango", Child0, Child1, childrenAreLeaves: true);
+
+        // A division of the node before has made the child the first one here, where it has no key.
+        var split = await grain.AcceptSplitAsync("fox", Child0);
+
+        Assert.That(split, Is.Null);
+        Assert.That(state.State.Children.Select(static child => child.ChildId), Is.EqualTo(new[] { Child0, Child1 }));
+    }
+
+    [Test]
+    public async Task AcceptSplit_enters_the_first_child_under_its_key_when_the_key_leads_to_another_child()
+    {
+        var state = new FakePersistentState<InternalNodeState>();
+        var grain = CreateGrain(state);
+
+        // Builds up to 10.6.0 could enter a leaf that belongs to the parent before (issue #7125).
+        await grain.InitializeAsync("cat", Child0, Child1, childrenAreLeaves: true);
+        await grain.AcceptSplitAsync("fox", Child0);
+
+        Assert.That((await grain.RouteWithMetadataAsync("fox")).ChildId, Is.EqualTo(Child0));
+        await grain.AcceptSplitAsync("fox", Child0);
+        Assert.That(state.State.Children, Has.Count.EqualTo(3), "a repeat finds the entry with the key");
+    }
+
+    [Test]
+    public async Task AcceptSplit_enters_another_child_whose_key_leads_to_the_first_one()
+    {
+        var state = new FakePersistentState<InternalNodeState>();
+        var grain = CreateGrain(state);
+        await grain.InitializeAsync("mango", Child0, Child1, childrenAreLeaves: true);
+
+        await grain.AcceptSplitAsync("fox", Child2);
+
+        Assert.That(state.State.Children.Select(static child => child.ChildId), Is.EqualTo(new[] { Child0, Child2, Child1 }));
+    }
+
+    [Test]
     public async Task AcceptSplit_returns_null_when_under_capacity()
     {
         var grain = CreateGrain();

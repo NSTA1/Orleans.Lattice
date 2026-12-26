@@ -46,7 +46,7 @@ public sealed class BulkAppendLinkedTwiceIntegrationTests
 
     [Test]
     public async Task Every_key_stays_readable_when_an_emptied_leaf_of_a_bulk_append_is_folded(
-        [Values("once", "write beside", "broken off")] string linked)
+        [Values("once", "write beside", "broken off", "broken off at a divided parent")] string linked)
     {
         var (tree, shard, keys, entries) = await CreateAsync();
         var lastLeaf = keys[3 + 4 * (Leaves - 1)];
@@ -56,10 +56,10 @@ public sealed class BulkAppendLinkedTwiceIntegrationTests
         }
         else
         {
-            var reached = LastLink.Arm(lastLeaf, fail: linked == "broken off");
+            var reached = linked == "broken off at a divided parent" ? LastLink.FailLinkOfAParent() : LastLink.Arm(lastLeaf, fail: linked == "broken off");
             var append = shard.BulkAppendAsync("append", entries);
             await (await Task.WhenAny(reached, append)).WaitAsync(Limit);
-            Assert.That(reached.IsCompletedSuccessfully, Is.True, "precondition: the append has linked all leaves but the last");
+            Assert.That(reached.IsCompletedSuccessfully, Is.True, "precondition: the append has reached the link");
             if (linked == "write beside")
             {
                 // A batch write is let in beside the append, as a single write is not, and completes the append too.
@@ -79,6 +79,33 @@ public sealed class BulkAppendLinkedTwiceIntegrationTests
         Assert.That(await LeafChainTiling.FindBreaksAsync(_cluster.GrainFactory, shard), Is.Empty, "chain and routing after the append");
         Assert.That(await LeavesEnteredTwiceAsync(shard), Is.Empty);
         await AssertReadableWhileLeavesAreFoldedAsync(tree, shard, keys);
+    }
+
+    /// <summary>
+    /// The same without a bulk append: a leaf divides, its new half becomes the first leaf of the parent's new half, and
+    /// the shard root stops before it has stored that the parent divided. It then links the leaf's new half again.
+    /// </summary>
+    [Test]
+    public async Task A_leaf_division_whose_link_is_made_again_after_the_parent_divided_is_entered_once()
+    {
+        var (tree, shard, keys, entries) = await CreateAsync();
+        var present = entries.Take(3 + 4 * 7).ToList();
+        await shard.BulkAppendAsync("append", present).WaitAsync(Limit);
+
+        // Eight leaves, the most the parent holds. The fourth divides, so its new half is the fifth of nine.
+        var parentDivided = LastLink.FailWritesAfterAParentDivides();
+        Assert.That(async () => await tree.SetAsync(keys[13] + "x", "x"u8.ToArray()).WaitAsync(Limit), Throws.Exception, "precondition: the write broke off");
+        Assert.That(parentDivided.IsCompletedSuccessfully, Is.True, "precondition: the parent has divided");
+        await shard.ForceDeactivateAsync();
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        LastLink.Disarm();
+
+        await tree.SetAsync(keys[13] + "x", Encoding.UTF8.GetBytes(keys[13] + "x")).WaitAsync(Limit);
+
+        var written = present.Select(static entry => entry.Key).Append(keys[13] + "x").ToList();
+        Assert.That(await UnreadableAsync(tree, written), Is.Empty);
+        Assert.That(await LeafChainTiling.FindBreaksAsync(_cluster.GrainFactory, shard), Is.Empty);
+        Assert.That(await LeavesEnteredTwiceAsync(shard), Is.Empty);
     }
 
     /// <summary>
@@ -347,6 +374,8 @@ public sealed class BulkAppendLinkedTwiceIntegrationTests
         private static readonly Lock Sync = new();
         private static (string Separator, bool Fail, TaskCompletionSource Reached, TaskCompletionSource Released)? _armed;
         private static TaskCompletionSource? _held;
+        private static TaskCompletionSource? _parentLink;
+        private static TaskCompletionSource? _parentDivision;
         private static readonly Dictionary<string, (TaskCompletionSource Reached, TaskCompletionSource Released, bool Afterwards, bool Used)> Holds = [];
 
         public static Task Arm(string separator, bool fail)
@@ -356,6 +385,24 @@ public sealed class BulkAppendLinkedTwiceIntegrationTests
                 var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 _armed = (separator, fail, reached, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
                 return reached.Task;
+            }
+        }
+
+        /// <summary>Fails the next call that links a new half of a divided parent one level higher.</summary>
+        public static Task FailLinkOfAParent()
+        {
+            lock (Sync)
+            {
+                return (_parentLink = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+            }
+        }
+
+        /// <summary>Lets the shard root store nothing once a parent has divided on taking a leaf, as if it had stopped there.</summary>
+        public static Task FailWritesAfterAParentDivides()
+        {
+            lock (Sync)
+            {
+                return (_parentDivision = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
             }
         }
 
@@ -387,6 +434,8 @@ public sealed class BulkAppendLinkedTwiceIntegrationTests
             lock (Sync)
             {
                 _armed = null;
+                _parentLink = null;
+                _parentDivision = null;
                 _held?.TrySetResult();
                 _held = null;
                 foreach (var method in Holds.Keys.ToList())
@@ -417,6 +466,16 @@ public sealed class BulkAppendLinkedTwiceIntegrationTests
                     }
                 }
 
+                if (_parentLink is { } parentLink
+                    && context.SourceContext?.GrainInstance is ShardRootGrain
+                    && context.MethodName == nameof(IBPlusInternalGrain.AcceptSplitAsync)
+                    && context.Request.GetArgument(1) is GrainId child && child.Type == context.TargetId.Type)
+                {
+                    _parentLink = null;
+                    parentLink.TrySetResult();
+                    throw new TimeoutException("The test breaks the append off here.");
+                }
+
                 if (_armed is { } armed
                     && context.SourceContext?.GrainInstance is ShardRootGrain
                     && context.MethodName == nameof(IBPlusInternalGrain.AcceptSplitAsync)
@@ -438,7 +497,18 @@ public sealed class BulkAppendLinkedTwiceIntegrationTests
                 await released.Task;
             }
 
+            var division = context.SourceContext?.GrainInstance is ShardRootGrain ? _parentDivision : null;
+            if (division is { Task.IsCompleted: true } && context.MethodName.StartsWith("WriteState", StringComparison.Ordinal))
+            {
+                throw new TimeoutException("The shard root stores nothing any more.");
+            }
+
             await context.Invoke();
+            if (division is not null && context.MethodName == nameof(IBPlusInternalGrain.AcceptSplitAsync) && context.Result is SplitResult)
+            {
+                division.TrySetResult();
+            }
+
             if (releasedAfterwards is not null)
             {
                 reachedAfterwards!.TrySetResult();
