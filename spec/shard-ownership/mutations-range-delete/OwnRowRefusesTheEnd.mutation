@@ -1,0 +1,13 @@
+# Pairs with NoOldValue. The value has gone on to the next shard by then, and shows there once the slot has moved.
+MODULE: OwnRowRefusesTheEnd
+TARGET: NoOldValue
+CLASS: Invariant
+SUMMARY: a shard refuses the value of a batch's end over a row it wrote itself, although that is older
+PERTURBS: EndPassedOn
+BOUNDS: MaxStamp = 5, Batches = 2
+
+--- FIND
+           takes == goesOn /\ (batch.at > row[s + 1].at \/ known)
+--- REPLACE
+           takes == goesOn /\ Import(s + 1, value) # row[s + 1] \* MUTATION
+--- END

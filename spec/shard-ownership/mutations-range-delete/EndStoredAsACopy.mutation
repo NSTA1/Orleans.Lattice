@@ -1,0 +1,13 @@
+# Pairs with WriteKept. The late tombstone of an overlapping split then replaces it.
+MODULE: EndStoredAsACopy
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: the slot's owner takes the value that comes with a batch's end for a copy
+PERTURBS: EndStored
+BOUNDS: MaxStamp = 5, Batches = 2
+
+--- FIND
+    /\ row' = [row EXCEPT ![s] = [at |-> at, live |-> TRUE, copy |-> FALSE]]
+--- REPLACE
+    /\ row' = [row EXCEPT ![s] = [at |-> at, live |-> TRUE, copy |-> TRUE]] \* MUTATION
+--- END

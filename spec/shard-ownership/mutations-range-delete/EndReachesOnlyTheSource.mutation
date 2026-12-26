@@ -1,0 +1,13 @@
+# Pairs with NoOldValue. A batch is answered, and its key still shows the old value on its new owner.
+MODULE: EndReachesOnlyTheSource
+TARGET: NoOldValue
+CLASS: Invariant
+SUMMARY: the value of a batch's end goes to the shard that had the slot when the end was sent, and no further
+PERTURBS: EndPassedOn
+BOUNDS: MaxStamp = 5, Batches = 2
+
+--- FIND
+    /\ LET goesOn == s \in Migrations /\ phase[s] # "none"
+--- REPLACE
+    /\ LET goesOn == FALSE \* MUTATION
+--- END

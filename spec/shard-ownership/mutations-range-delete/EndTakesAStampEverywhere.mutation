@@ -1,0 +1,13 @@
+# Pairs with DeletedKeyGone. The new shard then refuses the tombstone of the source.
+MODULE: EndTakesAStampEverywhere
+TARGET: DeletedKeyGone
+CLASS: Invariant
+SUMMARY: reproduces production before #7066 was fixed: each shard stores the value that comes with a batch's end as its own
+PERTURBS: EndPassedOn
+BOUNDS: MaxStamp = 5, Batches = 2
+
+--- FIND
+           value == [at |-> batch.at, live |-> TRUE, copy |-> TRUE]
+--- REPLACE
+           value == [at |-> batch.at, live |-> TRUE, copy |-> FALSE] \* MUTATION
+--- END

@@ -1,0 +1,13 @@
+# Pairs with DeletedKeyGone. A leaf removes such a row when it reads another shard's delete, and takes the source's old row again.
+MODULE: EndIsKnownFromAnotherShard
+TARGET: DeletedKeyGone
+CLASS: Invariant
+SUMMARY: a shard that knows the value of a batch's end from another shard's record does not make it its own
+PERTURBS: EndPassedOn
+BOUNDS: MaxStamp = 5, Batches = 2
+
+--- FIND
+           known == s + 1 \in foreign /\ (~row[s + 1].live \/ row[s + 1].at = batch.at)
+--- REPLACE
+           known == s + 1 \in foreign /\ ~row[s + 1].live \* MUTATION
+--- END

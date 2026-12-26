@@ -7,14 +7,17 @@
   "counts": {
     "invariants": 7,
     "properties": 1,
-    "actions": 22,
-    "mutations": 37,
-    "behaviourRows": 28,
+    "actions": 25,
+    "mutations": 43,
+    "behaviourRows": 31,
     "distinctStates": 1329150
   },
   "variants": {
     "Batch": {
       "distinctStates": 8038242
+    },
+    "EndOnly": {
+      "distinctStates": 1184263
     }
   }
 }

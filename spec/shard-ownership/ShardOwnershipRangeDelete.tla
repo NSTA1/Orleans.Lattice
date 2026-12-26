@@ -24,12 +24,17 @@ EXTENDS Naturals
 \*   Shared log. The shards log to the same partitions, so a leaf also reads another shard's
 \*               record of the delete. It removes with it only what it knows from another
 \*               shard's records alone, never what its own shard has logged, a copy included.
+\*   One stamp.  A shard that has no prepare of a batch gets the value with the batch's end. If
+\*               nobody knows the stamp of the prepare, the slot's owner stores the value first
+\*               and answers with the stamp it took. Every other shard gets the value with that
+\*               stamp, as a copy (#7066).
 \*
 \* One key and one range delete. Stamps come from one counter, but for one write that may come
 \* after the delete and still get a stamp below it, from a silo whose clock is behind.
 CONSTANTS
     MaxStamp, \* how many writes and deletes there are, the first write included
-    Batches   \* 1: one of the writes is an atomic batch that another cluster has sent, 0: none
+    Batches   \* 1: one of the writes is an atomic batch that another cluster has sent, 2: one is a
+              \* batch whose end brings the value and no stamp, beside splits only, 0: none
 
 Shards == 1..3
 Migrations == {1, 2} \* migration m moves the slot from shard m to shard m + 1
@@ -45,7 +50,9 @@ VARIABLES
     logged,   \* the shards that have logged the range delete
     last,     \* the newest stamp issued
     batch,    \* that batch: its step, its stamp, whether it is a value or a delete, and the shards that
-              \* have its prepare and have not settled it, with what it will count as there
+              \* have its prepare and have not settled it, with what it will count as there. Of a batch
+              \* whose end brings the value: the shard that gets that next ("value"), or that has stored
+              \* it first ("own")
     latest,   \* the newest client write: its stamp, whether it is a value, and when it came
     del,      \* the range delete: "idle", "walking", "done" or "failed"
     stamp,    \* its one stamp
@@ -114,8 +121,8 @@ TypeOK ==
     /\ foreign \subseteq Shards
     /\ logged \subseteq Shards
     /\ last \in 0..MaxStamp
-    /\ batch \in [step : {"none", "prepared", "committed"}, at : 0..MaxStamp, live : BOOLEAN,
-                  open : [Shards -> {"none", "own", "copy"}]]
+    /\ batch \in [step : {"none", "prepared", "late", "committed"}, at : 0..MaxStamp, live : BOOLEAN,
+                  open : [Shards -> {"none", "own", "copy", "value"}]]
     /\ latest \in [at : 0..MaxStamp, live : BOOLEAN, when : {"before", "during", "after"}]
     /\ del \in {"idle", "walking", "done", "failed"}
     /\ stamp \in 0..MaxStamp
@@ -128,8 +135,20 @@ TypeOK ==
     /\ carried \in 0..3
     /\ total \in 0..9
 
+\* A batch whose value has been stored and has not reached every shard yet. It is not answered, and
+\* whether a read finds it is open.
+Arriving == Batches = 2 /\ batch.step \in {"prepared", "late"} /\ batch.at # 0
+
+\* A batch whose value was stored after the newest client write, and was gone where the slot is by the time
+\* the batch was answered: the range delete had removed it there. Until that delete has reached every shard,
+\* another one may still show the value.
+GoneBeforeItsAnswer == Batches = 2 /\ batch.at > latest.at
+Current(s) ==
+    \/ row[s].at = latest.at
+    \/ row[s].at = batch.at /\ (Arriving \/ (GoneBeforeItsAnswer /\ del # "done"))
+
 \* An older value never comes back: what the owner shows is the newest client write.
-NoOldValue == Serving /\ Visible(owner) => row[owner].at = latest.at
+NoOldValue == Serving /\ Visible(owner) => Current(owner)
 
 \* Nor does a scan show one, a deleted key included. While the range delete runs, the donor
 \* may have deleted the key and the survivor not yet, so a scan may still show the copy. And while a fold
@@ -140,7 +159,7 @@ UnderABatch ==
     /\ row[2].at = batch.at \/ (row[1].at = batch.at /\ ~batch.live)
 ScanShowsNoOldValue ==
     Serving /\ del # "walking" /\ ~UnderABatch => \A s \in Shown :
-        (\A other \in Shown : row[other].at <= row[s].at) => row[s].at = latest.at
+        (\A other \in Shown : row[other].at <= row[s].at) => Current(s)
 
 \* An acknowledged write is there, unless the range delete may have come after it.
 WriteKept ==
@@ -152,21 +171,23 @@ SlotStaysMoved == \A m \in Migrations : phase[m] \in {"moved", "done"} => owner 
 \* Once the delete is acknowledged, a key written before it is gone for good, by key and
 \* from every scan, but for that limit.
 DeletedKeyGone ==
-    Serving /\ del = "done" /\ latest.when = "before" => ~Visible(owner) /\ (Shown = {} \/ UnderABatch)
+    Serving /\ del = "done" /\ latest.when = "before" /\ ~Arriving =>
+        ~Visible(owner) /\ (Shown = {} \/ UnderABatch)
 
 \* A key that nobody else wrote or deleted meanwhile is counted once, if it was there.
 \* That holds if no migration touched the slot while the delete ran, or only a split that
-\* has not finished. Otherwise the count may be wrong for the keys that move (#6984).
+\* has not finished. Otherwise the count may be wrong for the keys that move (#6984). The value of a batch's
+\* end counts as such a key: it can come to the new owner while the slot moves.
 Undisturbed == began = <<phase, veil>> \/ (~fold /\ phase[1] # "done" /\ phase[2] = "none")
 CountedOnce ==
-    del = "done" /\ latest.when = "before" /\ Undisturbed =>
+    del = "done" /\ latest.when = "before" /\ Undisturbed /\ ~(Batches = 2 /\ batch.at >= latest.at) =>
         total = IF latest.live THEN 1 ELSE 0
 
 \* The delete ends, however the slot moves.
 DeleteSettles == del = "walking" ~> del # "walking"
 
 Init ==
-    /\ fold \in BOOLEAN
+    /\ fold \in IF Batches = 2 THEN {FALSE} ELSE BOOLEAN
     /\ phase = [m \in Migrations |-> "none"]
     /\ veil = FALSE
     /\ owner = 1
@@ -201,7 +222,7 @@ Step(m, from, to) ==
 Begin(m) ==
     /\ owner = m
     /\ Step(m, "none", "shadow")
-    /\ batch' = [batch EXCEPT !.open[m + 1] = IF batch.open[m] # "none" THEN "copy" ELSE @]
+    /\ batch' = [batch EXCEPT !.open[m + 1] = IF Batches = 1 /\ batch.open[m] # "none" THEN "copy" ELSE @]
     /\ UNCHANGED <<records, veil, owner, row, last, latest, deletion>>
 
 \* A drain, or the forwarding of one write, copies the row while the source still serves.
@@ -340,7 +361,7 @@ Unseen == \/ \A s \in Shards : row[s].at < stamp - 1
              /\ row[owner].at < stamp - 1
              /\ owner = 2 => row[3].at < stamp - 1
 Behind ==
-    IF /\ del # "idle" /\ latest.at < stamp - 1 /\ Unseen
+    IF /\ del # "idle" /\ latest.at < stamp - 1 /\ Unseen /\ batch.at # stamp - 1
        /\ ~(latest.at = batch.at /\ latest.when = "during")
     THEN {stamp - 1} ELSE {}
 Write(v, sent, at) ==
@@ -384,6 +405,7 @@ Prepare(v) ==
 \* It commits at the owner, and each other shard with the prepare stores the value later. A
 \* newer row stays.
 Settle(s) ==
+    /\ Batches = 1
     /\ batch.open[s] # "none"
     /\ batch.step = "prepared" => s = owner /\ Serving
     /\ LET new == [at |-> batch.at, live |-> batch.live, copy |-> batch.open[s] = "copy"]
@@ -394,6 +416,53 @@ Settle(s) ==
                  ELSE latest
     /\ Logs
     /\ UNCHANGED <<migration, last, deletion>>
+
+\* A batch is decided for whose key no shard has the prepare. Its end brings the value, and the shard
+\* that the map gives the slot to gets it first. "late": the range delete had ended by then.
+EndComes ==
+    /\ Batches = 2
+    /\ batch.step = "none"
+    /\ batch' = [step |-> IF del \in {"done", "failed"} THEN "late" ELSE "prepared", at |-> 0, live |-> TRUE,
+                  open |-> [s \in Shards |-> IF s = owner THEN "value" ELSE "none"]]
+    /\ UNCHANGED <<migration, row, records, last, latest, deletion>>
+
+\* It stores the value with a stamp of its own, also if it has frozen the slot or given it away. Like a
+\* client's write, a late one may get the stamp just below the range delete, but not on a shard that has
+\* logged the delete: that has moved its clock.
+EndStored(s, at) ==
+    /\ batch.open[s] = "value"
+    /\ batch.at = 0
+    /\ LET unseen == batch.step = "late" /\ s \notin logged /\ row[s].at < stamp - 1 /\ latest.at < stamp - 1
+       IN  at \in (IF unseen THEN {stamp - 1} ELSE {}) \cup {last + 1}
+    /\ at <= MaxStamp
+    /\ last' = Max2(last, at)
+    /\ row' = [row EXCEPT ![s] = [at |-> at, live |-> TRUE, copy |-> FALSE]]
+    /\ batch' = [batch EXCEPT !.at = at, !.open[s] = "own"]
+    /\ Logs
+    /\ UNCHANGED <<migration, latest, deletion>>
+
+\* It answers with that stamp and says where the slot goes or has gone. The shard there gets the value
+\* with the same stamp, as a copy, and answers in turn. There the stamps decide, also over a row that the
+\* shard wrote itself: the batch is not answered yet, so it may count as before or after that write, but on
+\* every shard alike. And a row that the shard knows only from another shard's records becomes its own.
+\* After the last one the batch is answered. It is the newest write if its value is still there.
+EndPassedOn(s) ==
+    /\ batch.open[s] # "none"
+    /\ Arriving
+    /\ LET goesOn == s \in Migrations /\ phase[s] # "none"
+           value == [at |-> batch.at, live |-> TRUE, copy |-> TRUE]
+           known == s + 1 \in foreign /\ (~row[s + 1].live \/ row[s + 1].at = batch.at)
+           takes == goesOn /\ (batch.at > row[s + 1].at \/ known)
+           newest == latest.at < batch.at /\ row[IF Serving THEN owner ELSE s].at = batch.at
+       IN  /\ row' = IF takes THEN [row EXCEPT ![s + 1] = value] ELSE row
+           /\ said' = IF takes THEN [said EXCEPT ![s + 1] = value] ELSE said
+           /\ foreign' = IF takes THEN foreign \ {s + 1} ELSE foreign
+           /\ batch' = [batch EXCEPT !.open = [x \in Shards |-> IF goesOn /\ x = s + 1 THEN "value" ELSE "none"],
+                                     !.step = IF goesOn THEN @ ELSE "committed"]
+           /\ latest' = IF goesOn \/ ~newest THEN latest
+                        ELSE [at |-> batch.at, live |-> TRUE, when |->
+                                 IF del = "idle" THEN "before" ELSE IF batch.step = "late" THEN "after" ELSE "during"]
+    /\ UNCHANGED <<migration, logged, last, deletion>>
 
 \* The migration into shard s has begun its last copy and not finished.
 Receiving(s) == s # 1 /\ phase[s - 1] \in {"frozen", "copied", "reclaimed", "repaired", "moved"}
@@ -495,6 +564,9 @@ Next ==
     \/ \E v, sent \in BOOLEAN, at \in 1..MaxStamp : Write(v, sent, at)
     \/ \E v \in BOOLEAN : Prepare(v)
     \/ \E s \in Shards : Settle(s)
+    \/ EndComes
+    \/ \E s \in Shards, at \in 1..MaxStamp : EndStored(s, at)
+    \/ \E s \in Shards : EndPassedOn(s)
     \/ Compact
     \/ DeleteStarts
     \/ \E s \in Shards, sent \in BOOLEAN : Walk(s, sent)
