@@ -560,6 +560,22 @@ public class LatticeShutdownLogFilterTests
     }
 
     [Test]
+    public void Instance_ShouldEmit_answers_when_the_services_are_closed_before_the_first_record()
+    {
+        // Issue #7056: Orleans logs from a thread-pool thread, where an exception ends the process.
+        var provider = new ServiceCollection().AddSingleton(Lifetime(stopping: false)).BuildServiceProvider();
+        var filter = new LatticeServiceCollectionExtensions.LatticeShutdownLogFilter(provider);
+        provider.Dispose();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(filter.ShouldEmit("Orleans.Messaging", LogLevel.Warning), Is.False, "a closed host is a stopping one");
+            Assert.That(filter.ShouldEmit("Orleans.Messaging", LogLevel.Warning), Is.False, "nor later");
+            Assert.That(filter.ShouldEmit("Orleans.Messaging", LogLevel.Error), Is.True);
+        });
+    }
+
+    [Test]
     public void AddLattice_registers_a_shutdown_log_filter_rule_per_demoted_category()
     {
         var services = new ServiceCollection();

@@ -1034,6 +1034,7 @@ public static class LatticeServiceCollectionExtensions
 
         private IHostApplicationLifetime? _lifetime;
         private bool _lifetimeResolved;
+        private bool _servicesClosed;
 
         private bool IsApplicationStopping
         {
@@ -1041,10 +1042,20 @@ public static class LatticeServiceCollectionExtensions
             {
                 if (!_lifetimeResolved)
                 {
+                    try
+                    {
+                        _lifetime = services.GetService<IHostApplicationLifetime>();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // Orleans can still log from a thread-pool thread once the host is closed. An
+                        // exception there would end the process (issue #7056).
+                        _servicesClosed = true;
+                    }
+
                     _lifetimeResolved = true;
-                    _lifetime = services.GetService<IHostApplicationLifetime>();
                 }
-                return _lifetime is not null && _lifetime.ApplicationStopping.IsCancellationRequested;
+                return _servicesClosed || (_lifetime is not null && _lifetime.ApplicationStopping.IsCancellationRequested);
             }
         }
 
