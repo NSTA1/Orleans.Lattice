@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees. The row has the stamp of the commit, which is above the delete.
+MODULE: EarlyCommitHidesTheOldStamp
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: an opening goes by the stamp that an early commit gave the row
+BOUNDS: Batches = TRUE, LateEnds = TRUE, EarlyCommits = TRUE, MaxCalls = 4, MaxReopens = 0, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+    /\ s.row["count"].ts < t \/ (s.was # 0 /\ s.was < t)
+--- REPLACE
+    /\ s.row["count"].ts < t \* MUTATION
+--- END

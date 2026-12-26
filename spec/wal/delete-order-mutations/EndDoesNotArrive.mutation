@@ -7,7 +7,7 @@ PERTURBS: Decide
 BOUNDS: Batches = TRUE, LateEnds = TRUE, MaxSnapshots = 0, MaxRereads = 0
 
 --- FIND
-    /\ call' = [call EXCEPT ![i].phase = "decided"]
+    /\ call' = [call EXCEPT ![i].phase = "decided", ![i].end = IF EarlyCommits THEN Len(wal) ELSE 0]
 --- REPLACE
     /\ call' = [call EXCEPT ![i].phase = "done"] \* MUTATION
 --- END

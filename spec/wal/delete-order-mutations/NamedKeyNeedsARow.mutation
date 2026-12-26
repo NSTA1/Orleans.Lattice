@@ -6,8 +6,8 @@ SUMMARY: an opening gives a named key no tombstone if it has no row
 BOUNDS: Elsewhere = TRUE, MaxSnapshots = 0, MaxRereads = 0
 
 --- FIND
-                              IF k \in call[d].covers THEN Merge(s.row[k], Tomb(call[d].ts)) ELSE s.row[k]],
+        left == [k \in Keys |-> IF k \in call[d].covers THEN Merge(s.row[k], Tomb(call[d].ts)) ELSE s.row[k]]
 --- REPLACE
-                              IF k \in call[d].covers /\ s.row[k].ts # 0 \* MUTATION
-                              THEN Merge(s.row[k], Tomb(call[d].ts)) ELSE s.row[k]],
+        left == [k \in Keys |-> IF k \in call[d].covers /\ s.row[k].ts # 0 \* MUTATION
+                                THEN Merge(s.row[k], Tomb(call[d].ts)) ELSE s.row[k]]
 --- END

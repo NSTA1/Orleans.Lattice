@@ -1,0 +1,13 @@
+# Pairs with OpeningAgrees. The opening passes the prepare over, and the commit finds nothing.
+MODULE: SnapshotNamesNoOpenBatch
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a snapshot does not name the batches whose changes its rows do not hold yet
+PERTURBS: Snapshot
+BOUNDS: Batches = TRUE, LateEnds = TRUE, MaxRereads = 0
+
+--- FIND
+                open |-> IF Batches THEN NotApplied ELSE {}]
+--- REPLACE
+                open |-> {}] \* MUTATION
+--- END

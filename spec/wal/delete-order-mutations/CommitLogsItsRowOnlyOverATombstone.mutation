@@ -1,0 +1,13 @@
+# Pairs with OpeningAgrees. A change came between the delete and the commit.
+MODULE: CommitLogsItsRowOnlyOverATombstone
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a batch that lands on a live row above a delete its prepare did not know logs nothing
+PERTURBS: Commit
+BOUNDS: Batches = TRUE, LateEnds = TRUE, EarlyCommits = TRUE, MaxCalls = 4, MaxReopens = 0, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+           logs == stored /\ over > call[i].on
+--- REPLACE
+           logs == stored /\ was.deleted /\ over > call[i].on \* MUTATION
+--- END

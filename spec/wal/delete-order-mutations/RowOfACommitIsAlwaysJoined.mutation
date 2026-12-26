@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees. The row it finds still holds what the delete removed.
+MODULE: RowOfACommitIsAlwaysJoined
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: an opening joins the row a commit has logged with a row that does not know the delete
+BOUNDS: Batches = TRUE, LateEnds = TRUE, EarlyCommits = TRUE, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+        stands == Live(was) /\ s.below = c.over
+--- REPLACE
+        stands == Live(was) \* MUTATION
+--- END

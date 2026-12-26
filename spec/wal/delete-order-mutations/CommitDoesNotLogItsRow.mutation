@@ -1,0 +1,13 @@
+# Pairs with OpeningAgrees. What was deleted is back when an opening applied the commit first.
+MODULE: CommitDoesNotLogItsRow
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: reproduces production before #7031 was fixed: a batch lands above a delete its prepare did not know, and logs nothing
+PERTURBS: Commit
+BOUNDS: Batches = TRUE, LateEnds = TRUE, EarlyCommits = TRUE, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+           logs == stored /\ over > call[i].on
+--- REPLACE
+           logs == FALSE \* MUTATION
+--- END
