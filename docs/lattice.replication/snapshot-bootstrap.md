@@ -85,10 +85,18 @@ before calling `AddLatticeReplication`.
   the export's scan finds a key and the read that follows says that it is
   absent, the export leaves the key out only if its leaf holds a delete or an
   expired row for it. Otherwise it reads the key up to three times and then
-  ends, and the bootstrap retries with a fresh export (#7103). The source logs
-  a warning. If it repeats, a leaf on the source still refuses keys after a
-  shard split and a merge back; a tombstone compaction of the tree on the
-  source repairs that (#7101).
+  ends, and the bootstrap retries with a fresh export (#7103).
+
+  A key that stays unreadable on the source therefore fails every bootstrap
+  from it, also that of a new, empty region. Earlier versions left the row out
+  without a word. The source logs a warning that begins with
+  `Snapshot export of tree`, and the receiver's bootstrap ends as failed once
+  its retries are used up. If it had already imported rows, the tree stays
+  fenced for reads and the bootstrap is driven again by itself; otherwise start
+  it again after the repair. The known cause is a leaf that still refuses keys
+  after a shard split and a merge back (#7101): run a tombstone compaction of
+  the tree on the source. See
+  [Keys that cannot be read after a shard was merged back](../lattice/troubleshooting.md#keys-that-cannot-be-read-after-a-shard-was-merged-back).
 
   The reconcile is deliberately fail-safe. It runs only for unscoped,
   last-writer-wins exports whose open and close generation match, whose

@@ -772,8 +772,12 @@ With `TombstoneGracePeriod = Timeout.InfiniteTimeSpan` compaction is off and
 the clean-up never runs. Set a finite grace period for the tree, compact its
 shards, and turn compaction off again.
 
-Until then, do not seed a peer region from this tree: the export leaves these
-keys out ([#7103](https://github.com/NSTA1/Orleans.Lattice/issues/7103)).
+Until then, a peer region cannot be seeded from this tree. The export ends at
+such a key and the bootstrap repeats it, so seeding does not finish until the
+keys can be read. The source logs a warning that begins with "Snapshot export of
+tree". A source on 10.6.0 or earlier leaves the keys out instead, without a
+word, so upgrade it before you seed a region from it
+([#7103](https://github.com/NSTA1/Orleans.Lattice/issues/7103)).
 
 ---
 
