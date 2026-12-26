@@ -1,0 +1,16 @@
+# Pairs with AtomicOnOwner. Production before #7010's fix: a leaf that k2 has
+# moved to restarts while the saga is undecided and does not find the prepare in
+# the log. It has lost the marker as well, so after the commit it serves the old
+# value of k2 beside the new one of k1.
+MODULE: AtomicOnOwnerRestartForgetsTheMarker
+TARGET: AtomicOnOwner
+CLASS: Invariant
+SUMMARY: a leaf that finds no prepare in the log after a restart has forgotten the marker too, so a committed batch is torn
+PERTURBS: Reactivate
+
+--- FIND
+    /\ remembers \/ reads \/ pend[c][s][k2] # "left"
+--- REPLACE
+\* MUTATION: the marker is held in activation memory only.
+    /\ ~remembers
+--- END

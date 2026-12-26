@@ -575,4 +575,12 @@ internal sealed class LeafNodeState : ILatticeBinaryPersistedState
     /// or written by one.
     /// </summary>
     [Id(36)] public long[]? LogEndsAtBirth { get; set; }
+
+    /// <summary>
+    /// For a leaf born by a division (#7010): the batches that were undecided on the donor on keys that moved
+    /// here. Only an opening without a snapshot uses it, since a snapshot names those that are left. The log need
+    /// not tell: it may be trimmed past a prepare that the donor keeps in its own row.
+    /// <see langword="null"/> for none, and after a write by a build that does not know it.
+    /// </summary>
+    [Id(37)] public BatchOpenElsewhere[]? BatchesOpenAtBirth { get; set; }
 }

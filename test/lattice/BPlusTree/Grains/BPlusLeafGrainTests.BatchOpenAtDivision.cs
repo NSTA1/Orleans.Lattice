@@ -1,0 +1,168 @@
+using NSubstitute;
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+public partial class BPlusLeafGrainTests
+{
+    /// <summary>
+    /// Issue #7010. A batch is undecided while the leaf that holds one of its keys divides, and the new leaf
+    /// restarts before the batch commits. The new leaf's rows and log positions say nothing about the batch then,
+    /// but until its value has come a read must not return the value from before it.
+    /// </summary>
+    private static async Task<(DividingPair Pair, Guid Batch)> DividedBesideABatchThenReopenedAsync(bool snapshot)
+    {
+        var pair = new DividingPair();
+        await pair.WriteAsync();
+        var batch = Guid.NewGuid();
+        await PrepareAsync(pair.Donor.Grain, batch, "m06");
+
+        // The donor's log position passes the prepare, which it keeps in its row from here on.
+        await pair.Donor.RestartAsync(cleanly: true);
+        await pair.DivideAsync();
+        Assert.That(string.CompareOrdinal(pair.Born.Row.LowKeyInclusive, "m06"), Is.LessThanOrEqualTo(0), "precondition: the key moved");
+
+        if (snapshot)
+        {
+            pair.Born.OnSave = null;
+            await pair.Born.RestartAsync(cleanly: true);
+            Assert.That(pair.Born.Stored, Is.Not.Null, "precondition: the new leaf has a snapshot");
+        }
+        else
+        {
+            pair.TrimTo(pair.BirthPins);
+            await pair.ReopenBornAsync();
+        }
+
+        Assert.That(await pair.Born.Grain.GetAsync("m06"), Is.EqualTo(DeferredWorkValue("v14")), "the batch is undecided");
+        return (pair, batch);
+    }
+
+    [Test]
+    public async Task New_leaf_that_restarted_holds_a_read_back_until_the_committed_value_has_come(
+        [Values] bool snapshot, [Values] bool readsTheCommitItself)
+    {
+        var (pair, batch) = await DividedBesideABatchThenReopenedAsync(snapshot);
+
+        pair.Born.Registry.GetStatusAsync(batch).Returns(TxStatus.Committed);
+        if (readsTheCommitItself)
+        {
+            // The old leaf's shard has logged the commit. It brings this leaf no value.
+            pair.Born.Wal[0].GrowTo(pair.Born.Wal[0].NewestOffset + 1, _ => BuildTerminal(batch, committed: true));
+            await pair.Born.RestartAsync(cleanly: false);
+        }
+
+        await Assert.ThatAsync(() => pair.Born.Grain.GetAsync("m06"), Throws.InstanceOf<StaleShardRoutingException>());
+
+        await pair.Born.Grain.ApplyTxTerminalAsync(
+            batch, committed: true, new Dictionary<string, byte[]> { ["m06"] = DeferredWorkValue("saga") });
+        Assert.That(await pair.Born.Grain.GetAsync("m06"), Is.EqualTo(DeferredWorkValue("saga")));
+
+        pair.Born.OnSave = null;
+        await pair.Born.RestartAsync(cleanly: true);
+        Assert.That(await pair.Born.Grain.GetAsync("m06"), Is.EqualTo(DeferredWorkValue("saga")), "after another restart");
+    }
+
+    /// <summary>What the leaf stored still names the batch, but the batch has ended here since.</summary>
+    [Test]
+    public async Task New_leaf_that_restarted_after_the_batch_ended_holds_no_read_back(
+        [Values] bool snapshot, [Values] bool committed, [Values] bool stillReported)
+    {
+        var (pair, batch) = await DividedBesideABatchThenReopenedAsync(snapshot);
+        var decision = committed ? TxStatus.Committed : TxStatus.Aborted;
+        pair.Born.Registry.GetStatusAsync(batch).Returns(stillReported ? decision : TxStatus.Indeterminate);
+        pair.Born.Registry.GetRecordedStatusAsync(batch).Returns(decision);
+
+        // An abort goes only to the leaf that has the prepare (#7114).
+        if (committed)
+        {
+            await pair.Born.Grain.ApplyTxTerminalAsync(
+                batch, committed: true, new Dictionary<string, byte[]> { ["m06"] = DeferredWorkValue("saga") });
+        }
+
+        pair.Born.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        await pair.Born.RestartAsync(cleanly: false);
+
+        Assert.That(await pair.Born.Grain.GetAsync("m06"), Is.EqualTo(DeferredWorkValue(committed ? "saga" : "v14")));
+    }
+
+    /// <summary>
+    /// The batch ended on the old leaf after the new one had its marker and before the row moved. The row brings the
+    /// value along, and no end of the batch ever reaches the new leaf: only the prepare's stamp says so.
+    /// </summary>
+    [Test]
+    public async Task New_leaf_that_restarted_serves_a_row_that_brought_the_batchs_value_along()
+    {
+        var pair = await DividingPair.DividedAsync();
+        var batch = Guid.NewGuid();
+        var prepared = HybridLogicalClock.Tick(await pair.Born.Grain.GetClockAsync());
+        using (LatticeOriginalPrepareStampContext.With(new Dictionary<string, HybridLogicalClock> { ["m06"] = prepared }))
+            await pair.Born.Grain.MarkSagaShadowAsync(batch, ["m06"]);
+        await pair.Born.Grain.MergeEntriesAsync(new() { ["m06"] = LwwValue<byte[]>.Create(DeferredWorkValue("saga"), prepared) });
+        pair.Born.Registry.GetStatusAsync(batch).Returns(TxStatus.Committed);
+        Assert.That(await pair.Born.Grain.GetAsync("m06"), Is.EqualTo(DeferredWorkValue("saga")), "precondition: before the restart");
+
+        pair.Born.OnSave = null;
+        await pair.Born.RestartAsync(cleanly: true);
+
+        Assert.That(pair.Born.Stored!.BatchesOpenElsewhere, Is.Not.Null, "precondition: the snapshot names the batch");
+        Assert.That(await pair.Born.Grain.GetAsync("m06"), Is.EqualTo(DeferredWorkValue("saga")));
+    }
+
+    /// <summary>
+    /// The store merged the leaf's newest snapshot with an older one that still named the batch. Nothing of the
+    /// batch is left to read in the log. If the marker had the prepare's stamp, so has the older snapshot;
+    /// otherwise only the leaf's own record says that the batch has ended here.
+    /// </summary>
+    [Test]
+    public async Task New_leaf_serves_the_batchs_value_when_a_merged_snapshot_still_names_the_batch([Values] bool stampKnown)
+    {
+        var pair = await DividingPair.DividedAsync();
+        var batch = Guid.NewGuid();
+        var prepared = HybridLogicalClock.Tick(await pair.Born.Grain.GetClockAsync());
+        using (LatticeOriginalPrepareStampContext.With(stampKnown ? new Dictionary<string, HybridLogicalClock> { ["m06"] = prepared } : null))
+            await pair.Born.Grain.MarkSagaShadowAsync(batch, ["m06"]);
+        pair.Born.OnSave = null;
+        await pair.Born.RestartAsync(cleanly: true);
+        var (named, stamps) = (pair.Born.Stored!.BatchesOpenElsewhere, pair.Born.Stored.StampsOfBatchesOpenElsewhere);
+        Assert.That((named?.ContainsKey("m06"), stamps is not null), Is.EqualTo((true, stampKnown)), "precondition: the older snapshot");
+
+        pair.Born.Registry.GetStatusAsync(batch).Returns(TxStatus.Committed);
+        await pair.Born.Grain.ApplyPreparedReplayCommitAsync(
+            batch, [new() { TransactionId = batch, Key = "m06", Value = DeferredWorkValue("saga"), Timestamp = prepared, StampIsOriginal = true }], prepared);
+        await pair.Born.RestartAsync(cleanly: true);
+        Assert.That(pair.Born.Stored!.BatchesOpenElsewhere, Is.Null, "precondition: the leaf itself no longer names it");
+        (pair.Born.Stored.BatchesOpenElsewhere, pair.Born.Stored.StampsOfBatchesOpenElsewhere) = (named, stamps);
+        pair.Born.Crash();
+        await pair.Born.ActivateAsync();
+
+        Assert.That(await pair.Born.Grain.GetAsync("m06"), Is.EqualTo(DeferredWorkValue("saga")));
+    }
+
+    /// <summary>The leaf that restarted divides in turn: the next one waits for the value as well, and also after its own restart.</summary>
+    [Test]
+    public async Task Leaf_that_divides_after_a_restart_passes_on_which_batches_its_keys_wait_for([Values] bool nextRestarts)
+    {
+        var pair = new DividingPair();
+        await pair.WriteAsync();
+        var batch = Guid.NewGuid();
+        await pair.Donor.Grain.MarkSagaShadowAsync(batch, ["m06"]);
+        await pair.Donor.Grain.MergeEntriesAsync(new()
+        {
+            ["m06"] = LwwValue<byte[]>.Create(DeferredWorkValue("before"), HybridLogicalClock.Tick(await pair.Donor.Grain.GetClockAsync())),
+        });
+        await pair.Donor.Grain.CaptureSnapshotAsync();
+        pair.Donor.Crash();
+        await pair.Donor.ActivateAsync();
+        await pair.DivideAsync();
+        Assert.That(string.CompareOrdinal(pair.Born.Row.LowKeyInclusive, "m06"), Is.LessThanOrEqualTo(0), "precondition: the key moved");
+        if (nextRestarts)
+            await pair.ReopenBornAsync();
+
+        pair.Born.Registry.GetStatusAsync(batch).Returns(TxStatus.Committed);
+        await Assert.ThatAsync(() => pair.Born.Grain.GetAsync("m06"), Throws.InstanceOf<StaleShardRoutingException>());
+    }
+}

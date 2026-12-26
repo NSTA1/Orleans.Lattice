@@ -1075,6 +1075,8 @@ internal sealed partial class BPlusLeafGrain
             transactionId,
             bucket.Keys,
             key => preserveTimestamps || !IsMarkedLwwPrepare(transactionId, key, deltaBucket));
+        foreach (var key in bucket.Keys)
+            NoteBatchSettledKey(transactionId, key);
         ForgetPrepareStampClassification(transactionId);
         (_recentlyTerminal ??= new HashSet<Guid>()).Add(transactionId);
         RecordTerminalLanded(transactionId);
@@ -2152,7 +2154,11 @@ internal sealed partial class BPlusLeafGrain
         ResolveUnresolvedReplayWorkForTransaction(transactionId, committed);
         _prepareRecords?.Remove(transactionId);
         ForgetCarriedPreparesOf(transactionId);
-        ForgetBatchOpenElsewhere(transactionId);
+
+        // A leaf reads the commit of every batch of its shard. One that brings no value for a key leaves the key
+        // waiting for it (issue #7010); see ApplyTxCommit.
+        if (!committed)
+            ForgetBatchOpenElsewhere(transactionId);
         ResumeDivisionThatAwaitedPrepares();
 
         if (_pendingTxOffsets is null || _pendingTxOffsets.Count == 0)
@@ -2344,7 +2350,7 @@ internal sealed partial class BPlusLeafGrain
 
     private List<string> GetPendingKeysCore()
     {
-        if (_pendingTx is not { Count: > 0 } && _shadowedSagas is not { Count: > 0 })
+        if (_pendingTx is not { Count: > 0 } && !HasMarkers)
             return new List<string>();
 
         // De-duplicate keys across pending tx buckets - two independent
@@ -2358,7 +2364,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         // A cache does not know of a marker for a key without a row, or beside a CRDT value.
-        foreach (var key in _shadowedSagas?.Keys ?? Enumerable.Empty<string>())
+        foreach (var (key, _) in Markers())
         {
             if (TryGetMarkersAgainst(key, Cache.TryGetRow(key, out var row), row, out _))
                 unique.Add(key);
@@ -3140,7 +3146,8 @@ internal sealed partial class BPlusLeafGrain
                 // at P, which the read gate's self-check recognises; only a
                 // backstop without one needs the witness (issue #4545). A leaf that
                 // passes a key on may have sent its own stamp, so those get it too.
-                if (missingStamps is null || !missingStamps.ContainsKey(kvp.Key) || WalForwardChain.Current is not null)
+                if (missingStamps is null || !missingStamps.ContainsKey(kvp.Key) || WalForwardChain.Current is not null
+                    || HasUnstampedMarker(transactionId, kvp.Key))
                     RecordTerminalWitness(transactionId, kvp.Key);
             }
         }
@@ -3344,20 +3351,20 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Returns <c>true</c> when a destination-side shadow marker is
-    /// installed for <paramref name="key"/>, returning the captured
+    /// installed for <paramref name="key"/>, or was before the leaf opened
+    /// (<see cref="_openElsewhere"/>), returning the captured
     /// txid set. The read path uses this signal to decide whether to
     /// consult the registry for a shadow-routing decision on an
     /// <see cref="Orleans.Lattice.Primitives.LwwValue{T}.IsMigrated"/>=<c>true</c> value.
     /// </summary>
     private bool TryGetShadowedSagas(string key, out HashSet<Guid> sagas)
     {
-        if (_shadowedSagas is not null && _shadowedSagas.TryGetValue(key, out var s) && s.Count > 0)
-        {
-            sagas = s;
-            return true;
-        }
         sagas = null!;
-        return false;
+        if (_shadowedSagas is not null && _shadowedSagas.TryGetValue(key, out var marked) && marked.Count > 0)
+            sagas = marked;
+        if (_openElsewhere is not null && _openElsewhere.TryGetValue(key, out var kept) && kept.Count > 0)
+            sagas = sagas is null ? kept : [.. sagas, .. kept];
+        return sagas is not null;
     }
 
     /// <summary>
@@ -3482,7 +3489,7 @@ internal sealed partial class BPlusLeafGrain
             "Leaf {Leaf} of tree {TreeId} has waited too long for the values of the committed atomic batch {TransactionId} ({Keys} "
             + "marked keys). Scans and counts no longer wait for them. They may show such a key with its value from before the "
             + "batch, or not at all, and count it twice.",
-            context.GrainId, state.State.TreeId, batch, _shadowedSagas?.Values.Count(batches => batches.Contains(batch)) ?? 0);
+            context.GrainId, state.State.TreeId, batch, Markers().Where(marked => marked.Value.Contains(batch)).DistinctBy(static marked => marked.Key).Count());
         return true;
     }
 
@@ -3504,7 +3511,7 @@ internal sealed partial class BPlusLeafGrain
             // came since is not in it and counts as undecided, which is right: when the view was taken, the
             // batch had not committed. A new marker's batch is asked about in the next round.
             var read = await SnapshotPendingForReadAsync();
-            var hasMarkers = _shadowedSagas is { Count: > 0 };
+            var hasMarkers = HasMarkers;
             if (!hasMarkers && read.pendingKeys.Count == 0)
                 return read;
 
@@ -3555,7 +3562,7 @@ internal sealed partial class BPlusLeafGrain
     {
         HashSet<Guid>? unasked = null;
         HashSet<Guid>? aborted = null;
-        foreach (var (key, batches) in _shadowedSagas ?? [])
+        foreach (var (key, batches) in Markers())
         {
             if ((from is not null && string.CompareOrdinal(key, from) < 0)
                 || (to is not null && string.CompareOrdinal(key, to) >= 0)

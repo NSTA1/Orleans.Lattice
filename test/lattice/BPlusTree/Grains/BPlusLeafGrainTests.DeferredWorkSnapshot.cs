@@ -69,6 +69,9 @@ public partial class BPlusLeafGrainTests
         internal ILeafCursorReporter Reporter { get; } = TestLeafCursorReporter.Create();
         internal LeafSnapshotBlob? Stored { get; set; }
 
+        /// <summary>The keys that batches have ended for here, as the leaf's sidecar keeps them.</summary>
+        internal Dictionary<Guid, HashSet<string>> Witnesses { get; } = [];
+
         /// <summary>When set, an opening reads the records of every key this names the leaf's shard for, whichever shard logged them.</summary>
         internal ShardMap? Map { get; set; }
         internal long MaxLeafBytes { get; set; }
@@ -206,6 +209,18 @@ public partial class BPlusLeafGrainTests
 
             var factory = Substitute.For<IGrainFactory>();
             factory.GetGrain<ILeafSnapshotStorageGrain>(Arg.Any<Guid>()).Returns(store);
+            var witness = Substitute.For<ILeafTerminalWitnessGrain>();
+            witness.LoadAsync().Returns(_ => [.. Witnesses.Select(static of => new AppliedTerminalWitness(of.Key, [.. of.Value], DateTime.UtcNow.Ticks))]);
+            witness.ApplyAsync(Arg.Any<AppliedTerminalWitness[]?>(), Arg.Any<Guid[]?>()).Returns(call =>
+            {
+                ThrowIfGone(activation);
+                foreach (var removed in call.ArgAt<Guid[]?>(1) ?? [])
+                    Witnesses.Remove(removed);
+                foreach (var added in call.ArgAt<AppliedTerminalWitness[]?>(0) ?? [])
+                    Witnesses[added.TransactionId] = [.. Witnesses.GetValueOrDefault(added.TransactionId) ?? [], .. added.Keys];
+                return Task.CompletedTask;
+            });
+            factory.GetGrain<ILeafTerminalWitnessGrain>(Arg.Any<Guid>(), Arg.Any<string?>()).Returns(witness);
             factory.GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>()).Returns(Sibling);
             factory.GetGrain<IBPlusLeafGrain>(Arg.Any<Guid>()).Returns(Sibling);
             factory.GetGrain<ITxRegistryGrain>(Arg.Any<string>()).Returns(Registry);
