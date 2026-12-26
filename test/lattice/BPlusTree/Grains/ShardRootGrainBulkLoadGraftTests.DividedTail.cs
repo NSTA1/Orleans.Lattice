@@ -65,6 +65,99 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
         Assert.That(h.State.State.LastCompletedBulkOperationId, Is.EqualTo("op"));
     }
 
+    /// <summary>Issue #7084: the old half links the new one before it has given up the new one's keys.</summary>
+    [Test]
+    public async Task An_append_goes_past_a_leaf_only_once_its_division_has_ended([Values] bool endsInTime)
+    {
+        var h = CreateHarness(maxLeafKeys: 2);
+        var (old, half) = (h.AddLeaf(), h.AddLeaf());
+        h.State.State.RootNodeId = h.AddInternal(childrenAreLeaves: true, old);
+        h.State.State.RootIsLeaf = false;
+        var dividing = new LeafChainLink { NextSibling = half };
+        var ended = dividing with { KeyRange = new LeafKeyRange { HighKeyExclusive = "a" } };
+        h.Leaf(old).GetKeyRangeAndNextSiblingAsync().Returns(dividing, dividing, endsInTime ? ended : dividing);
+        h.Leaf(half).GetKeyRangeAndNextSiblingAsync().Returns(new LeafChainLink { KeyRange = new LeafKeyRange { LowKeyInclusive = "a" } });
+
+        var append = h.Grain.BulkAppendAsync("op", Pairs(5)).WaitAsync(TimeSpan.FromSeconds(10));
+
+        if (!endsInTime)
+        {
+            Assert.That(async () => await append, Throws.InvalidOperationException);
+            Assert.That(h.Leaves.Values.SelectMany(MergedKeySets), Is.Empty, "nothing is appended");
+            return;
+        }
+
+        await append;
+        await h.Leaf(half).Received(1).NarrowHighKeyAsync(Arg.Any<string>(), Arg.Any<GrainId?>(), Arg.Any<List<GraftEntry>?>());
+    }
+
+    /// <summary>A damaged chain must not block the shard: the walk runs in its turn.</summary>
+    [Test]
+    public async Task An_append_stops_at_a_chain_that_runs_in_a_circle([Values] bool turnsBack)
+    {
+        var h = CreateHarness(maxLeafKeys: 2);
+        var (old, half) = (h.AddLeaf(), h.AddLeaf());
+        h.State.State.RootNodeId = h.AddInternal(childrenAreLeaves: true, old);
+        h.State.State.RootIsLeaf = false;
+        h.Leaf(old).GetKeyRangeAndNextSiblingAsync().Returns(ChainLink("a", "b", half));
+        h.Leaf(half).GetKeyRangeAndNextSiblingAsync().Returns(ChainLink("b", "c", turnsBack ? old : half));
+
+        Assert.That(async () => await h.Grain.BulkAppendAsync("op", Pairs(5)).WaitAsync(TimeSpan.FromSeconds(10)), Throws.InvalidOperationException);
+        Assert.That(h.Leaves.Values.SelectMany(MergedKeySets), Is.Empty, "nothing is appended");
+    }
+
+    [Test]
+    public async Task A_stored_graft_is_given_up_at_a_chain_that_runs_in_a_circle_and_the_shard_goes_on([Values] bool beginsInside)
+    {
+        var h = CreateHarness();
+        var (old, half, appended) = SeedGraftOnDividedLeaf(h, "j");
+        var last = h.AddLeaf();
+        h.Leaf(half).GetKeyRangeAndNextSiblingAsync().Returns(ChainLink("j", beginsInside ? "s05" : "k", last));
+        h.Leaf(last).GetKeyRangeAndNextSiblingAsync().Returns(ChainLink(beginsInside ? "s05" : "k", "t", beginsInside ? last : half));
+
+        _ = await h.Grain.GetAsync("k0000").WaitAsync(TimeSpan.FromSeconds(10));
+
+        await h.Leaf(appended).DidNotReceive().SetPrevSiblingAsync(Arg.Any<GrainId?>());
+        Assert.That(h.State.State.PendingBulkGraft, Is.Null);
+    }
+
+    [Test]
+    public async Task A_stored_graft_is_given_up_when_its_leaf_keeps_the_keys_of_the_next_one()
+    {
+        var h = CreateHarness();
+        var (old, half, appended) = SeedGraftOnDividedLeaf(h, "j");
+        h.Leaf(old).GetKeyRangeAndNextSiblingAsync().Returns(new LeafChainLink { NextSibling = half });
+
+        _ = await h.Grain.GetAsync("k0000").WaitAsync(TimeSpan.FromSeconds(10));
+
+        await h.Leaf(half).DidNotReceive().NarrowHighKeyAsync("s00", appended, Arg.Any<List<GraftEntry>?>());
+        Assert.That(h.State.State.PendingBulkGraft, Is.Null, "the shard goes on");
+    }
+
+    /// <summary>
+    /// An attempt that died has linked the graft behind the old last leaf, which then divided. The old leaf may still
+    /// hold acknowledged rows of the graft's range, and it drops them once no append is pending.
+    /// </summary>
+    [Test]
+    public async Task A_stored_graft_that_is_already_linked_is_never_given_up([Values] bool chainTurnsBack)
+    {
+        var h = CreateHarness();
+        var (old, half, appended) = SeedGraftOnDividedLeaf(h, "j");
+        h.Leaf(old).GetKeyRangeAndNextSiblingAsync().Returns(chainTurnsBack
+            ? ChainLink("b", "j", half)
+            : new LeafChainLink { KeyRange = new LeafKeyRange { HighKeyExclusive = "s00" }, NextSibling = half });
+        h.Leaf(half).GetKeyRangeAndNextSiblingAsync().Returns(ChainLink(chainTurnsBack ? "a" : "j", "s00", appended));
+
+        Assert.That(async () => await h.Grain.BulkAppendAsync("op", Pairs(3)).WaitAsync(TimeSpan.FromSeconds(10)), Throws.InvalidOperationException);
+
+        Assert.That(h.State.State.PendingBulkGraft?.OperationId, Is.EqualTo("op"));
+        Assert.That(h.State.State.PendingLeafClears, Is.Empty);
+        await h.Leaf(appended).DidNotReceive().ClearGrainStateAsync();
+    }
+
+    private static LeafChainLink ChainLink(string low, string high, GrainId next) =>
+        new() { KeyRange = new LeafKeyRange { LowKeyInclusive = low, HighKeyExclusive = high }, NextSibling = next };
+
     [Test]
     public async Task A_graft_whose_leaf_keeps_an_interrupted_division_stays_pending_and_is_attached_by_a_later_operation()
     {

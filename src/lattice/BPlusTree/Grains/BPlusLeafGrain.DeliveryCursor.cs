@@ -120,6 +120,7 @@ internal sealed partial class BPlusLeafGrain
     private void SetHighKeyExclusive(string? highKeyExclusive)
     {
         state.State.HighKeyExclusive = highKeyExclusive;
+        _lookForRowsAboveRangeFrom = 0;
         BumpLocalRevision();
     }
 

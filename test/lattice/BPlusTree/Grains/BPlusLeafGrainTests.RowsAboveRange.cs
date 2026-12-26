@@ -109,6 +109,43 @@ public partial class BPlusLeafGrainTests
         Assert.That((leaf.Grain.CacheForTest.ContainsKey("b"), leaf.Grain.CacheForTest.ContainsKey("q")), Is.EqualTo((true, false)));
     }
 
+    /// <summary>
+    /// A bulk append that broke off leaves such rows in the log of a leaf that a later attempt narrows, and the leaf
+    /// opens with them. A count or a scan with them is wrong, and a scan then skips the owner's keys before them.
+    /// </summary>
+    [Test]
+    public async Task Counts_and_scans_leave_out_rows_above_the_range([Values("count", "keys", "entries")] string read, [Values] bool bulkAppendPending)
+    {
+        var leaf = await LeafWithRowsAboveItsRangeAsync(bulkAppendPending);
+
+        Assert.That(await RowsReadAsync(leaf, read), Is.EqualTo(bulkAppendPending ? 5 : 3));
+        leaf.ShardRoot.GetSamplingStatusAsync().Returns(new ShardSamplingStatus());
+        Assert.That(await RowsReadAsync(leaf, read), Is.EqualTo(3), "once the append has ended");
+    }
+
+    /// <summary>The next leaf may itself wait for this one, so a read waits for neither of the two for long.</summary>
+    [Test]
+    public async Task Count_answers_as_before_when_another_grain_does_not_and_does_not_ask_again_at_once([Values] bool shardAnswers)
+    {
+        var leaf = await LeafWithRowsAboveItsRangeAsync();
+        if (shardAnswers)
+            leaf.Sibling.GetKeyRangeAndNextSiblingAsync().Returns(new TaskCompletionSource<LeafChainLink>().Task);
+        else
+            leaf.ShardRoot.GetSamplingStatusAsync().Returns(new TaskCompletionSource<ShardSamplingStatus>().Task);
+        leaf.ShardRoot.ClearReceivedCalls();
+
+        Assert.That(await leaf.Grain.CountAsync().WaitAsync(TimeSpan.FromSeconds(20)), Is.EqualTo(5));
+        Assert.That(await leaf.Grain.CountAsync().WaitAsync(TimeSpan.FromSeconds(20)), Is.EqualTo(5));
+        await leaf.ShardRoot.Received(1).GetSamplingStatusAsync();
+    }
+
+    private static async Task<int> RowsReadAsync(DeferredWorkLeaf leaf, string read) => read switch
+    {
+        "count" => await leaf.Grain.CountAsync(),
+        "keys" => (await leaf.Grain.GetKeysAsync()).Count,
+        _ => (await leaf.Grain.GetEntriesAsync()).Count,
+    };
+
     /// <summary>The division that was open when the leaf's silo stopped moves [c, m) and nothing above it.</summary>
     [Test]
     public async Task Resumed_division_sends_no_row_above_the_range_it_had_before([Values] bool bulkAppendPending, [Values] bool shardAnswers)

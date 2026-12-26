@@ -26,6 +26,18 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// </summary>
 internal sealed partial class BPlusLeafGrain
 {
+    /// <summary>
+    /// How long a leaf waits for its shard root and its next leaf before it drops such rows. A count or a scan waits
+    /// for it, and the next leaf may itself be waiting for this one.
+    /// </summary>
+    private static readonly TimeSpan RowOwnerAnswerLimit = TimeSpan.FromSeconds(2);
+
+    /// <summary>How long counts and scans answer with such rows before they ask again, after an answer that did not come or did not help.</summary>
+    private static readonly TimeSpan RowOwnerSilencePause = TimeSpan.FromSeconds(30);
+
+    /// <summary>The <see cref="Environment.TickCount64"/> from which a count or a scan looks for rows above the range.</summary>
+    private long _lookForRowsAboveRangeFrom;
+
     /// <summary>The leaf that owns the keys from this leaf's upper bound on, if the chain names one.</summary>
     private GrainId? NextOwner
     {
@@ -66,18 +78,22 @@ internal sealed partial class BPlusLeafGrain
 
         try
         {
-            if ((await DivisionShardRoot().GetSamplingStatusAsync()).HasPendingBulkOperation)
+            if ((await DivisionShardRoot().GetSamplingStatusAsync().WaitAsync(RowOwnerAnswerLimit)).HasPendingBulkOperation)
                 return false;
 
             // Without the leaf that begins at the bound the chain is damaged, and a resumed division may have left
             // the only copy here (issue #7084).
             var next = grainFactory.GetGrain<IBPlusLeafGrain>(NextOwner!.Value);
-            if ((await next.GetKeyRangeAndNextSiblingAsync()).KeyRange.LowKeyInclusive != state.State.HighKeyExclusive)
+            if ((await next.GetKeyRangeAndNextSiblingAsync().WaitAsync(RowOwnerAnswerLimit)).KeyRange.LowKeyInclusive != state.State.HighKeyExclusive)
+            {
+                PauseLookingForRowsAboveRange();
                 return false;
+            }
         }
         catch (Exception ex)
         {
-            LogRowsAboveRange(LogLevel.Debug, ex, "keeps rows above its range: its shard root did not say whether a bulk append still owes them to another leaf");
+            PauseLookingForRowsAboveRange();
+            LogRowsAboveRange(LogLevel.Debug, ex, "keeps rows above its range: its shard root or its next leaf did not say whether another leaf has them");
             return false;
         }
 
@@ -91,7 +107,35 @@ internal sealed partial class BPlusLeafGrain
         return true;
     }
 
-    /// <summary>As <see cref="DropRowsAboveRangeAsync"/>, unless something else holds the gate.</summary>
+    private void PauseLookingForRowsAboveRange() =>
+        _lookForRowsAboveRangeFrom = Environment.TickCount64 + (long)RowOwnerSilencePause.TotalMilliseconds;
+
+    /// <summary>
+    /// Drops the rows above the range before a count or a scan answers, which would return them too. They come back
+    /// only when the leaf opens, from a snapshot or from the log of a bulk append that broke off, or when its bound
+    /// moves. So this looks once for each of these, and a healthy leaf pays one comparison per read. A leaf that gets
+    /// no answer returns them, as before, and asks again after a pause; one with an unfinished bulk append asks again
+    /// at the next read.
+    /// </summary>
+    private ValueTask SettleRowsAboveRangeAsync() =>
+        Environment.TickCount64 < _lookForRowsAboveRangeFrom ? ValueTask.CompletedTask : new ValueTask(LookForRowsAboveRangeAsync());
+
+    private async Task LookForRowsAboveRangeAsync()
+    {
+        // The watchdog hands on the rows of an empty range: that writes, which a read must not wait for.
+        if (RangeIsEmpty || !HoldsRowsAboveRange)
+        {
+            _lookForRowsAboveRangeFrom = long.MaxValue;
+            return;
+        }
+
+        await TryDropRowsAboveRangeAsync();
+    }
+
+    /// <summary>
+    /// As <see cref="DropRowsAboveRangeAsync"/>, unless something else holds the gate. It is held from the question to
+    /// the shard root until the rows are gone, so no bulk append can narrow the leaf in between and owe them.
+    /// </summary>
     private async Task TryDropRowsAboveRangeAsync()
     {
         if (!HoldsRowsAboveRange)

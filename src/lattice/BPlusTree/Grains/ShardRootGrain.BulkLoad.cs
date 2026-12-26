@@ -1074,6 +1074,7 @@ internal sealed partial class ShardRootGrain
         rightmostLeafId = RootIsLeafTyped
             ? state.State.RootNodeId!.Value
             : await TraverseToRightmostLeafAsync();
+        var walk = new WalkToTheRight();
         for (var walking = false; ;)
         {
             rightmostLeaf = grainFactory.GetGrain<IBPlusLeafGrain>(rightmostLeafId);
@@ -1084,11 +1085,16 @@ internal sealed partial class ShardRootGrain
             }
 
             chain = await rightmostLeaf.GetKeyRangeAndNextSiblingAsync();
+            if (walking && !walk.Reaches(rightmostLeafId, chain))
+            {
+                throw new InvalidOperationException(
+                    $"The leaf chain of shard {MyShardIndex} of tree '{TreeId}' does not lead to a last leaf: it comes back to {rightmostLeafId}. Nothing was appended.");
+            }
+
             if (chain.NextSibling is { } successor)
             {
                 // The parents may not name the new half even now, so the chain is followed.
-                await LinkLeavesBehindAsync(rightmostLeaf);
-                rightmostLeafId = (await rightmostLeaf.GetKeyRangeAndNextSiblingAsync()).NextSibling ?? successor;
+                rightmostLeafId = await FollowDividedLeafAsync(rightmostLeaf) ?? successor;
                 walking = true;
             }
             else if (walking)
@@ -1959,12 +1965,13 @@ internal sealed partial class ShardRootGrain
             // Issue #7090: an appended leaf over its byte limit can have divided by now, and a
             // seed checks no range, so the rows follow the chain to the half that declares them.
             var (current, batch) = (leafId, rowsOfLeaf);
+            var walk = new WalkToTheRight();
             while (true)
             {
                 var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(current);
                 var chain = await leaf.GetKeyRangeAndNextSiblingAsync();
                 Dictionary<string, LwwValue<byte[]>>? beyond = null;
-                if (chain is { KeyRange.HighKeyExclusive: { } high, NextSibling: not null })
+                if (walk.Reaches(current, chain) && chain is { KeyRange.HighKeyExclusive: { } high, NextSibling: not null })
                 {
                     beyond = batch.Where(row => string.CompareOrdinal(row.Key, high) >= 0).ToDictionary(StringComparer.Ordinal);
                     foreach (var key in beyond.Keys)

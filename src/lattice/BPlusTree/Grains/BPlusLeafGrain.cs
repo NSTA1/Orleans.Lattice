@@ -2809,6 +2809,7 @@ internal sealed partial class BPlusLeafGrain(
         // (issues #6523, #6691). Waiting a whole budget inline at each cold leaf
         // outlived the caller's response timeout on an empty range.
         await AwaitReplayBarrierAsync(refuseWhileParkedForPermit: true);
+        await SettleRowsAboveRangeAsync();
 
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
@@ -4804,6 +4805,7 @@ internal sealed partial class BPlusLeafGrain(
         var predicateFastPath = predicate is not null && LatticePredicateEvaluator.IsFastPathEligible(predicate.Value);
 
         await AwaitReplayBarrierAsync(refuseWhileParkedForPermit: true);
+        await SettleRowsAboveRangeAsync();
 
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         var startTicks = Stopwatch.GetTimestamp();
@@ -4979,6 +4981,7 @@ internal sealed partial class BPlusLeafGrain(
         var predicateFastPath = predicate is not null && LatticePredicateEvaluator.IsFastPathEligible(predicate.Value);
 
         await AwaitReplayBarrierAsync(refuseWhileParkedForPermit: true);
+        await SettleRowsAboveRangeAsync();
 
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         var startTicks = Stopwatch.GetTimestamp();

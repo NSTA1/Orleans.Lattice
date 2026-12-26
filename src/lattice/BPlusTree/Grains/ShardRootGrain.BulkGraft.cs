@@ -31,10 +31,18 @@ internal sealed partial class ShardRootGrain
     private async Task<(bool Attached, long[]? ReadFrontier)> AttachBulkGraftAsync(PendingBulkGraft graft)
     {
         var first = graft.NewLeaves[0];
+        var walk = new WalkToTheRight();
         for (var attempt = 0; ;)
         {
             var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(graft.ExistingRightmostLeafId);
             var chain = await leaf.GetKeyRangeAndNextSiblingAsync();
+            if (attempt == 0 && !walk.Reaches(graft.ExistingRightmostLeafId, chain))
+            {
+                // Pending, it would fail every operation of the shard from now on.
+                await GiveUpUnlinkedBulkGraftAsync(graft, chain.NextSibling);
+                return (false, null);
+            }
+
             if (chain.KeyRange.LowKeyInclusive is { } low && string.CompareOrdinal(first.SeparatorKey, low) <= 0)
             {
                 if (await LeadsToAsync(chain.NextSibling, first.LeafId))
@@ -65,6 +73,13 @@ internal sealed partial class ShardRootGrain
             }
             else if (++attempt == MaxGraftAttemptsPerLeaf)
             {
+                if (chain.NextSibling is { } behind && behind != first.LeafId)
+                {
+                    // The leaf still declares keys of the next one. Whatever keeps it so may last.
+                    await GiveUpUnlinkedBulkGraftAsync(graft, behind);
+                    return (false, null);
+                }
+
                 throw new InvalidOperationException(
                     $"Shard {MyShardIndex} of tree '{TreeId}' could not complete an interrupted division, so bulk append '{graft.OperationId}' is not attached yet. The next operation on the shard retries it.");
             }
@@ -84,7 +99,7 @@ internal sealed partial class ShardRootGrain
     {
         await LinkLeavesBehindAsync(leaf, required: false);
         var chain = await leaf.GetKeyRangeAndNextSiblingAsync();
-        if (chain.NextSibling is not { } next || next == graft.NewLeaves[0].LeafId)
+        if (chain.NextSibling is not { } next || next == graft.NewLeaves[0].LeafId || !await HasEndedDivisionAsync(chain))
         {
             return null;
         }
@@ -110,15 +125,91 @@ internal sealed partial class ShardRootGrain
         return moved;
     }
 
+    /// <summary>
+    /// The leaf behind <paramref name="leaf"/> once its division has ended and is linked. Until then the old half still
+    /// declares and takes the new one's keys, so an append must not go past it (issue #7084).
+    /// </summary>
+    private async Task<GrainId?> FollowDividedLeafAsync(IBPlusLeafGrain leaf)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            await LinkLeavesBehindAsync(leaf);
+            var chain = await leaf.GetKeyRangeAndNextSiblingAsync();
+            if (await HasEndedDivisionAsync(chain))
+            {
+                return chain.NextSibling;
+            }
+
+            if (attempt == MaxGraftAttemptsPerLeaf)
+            {
+                throw new InvalidOperationException(
+                    $"Shard {MyShardIndex} of tree '{TreeId}' could not complete an interrupted division, so a bulk append would lose keys. Nothing was appended; retry it.");
+            }
+
+            await Task.Delay(GraftAttemptPause * (1 << (attempt - 1)));
+        }
+    }
+
+    /// <summary>
+    /// Whether the leaf of <paramref name="chain"/> no longer declares keys of the leaf behind it. One that begins
+    /// before it is not its new half: such a chain turns back, and the walk along it ends there.
+    /// </summary>
+    private async Task<bool> HasEndedDivisionAsync(LeafChainLink chain) =>
+        chain.NextSibling is not { } next
+        || (await grainFactory.GetGrain<IBPlusLeafGrain>(next).GetKeyRangeAndNextSiblingAsync()).KeyRange.LowKeyInclusive is not { } from
+        || (chain.KeyRange.HighKeyExclusive is { } to && string.CompareOrdinal(to, from) <= 0)
+        || (chain.KeyRange.LowKeyInclusive is { } own && string.CompareOrdinal(from, own) < 0);
+
     /// <summary>Whether the leaf chain from <paramref name="from"/> reaches <paramref name="target"/>.</summary>
     private async Task<bool> LeadsToAsync(GrainId? from, GrainId target)
     {
+        var walk = new WalkToTheRight();
         while (from is { } leaf && leaf != target)
         {
-            from = (await grainFactory.GetGrain<IBPlusLeafGrain>(leaf).GetKeyRangeAndNextSiblingAsync()).NextSibling;
+            var link = await grainFactory.GetGrain<IBPlusLeafGrain>(leaf).GetKeyRangeAndNextSiblingAsync();
+            from = walk.Reaches(leaf, link) ? link.NextSibling : null;
         }
 
         return from is not null;
+    }
+
+    /// <summary>
+    /// Bounds a walk along the leaf chain, which runs in the shard root's turn: a chain that turns back or runs in a
+    /// circle would otherwise block the shard for good.
+    /// </summary>
+    private sealed class WalkToTheRight
+    {
+        private readonly HashSet<GrainId> _reached = [];
+        private string? _low;
+
+        /// <summary>Whether <paramref name="leaf"/> is new to the walk and does not begin before the one reached last.</summary>
+        internal bool Reaches(GrainId leaf, LeafChainLink link)
+        {
+            var low = link.KeyRange.LowKeyInclusive;
+            if (!_reached.Add(leaf) || (_low is not null && low is not null && string.CompareOrdinal(low, _low) < 0))
+            {
+                return false;
+            }
+
+            _low = low ?? _low;
+            return true;
+        }
+    }
+
+    /// <summary>
+    /// Gives <paramref name="graft"/> up unless its first leaf is already in the chain from <paramref name="next"/> on.
+    /// Then an attempt that died has linked it, and the leaf it was linked behind may still hold acknowledged rows of
+    /// its range: only the pending graft keeps them there until they are moved. So the graft stays, and the call fails.
+    /// </summary>
+    private async Task GiveUpUnlinkedBulkGraftAsync(PendingBulkGraft graft, GrainId? next)
+    {
+        if (await LeadsToAsync(next, graft.NewLeaves[0].LeafId))
+        {
+            throw new InvalidOperationException(
+                $"Shard {MyShardIndex} of tree '{TreeId}' could not complete an interrupted division behind which bulk append '{graft.OperationId}' is already linked. The next operation on the shard retries it.");
+        }
+
+        await GiveUpBulkGraftAsync(graft);
     }
 
     private async Task GiveUpBulkGraftAsync(PendingBulkGraft graft)
