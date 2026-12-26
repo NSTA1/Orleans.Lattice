@@ -10,29 +10,29 @@
     "actions": 18,
     "mutations": 33,
     "behaviourRows": 20,
-    "distinctStates": 1
+    "distinctStates": 207807
   },
   "variants": {
     "Batches": {
-      "distinctStates": 1
+      "distinctStates": 1213481
     },
     "Copies": {
-      "distinctStates": 1
+      "distinctStates": 69352
     },
     "Elsewhere": {
-      "distinctStates": 1
+      "distinctStates": 1148847
     },
     "LateEnds": {
-      "distinctStates": 1
+      "distinctStates": 35271
     },
     "OldRecord": {
       "distinctStates": 1
     },
     "OldSnapshot": {
-      "distinctStates": 1
+      "distinctStates": 330914
     },
     "RouterStamp": {
-      "distinctStates": 1
+      "distinctStates": 1525833
     }
   }
 }

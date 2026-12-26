@@ -67,7 +67,7 @@ and its mutations as the record each module took its own from.
 | `WalHandOffFence` | 6 | 1 | 37 | 48 | 42 | 8,826 |
 | `WalRangeDeleteWindow` | 5 | 0 | 25 | 29 | 28 | 53,317 |
 | `WalReopenPastGap` | 6 | 2 | 17 | 19 | 23 | 556,109 |
-| `WalDeleteOrder` | 4 | 0 | 18 | 33 | 20 | 1 |
+| `WalDeleteOrder` | 4 | 0 | 18 | 33 | 20 | 207,807 |
 | `WalCarriedPrepares` | 5 | 0 | 12 | 19 | 15 | 2,724,664 |
 | `WalBirthPosition` | 7 | 0 | 20 | 40 | 25 | 6,029,680 |
 | `WalDivisionPosition` | 3 | 1 | 7 | 15 | 9 | 275,345 |
@@ -103,8 +103,8 @@ find 4,680,662 (`Free`), 2,386,428 (`FreeKeyMove`), 3,562,343 (`FreeSplitHint`),
 (`FreeReforward`), 1,993,821 (`FreeChainEvict`), 3,045,174 (`FreeOrphanEvict`), 1,032,584
 (`FreeForwardIn`), 712,124 (`FreeEpochOnly`), 1,159,405 (`FreeSplitView`), 1,056,232
 (`FreeOtherLinkRaise`), 8,791 (`FreeKeyFilter`) and 24,397 (`FreeReportFetch`).
-`WalDeleteOrder`'s variants find 1 (`Batches`), 1 (`Copies`), 1 (`Elsewhere`), 1 (`LateEnds`), 1 (`OldRecord`), 1 (`OldSnapshot`) and
-1 (`RouterStamp`) distinct states.
+`WalDeleteOrder`'s variants find 1,213,481 (`Batches`), 69,352 (`Copies`), 1,148,847 (`Elsewhere`), 35,271 (`LateEnds`), 1 (`OldRecord`), 330,914 (`OldSnapshot`) and
+1,525,833 (`RouterStamp`) distinct states.
 `WalCarriedPrepares`'s `Two` variant finds 1,756,108.
 `WalBulkSwitch` searches to depth 31, and its `Skip` variant finds 650,328 distinct
 states to depth 32.
