@@ -1,0 +1,17 @@
+# Pairs with DeletedStaysDeleted.
+MODULE: OlderSideIsJoined
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a row that is older than the base of the copy is joined with it
+
+--- FIND
+joins == Live(r) /\ Live(l.row) /\ ~old /\ Stands(l.row, met.below)
+--- REPLACE
+joins == Live(r) /\ Live(l.row) /\ ~old
+--- END
+
+--- FIND
+/\ ~late /\ Stands(l.row, base)
+--- REPLACE
+/\ ~late
+--- END

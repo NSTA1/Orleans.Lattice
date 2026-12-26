@@ -100,11 +100,9 @@ reader is most likely to over-read are these.
   lacks an amount can be too old to have it, or the amount can have been deleted.
   `ShardOwnershipCounter` checks that no copy, no second reading of the log and no
   opening of a leaf brings a deleted amount back or loses an acknowledged one (#7036,
-  #7050, #7061, #7077, #7079, #7080, all fixed). It follows one counter between two shards,
-  and leaves the clean-up of deleted rows out
-  ([#7078](https://github.com/NSTA1/Orleans.Lattice/issues/7078)). Where the counter
-  comes back to a shard that still holds its old row, the module models the intended design
-  ([#7049](https://github.com/NSTA1/Orleans.Lattice/issues/7049)).
+  #7049, #7050, #7053, #7061, #7064, #7077, #7078, #7079, #7080, all fixed). It follows one
+  counter between two shards. A copy from a silo on v10.6.0 does not say what had been deleted under
+  it, and is outside the module.
 - **Cross-cluster replication is not modelled.** Unlike the
   [atomic-commit protocol](verified-atomic-commit.md#the-replicated-half), whose
   replicated half has its own module, shard ownership's has no formal artefact.
@@ -145,7 +143,7 @@ reader is most likely to over-read are these.
 | `SeededInMap` | A call that a re-created tree refuses creates nothing on a shard outside the new tree's map. | `ShardOwnershipReuse`, which also checks `UniqueOwner` and `NoKeyLost` for the re-created tree |
 | `DeletedStaysDeleted`, `OpeningBringsNothingBack`, `LogBringsNothingBack` | A deleted amount of a counter is not shown again, neither on the open leaf nor after it opens from a snapshot or from the whole log. | `ShardOwnershipCounter` |
 | `IncreasesCount`, `OpeningLosesNothing`, `LogLosesNothing` | An acknowledged increase counts in the same three cases, unless a delete may have come after it. | `ShardOwnershipCounter` |
-| `DivisionHandsOnTheCopy` | A new leaf knows of a counter what the leaf that divided knew. | `ShardOwnershipCounter` |
+| `KindIsKnown`, `ClockIsNotBehind` | A leaf knows that a row it was given is a counter, and what it writes next is newer than the row. | `ShardOwnershipCounter` |
 
 Every property has a mutation that breaks it: the full-bound clean control
 holds and the targeted mutant fails. If the mutant cfg differs, the clean source

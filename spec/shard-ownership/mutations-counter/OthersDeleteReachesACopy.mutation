@@ -1,0 +1,12 @@
+# Pairs with LogLosesNothing.
+MODULE: OthersDeleteReachesACopy
+TARGET: LogLosesNothing
+CLASS: Invariant
+SUMMARY: another shard's range delete removes a copied row of this shard, which had been told of all deletes
+BOUNDS: MaxCalls = 4, MaxCopies = 2, MaxOpens = 0, Ranges = 1, Lagging = TRUE
+
+--- FIND
+Reaches(s, l, c) == c.sh = s \/ ~l.row.own
+--- REPLACE
+Reaches(s, l, c) == c.sh = s \/ ~l.row.own \/ l.row.mig
+--- END

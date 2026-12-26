@@ -6,9 +6,9 @@ SUMMARY: a copy that lands is dropped, and counts as the last one all the same
 PERTURBS: LandCopy
 
 --- FIND
-           /\ leaf' = [leaf EXCEPT ![k.to] = d.leaf]
+       IN  /\ leaf' = [leaf EXCEPT ![k.to] = l]
 
 --- REPLACE
-           /\ UNCHANGED leaf
+       IN  /\ UNCHANGED leaf
 
 --- END

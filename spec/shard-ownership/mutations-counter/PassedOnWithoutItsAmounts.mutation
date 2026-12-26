@@ -6,7 +6,7 @@ SUMMARY: a row is passed on without its amounts
 PERTURBS: Forward
 
 --- FIND
-!.at = Len(wal) + 1, !.r = r, !.v = a.v,
+!.v = a.v, !.on = a.on, !.found = leaf[Target]
 --- REPLACE
-!.at = Len(wal) + 1, !.r = r, !.v = [a.v EXCEPT !.shows = {}],
+!.v = [a.v EXCEPT !.shows = {}], !.on = a.on, !.found = leaf[Target]
 --- END

@@ -378,14 +378,14 @@
         "tlc": true,
         "tiers": ["deterministic"],
         "includeCategories": ["TlcShardShardOwnershipCounter"],
-        "note": "The base and every mutation of ShardOwnershipCounter (epic #6938), 43 cases."
+        "note": "The base and every mutation of ShardOwnershipCounter (epic #6938), 39 cases."
       },
       {
         "shard": "formal-tlc-shard-ownership-counter-variants",
         "tlc": true,
         "tiers": ["deterministic"],
         "includeCategories": ["TlcShardShardOwnershipCounterVariants"],
-        "note": "The eleven variant configurations of ShardOwnershipCounter (epic #6938), about 80 case-minutes. A variant serves no control, so they run apart from the module's base and mutations."
+        "note": "The thirteen variant configurations of ShardOwnershipCounter (epic #6938), about 80 case-minutes. A variant serves no control, so they run apart from the module's base and mutations."
       },
       {
         "shard": "formal-tlc-deferred-replay",

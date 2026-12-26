@@ -7,7 +7,7 @@ PERTURBS: Visit
 BOUNDS: Ranges = 1, MaxCopies = 1, MaxOpens = 0
 
 --- FIND
-!.row = IF Live(@) /\ @.ts < t THEN
+!.row = IF Live(@) /\ @.ts <= t THEN
 --- REPLACE
-!.row = IF Live(@) /\ @.ts < t /\ ~@.mig THEN
+!.row = IF Live(@) /\ @.ts <= t /\ ~@.mig THEN
 --- END

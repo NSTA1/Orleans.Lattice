@@ -1,0 +1,13 @@
+# Pairs with OpeningBringsNothingBack.
+MODULE: RemovalForgetsItsStamp
+TARGET: OpeningBringsNothingBack
+CLASS: Invariant
+SUMMARY: a leaf forgets the delete with the row it cleans up, so what comes next does not name it
+PERTURBS: Remove
+BOUNDS: MaxCopies = 1, MaxOpens = 0, MaxRemovals = 1
+
+--- FIND
+!.removed = Max(@, t)]]
+--- REPLACE
+!.removed = @]]
+--- END

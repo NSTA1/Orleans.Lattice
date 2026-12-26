@@ -5,46 +5,52 @@
     "Stutter"
   ],
   "counts": {
-    "invariants": 7,
-    "properties": 1,
-    "actions": 21,
-    "mutations": 42,
-    "behaviourRows": 27,
-    "distinctStates": 116183
+    "invariants": 9,
+    "properties": 0,
+    "actions": 22,
+    "mutations": 38,
+    "behaviourRows": 29,
+    "distinctStates": 54415
   },
   "variants": {
     "Overlap": {
-      "distinctStates": 1329525
+      "distinctStates": 1231167
     },
     "GivenUp": {
-      "distinctStates": 98757
+      "distinctStates": 80440
     },
     "Snapshot": {
-      "distinctStates": 270416
+      "distinctStates": 215415
     },
     "Range": {
-      "distinctStates": 1457490
+      "distinctStates": 1256530
     },
     "RangeLagging": {
-      "distinctStates": 1448050
+      "distinctStates": 1247090
     },
     "WayBack": {
-      "distinctStates": 276215
+      "distinctStates": 120467
     },
     "ThereAgain": {
-      "distinctStates": 506998
+      "distinctStates": 347361
     },
     "GivenBack": {
-      "distinctStates": 526664
+      "distinctStates": 476954
     },
     "Divided": {
-      "distinctStates": 307663
+      "distinctStates": 227842
     },
     "DividedOpens": {
-      "distinctStates": 171318
+      "distinctStates": 80088
     },
     "DividedBack": {
-      "distinctStates": 312637
+      "distinctStates": 243624
+    },
+    "Removed": {
+      "distinctStates": 302328
+    },
+    "RemovedBack": {
+      "distinctStates": 157047
     }
   }
 }
