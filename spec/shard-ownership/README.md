@@ -367,10 +367,10 @@ them with their issues.
 | `MigrationCompletes` | liveness | fold | A split or a fold that opened its window finishes. |
 | `SeededInMap` | invariant | reuse | No shard outside the registration's map holds a root: a routed call a re-created tree's shard refuses seeds nothing (#6903). |
 | `NoOldValue` | invariant | range delete | What the owner shows is the newest client write, never an older value. |
-| `ScanShowsNoOldValue` | invariant | fold, range delete | A scan never shows an older value of a key, nor a deleted key. The fold module allows one exception, for a deleted key: a row that an older build left on a shard that does not own it. The range-delete module leaves out what a batch shows while a fold runs (#7069). |
+| `ScanShowsNoOldValue` | invariant | fold, range delete | A scan never shows an older value of a key, nor a deleted key. The fold module allows one exception, for a deleted key: a row that an older build left on a shard that does not own it. The range-delete module leaves out a key that a batch is just deleting while a fold runs. |
 | `WriteKept` | invariant | range delete | An acknowledged write is there, unless the range delete may have come after it. |
 | `SlotStaysMoved` | invariant | range delete | A slot that has moved never goes back to a shard that has given it away. |
-| `DeletedKeyGone` | invariant | range delete | Once the range delete is acknowledged, a key written before it is gone for good, by key and from every scan, but for what a batch shows in a scan while a fold runs (#7069). |
+| `DeletedKeyGone` | invariant | range delete | Once the range delete is acknowledged, a key written before it is gone for good, by key and from every scan, but for a key that a batch is just deleting while a fold runs. |
 | `CountedOnce` | invariant | range delete | A key nobody else touched is counted once, if no migration but an unfinished split touches its slot meanwhile (#6984). |
 | `DeleteSettles` | liveness | range delete | The range delete ends, however the slot moves. |
 | `RunningFoldAccepts` | invariant | admission | A running fold never refuses a prepare that its donor forwards by name, or that its first copy brings. |
@@ -480,7 +480,7 @@ standing mutation. The refinement notes record which are fixed.
 | #7065 | A key came back after a range delete: a batch of another cluster, passed on during a split, counted as the new shard's own write and refused the delete's tombstone (found by reading; fixed) | `PassedOnBatchCountsAsOwn` |
 | #7067 | A late tombstone passed on across two overlapping splits removed a write that came after the range delete with a lower stamp (fixed before any release) | `TombstonePassedOnOverAnOwnRow`, `LateTombstoneReplacesARowGivenAway` |
 | #7067 | A split or fold that stopped after its map change and before it noted that started its swap over. It took the slot back from the shard that had it by then, and brought old tombstones (found by this module, shown by a test, also on v10.6.0; fixed) | `SecondSwapTakesTheSlotBack`, `SecondSwapCopiesAgain` |
-| #7069 | A key deleted during a merge came back for good if a batch on it committed after the merge: the survivor had refused the delete over the range delete's own tombstone, and the repair gave back only values (found by the range-delete module; fixed). Until the repair a scan can still show it (known, not fixed) | `NewerDeleteIsNotGivenBack` |
+| #7069 | A key deleted during a merge came back for good if a batch on it committed after the merge: the survivor had refused the delete over the range delete's own tombstone, and the repair gave back only values. If the batch committed earlier, scans showed the key until the repair (found by the range-delete module; fixed) | `NewerDeleteIsNotGivenBack`, `NewerDeleteIsRefused` |
 | #7071 | After a merge's map change a key showed an older value than the one acknowledged last, until the merge copied once more: a batch had put its value over the survivor's tombstone before the repair looked for it (found by the range-delete module; fixed) | `BatchHidesTheTombstone` |
 | #7038 | A deleted amount came back when a copy of it was still being logged (found by the counter module in the first fix of #7038; fixed) | `LateCopyIsJoined` |
 | #7049 | A counter that was deleted after a split comes back when a merge returns it to the shard that still holds its old row (found by a test run; fixed) | `SealedRowIsJoined`, `CopyKeepsItsBaseBack` |
@@ -603,7 +603,7 @@ TLC's own state counts.
 | `ShardOwnershipCutover` | 3 | 1 | 14 | 15 | 16 | 2,088 |
 | `ShardOwnershipFold` | 8 | 3 | 19 | 35 | 28 | 1,283,849 |
 | `ShardOwnershipReuse` | 4 | 0 | 6 | 9 | 8 | 151 |
-| `ShardOwnershipRangeDelete` | 7 | 1 | 22 | 37 | 28 | 1,329,150 |
+| `ShardOwnershipRangeDelete` | 7 | 1 | 22 | 39 | 28 | 1,329,150 |
 | `ShardOwnershipCounter` | 7 | 1 | 21 | 42 | 27 | 116,183 |
 | `ShardOwnershipCounterBase` | 9 | 0 | 22 | 38 | 29 | 54,415 |
 | `ShardOwnershipAdmission` | 6 | 2 | 26 | 38 | 32 | 2,000,815 |

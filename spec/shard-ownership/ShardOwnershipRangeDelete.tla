@@ -90,10 +90,11 @@ InMap(o) ==
 Shown == {s \in InMap(owner) : ~Sealed(s) /\ row[s].live}
 
 \* What shard s holds after a migration has sent it row r. A row that s wrote itself is
-\* newer than anything the source can send, so s keeps it whatever the stamps say.
+\* newer than anything the source can send, so s keeps it whatever the stamps say. But over a
+\* delete of its own it takes a newer delete: a batch may have been prepared between them (#7069).
 Import(s, r) ==
     LET mine == IF s \in foreign /\ ~row[s].live THEN None ELSE row[s]
-    IN  IF r.at = 0 \/ (mine.at # 0 /\ ~mine.copy /\ ~Sealed(s)) \/ r.at <= mine.at
+    IN  IF r.at = 0 \/ (mine.at # 0 /\ ~mine.copy /\ ~Sealed(s) /\ (mine.live \/ r.live)) \/ r.at <= mine.at
         THEN row[s]
         ELSE [r EXCEPT !.copy = TRUE]
 
@@ -133,11 +134,10 @@ NoOldValue == Serving /\ Visible(owner) => row[owner].at = latest.at
 
 \* Nor does a scan show one, a deleted key included. While the range delete runs, the donor
 \* may have deleted the key and the survivor not yet, so a scan may still show the copy. And while a fold
-\* runs, the survivor may show the value of a batch over which it has refused a newer delete, or a key
-\* that a batch has deleted on the donor and not yet here: a known limit (#7069).
+\* runs, a batch's own delete may have arrived on the donor and not yet on the survivor.
 UnderABatch ==
     /\ fold /\ owner = 1 /\ row[2].live /\ row[2].at < row[1].at
-    /\ row[2].at = batch.at \/ (row[1].at = batch.at /\ ~batch.live)
+    /\ row[1].at = batch.at /\ ~batch.live
 ScanShowsNoOldValue ==
     Serving /\ del # "walking" /\ ~UnderABatch => \A s \in Shown :
         (\A other \in Shown : row[other].at <= row[s].at) => row[s].at = latest.at
@@ -196,12 +196,12 @@ Step(m, from, to) ==
     /\ phase' = [phase EXCEPT ![m] = to]
     /\ UNCHANGED fold
 
-\* The source starts sending, and passes on the open prepares it has. The second migration starts once
-\* shard 2 owns the slot.
+\* The source starts sending, and passes on the open prepares it has, but for one under a newer row
+\* (#6206). The second migration starts once shard 2 owns the slot.
 Begin(m) ==
     /\ owner = m
     /\ Step(m, "none", "shadow")
-    /\ batch' = [batch EXCEPT !.open[m + 1] = IF batch.open[m] # "none" THEN "copy" ELSE @]
+    /\ batch' = [batch EXCEPT !.open[m + 1] = IF batch.open[m] # "none" /\ row[m].at < batch.at THEN "copy" ELSE @]
     /\ UNCHANGED <<records, veil, owner, row, last, latest, deletion>>
 
 \* A drain, or the forwarding of one write, copies the row while the source still serves.

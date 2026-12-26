@@ -5415,6 +5415,16 @@ internal sealed partial class BPlusLeafGrain(
     }
 
     /// <summary>
+    /// Whether a migration brings a newer delete of a key that is deleted here already, as a range delete leaves it
+    /// that also walks a merge's receiving shard. It is taken, or an atomic batch that was prepared between the two
+    /// deletes would find only the older one here, and a scan would show its value (issue #7069). No value is lost by
+    /// that. Not in a finalise drain: this shard owns the key by then, and what it has written is newer whatever the
+    /// stamps say.
+    /// </summary>
+    private static bool IsNewerDeleteOfADeletedKey(in LwwValue<byte[]> existing, in LwwValue<byte[]> incoming) =>
+        existing.IsTombstone && incoming.IsTombstone && incoming.Timestamp > existing.Timestamp && !LatticeFinaliseDrainContext.IsActive;
+
+    /// <summary>
     /// Durably commits and applies a merge batch. Returns the entries a split
     /// interleaved with the WAL append has since moved out of this leaf's
     /// declared span, or <see langword="null"/> when there are none. The
@@ -5575,7 +5585,8 @@ internal sealed partial class BPlusLeafGrain(
                 && Cache.TryGetRow(key, out existing)
                 && !existing.IsMigrated
                 && !isOutdated
-                && (!IsKeyMovedAway(key) || LatticeFinaliseDrainContext.IsActive))
+                && (!IsKeyMovedAway(key) || LatticeFinaliseDrainContext.IsActive)
+                && !IsNewerDeleteOfADeletedKey(existing, incoming))
             {
                 // A row in a slot this leaf still holds sealed is not a
                 // post-split foreground commit: the shard has refused every
