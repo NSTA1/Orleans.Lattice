@@ -82,6 +82,12 @@ being propagated.
   protocol.
   No production symbol: the gap bounds the checked instance; it is not a
   production mechanism.
+- **No link is made twice.** The model links a child and discharges the pending link in one step. In
+  production the shard root can stop between the two, or a call can fail, and the link is made again,
+  perhaps after the parent has divided. `ParentChildAccounting` does not speak of that. The child then
+  has to go to the parent that covers its keys (#7125), and a parent that has it as its first child,
+  which is kept without a key, has to recognise it (#7127).
+  Production symbols: `BPlusInternalGrain.AcceptSplitCoreAsync`.
 - **No internal-node rebalancing or root contraction.** Internal-node
   redistribution/merge and root contraction are deliberate non-goals: production
   leaf reclaim removes an eligible child route but does not rebalance internal

@@ -83,7 +83,7 @@ a small gap there (`OpenDivisionIsNotNamed`).
 | `Narrow(c)` | The leaf ends where the new one begins and links it, or refuses and names its next leaf. | `BPlusLeafGrain.NarrowHighKeyAsync` with `BPlusLeafGrain.SuccessorOtherThan`. | Yes: `BPlusLeafGrainTests.Graft_narrow_of_a_leaf_that_has_divided_changes_nothing_and_names_the_new_half`. |
 | `Deliver(c)` | The rows above the new end go to the new leaf, or to the half of it that covers them. | `ShardRootGrain.RelocateStrandedRowsAsync`. | Yes: `ShardRootGrainBulkLoadGraftTests.The_graft_relocates_the_rows_the_narrowed_leaf_hands_back_into_the_appended_leaf_declaring_each` and `ShardRootGrainBulkLoadGraftTests.Rows_moved_into_an_appended_leaf_that_has_divided_reach_the_half_that_declares_them`. |
 | `Move(c)` | The leaf that was named takes the place of the old one in the graft. A division that is open is completed first, and rows that an earlier attempt left on the old leaf are handed over. If the leaf cannot do either, the graft stays where it is. | `ShardRootGrain.MoveGraftBehindNewHalfAsync`. | Yes: `ShardRootGrainBulkLoadGraftTests.A_resumed_graft_goes_behind_the_new_half_of_a_leaf_that_has_divided`. |
-| `Enter(c)` | The parent takes the new leaf, and the append is acknowledged. | The descent in `ShardRootGrain.CompleteBulkGraftAsync`. | Yes: `BulkAppendDividedTailIntegrationTests.Appends_of_large_values_that_divide_the_last_leaf_lose_no_key` and `ShardRootGrainBulkLoadGraftTests.A_redelivered_append_for_the_pending_operation_completes_the_graft_and_stops`. |
+| `Enter(c)` | The parent takes the new leaf, and the append is acknowledged. | The part of `ShardRootGrain.CompleteBulkGraftAsync` that links the new leaves to their parents. | Yes: `BulkAppendDividedTailIntegrationTests.Appends_of_large_values_that_divide_the_last_leaf_lose_no_key` and `ShardRootGrainBulkLoadGraftTests.A_redelivered_append_for_the_pending_operation_completes_the_graft_and_stops`. |
 | `Merge` | Every entry is written like any other. The new leaf of a graft that was given up is cleared then. | `ShardRootGrain.AppendByMergingAsync` with `ShardRootState.PendingLeafClears`, and `ShardRootGrain.ResolveBelowEdgeAsync`. | Yes: `ShardRootGrainBulkLoadGraftTests.A_graft_that_a_new_leaf_begins_inside_of_is_given_up_and_its_entries_are_merged`. |
 | `Fail` | A call of the append fails, for example because a recorded link cannot be carried out or a division does not end in time. What is stored stays, and nothing is acknowledged. | `ShardRootGrain.LinkLeavesBehindAsync` and `ShardRootGrain.AttachBulkGraftAsync`. | Yes: `ShardRootGrainBulkLoadGraftTests.An_append_whose_recorded_link_cannot_be_carried_out_fails_and_appends_nothing` and `ShardRootGrainBulkLoadGraftTests.A_stored_graft_that_is_already_linked_is_never_given_up`. |
 | `Crash` | The shard root stops, and both callers with it. What it has stored is left. | The loss of the shard root. **Environment action.** | Yes: `ShardRootGrainBulkLoadGraftTests.A_resumed_graft_goes_behind_the_new_half_of_a_leaf_that_has_divided`. |
@@ -159,6 +159,11 @@ a small gap there (`OpenDivisionIsNotNamed`).
   another append can complete it as well, before it goes on with entries of its own. Leaves of a graft that such a
   call has given up are not cleared if the append is never made again (#7121).
   Production symbols: `ShardRootGrain.ResumePendingBulkGraftAsync`, `ShardRootGrain.BulkAppendAsync`.
+- **Which parent takes a new leaf.** The model has one new leaf and one parent. A large append links many leaves,
+  one after the other. A parent can divide in between, and an append that is made again, or a write beside it, links
+  the same leaves once more. A leaf then belongs under the parent that covers its keys, which need not be the last
+  one (#7125). The model cannot show that.
+  Production symbols: `ShardRootGrain.CompleteBulkGraftAsync`, `BPlusInternalGrain.AcceptSplitAsync`.
 - **The instance is small.** Five keys, one new leaf, one client write, two divisions and two attempts that
   fail or stop, under one parent.
   No production symbol: the gap bounds the checked instance.
