@@ -1,0 +1,12 @@
+# Pairs with ClockIsNotBehind.
+MODULE: ClockStaysBehind
+TARGET: ClockIsNotBehind
+CLASS: Invariant
+SUMMARY: a leaf stores a copy and does not move its clock past it
+PERTURBS: LandCopy
+
+--- FIND
+           /\ last' = Seen(last, k.to, Max(l.row.ts, k.v.ts))
+--- REPLACE
+           /\ UNCHANGED last
+--- END

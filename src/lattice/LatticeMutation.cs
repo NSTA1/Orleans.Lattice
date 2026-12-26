@@ -406,4 +406,9 @@ public readonly record struct LatticeMutation
     [Id(30)]
     [Newtonsoft.Json.JsonProperty]
     internal LatticeMergeMode? JoinedAs { get; init; }
+
+    /// <summary>Mirrors <see cref="WalRecord.KnowsDeletes"/> (issue #7049).</summary>
+    [Id(31)]
+    [Newtonsoft.Json.JsonProperty]
+    internal bool KnowsDeletes { get; init; }
 }

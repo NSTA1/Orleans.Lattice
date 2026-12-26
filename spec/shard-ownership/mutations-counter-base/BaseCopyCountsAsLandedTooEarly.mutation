@@ -1,0 +1,14 @@
+# Pairs with DeletedStaysDeleted.
+MODULE: BaseCopyCountsAsLandedTooEarly
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a copy that lands is dropped, and counts as the last one all the same
+PERTURBS: LandCopy
+
+--- FIND
+       IN  /\ leaf' = [leaf EXCEPT ![k.to] = l]
+
+--- REPLACE
+       IN  /\ UNCHANGED leaf
+
+--- END

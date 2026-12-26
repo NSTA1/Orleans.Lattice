@@ -48,6 +48,7 @@ internal sealed partial class BPlusLeafGrain
         _unnamedDeletes = null;
         _copiesUnderRows = null;
         _deletesUnknownUpTo = default;
+        _newestRemoved = default;
         _pendingTx = null;
         _pendingTxDeltas = null;
         _pendingTxBatches = null;

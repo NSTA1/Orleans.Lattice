@@ -423,7 +423,7 @@ internal sealed partial class ShardRootGrain
             if (raw is null) continue;
 
             await ForwardWithDeadlineAsync(() =>
-                target.MergeManyAsync(new Dictionary<string, LwwValue<byte[]>>(1) { [key] = raw.Value.ToLwwValue() }, isCrossShardMigration: true));
+                CopyBatch.SendAsync(raw.Value, rows => target.MergeManyAsync(rows, isCrossShardMigration: true)));
         }
     }
 
@@ -743,7 +743,7 @@ internal sealed partial class ShardRootGrain
         if (raw is null) return;
 
         await ForwardWithDeadlineAsync(() =>
-            target.MergeManyAsync(new Dictionary<string, LwwValue<byte[]>>(1) { [key] = raw.Value.ToLwwValue() }, isCrossShardMigration: true));
+            CopyBatch.SendAsync(raw.Value, rows => target.MergeManyAsync(rows, isCrossShardMigration: true)));
     }
 
     /// <summary>

@@ -105,8 +105,9 @@ internal sealed partial class BPlusLeafGrain
     /// mirror; the import that follows must keep both, which only a join does.
     /// <para>
     /// The key's mode is the one recorded when this leaf last folded or applied a
-    /// CRDT write to it, else the tree's declared mode. The joined row strictly
-    /// dominates both rows' stamps, so the last-writer-wins store installs it; it
+    /// CRDT write to it, else what the copy says (<paramref name="told"/>), else the tree's
+    /// declared mode. The joined row is newer than both. If the copy says what had been deleted under
+    /// it (<paramref name="knowsDeletes"/>), it is as new as its newest part (<see cref="JoinedStamp"/>). It
     /// keeps the stored row's migration flag, origin and vector clock, and the
     /// later of the two expiries, as the CRDT apply path's expiry join does.
     /// </para>
@@ -115,6 +116,8 @@ internal sealed partial class BPlusLeafGrain
         string key,
         LwwValue<byte[]> existing,
         LwwValue<byte[]> incoming,
+        LatticeMergeMode? told,
+        bool knowsDeletes,
         out LwwValue<byte[]> joined,
         out LatticeMergeMode mode)
     {
@@ -123,16 +126,33 @@ internal sealed partial class BPlusLeafGrain
         if (existing.IsTombstone || incoming.IsTombstone || incoming.Value is not { Length: > 0 } incomingBytes)
             return false;
 
+        var isKnownHere = IsCrdtRow(key);
         mode = Cache.GetMergeMode(key) is { } recorded && recorded != LatticeMergeMode.LwwRegister
             ? recorded
-            : ResolveMergeMode();
+            : isKnownHere ? ResolveMergeMode() : told ?? LatticeMergeMode.LwwRegister;
         if (mode == LatticeMergeMode.LwwRegister)
             return false;
 
-        var floor = state.State.Clock;
-        if (existing.Timestamp > floor) floor = existing.Timestamp;
-        if (incoming.Timestamp > floor) floor = incoming.Timestamp;
-        joined = LwwValue<byte[]>.Create(JoinCrdtStateIntoRow(key, mode, incomingBytes), HybridLogicalClock.Tick(floor)) with
+        byte[] both;
+        if (isKnownHere)
+            both = JoinCrdtStateIntoRow(key, mode, incomingBytes);
+        else if (!TryJoinCrdtStateIntoRow(key, mode, incomingBytes, out both))
+            return false;
+
+        HybridLogicalClock stamp;
+        if (knowsDeletes)
+        {
+            stamp = JoinedStamp(existing, incoming, both);
+        }
+        else
+        {
+            stamp = state.State.Clock;
+            if (existing.Timestamp > stamp) stamp = existing.Timestamp;
+            if (incoming.Timestamp > stamp) stamp = incoming.Timestamp;
+            stamp = HybridLogicalClock.Tick(stamp);
+        }
+
+        joined = LwwValue<byte[]>.Create(both, stamp) with
         {
             IsMigrated = existing.IsMigrated,
             ExpiresAtTicks = Math.Max(existing.ExpiresAtTicks, incoming.ExpiresAtTicks),
@@ -140,6 +160,16 @@ internal sealed partial class BPlusLeafGrain
             VectorClock = existing.VectorClock,
         };
         return true;
+    }
+
+    /// <summary>
+    /// The stamp of two rows joined: that of the newer one if it holds everything, otherwise one step above it. Not a
+    /// new time: a delete that is newer than both, and on its way here, would be older than the joined row (issue #7053).
+    /// </summary>
+    private static HybridLogicalClock JoinedStamp(in LwwValue<byte[]> held, in LwwValue<byte[]> copy, byte[] both)
+    {
+        var newer = copy.Timestamp > held.Timestamp ? copy : held;
+        return both.AsSpan().SequenceEqual(newer.Value) ? newer.Timestamp : TreeShardConsolidationGrain.JustAbove(newer.Timestamp);
     }
 
     /// <summary>

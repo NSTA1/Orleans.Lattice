@@ -3880,6 +3880,7 @@ internal sealed partial class ShardRootGrain(
 
     public async Task MergeManyAsync(Dictionary<string, LwwValue<byte[]>> entries, bool isCrossShardMigration = false)
     {
+        CopyBatch.HoldNotes();
         EnsureInternalOrigin(LatticeOperation.Write);
         await (isCrossShardMigration ? PrepareForOperationAsync() : PrepareForWriteAsync());
         // A merge that is not a split's own migration import is a write like

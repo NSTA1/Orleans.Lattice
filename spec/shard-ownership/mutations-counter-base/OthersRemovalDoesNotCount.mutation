@@ -1,0 +1,12 @@
+# Pairs with OpeningBringsNothingBack.
+MODULE: OthersRemovalDoesNotCount
+TARGET: OpeningBringsNothingBack
+CLASS: Invariant
+SUMMARY: a leaf reads that another shard cleaned up a row, and keeps what it knows of the key from there
+BOUNDS: MaxCopies = 1, MaxOpens = 0, Ranges = 1, MaxRemovals = 1
+
+--- FIND
+IF older /\ (c.sh = s \/ ~k.row.own) THEN
+--- REPLACE
+IF older /\ c.sh = s THEN
+--- END

@@ -1,0 +1,13 @@
+# Pairs with OpeningBringsNothingBack.
+MODULE: DivisionKeepsItsBaseBack
+TARGET: OpeningBringsNothingBack
+CLASS: Invariant
+SUMMARY: the new leaf does not know what had been deleted under the row
+PERTURBS: Divide
+BOUNDS: MaxCopies = 2, MaxOpens = 0, Divides = 2
+
+--- FIND
+           on == BaseOf(l)
+--- REPLACE
+           on == 0
+--- END

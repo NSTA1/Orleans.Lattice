@@ -74,6 +74,12 @@ internal readonly record struct LwwEntry
     [Id(7)] public LatticeMergeMode? MergeMode { get; init; }
 
     /// <summary>
+    /// The newest delete under the row, zero when there is none (issue #7049). <see langword="null"/> when the leaf
+    /// does not know, or does not say.
+    /// </summary>
+    [Id(8)] public HybridLogicalClock? DeletedUpTo { get; init; }
+
+    /// <summary>
     /// Constructs an <see cref="LwwEntry"/> from a <see cref="Orleans.Lattice.Primitives.LwwValue{T}"/>,
     /// preserving all LWW metadata (value, timestamp, tombstone flag,
     /// expiry, origin cluster id, and vector clock) and, optionally, the

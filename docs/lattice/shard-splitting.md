@@ -490,6 +490,11 @@ Automatic over-split healing, which folds shards back together once a tree's loa
   by it: *T* ends with the union of both copies' contributions whatever order
   the fold, the mirror and the drain arrive in
   ([#4613](https://github.com/NSTA1/Orleans.Lattice/issues/4613)).
+  With each such row *S* sends the newest delete it knows under it. What is older than that delete and not in
+  the row counts as deleted on *T* too, so a deleted amount does not return, whatever order the copies
+  arrive in, and also not when a later merge brings the key back to its first shard
+  ([#7049](https://github.com/NSTA1/Orleans.Lattice/issues/7049)). A silo of v10.6.0 does not send it. Until
+  every silo is upgraded, a deleted amount can still come back as it could there.
 * **No prepared-mutation loss** - the retroactive sweep at
   `BeginShadowWrite` re-stamps every in-flight prepared mutation from
   *S*'s leaves onto *T*'s pending-transaction buckets, so a `SetManyAtomicAsync`

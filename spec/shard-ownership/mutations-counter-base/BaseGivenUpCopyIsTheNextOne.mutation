@@ -1,0 +1,16 @@
+# Pairs with IncreasesCount.
+MODULE: BaseGivenUpCopyIsTheNextOne
+TARGET: IncreasesCount
+CLASS: Invariant
+SUMMARY: a pass that is given up counts as made, although its copy has not landed
+PERTURBS: GiveUp
+BOUNDS: MaxCalls = 4, MaxCopies = 2, MaxOpens = 0, GivenUp = 1
+
+--- FIND
+    /\ carry' = [carry EXCEPT ![1] = NoCarry, ![2] = carry[1]]
+    /\ UNCHANGED <<n, call, last, leaf, wal, merge, phase, moves, owner, copies, final, side>>
+--- REPLACE
+    /\ carry' = [carry EXCEPT ![1] = NoCarry, ![2] = carry[1]]
+    /\ final' = TRUE
+    /\ UNCHANGED <<n, call, last, leaf, wal, merge, phase, moves, owner, copies, side>>
+--- END

@@ -1104,7 +1104,7 @@ internal sealed partial class BPlusLeafGrain
     /// OrFlag / RwFlag / Sequence resolve through the global closed-shape
     /// descriptors and OrMap through the per-tree registration.
     /// </summary>
-    private byte[] FoldPreparedCrdtDelta(string key, byte[] delta, LatticeMergeMode mode)
+    private byte[] FoldPreparedCrdtDelta(string key, byte[] delta, LatticeMergeMode mode, HybridLogicalClock stamp = default)
     {
         var treeId = LogicalTreeId(RequireBoundTreeId(key, mode, "the prepared CRDT-mode terminal-commit fold"));
         var registry = ResolveCrdtShapeRegistry();
@@ -1143,6 +1143,8 @@ internal sealed partial class BPlusLeafGrain
         else
         {
             DeleteUnder(key, existing, default);
+            if (existing.Timestamp == default)
+                NoteRemovedUnder(key, stamp);
             typedState = shape.CreateEmpty();
         }
         shape.MergeDelta(typedState, typedDelta);

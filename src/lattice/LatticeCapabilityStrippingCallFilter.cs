@@ -196,6 +196,10 @@ internal sealed class LatticeCapabilityStrippingCallFilter : IIncomingGrainCallF
         LatticeEventConstants.RegistrySnapshotRequestContextKey,
         LatticeEventConstants.RegistrySnapshotUnavailableRequestContextKey,
         LatticeEventConstants.AuthorPrincipalRequestContextKey,
+        LatticeEventConstants.CopyDeletesRequestContextKey,
+        LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey,
+        LatticeEventConstants.CopyKindsRequestContextKey,
+        LatticeEventConstants.CopyTreeKindRequestContextKey,
     ];
 
     /// <inheritdoc />

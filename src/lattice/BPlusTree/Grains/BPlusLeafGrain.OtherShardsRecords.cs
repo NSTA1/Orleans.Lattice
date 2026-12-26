@@ -73,12 +73,12 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Whether the row of <paramref name="key"/> is out of reach for <paramref name="delete"/>, because
-    /// another shard logged it. A counter that was copied here, and not changed here since, is not: a
-    /// split sends no range delete along, and the next copy would be added to the deleted amount.
+    /// another shard logged it. A counter that was copied here without a word on what had been deleted under
+    /// it, and not changed here since, is not: the next copy would be added to the deleted amount.
     /// </summary>
     private bool IsOutOfReach(in LatticeMutation delete, string key) =>
         IsOtherShards(delete) && _rowsOfOtherShards?.Contains(key) != true
-        && !(Cache.TryPeekRow(key, out var row, out _) && row.IsMigrated && IsCrdtRow(key));
+        && !(Cache.TryPeekRow(key, out var row, out _) && row.IsMigrated && HoldsUntoldCopy(key, row) && IsCrdtRow(key));
 
     private bool IsPrepareOfOtherShards(Guid batch, string key) => _preparesOfOtherShards?.Contains((batch, key)) == true;
 }

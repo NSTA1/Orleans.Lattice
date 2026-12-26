@@ -151,7 +151,7 @@ Each is a mutation that fails, and so is one repair that must not be built:
   (7,361,843 states), and the one with batches reached the time limit and proves nothing.
   Production symbols: `BPlusLeafGrain.ShouldApplyDuringReplay`.
 - **A copied counter.** One row that the shard has logged itself is still removed by another
-  shard's range delete: a counter that was copied here and not changed here since
+  shard's range delete: a counter that was copied here by a silo of v10.6.0 and not changed here since
   (`BPlusLeafGrain.IsOutOfReach`). The key here is a plain value; `ShardOwnershipCounter`
   models the counter.
   Production symbols: `BPlusLeafGrain.IsOutOfReach`.

@@ -78,7 +78,7 @@ How to read the columns:
   of their own, and its base keeps every mutation whose control it serves.
   The larger modules of a leaf's division, of the log's positions, deletes and
   batches, and of a key's owner (epic #6938) are routed the same way, small ones
-  several to a shard, and only the variants of `ShardOwnershipCounter` run apart.
+  several to a shard, and only the variants of `ShardOwnershipCounter` and `ShardOwnershipCounterBase` run apart.
 - **Gate only** under perturbations means `RefinementPerturbationTests`, which
   checks every perturbation's anchors, row and detectors without building or
   running anything. Only the weekly lane applies the perturbations.

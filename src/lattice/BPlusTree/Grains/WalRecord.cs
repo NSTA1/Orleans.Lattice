@@ -585,5 +585,14 @@ public readonly record struct WalRecord
     [Id(35)]
     [Newtonsoft.Json.JsonProperty]
     internal LatticeMergeMode? JoinedAs { get; init; }
+
+    /// <summary>
+    /// Set on a copied value whose sender knew every delete under it (issue #7049): <see cref="BuildsOnDelete"/> then
+    /// names the newest, and <see langword="null"/> there means none. <see langword="false"/> when the sender did not
+    /// say, as one of an older build. An older decoder skips it.
+    /// </summary>
+    [Id(36)]
+    [Newtonsoft.Json.JsonProperty]
+    internal bool KnowsDeletes { get; init; }
 }
 

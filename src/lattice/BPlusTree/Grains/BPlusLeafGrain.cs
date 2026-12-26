@@ -1245,7 +1245,7 @@ internal sealed partial class BPlusLeafGrain(
 
         EnsureInternalOrigin(LatticeOperation.Read);
         if (Cache.TryGetRow(key, out var lww))
-            return new LwwEntry(key, lww, Cache.GetMergeMode(key));
+            return new LwwEntry(key, lww, Cache.GetMergeMode(key)) { DeletedUpTo = DeletedUpTo(key, lww) };
 
         // A write's shadow forward and resize mirror read their row back through here and
         // skip a missing one, so a moved row must be found, not reported absent.
@@ -2733,7 +2733,7 @@ internal sealed partial class BPlusLeafGrain(
             foreach (var key in beingLogged.Landed ?? [])
             {
                 if (scope.Covers(delete, key) && Cache.TryPeekRow(key, out var row, out _)
-                    && !row.IsTombstone && row.Timestamp < stamp && !keysToDelete.Contains(key))
+                    && !row.IsTombstone && row.Timestamp <= stamp && !keysToDelete.Contains(key))
                 {
                     keysToDelete.Add(key);
                 }
@@ -4250,6 +4250,7 @@ internal sealed partial class BPlusLeafGrain(
                     }
 
                     var condemned = IsStillCondemned(key, reapAt, wasExpired);
+                    NoteRemoved(reapAt);
                     if (condemned)
                         RemoveEntry(key);
                     MarkLiveAppendApplied(entry, reapOffset);
@@ -4502,6 +4503,18 @@ internal sealed partial class BPlusLeafGrain(
             }
         }
 
+        var notes = NotesFor(changed, PlainValuesOfACrdtTree(changed));
+        // What came here without a word on its deletes goes on without one.
+        var unknownUpTo = _deletesUnknownUpTo;
+        if (notes.CopiesUnderRows is { } untold)
+        {
+            foreach (var key in untold.Keys)
+            {
+                if (changed[key].Timestamp > unknownUpTo)
+                    unknownUpTo = changed[key].Timestamp;
+            }
+        }
+
         return new StateDelta
         {
             Entries = changed,
@@ -4509,6 +4522,10 @@ internal sealed partial class BPlusLeafGrain(
             SplitKey = state.State.SplitKey,
             MovedAwaySlots = state.State.MovedAwaySlots is { Length: > 0 } ms3 ? ms3 : null,
             MovedAwayVsc = state.State.MovedAwayVirtualShardCount,
+            DeletesUnderRows = notes.DeletesUnderRows,
+            DeletesUnknownUpTo = unknownUpTo,
+            Kinds = notes.Kinds,
+            TreeKind = notes.TreeKind,
         };
     }
 
@@ -4642,8 +4659,9 @@ internal sealed partial class BPlusLeafGrain(
                     // The new leaf can have read some changes of the row before it (#7080).
                     JoinedAs = incoming.IsTombstone ? null : notes.KindOf(key),
                     BuildsOnDelete = notes.DeleteUnder(key),
+                    KnowsDeletes = !incoming.IsTombstone && notes.KnowsDeletesUnder(key, incoming.Timestamp),
                 };
-                if (notes.CopyUnder(key) is { } copy)
+                if (notes.CopyUnder(key) is { } copy && copy != default)
                 {
                     // So that an opening knows it too: read as a copy that the row already holds. With the row's value, as
                     // an older build that reads it beside the copy itself keeps one of the two. Views and replication
@@ -4744,8 +4762,8 @@ internal sealed partial class BPlusLeafGrain(
         // from a sibling-saga drain (drain skips).
         foreach (var (key, incoming) in entries)
         {
-            StoreHandedOver(key, incoming with { IsMigrated = true }, notes.KindOf(key), notes.DeleteUnder(key));
-            if (notes.CopyUnder(key) is { } copy)
+            StoreHandedOver(key, incoming with { IsMigrated = true }, notes.KindOf(key), notes.DeleteUnder(key), notes.KnowsDeletesUnder(key, incoming.Timestamp));
+            if (notes.CopyUnder(key) is { } copy && copy != default)
                 NoteCopyUnder(key, copy);
             if (notes.DeletesUnknownUpTo is null && SplitTransferScope.IsTransfer && !IsCrdtTree && !incoming.IsTombstone)
                 (_rowsWithoutNotes ??= new(StringComparer.Ordinal))[key] = incoming.Timestamp;
@@ -5282,6 +5300,7 @@ internal sealed partial class BPlusLeafGrain(
 
     private async Task<SplitResult?> MergeManyCoreAsync(Dictionary<string, LwwValue<byte[]>> entries, bool isCrossShardMigration, WalRoutingStamp routing)
     {
+        var notes = CopyBatch.TakeNotes();
         using var routingMutation = EnterLeafRoutingMutation();
         await AwaitReplayBarrierAsync();
 
@@ -5343,14 +5362,14 @@ internal sealed partial class BPlusLeafGrain(
         SplitResult? forwardedSplit = null;
         if (ContainsOutOfSpanKey(entries))
         {
-            (entries, forwardedSplit) = await ForwardOutOfSpanMergeAsync(entries, isCrossShardMigration, routing);
+            (entries, forwardedSplit) = await ForwardOutOfSpanMergeAsync(entries, isCrossShardMigration, routing, notes);
             if (entries.Count == 0)
             {
                 return SplitResult.Combine(recovered, forwardedSplit);
             }
         }
 
-        var (stranded, mergeAppended) = await MergeIntoStateAsync(entries, isCrossShardMigration, routing);
+        var (stranded, mergeAppended) = await MergeIntoStateAsync(entries, isCrossShardMigration, routing, notes);
 
         SplitResult? splitResult = null;
         var mergeOptions = await GetOptionsAsync();
@@ -5383,7 +5402,8 @@ internal sealed partial class BPlusLeafGrain(
     /// the batch was appended, then release its live-append count
     /// (<see cref="ReleaseLiveAppendApplied"/>).
     /// </summary>
-    private async Task<(Dictionary<string, LwwValue<byte[]>>? Stranded, bool Appended)> MergeIntoStateAsync(Dictionary<string, LwwValue<byte[]>> entries, bool isCrossShardMigration, WalRoutingStamp routing)
+    private async Task<(Dictionary<string, LwwValue<byte[]>>? Stranded, bool Appended)> MergeIntoStateAsync(
+        Dictionary<string, LwwValue<byte[]>> entries, bool isCrossShardMigration, WalRoutingStamp routing, SplitTransferScope.Notes notes)
     {
         // Track the high-water timestamp of the incoming batch so we can
         // (a) advance state.State.Clock past it (audit bug #3), and (b)
@@ -5407,9 +5427,9 @@ internal sealed partial class BPlusLeafGrain(
         var maxIncoming = HybridLogicalClock.Zero;
         var appliedAny = false;
         Dictionary<string, LwwValue<byte[]>>? stranded = null;
-        List<(string Key, LatticeMergeMode Mode)>? joinedModes = null;
+        Dictionary<string, LatticeMergeMode>? joinedModes = null;
         // What each accepted row was joined with, or found: the stamp the row had then.
-        List<HybridLogicalClock>? joinedWith = null;
+        List<(HybridLogicalClock Found, HybridLogicalClock? Delete)>? joinedWith = null;
 
         // step 0 (filter + build) - first pass classifies each incoming
         // entry under the asymmetric migration-vs-foreground rule
@@ -5493,19 +5513,28 @@ internal sealed partial class BPlusLeafGrain(
             LatticeMergeMode? joinedAs = joinCrdt && !incoming.IsTombstone ? LatticeMergeMode.LwwRegister : null;
             // One that is older than the delete it finds is refused below, and names nothing.
             Cache.TryPeekRow(key, out var under, out _);
-            if (joinedAs is not null && IsOlderThanCopyUnder(key, incoming.Timestamp))
+            // A copy that names the deletes under it needs none of the rules that guess at them.
+            var isTold = joinedAs is not null && notes.KnowsDeletesUnder(key, incoming.Timestamp);
+            var told = isTold ? notes.KindOf(key) : null;
+            if (joinedAs is not null && !isTold && IsOlderThanCopyUnder(key, incoming.Timestamp))
                 continue;
+            var ownDelete = NotedDeleteUnder(key);
             var buildsOnDelete = joinedAs is null || (under.IsTombstone && incoming.Timestamp < under.Timestamp)
                 ? null
-                : DeleteUnder(key, under, incoming.Timestamp);
+                : DeleteUnder(key, under, incoming.Timestamp, notes.DeleteUnder(key), isPlain: isTold && told is null && !IsCrdtRow(key));
             // The other shard still holds what this one has deleted since.
-            if (joinedAs is not null && !under.IsTombstone && IsBelowDeleteUnder(key, incoming.Timestamp))
+            if (joinedAs is not null && !under.IsTombstone
+                && (isTold ? !StandsOn(incoming.Timestamp, notes.DeleteUnder(key), buildsOnDelete) : IsBelowDeleteUnder(key, incoming.Timestamp)))
                 continue;
-            if (isCrossShardMigration && joinedAs is not null && under.Timestamp == default)
+            // Or all of this one's row was deleted where the copy comes from. Not a plain value that was
+            // written here after the move: it is the newer one, whatever its stamp says.
+            var isOutdated = isTold && !under.IsTombstone && (under.IsMigrated || IsCrdtRow(key)) && !StandsOn(under.Timestamp, ownDelete, buildsOnDelete);
+            if (isCrossShardMigration && joinedAs is not null && !isTold && under.Timestamp == default)
                 NoteWhatWasPassedOver(key, incoming.Timestamp);
             if (joinCrdt
+                && !isOutdated
                 && Cache.TryGetRow(key, out var existing)
-                && TryJoinMigratedCrdtRow(key, existing, incoming, out var joined, out var joinedMode))
+                && TryJoinMigratedCrdtRow(key, existing, incoming, told, isTold, out var joined, out var joinedMode))
             {
                 // Issue #4613: a CRDT key whose copy here took its own
                 // contribution (the saga terminal's fold, a backstop, a direct
@@ -5514,11 +5543,15 @@ internal sealed partial class BPlusLeafGrain(
                 // contribution the other lacks.
                 toStore = joined;
                 joinedAs = joinedMode;
-                (joinedModes ??= []).Add((key, joinedMode));
+                (joinedModes ??= new(StringComparer.Ordinal))[key] = joinedMode;
+                // What is written while the copy is logged comes after it.
+                if (joined.Timestamp > state.State.Clock)
+                    state.State.Clock = joined.Timestamp;
             }
             else if (isCrossShardMigration
                 && Cache.TryGetRow(key, out existing)
                 && !existing.IsMigrated
+                && !isOutdated
                 && (!IsKeyMovedAway(key) || LatticeFinaliseDrainContext.IsActive))
             {
                 // A row in a slot this leaf still holds sealed is not a
@@ -5541,6 +5574,11 @@ internal sealed partial class BPlusLeafGrain(
                 // source-side entry was itself a migration import being
                 // re-replicated / re-merged forward.
                 toStore = isCrossShardMigration ? (incoming with { IsMigrated = true }) : incoming;
+                if (told is { } kind)
+                {
+                    joinedAs = kind;
+                    (joinedModes ??= new(StringComparer.Ordinal))[key] = kind;
+                }
             }
 
             if (toStore.Timestamp > maxIncoming)
@@ -5548,7 +5586,7 @@ internal sealed partial class BPlusLeafGrain(
             if (accepted is not null)
             {
                 accepted.Add(new KeyValuePair<string, LwwValue<byte[]>>(key, toStore));
-                (joinedWith ??= new(entries.Count)).Add(Cache.TryPeekRow(key, out var found, out _) ? found.Timestamp : HybridLogicalClock.Zero);
+                (joinedWith ??= new(entries.Count)).Add((Cache.TryPeekRow(key, out var found, out _) ? found.Timestamp : HybridLogicalClock.Zero, buildsOnDelete));
             }
 
             if (walEntries is not null)
@@ -5572,6 +5610,7 @@ internal sealed partial class BPlusLeafGrain(
                     IsMigrated = toStore.IsMigrated,
                     JoinedAs = joinedAs,
                     BuildsOnDelete = buildsOnDelete,
+                    KnowsDeletes = isTold,
                 };
             }
         }
@@ -5635,31 +5674,42 @@ internal sealed partial class BPlusLeafGrain(
                     // that has landed since removed the copy too, whatever came after it.
                     var (key, value) = accepted[i];
                     var sent = entries[key].Timestamp;
-                    if (Cache.TryPeekRow(key, out var row, out _) && row.Timestamp != joinedWith![i]
-                        && !(value.Timestamp == sent && IsOlderThanCopyUnder(key, sent))
-                        && !IsBelowDeleteUnder(key, value.Timestamp)
+                    var isTold = !value.IsTombstone && notes.KnowsDeletesUnder(key, sent);
+                    var (known, named) = (NotedDeleteUnder(key), joinedWith![i].Delete);
+                    if (Cache.TryPeekRow(key, out var row, out _) && row.Timestamp != joinedWith![i].Found
+                        && !(value.Timestamp == sent && !isTold && IsOlderThanCopyUnder(key, sent))
+                        && (isTold ? StandsOn(value.Timestamp, named, known) && StandsOn(row.Timestamp, known, named) : !IsBelowDeleteUnder(key, value.Timestamp))
                         && DeleteBeingLoggedOver(key) is null
                         && Cache.TryGetRow(key, out row)
-                        && TryJoinMigratedCrdtRow(key, row, value, out var again, out var againAs))
+                        && TryJoinMigratedCrdtRow(key, row, value, isTold ? notes.KindOf(key) : null, isTold, out var again, out var againAs))
                     {
                         value = again;
-                        (joinedModes ??= []).Add((key, againAs));
+                        (joinedModes ??= new(StringComparer.Ordinal))[key] = againAs;
                         if (again.Timestamp > maxIncoming)
                             maxIncoming = again.Timestamp;
                     }
 
-                    if (value.Timestamp != sent)
+                    if (!isTold && value.Timestamp != sent)
                         NoteCopyUnder(key, sent);
+                    var wasKnown = IsCrdtRow(key);
                     StoreAdmittedEntry(key, value, ref stranded, isMerge: true);
                     appliedAny = true;
-                }
+                    if (value.IsTombstone || !joinCrdt || !Cache.TryPeekRow(key, out row, out _) || row.IsTombstone)
+                        continue;
 
-                // StoreEntry evicts a key's recorded merge mode; a joined row is
-                // still a CRDT row, so a later import of the key joins again.
-                if (joinedModes is not null)
-                {
-                    foreach (var (joinedKey, mode) in joinedModes)
-                        Cache.SetMergeMode(joinedKey, mode);
+                    // StoreEntry evicts a key's recorded merge mode; a joined row is
+                    // still a CRDT row, so a later import of the key joins again.
+                    if (joinedModes?.TryGetValue(key, out var mode) == true && (wasKnown || row.Timestamp == value.Timestamp))
+                        Cache.SetMergeMode(key, mode);
+                    // A snapshot stored while the copy was logged can have dropped the delete: there was no row then.
+                    if (joinedWith![i].Delete is { } delete && _deletesUnderRows?.ContainsKey(key) != true)
+                    {
+                        NoteDeleteUnder(key, delete);
+                        if (isCrossShardMigration || IsCrdtRow(key))
+                            NoteDeleteNamed(key, delete);
+                    }
+
+                    NoteWhatTheCopySaid(key, isTold);
                 }
             }
         }

@@ -78,6 +78,7 @@ internal static class WalRecordConverter
             DeleteScope = mutation.DeleteScope,
             BuildsOnDelete = mutation.BuildsOnDelete,
             JoinedAs = mutation.JoinedAs,
+            KnowsDeletes = mutation.KnowsDeletes,
         };
     }
 
@@ -135,6 +136,7 @@ internal static class WalRecordConverter
             DeleteScope = entry.DeleteScope,
             BuildsOnDelete = entry.BuildsOnDelete,
             JoinedAs = entry.JoinedAs,
+            KnowsDeletes = entry.KnowsDeletes,
         };
     }
 }

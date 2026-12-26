@@ -1495,7 +1495,7 @@ internal sealed partial class BPlusLeafGrain
             }
 
             DropWhatWasDeletedUnder(mutation);
-            var foldedBytes = FoldPreparedCrdtDelta(mutation.Key, mutation.Delta, mutation.Mode);
+            var foldedBytes = FoldPreparedCrdtDelta(mutation.Key, mutation.Delta, mutation.Mode, mutation.Timestamp);
             NoteDeleteNamed(mutation.Key, mutation.BuildsOnDelete);
             // Capture the prior row's expiry before the merge so the expiry
             // can be re-forced to the running max afterwards (see below).
@@ -1590,7 +1590,7 @@ internal sealed partial class BPlusLeafGrain
             && TryJoinCrdtStateIntoRow(mutation.Key, joinedAs, mutation.Value!, out var joined))
         {
             // A copy the leaf had joined with its row, which may have held less then (issue #7038).
-            if (mutation.JoinedAs is LatticeMergeMode.LwwRegister)
+            if (mutation is { JoinedAs: LatticeMergeMode.LwwRegister, KnowsDeletes: false })
                 NoteCopyUnder(mutation.Key, mutation.Timestamp);
             incoming = incoming with
             {
@@ -1603,6 +1603,8 @@ internal sealed partial class BPlusLeafGrain
             };
             MergeIntoProjection(mutation.Key, incoming);
             Cache.SetMergeMode(mutation.Key, joinedAs);
+            if (mutation.IsMigrated || mutation.KnowsDeletes)
+                NoteWhatTheCopySaid(mutation.Key, mutation.KnowsDeletes);
             AdvanceProjectionClock(incoming.Timestamp);
             if (mutation.IsBackstop)
                 RecordTerminalWitness(mutation.TransactionId, mutation.Key);
@@ -1613,6 +1615,8 @@ internal sealed partial class BPlusLeafGrain
         if (!meetsValue && mutation is { IsMerge: true, JoinedAs: { } told and not LatticeMergeMode.LwwRegister }
             && Cache.TryPeekRow(mutation.Key, out var stored, out _) && !stored.IsTombstone)
             Cache.SetMergeMode(mutation.Key, told);
+        if (mutation.IsMigrated || mutation.KnowsDeletes)
+            NoteWhatTheCopySaid(mutation.Key, mutation.KnowsDeletes);
         AdvanceProjectionClock(mutation.Timestamp);
         // A replayed terminal backstop settled its key here (issue #4545). The
         // record does not say whether it carried a prepare stamp, so it is
@@ -1856,7 +1860,10 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void ApplyTombstoneReap(in LatticeMutation mutation)
     {
-        if (!Cache.TryGetRow(mutation.Key, out var existing))
+        var isOthers = IsOtherShards(mutation);
+        if (!isOthers)
+            NoteRemoved(mutation.Timestamp);
+        if (!Cache.TryGetRow(mutation.Key, out var existing) || (isOthers && _rowsOfOtherShards?.Contains(mutation.Key) != true))
             return;
         if (existing.Timestamp > mutation.Timestamp)
             return;
@@ -1867,10 +1874,11 @@ internal sealed partial class BPlusLeafGrain
         // that already met the tombstone-or-expired predicate at
         // compaction time, so this guard is a defence-in-depth check.
         // A CRDT row that is older than the reaped one is what a range delete, applied only later,
-        // had removed: a change made after the reaping starts from nothing (issue #7021).
+        // had removed: a change made after the reaping starts from nothing (issue #7021). A copied row can be
+        // one without the leaf knowing it (issue #7078).
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
         if (!existing.IsTombstone && !existing.IsExpired(nowTicks)
-            && (existing.Timestamp == mutation.Timestamp || !IsCrdtRow(mutation.Key)))
+            && (existing.Timestamp == mutation.Timestamp || !(existing.IsMigrated || IsCrdtRow(mutation.Key))))
             return;
         RemoveEntry(mutation.Key);
         AdvanceProjectionClock(mutation.Timestamp);

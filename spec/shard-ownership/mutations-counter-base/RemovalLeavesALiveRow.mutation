@@ -1,0 +1,12 @@
+# Pairs with OpeningBringsNothingBack. This is #7078.
+MODULE: RemovalLeavesALiveRow
+TARGET: OpeningBringsNothingBack
+CLASS: Invariant
+SUMMARY: a leaf reads that a deleted row was cleaned up, and keeps an older row of the key
+BOUNDS: MaxCopies = 1, MaxOpens = 0, Ranges = 1, MaxRemovals = 1
+
+--- FIND
+ELSE k.row.ts < c.ts)
+--- REPLACE
+ELSE FALSE)
+--- END
