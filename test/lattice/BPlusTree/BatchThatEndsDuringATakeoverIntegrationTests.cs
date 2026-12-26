@@ -1,8 +1,10 @@
+using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
 using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Runtime;
+using Orleans.Storage;
 using Orleans.TestingHost;
 using Orleans.Lattice.Tests.Fakes;
 
@@ -17,6 +19,8 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 [Category("Integration")]
 public sealed class BatchThatEndsDuringATakeoverIntegrationTests
 {
+    private const int Partitions = 2;
+
     private TestCluster _cluster = null!;
 
     [OneTimeSetUp]
@@ -49,6 +53,7 @@ public sealed class BatchThatEndsDuringATakeoverIntegrationTests
         var batch = Guid.NewGuid();
         var registry = TxRegistryRouting.GetRegistry(grains, tree, batch);
         byte[]? expected = deletes ? null : [2];
+        long[] endsAtBirth = [];
 
         using (LatticeAccessGateContext.EnterSystemOrigin())
         {
@@ -83,7 +88,14 @@ public sealed class BatchThatEndsDuringATakeoverIntegrationTests
             async Task TakeOverAsync(Func<Task> prepare)
             {
                 if (endsBeforeThePrepareArrives)
+                {
+                    var before = await LogEndsAsync(tree);
                     await EndBatchAsync();
+                    Assert.That((await LogEndsAsync(tree)).Sum(), Is.GreaterThan(before.Sum()), "precondition: the batch's commit is in the log before the new leaf is born");
+                }
+
+                Assert.That(await target.GetLeftmostLeafIdAsync(), Is.Null, "precondition: the new shard has no leaf yet");
+                endsAtBirth = await LogEndsAsync(tree);
                 await prepare();
                 if (endsBeforeThePrepareArrives)
                     return;
@@ -118,21 +130,64 @@ public sealed class BatchThatEndsDuringATakeoverIntegrationTests
 
             Assert.That(await target.GetAsync("k"), Is.EqualTo(expected), "the open leaf");
             var leaf = grains.GetGrain<IBPlusLeafGrain>((await target.GetLeftmostLeafIdAsync())!.Value);
-            var management = grains.GetGrain<IManagementGrain>(0);
-            await management.ForceActivationCollection(TimeSpan.Zero);
+            await CloseAsync(leaf);
             Assert.That(await target.GetAsync("k"), Is.EqualTo(expected), "the leaf after it has opened again");
+
+            // Everything from before the new leaf's birth goes, the old shard's commit with it if it is there.
+            for (var p = 0; p < endsAtBirth.Length; p++)
+                await Log.TrimAsync(tree, p, endsAtBirth[p], CancellationToken.None);
+            await CloseAsync(leaf);
+            Assert.That(await grains.GetGrain<ILeafSnapshotStorageGrain>(leaf.GetPrimaryKey()).LoadAsync(CancellationToken.None), Is.Null,
+                "precondition: the leaf has only the log");
+            Assert.That(await target.GetAsync("k"), Is.EqualTo(expected), "the leaf after the log was trimmed up to its birth");
             Assert.That(await leaf.GetPendingKeysViaCacheRefreshAsync(), Is.Empty, "no prepare stays behind");
             Assert.That(await leaf.ExistsAsync("k"), Is.EqualTo(!deletes));
         }
+    }
+
+    private static readonly InMemoryWalStorageProvider Log = new();
+
+    private static Task<long[]> LogEndsAsync(string tree) => Task.WhenAll(Enumerable.Range(0, Partitions)
+        .Select(p => Log.GetHighestOffsetAsync(tree, p, CancellationToken.None)));
+
+    private async Task CloseAsync(IBPlusLeafGrain leaf)
+    {
+        var management = _cluster.Client.GetGrain<IManagementGrain>(0);
+        for (var attempt = 0; attempt < 100 && await management.GetActivationAddress(leaf) is not null; attempt++)
+        {
+            await management.ForceActivationCollection(TimeSpan.Zero);
+            await Task.Delay(50);
+        }
+
+        Assert.That(await management.GetActivationAddress(leaf), Is.Null, "precondition: the leaf is closed");
+    }
+
+    /// <summary>Keeps no leaf's snapshot, so that every opening has only the log.</summary>
+    private sealed class StorageWithoutSnapshots : IGrainStorage
+    {
+        private readonly EnumerableMemoryGrainStorage _inner = new();
+
+        public Task ReadStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState) =>
+            _inner.ReadStateAsync(stateName, grainId, grainState);
+
+        public Task WriteStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState) =>
+            stateName.StartsWith("leaf-snapshot", StringComparison.Ordinal)
+                ? throw new InvalidOperationException("no snapshots here")
+                : _inner.WriteStateAsync(stateName, grainId, grainState);
+
+        public Task ClearStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState) =>
+            _inner.ClearStateAsync(stateName, grainId, grainState);
     }
 
     private sealed class SiloConfigurator : ISiloConfigurator
     {
         public void Configure(ISiloBuilder siloBuilder)
         {
-            siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
+            siloBuilder.Services.AddSingleton<IWalStorageProvider>(Log);
+            siloBuilder.AddLattice((silo, name) => silo.Services.AddKeyedSingleton<IGrainStorage>(name, (_, _) => new StorageWithoutSnapshots()));
             siloBuilder.ConfigureLattice(o =>
             {
+                o.WalPartitions = Partitions;
                 o.TxDecisionRetention = TimeSpan.Zero;
                 o.LeafSnapshotMaxCoverageLagSeconds = 0;
             });
