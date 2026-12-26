@@ -149,10 +149,11 @@ public sealed class CarriedPrepareRecordTests
         folder.Apply(new()
         {
             TreeId = "t", Kind = MutationKind.DeleteRange, Key = "a", EndExclusiveKey = "z", Timestamp = new() { WallClockTicks = 20 },
-            DeleteScope = new() { CarriedPreparesUpTo = [found ? 5 : 4] },
+            MatchedKeys = ["k"], DeleteScope = new() { CarriedPreparesUpTo = [found ? 5 : 4] },
         });
         folder.Apply(new() { TreeId = "t", Kind = MutationKind.TxCommit, TransactionId = batch, Timestamp = new() { WallClockTicks = 15 } });
 
-        Assert.That(folder.Entries.TryGetValue("k", out var row) && !row.IsTombstone, Is.EqualTo(!found));
+        // The delete removed an older value of the key. A plain value that comes later loses to its stamp all the same.
+        Assert.That(folder.Entries.TryGetValue("k", out var row) && !row.IsTombstone, Is.EqualTo(!found && counter));
     }
 }

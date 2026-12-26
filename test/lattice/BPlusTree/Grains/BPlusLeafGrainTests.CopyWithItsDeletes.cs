@@ -244,6 +244,7 @@ public partial class BPlusLeafGrainTests
         [Values] bool undeclared, [Values] bool range, [Values(0, 1)] int rangeIn, [Values] bool saysDeletes, [Values] bool comesAgain, [Values] bool opensInBetween, [Values] bool byAnOlderBuild)
     {
         var (from, to) = (CounterLeaf(LatticeMergeMode.GCounter, undeclared), CounterLeaf(LatticeMergeMode.GCounter, undeclared, range, rangeIn));
+        to.Leaf.CleansUpAfter = TimeSpan.Zero;
         await from.OpenAsync();
         await to.OpenAsync();
         await from.WriteAsync(from.Key, 2);
@@ -278,7 +279,7 @@ public partial class BPlusLeafGrainTests
         for (var partition = 0; partition < 2; partition++)
         {
             foreach (var record in await LogOfAsync(to, partition))
-                Log(rebuilt.Leaf, partition, byAnOlderBuild ? record with { DeleteScope = null } : record);
+                Log(rebuilt.Leaf, partition, byAnOlderBuild ? record with { DeleteScope = null, MatchedKeys = null } : record);
         }
 
         await rebuilt.Leaf.ActivateAsync();
@@ -330,7 +331,7 @@ public partial class BPlusLeafGrainTests
         var stamp = HybridLogicalClock.Tick(await to.Leaf.Grain.GetClockAsync()) with { Counter = 100 };
         Log(to.Leaf, 1, BuildDeleteRange(to.RangeStart, to.Neighbour + "\0", stamp.WallClockTicks, treeId: MaterialiserTreeId) with
         {
-            Timestamp = stamp, ShardIndex = 2, DeleteScope = DeleteScope.NoneOpen,
+            Timestamp = stamp, ShardIndex = 2, DeleteScope = DeleteScope.NoneOpen, MatchedKeys = [to.Key],
         });
         await to.PadAsync();
         Assert.That(await to.ReadAsync(to.Key), Is.EqualTo(3), "precondition: the open leaf");

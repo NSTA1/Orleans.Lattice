@@ -275,7 +275,7 @@ write at a clock of its own is always reported, whatever its record is marked.
 ## The accumulative guard
 
 An ordinary materialised view is rebuilt from *current* source state when its
-projection version changes or when an unconstrained range delete is observed on a
+projection version changes or when a range delete that lists no keys is observed on a
 re-keyed projection (which the history projection is) - both of which would
 collapse a history timeline. A history view's registration
 carries an **accumulative** flag that changes these behaviours:
@@ -283,11 +283,11 @@ carries an **accumulative** flag that changes these behaviours:
 - **Projection-version change:** the view adopts the new version forward and keeps
   its existing rows, resuming the drain from the durable checkpoint. The worst
   case is a row-shape discontinuity at the version boundary, never data loss.
-- **Unconstrained range delete:** the maintainer records a range-tombstone marker
-  revision rather than rebuilding, because in an append-only log a range delete
-  does not erase the fact that prior values existed. A predicate-filtered range
-  delete already carries its matched keys and yields exact per-key delete
-  revisions.
+- **Range delete:** its record lists the keys it removed, and each gets a delete
+  revision. One that v10.6.0 or earlier logged without a predicate lists none. For
+  it the maintainer records a range-tombstone marker revision rather than
+  rebuilding, because in an append-only log a range delete does not erase the fact
+  that prior values existed.
 
 An explicit, operator-triggered rebuild remains the only intentional clear: it
 knowingly re-derives the view from current source state (collapsing prior

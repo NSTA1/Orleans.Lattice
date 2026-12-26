@@ -9279,6 +9279,8 @@ internal sealed partial class BPlusLeafGrain
                 // from the key-scoped projection apply below.
                 if (OwnsReplayedRecord(replayOwnership, entry.Mutation))
                 {
+                    var mutation = replayOwnership.OwnedPart(entry.Mutation);
+
                     // This entry is this leaf's own work: it either goes
                     // through ILeafProjection.Apply now, or is deferred to
                     // pass 2 where THIS leaf applies it. Either way it counts
@@ -9481,7 +9483,7 @@ internal sealed partial class BPlusLeafGrain
                         if (waitsForDeletes)
                             HoldRecentCommit(recentCommits!, new DeferredTerminal(partition, entry.Offset, entry.Mutation), deferredTerminals);
                         else
-                            deferredTerminals.Add(new DeferredTerminal(partition, entry.Offset, entry.Mutation));
+                            deferredTerminals.Add(new DeferredTerminal(partition, entry.Offset, mutation));
 
                         // Issue #2165. Recording the deferred mutation durably
                         // is what lets the ceiling advance past it: a resumed
@@ -9503,7 +9505,7 @@ internal sealed partial class BPlusLeafGrain
                         if (!TryRecordUnresolvedReplayWork(
                                 partition,
                                 entry.Offset,
-                                entry.Mutation,
+                                mutation,
                                 maxDurableUnresolvedWork,
                                 consumedBelowOffset: maxScanned,
                                 windowStartCheckpoint: checkpoint))
@@ -9578,7 +9580,7 @@ internal sealed partial class BPlusLeafGrain
                             var applyStarted = AwaitDiagnostics.StartedAt();
                             using (LatticeApplyOffsetContext.BeginScope(partition, entry.Offset))
                             {
-                                await ApplyReplayMutationAsync(entry.Mutation);
+                                await ApplyReplayMutationAsync(mutation);
                             }
 
                             if (applyStarted != 0)
@@ -9997,7 +9999,7 @@ internal sealed partial class BPlusLeafGrain
     ///     another shard's records (issue #7052). The handler iterates this
     ///     leaf's own entries only, so the call is naturally a no-op on
     ///     leaves that own no keys in the range. Replay nonetheless consumes a range disjoint from the
-    ///     leaf's bounds before it reaches the deferral decision (see
+    ///     leaf's bounds, or one that lists no key of the leaf, before it reaches the deferral decision (see
     ///     <see cref="LeafReplayOwnership.IsDisjointRangeDelete"/>, issue
     ///     #3601), so it never occupies a durable unresolved-work slot.
     /// </para>
@@ -10023,13 +10025,26 @@ internal sealed partial class BPlusLeafGrain
         ShardMap? currentShardMap) => mutation.Kind switch
     {
         MutationKind.Set or MutationKind.Delete or MutationKind.Tombstone =>
-            IsShardOwnedDuringReplay(mutation, leafShardIndex, currentShardMap)
-            && SplitBoundary.Owns(mutation.Key, lowKeyInclusive, highKeyExclusive),
+            OwnsKeyDuringReplay(mutation.Key, mutation.ShardIndex, leafShardIndex, lowKeyInclusive, highKeyExclusive, currentShardMap),
         MutationKind.DeleteRange => true,
         MutationKind.TxCommit => true,
         MutationKind.TxAbort => true,
         _ => false,
     };
+
+    /// <summary>
+    /// <see cref="ShouldApplyDuringReplay"/> for a record of <paramref name="key"/> that the shard
+    /// <paramref name="recordShardIndex"/> logged.
+    /// </summary>
+    internal static bool OwnsKeyDuringReplay(
+        string key,
+        int recordShardIndex,
+        int? leafShardIndex,
+        string? lowKeyInclusive,
+        string? highKeyExclusive,
+        ShardMap? currentShardMap) =>
+        IsShardOwnedDuringReplay(key, recordShardIndex, leafShardIndex, currentShardMap)
+        && SplitBoundary.Owns(key, lowKeyInclusive, highKeyExclusive);
 
     /// <summary>
     /// Shard-axis half of <see cref="ShouldApplyDuringReplay"/>. A
@@ -10046,7 +10061,8 @@ internal sealed partial class BPlusLeafGrain
     /// </para>
     /// </summary>
     private static bool IsShardOwnedDuringReplay(
-        in LatticeMutation mutation,
+        string key,
+        int recordShardIndex,
         int? leafShardIndex,
         ShardMap? currentShardMap)
     {
@@ -10055,11 +10071,11 @@ internal sealed partial class BPlusLeafGrain
 
         if (currentShardMap is not null)
         {
-            var slot = ShardMap.GetVirtualSlot(mutation.Key, currentShardMap.VirtualShardCount);
+            var slot = ShardMap.GetVirtualSlot(key, currentShardMap.VirtualShardCount);
             return currentShardMap.Slots[slot] == shard
-                || (mutation.ShardIndex == shard && currentShardMap.IsFoldingInto(slot, shard));
+                || (recordShardIndex == shard && currentShardMap.IsFoldingInto(slot, shard));
         }
 
-        return mutation.ShardIndex == shard;
+        return recordShardIndex == shard;
     }
 }

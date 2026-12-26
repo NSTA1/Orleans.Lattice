@@ -289,11 +289,10 @@ internal sealed partial class LatticeGrain
         ReplicationApplyScope.EnterCommitted();
         await GetRoutingAsync();
 
-        // A predicate-filtered range delete ships the explicit set of keys the
-        // authoring leaf matched. The receiver must tombstone exactly that set
-        // - never re-deriving membership from the range bounds (its stored
-        // values may differ, and re-evaluating a predicate it does not carry is
-        // impossible). Route those keys through the batched merge-apply path as
+        // A range delete ships the keys the authoring leaf removed (issue #7055).
+        // The receiver must tombstone exactly that set - never re-deriving
+        // membership from the range bounds: a key the delete did not find there
+        // may have arrived here before it. Route those keys through the batched merge-apply path as
         // tombstone items so each lands on its owning shard with the producer's
         // origin / frontier / HLC preserved bit-identically.
         if (explicitMatchedKeys is not null)

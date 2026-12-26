@@ -358,7 +358,7 @@ public partial class BPlusLeafGrainTests
             deletes.AddRange((await wal.Coordinator.ReadSliceAsync(-1, wal.NewestOffset, 10_000)).Select(static entry => entry.Mutation).Where(static record => record.Kind == MutationKind.DeleteRange));
         }
 
-        Assert.That(deletes.Single().DeleteScope!.SparedKeys, Does.Contain("m06x"));
+        Assert.That(deletes.Single().MatchedKeys, Is.Not.Empty.And.Not.Contain("m06x"));
     }
 
     /// <summary>

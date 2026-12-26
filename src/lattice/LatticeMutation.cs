@@ -7,7 +7,7 @@ namespace Orleans.Lattice;
 /// For <see cref="MutationKind.Set"/> and <see cref="MutationKind.Delete"/>
 /// the record describes a single key's post-commit LWW metadata; for
 /// <see cref="MutationKind.DeleteRange"/> it describes the half-open range
-/// <c>[StartKey, EndExclusiveKey)</c> that was tombstoned.
+/// <c>[StartKey, EndExclusiveKey)</c> in which keys were tombstoned.
 /// <para>
 /// The shape is deliberately flat (instead of embedding
 /// <c>LwwValue&lt;byte[]&gt;</c>) to keep the public extensibility contract
@@ -302,16 +302,13 @@ public readonly record struct LatticeMutation
     [Id(20)] public bool IsMerge { get; init; }
 
     /// <summary>
-    /// Explicit set of keys a predicate-filtered
-    /// <see cref="MutationKind.DeleteRange"/> matched at write time, or
-    /// <see langword="null"/> for an ordinary (unconditional) range delete.
-    /// The authoring leaf evaluates the predicate once and records the matched
-    /// keys here so replay and replication apply tombstone exactly this set
-    /// with no predicate re-evaluation - keeping recovery deterministic and
-    /// predicate-free. When <see langword="null"/> the half-open range
-    /// <c>[Key, EndExclusiveKey)</c> drives the closure as before. Defaults to
-    /// <see langword="null"/> for wire compatibility with observers persisted
-    /// before this field existed.
+    /// The keys a <see cref="MutationKind.DeleteRange"/> removed. Every record a leaf logs has
+    /// them, in several records with one stamp if they are long. Replay, replication and
+    /// views delete exactly these keys: about any other key in the range the delete says
+    /// nothing. <see langword="null"/> on every other kind, on a range delete without a
+    /// predicate that v10.6.0 or an earlier version logged, which stands for the half-open
+    /// range <c>[Key, EndExclusiveKey)</c>, and on what an observer is told of a range delete
+    /// without a predicate.
     /// </summary>
     [Id(21)] public IReadOnlyList<string>? MatchedKeys { get; init; }
 

@@ -225,8 +225,8 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
-    /// A write that runs beside a delete ends up on one side of it: deleted with the range when it
-    /// was stamped first, and otherwise kept, without what the delete removed.
+    /// A write that runs beside a delete ends up on one side of it: deleted with the key when the delete
+    /// found that and the write was stamped first, and otherwise kept, without what the delete removed.
     /// </summary>
     [Test]
     public async Task A_write_beside_a_delete_is_before_it_or_after_it(
@@ -241,8 +241,8 @@ public partial class BPlusLeafGrainTests
         var it = new DeletedBatchLeaf(mode, range, rangeIn, 1 - rangeIn) { WritesInBatches = inBatches, Undeclared = undeclared, WritesWholeValues = wholeValues };
         await LiveAsync(it, story);
         int? expected = story.EndsWith("while the delete is being logged") ? 7 : null;
-        // A single delete finds nothing to delete yet. A batch of CRDT changes is in the rows before it is logged.
-        if (!range && story.StartsWith("deleted") && !(inBatches && mode != LatticeMergeMode.LwwRegister))
+        // A delete finds nothing to delete yet. A batch of CRDT changes is in the rows before it is logged.
+        if (story.StartsWith("deleted") && !(inBatches && mode != LatticeMergeMode.LwwRegister))
             expected = 7;
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
         await it.PadAsync();
@@ -283,6 +283,7 @@ public partial class BPlusLeafGrainTests
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, 1, 1) { WritesInBatches = inBatches };
         await it.OpenAsync();
+        await it.WriteAsync(it.Key, 2);
         var held = it.Leaf.Writer!.HoldReplies = new TaskCompletionSource();
         var write = it.WriteAsync(it.Key, 7);
         it.Leaf.Writer!.HoldReplies = null;
@@ -297,10 +298,11 @@ public partial class BPlusLeafGrainTests
             Arg.Is<Dictionary<string, LwwValue<byte[]>>>(moved => moved.Count == 1 && moved[it.Key].IsTombstone), false);
     }
 
-    /// <summary>A key's first write waits for the log while a range delete passes over it, and the leaf reads its log on.</summary>
+    /// <summary>A key is written again, and that waits for the log while a range delete removes the key, and the leaf reads its log on.</summary>
     private static async Task<(TaskCompletionSource Landing, Task Write)> DeleteUnderAWriteAsync(DeletedBatchLeaf it)
     {
         await it.OpenAsync();
+        await it.WriteAsync(it.Key, 2);
         var landing = it.Leaf.Writer!.HoldAppends = new TaskCompletionSource();
         var write = it.WriteAsync(it.Key, 7);
         it.Leaf.Writer!.HoldAppends = null;
@@ -329,31 +331,6 @@ public partial class BPlusLeafGrainTests
         await it.Leaf.ActivateAsync();
 
         Assert.That(await it.ReadAsync(it.Key), Is.Null, "after it opened again");
-    }
-
-    /// <summary>
-    /// A snapshot claims a range delete once the writes that were under way have ended, failed ones
-    /// included. One that never ends holds the claim, and so the trim of the log, for two minutes.
-    /// </summary>
-    [Test]
-    public async Task A_snapshot_claims_a_range_delete_once_no_older_write_can_land(
-        [Values("waits", "landed", "failed", "never answered")] string write)
-    {
-        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, 0, 1);
-        var (landing, call) = await DeleteUnderAWriteAsync(it);
-        var delete = it.Leaf.Wal[0].NewestOffset;
-        if (write == "landed")
-            landing.SetResult();
-        if (write == "failed")
-            landing.SetException(new TimeoutException("no answer from the log"));
-        if (write is "landed" or "failed")
-            await Task.WhenAny(call);
-        if (write == "never answered")
-            it.Leaf.Grain.AgeDeletesOverWritesForTest(TimeSpan.FromMinutes(3));
-
-        await it.Leaf.Grain.CaptureSnapshotAsync();
-
-        Assert.That(it.Leaf.Stored!.SnapshotOffsetsByPartition![0], write == "waits" ? Is.LessThan(delete) : Is.EqualTo(delete));
     }
 
     /// <summary>
@@ -421,8 +398,8 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
-    /// The first change of a new counter is being logged when a range delete passes over it. The
-    /// next change finds no row to say so, and the one that is deleted must not come back with it.
+    /// A change of a counter is being logged when a range delete removes the counter, and the change
+    /// with it. The next change starts anew, and the deleted one must not come back with it.
     /// </summary>
     [Test]
     public async Task A_change_after_a_range_delete_leaves_out_an_older_one_that_lands_late(
@@ -432,6 +409,7 @@ public partial class BPlusLeafGrainTests
     {
         var it = new DeletedBatchLeaf(mode, range: true, rangeIn, readLast) { Undeclared = undeclared && !atomic, WritesWholeValues = wholeValues };
         await it.OpenAsync();
+        await it.WriteAsync(it.Key, 2);
         var answer = it.Leaf.Writer!.HoldReplies = new TaskCompletionSource();
         var older = it.WriteAsync(it.Key, 3);
         it.Leaf.Writer!.HoldReplies = null;
@@ -491,7 +469,7 @@ public partial class BPlusLeafGrainTests
         var log = it.Leaf.Wal[rangeIn];
         log.GrowTo(Math.Max(1, log.NewestOffset + 1), _ => BuildDeleteRange(it.RangeStart, it.Key + "\0", stamp.WallClockTicks, treeId: MaterialiserTreeId) with
         {
-            Timestamp = stamp, ShardIndex = 1, DeleteScope = new(),
+            Timestamp = stamp, ShardIndex = 1, DeleteScope = new(), MatchedKeys = [it.Key],
         });
         if (forwarded)
             await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Tombstone(stamp) }, isCrossShardMigration: true);
@@ -751,21 +729,23 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
-    /// A value that brings a stamp older than the range delete is deleted by it, as by a single
-    /// delete. A CRDT change is new to the leaf whatever its stamp, and is kept.
+    /// A value that brings a stamp older than the range delete is deleted by it if the delete found the
+    /// key, as by a single delete. A CRDT change is new to the leaf whatever its stamp, and is kept.
     /// </summary>
     [Test]
     public async Task A_write_that_comes_after_a_range_delete_with_an_older_stamp_opens_as_it_was(
         [Values(LatticeMergeMode.LwwRegister, LatticeMergeMode.GCounter)] LatticeMergeMode mode,
-        [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast)
+        [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast, [Values] bool found)
     {
         var it = new DeletedBatchLeaf(mode, range: true, rangeIn, readLast);
         await it.OpenAsync();
+        if (found)
+            await it.WriteAsync(it.Key, 2);
         var older = await it.Leaf.Grain.GetClockAsync();
         await it.DeleteAsync();
         using (LatticeHlcOverrideContext.With(older))
             await it.WriteAsync(it.Key, 7);
-        int? expected = mode == LatticeMergeMode.LwwRegister ? null : 7;
+        int? expected = found && mode == LatticeMergeMode.LwwRegister ? null : 7;
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected));
         await it.PadAsync();
         it.Leaf.Crash();
@@ -920,8 +900,8 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>
     /// Every leaf of a shard reads a range delete's record, whichever of them wrote it. A leaf that
-    /// holds only a prepare in the range has nothing to delete and writes none, so another leaf's
-    /// record must not speak for it.
+    /// holds only a prepare in the range has nothing to delete and writes none, and another leaf's
+    /// record names only that leaf's keys.
     /// </summary>
     [Test]
     public async Task A_range_delete_another_leaf_logged_leaves_a_batch_committed_after_it_alone(
@@ -935,7 +915,8 @@ public partial class BPlusLeafGrainTests
         wal.GrowTo(Math.Max(1, wal.NewestOffset + 1), _ => BuildDeleteRange(
             it.RangeStart, "zz", DateTimeOffset.UtcNow.UtcTicks, treeId: MaterialiserTreeId) with
         {
-            DeleteScope = otherLeafIsAbove ? new() { LowKeyInclusive = "m" } : new() { HighKeyExclusive = "b" },
+            MatchedKeys = [otherLeafIsAbove ? "zy" : it.RangeStart],
+            DeleteScope = DeleteScope.NoneOpen,
         });
         await it.CommitAsync(batch);
         await it.PadAsync();

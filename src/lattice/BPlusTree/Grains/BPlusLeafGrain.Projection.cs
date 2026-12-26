@@ -1718,26 +1718,27 @@ internal sealed partial class BPlusLeafGrain
         if (string.CompareOrdinal(startInclusive, endExclusive) >= 0)
             return;
 
-        // Tombstone every existing entry inside the range. The mutation
-        // carries one HLC for the whole batch; replays converge under LWW
-        // because the tombstone's timestamp dominates any earlier write
-        // and is dominated by any later write.
+        // A range delete is the single deletes of the keys its record lists (issue #7057).
+        // Such a key gets the tombstone also if it has no row yet: its value may be read
+        // later, from a batch's commit, or arrive again. Not if the tombstone may have been
+        // cleaned up since. A key the record does not list was
+        // not deleted, whatever its stamp says.
         //
-        // A predicate-filtered range delete carries the explicit set of
-        // matched keys (evaluated once at the authoring leaf). Replay
-        // tombstones exactly that set - never re-deriving membership from a
-        // predicate - so recovery is deterministic and independent of the
-        // value bytes this projection currently holds.
+        // The record is another shard's when it speaks of keys that have come here since.
+        // It then removes only what is known from that shard.
+        //
+        // Only v10.6.0 logs a range delete without a predicate and lists no keys. It then
+        // stands for every row in the range that is older.
         List<string>? toRewrite = null;
-        var matchedKeys = mutation.MatchedKeys;
-        if (matchedKeys is not null)
+        if (mutation.MatchedKeys is { } matchedKeys)
         {
+            var isOwn = !IsOtherShards(mutation);
             foreach (var key in matchedKeys)
             {
                 if (string.CompareOrdinal(key, startInclusive) < 0
                     || string.CompareOrdinal(key, endExclusive) >= 0)
                     continue;
-                if (Cache.TryGetRow(key, out _))
+                if (Cache.TryGetRow(key, out _) || (isOwn && DeclaresKey(key) && !MayHaveBeenCleanedUp(mutation.Timestamp)))
                     (toRewrite ??= []).Add(key);
             }
         }
@@ -1779,8 +1780,7 @@ internal sealed partial class BPlusLeafGrain
 
                 foreach (var (key, _) in Cache.EnumerateRange(from, to))
                 {
-                    if (mutation.DeleteScope?.Covers(mutation, key) != false)
-                        (toRewrite ??= []).Add(key);
+                    (toRewrite ??= []).Add(key);
                 }
             }
         }
@@ -1806,13 +1806,10 @@ internal sealed partial class BPlusLeafGrain
         }
 
         CancelPreparesSettledBefore(mutation, tombstone);
-        // Only this shard's: another's stamp is from a clock that this leaf's writes do not follow.
-        if (mutation.DeleteScope is not null && matchedKeys is null && !IsOtherShards(mutation))
-        {
+        // Only this shard's: another's stamp is from a clock that this leaf's writes do not follow. So is
+        // that of a delete that was merged in, and the running leaf did not remember it either.
+        if (mutation.DeleteScope is not null && !mutation.IsMerge && !IsOtherShards(mutation))
             RememberDelete(mutation, tombstone);
-            if (LatticeApplyOffsetContext.Current is { } offset)
-                HoldClaimBelowDelete(LatticeApplyOffsetContext.CurrentPartition ?? 0, offset);
-        }
 
         AdvanceProjectionClock(mutation.Timestamp);
     }
@@ -1883,6 +1880,16 @@ internal sealed partial class BPlusLeafGrain
         RemoveEntry(mutation.Key);
         AdvanceProjectionClock(mutation.Timestamp);
     }
+
+    /// <summary>
+    /// Whether the tombstones of a delete stamped <paramref name="stamp"/> are old enough to have been cleaned up.
+    /// The record of that is in the key's own log partition, and an opening that has read further there does not see it.
+    /// A tombstone that came back would be taken for a newer delete of this shard's, and a copy that a shard move
+    /// brings would be refused.
+    /// </summary>
+    private bool MayHaveBeenCleanedUp(HybridLogicalClock stamp) =>
+        _options?.TombstoneGracePeriod is { } grace && grace != Timeout.InfiniteTimeSpan
+        && DateTimeOffset.UtcNow.UtcTicks - stamp.WallClockTicks >= grace.Ticks;
 
     private void AdvanceProjectionClock(HybridLogicalClock incoming)
     {

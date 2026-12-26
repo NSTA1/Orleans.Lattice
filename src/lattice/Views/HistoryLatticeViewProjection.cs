@@ -28,10 +28,10 @@ namespace Orleans.Lattice;
 /// runtime-tunable policy).
 /// </para>
 /// <para>
-/// <b>Range deletes.</b> A predicate-filtered range delete carries
+/// <b>Range deletes.</b> A range delete's record carries
 /// <see cref="LatticeMutation.MatchedKeys"/> and lowers to one exact
-/// <see cref="HistoryRowKind.Delete"/> revision per matched key. An unconstrained
-/// range delete emits a <see cref="ViewWriteKind.RangeReconcile"/>; on an
+/// <see cref="HistoryRowKind.Delete"/> revision per matched key. One without a
+/// predicate that an older version logged lists no keys and emits a <see cref="ViewWriteKind.RangeReconcile"/>; on an
 /// accumulative history view the maintainer records it as a
 /// <see cref="HistoryRowKind.RangeTombstone"/> marker rather than rebuilding,
 /// because in an append-only log a range delete does not erase the fact that
@@ -78,7 +78,7 @@ public sealed class HistoryLatticeViewProjection : ILatticeViewProjection
             case MutationKind.DeleteRange:
                 if (mutation.MatchedKeys is { Count: > 0 } matched)
                 {
-                    // Predicate-filtered: each matched key gets an exact per-key
+                    // Each matched key gets an exact per-key
                     // delete revision, re-keyed by its own HLC suffix.
                     foreach (var key in matched)
                     {
@@ -94,7 +94,7 @@ public sealed class HistoryLatticeViewProjection : ILatticeViewProjection
                     yield break;
                 }
 
-                // Unconstrained: the maintainer records a range-tombstone marker
+                // From an older version: the maintainer records a range-tombstone marker
                 // for an accumulative view (it does not rebuild). RangeReconcile is
                 // the signal; the EndKey bounds the swept range.
                 yield return ViewWrite.RangeReconcile(mutation.Key, mutation.EndExclusiveKey, mutation.Timestamp);

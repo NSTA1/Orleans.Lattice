@@ -25,7 +25,7 @@ namespace Orleans.Lattice.Views;
 /// (a replication-apply merge envelope included: the receiver resolves it by the
 /// same last-writer-wins rule): a CRDT delta is folded rather than replaced, and an
 /// accumulative (history) view records every revision by design, so it keeps
-/// them all. An unconstrained key-preserving range delete is lowered to exact
+/// them all. A key-preserving range delete that lists no keys is lowered to exact
 /// per-key deletes by <see cref="ApplyRangeDeleteAgainstSourceAsync"/>.
 /// </para>
 /// </summary>

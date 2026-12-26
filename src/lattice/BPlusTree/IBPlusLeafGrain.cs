@@ -252,10 +252,9 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     /// <para>
     /// When <paramref name="predicate"/> is non-<see langword="null"/> the leaf
     /// tombstones only the in-range live keys whose value satisfies the
-    /// predicate (evaluated once, here, at write time) and records the matched
-    /// key set on <see cref="RangeDeleteResult.MatchedKeys"/> and in the WAL
-    /// record, so replay and replication reproduce exactly that set without
-    /// re-evaluating the predicate.
+    /// predicate (evaluated once, here, at write time) and also reports them
+    /// on <see cref="RangeDeleteResult.MatchedKeys"/>. The WAL record lists the
+    /// tombstoned keys in either case, so replay and replication reproduce exactly that set.
     /// </para>
     /// </summary>
     Task<RangeDeleteResult> DeleteRangeAsync(string startInclusive, string endExclusive, LatticePredicateNode? predicate = null);

@@ -36,7 +36,7 @@ public partial class BPlusLeafGrainTests
             expected[key] = mode == LatticeMergeMode.GCounter ? expected.GetValueOrDefault(key) + 1 : i % 100;
             if (withRangeDeletes && i % 500 == 250)
             {
-                log[^1].Add(BuildDeleteRange(keys[0], keys[0] + "\0", hlcPhysical: ++clock, treeId: MaterialiserTreeId) with { DeleteScope = new() });
+                log[^1].Add(BuildDeleteRange(keys[0], keys[0] + "\0", hlcPhysical: ++clock, treeId: MaterialiserTreeId) with { DeleteScope = new(), MatchedKeys = [keys[0]] });
                 expected[keys[0]] = 0;
             }
         }

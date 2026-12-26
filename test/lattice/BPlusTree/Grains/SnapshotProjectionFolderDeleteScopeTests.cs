@@ -38,9 +38,8 @@ public sealed class SnapshotProjectionFolderDeleteScopeTests
             Key = "k",
             EndExclusiveKey = range ? "l" : null,
             Timestamp = Hlc(20),
-            DeleteScope = !batchWasOpen ? DeleteScope.NoneOpen
-                : counter ? new() { OpenBatches = [batch] }
-                : range ? new() { SparedKeys = ["k"] } : DeleteScope.NoneOpen,
+            MatchedKeys = range ? [batchWasOpen && !counter ? "ka" : "k"] : null,
+            DeleteScope = batchWasOpen && counter ? new() { OpenBatches = [batch] } : DeleteScope.NoneOpen,
         };
         var commit = new LatticeMutation { TreeId = TreeId, Kind = MutationKind.TxCommit, TransactionId = batch, Timestamp = Hlc(15) };
 
@@ -78,7 +77,8 @@ public sealed class SnapshotProjectionFolderDeleteScopeTests
             Key = "k",
             EndExclusiveKey = range ? "l" : null,
             Timestamp = Hlc(20),
-            DeleteScope = new() { SparedKeys = ["k"] },
+            MatchedKeys = range ? ["ka"] : null,
+            DeleteScope = range ? DeleteScope.NoneOpen : new() { SparedKeys = ["k"] },
         });
         folder.Apply(Change(5, 25));
 

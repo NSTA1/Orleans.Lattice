@@ -365,11 +365,11 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
-    /// A matched key this projection has never seen is skipped rather than
-    /// creating a tombstone row for it, so replay does not manufacture entries.
+    /// A listed key this projection has not seen gets a tombstone too: its value can
+    /// still be read from the log, or arrive again with its old stamp (issue #7057).
     /// </summary>
     [Test]
-    public async Task Apply_delete_range_with_matched_keys_skips_keys_absent_from_this_projection()
+    public async Task Apply_delete_range_leaves_a_tombstone_for_a_listed_key_without_a_row()
     {
         var grain = CreateGrain();
         var projection = AsProjection(grain);
@@ -384,10 +384,7 @@ public partial class BPlusLeafGrainTests
         Assert.Multiple(() =>
         {
             Assert.That(a, Is.Null);
-            Assert.That(
-                absent,
-                Is.Null,
-                "replay must not manufacture a tombstone row for a key this leaf never held");
+            Assert.That(absent?.IsTombstone, Is.True);
         });
     }
 

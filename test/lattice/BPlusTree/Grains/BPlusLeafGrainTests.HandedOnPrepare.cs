@@ -24,8 +24,6 @@ public partial class BPlusLeafGrainTests
         [Values("handed on, deleted", "deleted, handed on", "handed on twice, deleted", "handed on, deleted, handed on")] string story,
         [ValueSource(nameof(WaysToReadTheLog))] string how, [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast)
     {
-        if (mode == LatticeMergeMode.LwwRegister && story == "deleted, handed on" && how != "opens from the log")
-            Assert.Ignore("the delete is read again over the value that came after it, known as #7043");
         var it = new DeletedBatchLeaf(mode, range: true, rangeIn, readLast);
         await it.OpenAsync();
         var first = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
@@ -154,8 +152,6 @@ public partial class BPlusLeafGrainTests
     public async Task What_a_batch_of_another_cluster_brought_is_deleted_only_by_a_range_delete_that_came_later(
         [Values] bool deletedLater, [ValueSource(nameof(WaysToReadTheLog))] string how, [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast)
     {
-        if (!deletedLater && how != "opens from the log")
-            Assert.Ignore("the delete is read again over the value that came after it, known as #7057");
         var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, rangeIn, readLast);
         await it.OpenAsync();
         var stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());

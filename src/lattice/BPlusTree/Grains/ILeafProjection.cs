@@ -42,7 +42,8 @@ internal interface ILeafProjection
     /// The mutation to apply. <see cref="MutationKind.Set"/> merges a
     /// live <c>LwwValue</c> for <see cref="LatticeMutation.Key"/>;
     /// <see cref="MutationKind.Delete"/> merges a tombstone for the same
-    /// key; <see cref="MutationKind.DeleteRange"/> tombstones every
+    /// key; <see cref="MutationKind.DeleteRange"/> tombstones the keys in
+    /// <see cref="LatticeMutation.MatchedKeys"/>, or, if an older version logged none, every
     /// existing entry whose key falls in
     /// <c>[<see cref="LatticeMutation.Key"/>, <see cref="LatticeMutation.EndExclusiveKey"/>)</c>.
     /// All metadata (timestamp, expiry, origin cluster, vector clock) is

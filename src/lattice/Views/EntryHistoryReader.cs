@@ -223,7 +223,7 @@ internal static class EntryHistoryReader
     /// <summary>
     /// Whether a retained write-ahead-log <paramref name="mutation"/> is a revision
     /// of <paramref name="key"/>: an exact-key point write/delete, or a range delete
-    /// that covers the key (by its matched-key set when predicate-filtered, else by
+    /// that covers the key (by its matched-key set, or, if an older version logged none, by
     /// its half-open range). Transaction-terminal and other non-revision kinds never
     /// match.
     /// </summary>

@@ -40,10 +40,10 @@ namespace Orleans.Lattice;
 /// </para>
 /// <para>
 /// <b>Range deletes.</b> A <see cref="MutationKind.DeleteRange"/> that carries
-/// <see cref="LatticeMutation.MatchedKeys"/> (predicate-filtered deletes do) is
+/// <see cref="LatticeMutation.MatchedKeys"/> is
 /// lowered to one exact per-key <see cref="ViewWriteKind.Delete"/> per matched
-/// source key, re-keyed as usual. An unconstrained range delete (no matched
-/// keys) is lowered to a single <see cref="ViewWriteKind.RangeDelete"/> for a
+/// source key, re-keyed as usual. One without them, which only an older version
+/// logs, is lowered to a single <see cref="ViewWriteKind.RangeDelete"/> for a
 /// key-preserving view - the view's slice of the range is exactly the affected
 /// entries - or a <see cref="ViewWriteKind.RangeReconcile"/> for a re-keyed
 /// view, whose scattered view keys cannot be recovered without a reverse index.
@@ -220,8 +220,8 @@ public sealed class PredicateLatticeViewProjection : ILatticeViewProjection
                 break;
 
             case MutationKind.DeleteRange:
-                // A range delete that records the exact matched keys (the
-                // predicate-filtered case) lowers to one precise per-key delete
+                // A range delete that records the exact keys it removed lowers
+                // to one precise per-key delete
                 // per matched source key, re-keyed as usual - exact for any view
                 // shape, no predicate re-evaluation.
                 if (mutation.MatchedKeys is { Count: > 0 } matched)
@@ -234,7 +234,7 @@ public sealed class PredicateLatticeViewProjection : ILatticeViewProjection
                     yield break;
                 }
 
-                // An unconstrained range delete (no matched-key set) needs the
+                // One of an older version (no matched-key set) needs the
                 // whole range removed. EndExclusiveKey is required to bound it;
                 // without it there is nothing actionable.
                 if (string.IsNullOrEmpty(mutation.EndExclusiveKey))

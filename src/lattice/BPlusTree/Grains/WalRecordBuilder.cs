@@ -135,6 +135,34 @@ internal static class WalRecordBuilder
     }
 
     /// <summary>
+    /// How many bytes of keys one range delete's record lists. An Azure Table row takes 64 KiB, and a
+    /// larger record would fail with the whole batch it is stored in.
+    /// </summary>
+    internal const int MaxListedKeyBytes = 32 * 1024;
+
+    /// <summary>
+    /// The keys of a range delete, one list for each record. The records carry the same stamp. If the leaf
+    /// stops between two of them the delete has not been answered, and is repeated.
+    /// </summary>
+    internal static IEnumerable<List<string>> ListsForDeleteRange(List<string> keys)
+    {
+        var (from, bytes) = (0, 0);
+        for (var i = 0; i < keys.Count; i++)
+        {
+            var size = System.Text.Encoding.UTF8.GetByteCount(keys[i]);
+            if (i > from && bytes + size > MaxListedKeyBytes)
+            {
+                yield return keys.GetRange(from, i - from);
+                (from, bytes) = (i, 0);
+            }
+
+            bytes += size;
+        }
+
+        yield return from == 0 ? keys : keys.GetRange(from, keys.Count - from);
+    }
+
+    /// <summary>
     /// Builds a <see cref="WalRecord"/> for a producer-side typed CRDT
     /// delta-apply commit. Unlike <see cref="ForSet"/>, the delta-apply
     /// path carries the typed delta bytes in <see cref="WalRecord.Delta"/>

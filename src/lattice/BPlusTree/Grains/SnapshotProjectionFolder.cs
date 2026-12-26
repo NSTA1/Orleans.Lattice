@@ -514,15 +514,16 @@ internal sealed class SnapshotProjectionFolder(
             return;
 
         List<string>? toRewrite = null;
-        var matchedKeys = mutation.MatchedKeys;
-        if (matchedKeys is not null)
+        if (mutation.MatchedKeys is { } matchedKeys)
         {
+            // Mirrors the live leaf (issue #7057): a listed key gets the tombstone also without a row.
+            var isOwn = !IsOtherShards(mutation);
             foreach (var key in matchedKeys)
             {
                 if (string.CompareOrdinal(key, startInclusive) < 0
                     || string.CompareOrdinal(key, endExclusive) >= 0)
                     continue;
-                if (_entries.ContainsKey(key))
+                if (isOwn || _entries.ContainsKey(key))
                     (toRewrite ??= []).Add(key);
             }
         }
@@ -534,8 +535,7 @@ internal sealed class SnapshotProjectionFolder(
                     continue;
                 if (string.CompareOrdinal(key, endExclusive) >= 0)
                     break;
-                if (mutation.DeleteScope?.Covers(mutation, key) != false)
-                    (toRewrite ??= []).Add(key);
+                (toRewrite ??= []).Add(key);
             }
         }
 
@@ -590,7 +590,7 @@ internal sealed class SnapshotProjectionFolder(
     }
 
     /// <summary>
-    /// The order the deferred records are applied in: range deletes that say what they left alone
+    /// The order the deferred records are applied in: range deletes that say which batches were open
     /// first, then the rest as read. See <see cref="DeleteScope"/>.
     /// </summary>
     public static List<LatticeMutation> InApplyOrder(List<LatticeMutation> deferred) =>

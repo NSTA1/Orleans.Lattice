@@ -79,6 +79,9 @@ public partial class BPlusLeafGrainTests
         internal bool AsyncSplits { get; init; } = true;
         internal TimeSpan WaitBudget { get; init; } = LatticeOptions.DefaultLeafReplayBarrierWaitBudget;
         internal int Cap { get; init; } = LatticeOptions.DefaultMaxDurableUnresolvedReplayWork;
+
+        /// <summary>How old a tombstone has to be before the tree cleans it up.</summary>
+        internal TimeSpan CleansUpAfter { get; set; } = new LatticeOptions().TombstoneGracePeriod;
         internal TimeSpan PersistInterval { get; init; } = TimeSpan.Zero;
 
         /// <summary>The leaf appends its own writes to <see cref="Wal"/>.</summary>
@@ -311,6 +314,7 @@ public partial class BPlusLeafGrainTests
                     MaxLeafBytes = MaxLeafBytes,
                     LeafReplayBarrierWaitBudget = WaitBudget,
                     MaxDurableUnresolvedReplayWork = Cap,
+                    TombstoneGracePeriod = CleansUpAfter,
                     AsyncLeafSplitCompletion = AsyncSplits,
                 },
                 maxLeafKeys: MaxLeafKeys,

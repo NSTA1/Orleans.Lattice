@@ -210,8 +210,8 @@ internal interface IReplicationApplyGrain : IGrainWithStringKey
     /// <see cref="LatticeVectorClockContext"/>.
     /// </param>
     /// <param name="explicitMatchedKeys">
-    /// The explicit set of keys a predicate-filtered range delete matched at
-    /// the authoring cluster, or <c>null</c> for an unconditional range delete.
+    /// The keys the range delete removed at the authoring cluster, or <c>null</c> for
+    /// one without a predicate that an older version logged there.
     /// When non-<c>null</c> the receiver tombstones exactly this set (each key
     /// routed to its owning shard) instead of re-deriving membership from the
     /// range bounds, so a conditional delete reproduces the producer's tombstone

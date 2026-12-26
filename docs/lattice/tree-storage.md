@@ -75,7 +75,7 @@ Every mutation appends exactly one encoded `WalRecord` to the tree's WAL - to on
 - An optional dependency summary (`VersionVector?`), stamped from the same frontier as the vector clock below whenever a write carries one.
 - The mutation kind and the declared merge mode (omitted from the bytes for the default last-writer-wins mode). The tree id is not stored: it is stripped on encode and recovered from the row's storage context.
 - An optional vector-clock frontier (`VersionVector?`), stamped on causal-plus and replicated writes.
-- For a range delete, the exclusive end key (and, for a predicate-filtered range delete, the keys the predicate matched); for a CRDT merge-mode key, the typed delta bytes, carried instead of a full value.
+- For a range delete, the exclusive end key and the keys it removed, in several records if they are longer than 32 KiB; for a CRDT merge-mode key, the typed delta bytes, carried instead of a full value.
 - The authoring shard index and merge, backstop, category, migrated, and carried-stamp markers, plus atomic-write and cross-tree transaction metadata (transaction id, batch position, participants) on saga records.
 - Orleans framing (~30-40 bytes).
 

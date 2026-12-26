@@ -563,11 +563,11 @@ A source `DeleteRange` is lowered to view writes by its matched-key set:
 
 | Source range delete | Key-preserving view | Re-keyed view |
 |---------------------|---------------------|---------------|
-| Carries `MatchedKeys` (predicate-filtered deletes do) | One exact per-key delete per matched key | Each matched source key re-keyed, then deleted |
-| No `MatchedKeys` (unconstrained delete) | One view-side range delete over `[start, end)` - exact, because the view key equals the source key | A full rebuild, because the deleted source keys' view keys cannot be recovered without a reverse index |
+| Carries `MatchedKeys` (every one that this version logs does) | One exact per-key delete per matched key | Each matched source key re-keyed, then deleted |
+| No `MatchedKeys` (an unfiltered delete that an older version logged) | One view-side range delete over `[start, end)` - exact, because the view key equals the source key | A full rebuild, because the deleted source keys' view keys cannot be recovered without a reverse index |
 
-Supplying `MatchedKeys` (the default for predicate-filtered deletes) is the way
-to get exact per-key retraction on a re-keyed view and avoid the rebuild.
+A range delete's record lists the keys it removed, so a view retracts exactly
+these. A key written after the delete stays, in the view as in the source.
 
 ## Aggregation views
 
@@ -1310,10 +1310,9 @@ cost. See [Durable per-key history views](history-views.md).
 - **WAL provider required.** Views tail the commit log, so a WAL-backed lattice
   must be registered (`AddLattice` supplies an in-memory baseline; a durable WAL
   provider such as the Azure Table package can replace it).
-- **Unconstrained range delete on a re-keyed view rebuilds.** A `DeleteRange`
-  without `MatchedKeys` against a re-keyed view escalates to a full rebuild.
-  Predicate-filtered range deletes (which carry `MatchedKeys`) retract exactly
-  and do not rebuild.
+- **An older version's range delete rebuilds a re-keyed view.** An unfiltered
+  range delete that v10.6.0 or earlier logged does not list its keys, and
+  escalates to a full rebuild. Later ones retract exactly and do not rebuild.
 - **Single-projection filter and aggregation views.** Each view is maintained by
   one filter / re-project or aggregation projection.
 - **Atomic apply does not carry TTL.** A committed atomic batch's view entries

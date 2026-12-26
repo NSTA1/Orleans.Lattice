@@ -387,20 +387,15 @@ public readonly record struct WalRecord
     [Id(22)] public MutationCategory Category { get; init; }
 
     /// <summary>
-    /// Explicit set of keys a predicate-filtered
-    /// <see cref="MutationKind.DeleteRange"/> matched at write time, or
-    /// <see langword="null"/> for an ordinary (unconditional) range delete.
+    /// The keys a <see cref="MutationKind.DeleteRange"/> removed, or <see langword="null"/> on a
+    /// record of another kind.
     /// <para>
-    /// A predicate-filtered range delete is not a pure
-    /// "tombstone <c>[Key, EndExclusiveKey)</c>" closure: the authoring leaf
-    /// evaluates the predicate <b>once</b> against each candidate value and
-    /// records the matched keys here, so replay and replication apply tombstone
-    /// exactly this set with no predicate re-evaluation. This keeps recovery
-    /// deterministic and lets receivers - whose stored values may differ -
-    /// reproduce the identical tombstone set. When <see langword="null"/> the
-    /// range bounds drive the closure exactly as before, so entries persisted
-    /// before this slot existed (and every non-predicate range delete) decode
-    /// unchanged. Strictly additive on the wire.
+    /// The authoring leaf lists the keys it found (issue #7057), and evaluates a predicate
+    /// <b>once</b>, so replay and replication tombstone exactly these keys, whatever they hold
+    /// themselves. A long list is spread over several records with the same stamp
+    /// (<see cref="WalRecordBuilder.MaxListedKeyBytes"/>). <see langword="null"/> on a range delete
+    /// without a predicate that v10.6.0 or an earlier version logged: the range bounds then drive
+    /// the closure.
     /// </para>
     /// </summary>
     [Id(23)] public IReadOnlyList<string>? MatchedKeys { get; init; }

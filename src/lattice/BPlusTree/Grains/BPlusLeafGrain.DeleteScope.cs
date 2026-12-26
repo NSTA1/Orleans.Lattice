@@ -39,8 +39,7 @@ internal sealed partial class BPlusLeafGrain
         return prepare;
     }
 
-    private bool HoldsPrepares => _pendingTx is { Count: > 0 } || _preparesBeingLogged is { Count: > 0 } || _shadowedSagas is { Count: > 0 }
-        || _openElsewhere is { Count: > 0 };
+    private bool HoldsPrepares => _pendingTx is { Count: > 0 } || _preparesBeingLogged is { Count: > 0 } || _shadowedSagas is { Count: > 0 };
 
     /// <summary>What the delete of one key has to record. Call as it is stamped, with no await between.</summary>
     private DeleteScope ScopeOfDelete(string key, HybridLogicalClock stamp)
@@ -49,7 +48,7 @@ internal sealed partial class BPlusLeafGrain
             return new() { SparedKeys = [key] };
         if (!HoldsPrepares && _carriedPreparesUpTo is null)
             return DeleteScope.NoneOpen;
-        return WithOpenBatches(new() { CarriedPreparesUpTo = CaptureCarriedPreparesUpTo() }, new() { Kind = MutationKind.Delete, Key = key });
+        return WithOpenBatches(new() { CarriedPreparesUpTo = CaptureCarriedPreparesUpTo() }, new HashSet<string> { key });
     }
 
     /// <summary>
@@ -61,93 +60,77 @@ internal sealed partial class BPlusLeafGrain
         IsCrdtRow(key) && Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && row.Timestamp >= stamp;
 
     /// <summary>
-    /// The same for a range delete that removes <paramref name="deleted"/>, in key order. A key
-    /// may still lie here outside the declared span, so the bounds take in every deleted one.
+    /// The same for a range delete that removes <paramref name="deleted"/>.
     /// </summary>
-    private DeleteScope ScopeOfRangeDelete(
-        string startInclusive, string endExclusive, List<string> deleted, bool predicated, bool someOutlive, HybridLogicalClock stamp)
+    private DeleteScope ScopeOfRangeDelete(List<string> deleted)
     {
-        var (low, high) = (state.State.LowKeyInclusive, state.State.HighKeyExclusive);
-        if (low is not null && string.CompareOrdinal(deleted[0], low) < 0)
-            low = deleted[0];
-        if (high is not null && string.CompareOrdinal(deleted[^1], high) >= 0)
-            high = deleted[^1] + "\0";
-        var scope = new DeleteScope { LowKeyInclusive = low, HighKeyExclusive = high, CarriedPreparesUpTo = CaptureCarriedPreparesUpTo() };
-        if (HoldsPrepares)
-        {
-            scope = WithOpenBatches(scope, new()
-            {
-                Kind = MutationKind.DeleteRange,
-                Key = startInclusive,
-                EndExclusiveKey = endExclusive,
-                MatchedKeys = predicated ? deleted : null,
-            });
-        }
-
-        if (someOutlive)
-        {
-            string[] outliving = [.. deleted.Where(key => IsOutlivedByCrdtRow(key, stamp))];
-            if (outliving.Length > 0)
-                scope = scope with { SparedKeys = [.. scope.SparedKeys ?? [], .. outliving] };
-        }
-
-        return scope;
+        if (!HoldsPrepares && _carriedPreparesUpTo is null)
+            return DeleteScope.NoneOpen;
+        return WithOpenBatches(new() { CarriedPreparesUpTo = CaptureCarriedPreparesUpTo() }, deleted.ToHashSet(StringComparer.Ordinal));
     }
 
-    private DeleteScope WithOpenBatches(DeleteScope scope, in LatticeMutation delete)
+    /// <summary>
+    /// Names the undecided batches with a CRDT change on one of the deleted <paramref name="keys"/>. What a
+    /// batch prepared for a key without a value needs no word, since the delete does not name that key.
+    /// </summary>
+    private DeleteScope WithOpenBatches(DeleteScope scope, IReadOnlySet<string> keys)
     {
         HashSet<Guid>? batches = null;
-        HashSet<string>? spared = null;
-        var now = DateTimeOffset.UtcNow.UtcTicks;
-        foreach (var (batch, prepared) in _pendingTx ?? [])
+        foreach (var (batch, _) in _pendingTx ?? [])
         {
-            var deltas = _pendingTxDeltas?.GetValueOrDefault(batch);
-            foreach (var key in prepared.Keys)
-            {
-                if (!scope.Covers(delete, key))
-                    continue;
-                if (deltas?.ContainsKey(key) == true)
-                    (batches ??= []).Add(batch);
-                else if (!HasLiveRow(key))
-                    (spared ??= []).Add(key);
-            }
+            if (_pendingTxDeltas?.GetValueOrDefault(batch)?.Keys.Any(keys.Contains) == true)
+                (batches ??= []).Add(batch);
         }
 
+        // Whether one that is being logged carries a CRDT change is not known yet.
         foreach (var prepare in _preparesBeingLogged ?? [])
         {
-            // Whether it carries a CRDT change is not known yet, so it is recorded both ways.
-            foreach (var key in prepare.Keys)
-            {
-                if (!scope.Covers(delete, key))
-                    continue;
+            if (prepare.Keys.Any(keys.Contains))
                 (batches ??= []).Add(prepare.Batch);
-                if (!HasLiveRow(key))
-                    (spared ??= []).Add(key);
-            }
         }
 
         // Of a batch still open on the leaf the key came from, only the marker is here. What it
         // prepared arrives with its commit, after this delete.
         foreach (var (key, open) in _shadowedSagas ?? [])
         {
-            if (!scope.Covers(delete, key))
-                continue;
-            (batches ??= []).UnionWith(open);
-            if (!HasLiveRow(key))
-                (spared ??= []).Add(key);
+            if (keys.Contains(key))
+                (batches ??= []).UnionWith(open);
         }
 
-        // Not by batch: one that has ended here since would bring back what it added to a counter.
-        // A change that arrives later needs no name, since its record is read again and added then.
-        foreach (var key in _openElsewhere?.Keys ?? Enumerable.Empty<string>())
+        return batches is null ? scope : scope with { OpenBatches = [.. batches] };
+    }
+
+    /// <summary>
+    /// Applies the batches that are decided as committed and whose end has not arrived here yet, before
+    /// a delete of a key they wrote (issue #7136). A read shows their values already, so a delete that
+    /// comes now has to find them. Asks only if such a batch is open here.
+    /// </summary>
+    private async Task ApplyDecidedBatchesAsync(string startInclusive, string? endExclusive)
+    {
+        await AwaitReplayBarrierAsync();
+        if (_pendingTx is not { Count: > 0 } pending)
+            return;
+
+        Guid[] batches = [.. pending.Where(batch => batch.Value.Keys.Any(Reaches)).Select(static batch => batch.Key)];
+        foreach (var batch in batches)
         {
-            if (scope.Covers(delete, key) && !HasLiveRow(key))
-                (spared ??= []).Add(key);
+            TxStatus status;
+            try
+            {
+                status = await ResolvePendingStatusForTerminalAsync(batch);
+            }
+            catch (Exception ex) when (TxRegistryTransportFault.IsTransportFailure(ex))
+            {
+                throw LatticeTransactionOutcomeUnavailableException.Create(state.State.TreeId ?? string.Empty, startInclusive, 1, [batch], ex);
+            }
+
+            if (status == TxStatus.Committed)
+                await ApplyTxTerminalAsync(batch, committed: true);
         }
 
-        return scope with { OpenBatches = batches?.ToArray(), SparedKeys = delete.Kind == MutationKind.Delete ? null : spared?.ToArray() };
-
-        bool HasLiveRow(string key) => Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && !row.IsExpired(now);
+        bool Reaches(string key) => endExclusive is null
+            ? key == startInclusive
+            : string.CompareOrdinal(key, startInclusive) >= 0 && string.CompareOrdinal(key, endExclusive) < 0;
     }
 
     /// <summary>
@@ -257,7 +240,7 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// Settles the range deletes still held back on the keys of a batch whose commit is about to be
     /// applied, so that the order between the two is right although the deletes come later. What
-    /// the batch then leaves in a row, such a delete must not remove.
+    /// the batch then adds to a row is newer than such a delete, which leaves it alone.
     /// </summary>
     private void SettleHeldRangeDeletesFor(Guid batch, List<DeferredTerminal> held)
     {
@@ -270,7 +253,6 @@ internal sealed partial class BPlusLeafGrain
             if (!IsScoped(delete))
                 continue;
 
-            List<string>? spared = null;
             _appliesOtherShardsRecord = IsOtherShards(delete);
             var tombstone = LwwValue<byte[]>.Tombstone(delete.Timestamp) with
             {
@@ -288,35 +270,15 @@ internal sealed partial class BPlusLeafGrain
                     continue;
                 if (WasSettledBefore(delete, batch, key, value))
                     CancelPrepare(batch, key, MarkedAsItsRow(key, delete, tombstone));
-                else if (isChange ? !hasRow || row.Timestamp < delete.Timestamp : hasRow && !row.IsTombstone)
+                else if (!isChange || !hasRow || row.Timestamp < delete.Timestamp)
                     MergeIntoProjection(key, MarkedAsItsRow(key, delete, tombstone));
-                else if (!isChange)
-                    (spared ??= []).Add(key);
             }
 
             _appliesOtherShardsRecord = false;
-            if (spared is not null)
-                SpareFromHeldDelete(held, i, spared);
         }
     }
 
-    /// <summary>The held range delete leaves these keys alone, also after an interruption.</summary>
-    private void SpareFromHeldDelete(List<DeferredTerminal> held, int index, List<string> keys)
-    {
-        var (partition, offset) = (held[index].Partition, held[index].Offset);
-        var delete = held[index].Mutation;
-        var scope = delete.DeleteScope!;
-        delete = delete with { DeleteScope = scope with { SparedKeys = [.. scope.SparedKeys ?? [], .. keys] } };
-        held[index] = new DeferredTerminal(partition, offset, delete);
-        var work = state.State.UnresolvedReplayWork;
-        for (var i = 0; i < (work?.Count ?? 0); i++)
-        {
-            if (work![i].Partition == partition && work[i].Offset == offset)
-                work[i] = work[i] with { Mutation = delete };
-        }
-    }
-
-    /// <summary>The order pass 2 applies the held-back records in: range deletes that say what they left alone first.</summary>
+    /// <summary>The order pass 2 applies the held-back records in: range deletes that say which batches were open first.</summary>
     private static List<DeferredTerminal> InApplyOrder(List<DeferredTerminal> held) =>
         held.Exists(static t => IsScoped(t.Mutation))
             ? [.. held.Where(static t => IsScoped(t.Mutation)), .. held.Where(static t => !IsScoped(t.Mutation))]

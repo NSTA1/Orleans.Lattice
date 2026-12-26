@@ -149,6 +149,7 @@ internal sealed partial class BPlusLeafGrain
                 {
                     applied++;
                     _replayEntriesAppliedThisActivation++;
+                    mutation = ownership.OwnedPart(mutation);
                     if (mutation.Kind is MutationKind.TxCommit or MutationKind.TxAbort or MutationKind.DeleteRange)
                     {
                         deferredTerminals.Add(new DeferredTerminal(partition, entry.Sequence, mutation));

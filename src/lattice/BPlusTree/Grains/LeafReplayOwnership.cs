@@ -101,7 +101,34 @@ internal readonly struct LeafReplayOwnership
     /// </summary>
     public bool IsDisjointRangeDelete(in LatticeMutation mutation) =>
         mutation.Kind == MutationKind.DeleteRange
-        && !RangeOverlaps(mutation.Key, mutation.EndExclusiveKey, _lowKeyInclusive, _highKeyExclusive);
+        && (!RangeOverlaps(mutation.Key, mutation.EndExclusiveKey, _lowKeyInclusive, _highKeyExclusive)
+            || OwnedPart(mutation).MatchedKeys is { Count: 0 });
+
+    /// <summary>
+    /// <paramref name="mutation"/> with only those of its listed keys that this leaf owns, by the rule for a
+    /// single delete. Every leaf reads a range delete's record, and it is the single deletes of the keys it
+    /// lists (issue #7057). Without a shard map, another shard's record keeps every key in the leaf's range:
+    /// the leaf decides by its rows. A record without a list is returned as it is.
+    /// </summary>
+    public LatticeMutation OwnedPart(in LatticeMutation mutation)
+    {
+        if (mutation.Kind != MutationKind.DeleteRange || mutation.MatchedKeys is not { } keys)
+            return mutation;
+
+        List<string>? owned = null;
+        var recordShard = _shardMap is null && _shardIndex is { } own ? own : mutation.ShardIndex;
+        for (var i = 0; i < keys.Count; i++)
+        {
+            var isOwned = BPlusLeafGrain.OwnsKeyDuringReplay(
+                keys[i], recordShard, _shardIndex, _lowKeyInclusive, _highKeyExclusive, _shardMap);
+            if (!isOwned && owned is null)
+                owned = [.. keys.Take(i)];
+            else if (isOwned)
+                owned?.Add(keys[i]);
+        }
+
+        return owned is null ? mutation : mutation with { MatchedKeys = owned };
+    }
 
     /// <summary>
     /// Whether the half-open ranges <c>[<paramref name="startInclusive"/>, <paramref name="endExclusive"/>)</c>

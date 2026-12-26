@@ -16,11 +16,10 @@ internal sealed partial class ShardRootGrain
     /// Publishes a single <see cref="MutationKind.DeleteRange"/> notification
     /// for the completed range-delete walk. Emitted <b>unconditionally</b>
     /// - observers see every user-initiated range delete, including those
-    /// that matched zero live keys. This is intentional: replication
-    /// consumers must propagate the range to peer clusters regardless of
-    /// whether it deleted anything locally, because peers may hold keys in
-    /// the same range. Callers that only care about deletes with effect
-    /// should check their own local state instead of filtering here.
+    /// that matched zero live keys. Callers that only care about deletes with effect
+    /// should check their own local state instead of filtering here. A peer
+    /// cluster gets the leaves' log records instead, and these list the keys
+    /// that were removed (issue #7055).
     /// Contrast with the tree-event stream (<see cref="LatticeTreeEvent"/>),
     /// which collapses zero-delete ranges into a no-op event for UI / audit
     /// consumers.

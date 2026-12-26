@@ -120,7 +120,7 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task What_a_delete_removed_stays_removed_when_the_log_also_holds_the_prepare_another_shard_got(
         [Values("own, other, delete", "own, delete, other", "other, own, delete")] string order,
-        [Values("range", "predicated range", "one key")] string kind,
+        [Values("range", "one key")] string kind,
         [Values(0, 1)] int partition, [Values] bool readLast, [Values] bool firstIsInTheSnapshot, [Values] bool writtenAfter)
     {
         var (key, saga) = (DeferredWorkKey(1), Guid.NewGuid());
@@ -150,7 +150,7 @@ public partial class BPlusLeafGrainTests
                     {
                         ShardIndex = 0,
                         DeleteScope = DeleteScope.NoneOpen,
-                        MatchedKeys = kind == "range" ? null : [key],
+                        MatchedKeys = [key],
                     });
                     break;
             }

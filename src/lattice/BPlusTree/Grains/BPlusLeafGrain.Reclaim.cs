@@ -42,9 +42,6 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private int _mutationsInFlight;
 
-    /// <summary>Mutations this activation has admitted so far.</summary>
-    private long _mutationsAdmitted;
-
     /// <summary>
     /// Admits a mutation, or refuses it when this leaf has already been
     /// retired from the tree.
@@ -81,7 +78,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         _mutationsInCurrentEpoch++;
-        return new MutationScope(this, _mutationEpoch, ++_mutationsAdmitted, BeginWrite());
+        return new MutationScope(this, _mutationEpoch, BeginWrite());
     }
 
     /// <summary>
@@ -147,16 +144,12 @@ internal sealed partial class BPlusLeafGrain
     /// <see cref="IDisposable.Dispose"/>, so the count falls on every exit
     /// path of the mutation body including an exceptional one.
     /// </summary>
-    private readonly struct MutationScope(BPlusLeafGrain grain, long epoch, long number, WriteInFlight write) : IDisposable
+    private readonly struct MutationScope(BPlusLeafGrain grain, long epoch, WriteInFlight write) : IDisposable
     {
-        /// <summary>Which of the activation's mutations this is, in the order they were admitted.</summary>
-        internal long Number => number;
-
         public void Dispose()
         {
             grain._mutationsInFlight--;
             grain.EndMutationInEpoch(epoch);
-            grain.EndMutationUnderDeletes(number);
             write.Dispose();
         }
     }

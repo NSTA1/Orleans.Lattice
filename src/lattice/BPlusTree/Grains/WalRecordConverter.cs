@@ -133,7 +133,8 @@ internal static class WalRecordConverter
             PrepareStampOriginal = entry.PrepareStampOriginal,
             IsMigrated = entry.IsMigrated,
             Principal = entry.Principal,
-            DeleteScope = entry.DeleteScope,
+            // Builds that were never released logged range deletes with a scope and no list. They are read like those of v10.6.0.
+            DeleteScope = entry is { Op: MutationKind.DeleteRange, MatchedKeys: null } ? null : entry.DeleteScope,
             BuildsOnDelete = entry.BuildsOnDelete,
             JoinedAs = entry.JoinedAs,
             KnowsDeletes = entry.KnowsDeletes,

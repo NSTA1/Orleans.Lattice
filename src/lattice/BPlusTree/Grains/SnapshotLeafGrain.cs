@@ -511,6 +511,12 @@ internal sealed class SnapshotLeafGrain(
         return mutation.ShardIndex == _shardIndex;
     }
 
+    /// <summary>A range delete with only those of its listed keys that this shard owns; any other record as it is.</summary>
+    private LatticeMutation OwnedPart(in LatticeMutation mutation) =>
+        _ownedVirtualSlots is not null && mutation is { Kind: MutationKind.DeleteRange, MatchedKeys: { } keys }
+            ? mutation with { MatchedKeys = [.. keys.Where(IsKeyOwned)] }
+            : mutation;
+
     /// <inheritdoc />
     public Task<List<string>> GetKeysAsync(string? startInclusive = null, string? endExclusive = null, string? afterExclusive = null, string? beforeExclusive = null, int limit = int.MaxValue, LatticePredicateNode? predicate = null, bool reverse = false)
     {
@@ -754,7 +760,7 @@ internal sealed class SnapshotLeafGrain(
                     cancellationToken.ThrowIfCancellationRequested();
                     if (SnapshotProjectionFolder.IsDeferredKind(entry.Mutation.Kind))
                     {
-                        deferred.Add(new DeferredTerminal(entry.Mutation));
+                        deferred.Add(new DeferredTerminal(OwnedPart(entry.Mutation)));
                     }
                     else
                     {

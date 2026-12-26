@@ -48,8 +48,7 @@ internal sealed partial class BPlusLeafGrain
         if (passes[partition] is not { } pass || pass.Through <= GetCurrentCheckpointForPartition(partition))
             return;
 
-        var own = new LatticeMutation { Kind = MutationKind.Set, Key = key, ShardIndex = LogsAsShard };
-        if (!IsShardOwnedDuringReplay(own, state.State.ShardIndex, pass.Map))
+        if (!IsShardOwnedDuringReplay(key, LogsAsShard, state.State.ShardIndex, pass.Map))
         {
             // The merge itself is one of them.
             var changesUnderWay = _mutationsInFlight > 1;

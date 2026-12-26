@@ -459,5 +459,16 @@ public class WalRecordConverterShardIndexTests
             Assert.That(roundTripped.Category, Is.EqualTo(MutationCategory.User));
         });
     }
-}
 
+    /// <summary>
+    /// A range delete with a scope and no list comes from a build that was never released, and is read like
+    /// one of v10.6.0, which has neither.
+    /// </summary>
+    [Test]
+    public void The_scope_of_a_range_delete_without_a_list_is_not_read([Values] bool listed)
+    {
+        var record = new WalRecord { TreeId = "t", Op = MutationKind.DeleteRange, Key = "a", EndExclusiveKey = "b", MatchedKeys = listed ? ["a"] : null, DeleteScope = DeleteScope.NoneOpen };
+
+        Assert.That(WalRecordConverter.FromWalRecord(record).DeleteScope, listed ? Is.Not.Null : Is.Null);
+    }
+}

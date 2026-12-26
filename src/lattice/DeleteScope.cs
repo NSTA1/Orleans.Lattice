@@ -12,10 +12,10 @@ namespace Orleans.Lattice;
 /// value: a commit read later must not bring it back.
 /// </para>
 /// <para>
-/// A plain value of an open batch is spared by key, which needs no order: it stays if the key had
-/// no value to delete, and otherwise loses to the delete's newer stamp, as it did on the leaf. A
-/// CRDT change is added to what the row holds, so there the order counts, and the batch is named:
-/// the opening applies the delete first and the commit after it.
+/// A plain value of an open batch needs no word: it stays if the key had no value to delete, since a
+/// range delete does not list the key then, and otherwise loses to the delete's newer stamp, as it did on
+/// the leaf. A CRDT change is added to what the row holds, so there the order counts, and the batch is
+/// named: the opening applies the delete first and the commit after it.
 /// </para>
 /// <para>
 /// A prepare that brought its stamp from another leaf, shard or cluster can lie below the delete and
@@ -35,16 +35,12 @@ internal sealed record DeleteScope
     [Id(0)] public Guid[]? OpenBatches { get; init; }
 
     /// <summary>
-    /// The keys the delete left alone, or <see langword="null"/> for none: those without a value
-    /// that an undecided batch had prepared one for, and those whose CRDT row was newer.
+    /// The key of a single delete that left it alone because its CRDT row was newer, or
+    /// <see langword="null"/>. A range delete does not list such a key.
     /// </summary>
     [Id(1)] public string[]? SparedKeys { get; init; }
 
-    /// <summary>A range delete's lowest key the leaf answered for, or <see langword="null"/> for no bound.</summary>
-    [Id(2)] public string? LowKeyInclusive { get; init; }
-
-    /// <summary>The end of the keys the leaf answered for, or <see langword="null"/> for no bound.</summary>
-    [Id(3)] public string? HighKeyExclusive { get; init; }
+    // Ids 2 and 3 were used by builds that were never released.
 
     /// <summary>
     /// Per log partition, the highest offset of a prepare with a stamp from elsewhere that the leaf
@@ -63,14 +59,9 @@ internal sealed record DeleteScope
 
     /// <summary>
     /// Whether <paramref name="delete"/>, which carries this scope, removed <paramref name="key"/>
-    /// if it had a value. Every leaf of a shard reads a range delete's record, but it says nothing
-    /// about another leaf's keys: that leaf wrote its own, or had nothing to delete.
+    /// if it had a value. A range delete removed the keys it lists, and says nothing about another.
     /// </summary>
     public bool Covers(in LatticeMutation delete, string key) => delete.Kind == MutationKind.Delete
         ? key == delete.Key && SparedKeys is null
-        : string.CompareOrdinal(key, delete.Key) >= 0 && string.CompareOrdinal(key, delete.EndExclusiveKey) < 0
-            && (LowKeyInclusive is null || string.CompareOrdinal(key, LowKeyInclusive) >= 0)
-            && (HighKeyExclusive is null || string.CompareOrdinal(key, HighKeyExclusive) < 0)
-            && delete.MatchedKeys?.Contains(key) != false
-            && SparedKeys?.AsSpan().Contains(key) != true;
+        : delete.MatchedKeys?.Contains(key) == true;
 }

@@ -2300,8 +2300,10 @@ internal sealed partial class BPlusLeafGrain(
         await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
 
         EnsureInternalOrigin(LatticeOperation.Delete);
-        using var _mutationScope = EnterMutationScope();
         var isPrepared = LatticePreparedContext.Current;
+        if (!isPrepared)
+            await ApplyDecidedBatchesAsync(key, endExclusive: null);
+        using var _mutationScope = EnterMutationScope();
 
         // Recovery: complete an interrupted split before routing, as SetCoreAsync
         // does, so the forward below is resolved against the narrowed span. An
@@ -2414,7 +2416,7 @@ internal sealed partial class BPlusLeafGrain(
         else
             stamp = AdvanceClockOrOverride();
         using var beingLogged = isPrepared ? BeginLoggingPrepare(key) : null;
-        using var deleteBeingLogged = isPrepared ? null : BeginLoggingDelete(key, endExclusive: null, stamp);
+        using var deleteBeingLogged = isPrepared ? null : BeginLoggingDelete(key, endExclusive: null);
         var deletesCrdt = deleteBeingLogged is not null && IsCrdtRow(key);
         var scope = isPrepared ? null : ScopeOfDelete(key, stamp);
         // Prepared deletes route to the pending-tx map and skip the
@@ -2590,6 +2592,7 @@ internal sealed partial class BPlusLeafGrain(
         await AwaitReplayBarrierAsync();
 
         EnsureInternalOrigin(LatticeOperation.RangeDelete);
+        await ApplyDecidedBatchesAsync(startInclusive, endExclusive);
         using var _mutationScope = EnterMutationScope();
         await HandOnBeforePassingOnAsync();
         // A ranged walk cannot observe the upper bound. Probe separately so
@@ -2608,12 +2611,11 @@ internal sealed partial class BPlusLeafGrain(
 
         // #6963: rows of slots a split or fold moved away are tombstoned like any other - the
         // migration's last drain may still carry them across - but their owner counts them, so
-        // here they are reported apart. A row newer than a pinned stamp outlives this delete.
+        // here they are reported apart. A row newer than a pinned stamp is not found: it stays.
         var sealedCount = state.State.MovedAwaySlots is { Length: > 0 } ? state.State.MovedAwayVirtualShardCount ?? 0 : 0;
         SortedDictionary<int, int>? sealedSlots = null;
         var pinnedStamp = LatticeHlcOverrideContext.Current;
         var uncounted = 0;
-        var someOutlive = false;
         foreach (var (key, lww) in Cache.EnumerateRange(startInclusive, endExclusive))
         {
             var isSealed = sealedCount > 0 && IsKeyMovedAway(key);
@@ -2631,45 +2633,43 @@ internal sealed partial class BPlusLeafGrain(
                 // exactly this set without re-evaluating the predicate.
                 if (predicate is { } pred && !LatticePredicateEvaluator.Matches(lww.Value, pred, predicateFastPath))
                     continue;
-                (keysToDelete ??= []).Add(key);
                 var outlives = pinnedStamp is { } pinned && lww.Timestamp > pinned;
-                someOutlive |= outlives;
                 if (isSealed)
                 {
                     var slot = ShardMap.GetVirtualSlot(key, sealedCount);
                     sealedSlots ??= [];
                     sealedSlots[slot] = sealedSlots.GetValueOrDefault(slot) + (outlives ? 0 : 1);
+                    uncounted += outlives ? 0 : 1;
                 }
 
-                if (isSealed || outlives)
-                {
-                    uncounted++;
-                }
+                if (!outlives)
+                    (keysToDelete ??= []).Add(key);
             }
         }
 
         if (keysToDelete is null)
         {
-            // Nothing to delete on this leaf - skip the WAL append, the
-            // HLC tick, and every other step. The shard-level publish
-            // helper still emits a per-shard DeleteRange mutation with
-            // HybridLogicalClock.Zero so replication consumers propagate
-            // the range unconditionally.
+            // Nothing to delete on this leaf - skip the WAL append and every other
+            // step. The delete then says nothing about this leaf's keys, here or in
+            // another region. A write that comes after it is still above it.
+            if (pinnedStamp is { } passed && passed > state.State.Clock)
+                state.State.Clock = passed;
             return new RangeDeleteResult { Deleted = 0, PastRange = pastRange, SealedSlots = SealedSlotDeletes.From(sealedCount, sealedSlots) };
         }
 
         // step 0 (build) - HLC tick (or override), build tombstone, build
         // mutation envelope covering the whole range. The leaf does not
         // publish the per-range mutation - that's a shard-level concern -
-        // but it still appends the range tombstone to the WAL so a future
-        // replay applies the same set-of-keys closure rather than each
-        // individual key. PublishVersionAdvance lifts Version[ReplicaId]
+        // but its WAL record lists the keys found here, and it is nothing but
+        // the single deletes of these (issue #7057): whoever reads it, a leaf that
+        // opens, a snapshot, a view or a peer, does what this leaf does now.
+        // PublishVersionAdvance lifts Version[ReplicaId]
         // to the range tombstone's own stamp so the cache delta filter
         // delivers every fresh tombstone (see CommitSetAsync for the
         // full invariant).
         var stamp = AdvanceClockOrOverride();
-        using var beingLogged = BeginLoggingDelete(startInclusive, endExclusive, stamp)!;
-        var scope = ScopeOfRangeDelete(startInclusive, endExclusive, keysToDelete, predicate is not null, someOutlive, stamp);
+        using var beingLogged = BeginLoggingDelete(startInclusive, endExclusive)!;
+        var scope = ScopeOfRangeDelete(keysToDelete);
         PublishVersionAdvance(stamp);
         var tombstone = LwwValue<byte[]>.Tombstone(stamp)
             with
@@ -2678,87 +2678,70 @@ internal sealed partial class BPlusLeafGrain(
                 VectorClock = LatticeVectorClockContext.Current,
             };
 
-        // step 1 (wal)
-        var walStartTicks = Stopwatch.GetTimestamp();
+        // Nearly always one record; a long list is spread over several. Each is logged and applied
+        // like a delete of its own, so what is in the log and what the rows show agree in between.
         var writer = ResolveCommitLogWriter();
-        WalRecord? rangeEntry = null;
-        long rangeOffset = -1;
-        if (writer is not null)
-        {
-            // Stamp the leaf's owning chain-shard index; see SetAsync
-            // for the rationale. DeleteRange replay on the receiving
-            // leaf iterates that leaf's own Entries only, so the
-            // filter is not strictly required for correctness on
-            // DeleteRange - but stamping consistently keeps every
-            // mutation kind on the same wire shape so receivers and
-            // operator tooling can rely on the slot being populated.
-            var entry = WalRecordBuilder.ForDeleteRange(
-                state.State.TreeId ?? string.Empty,
-                state.State.ShardIndex ?? 0,
-                startInclusive,
-                endExclusive,
-                tombstone,
-                predicate is null ? null : keysToDelete) with { DeleteScope = scope };
-            rangeOffset = await (writer is IRoutingStampedCommitLogWriter routed
-                ? routed.AppendAsync(entry, routing, CancellationToken.None)
-                : writer.AppendAsync(entry));
-            rangeEntry = entry;
-        }
-        RecordCommitStep("wal", walStartTicks);
-
-        // step 2 (apply) - tombstone every matched key with the same HLC.
-        // A split that interleaved with the WAL append above may have moved
-        // some matched keys, with their live values, to a new sibling; their
-        // tombstones are relocated to the leaf that now declares them rather
-        // than stored out of span, where the deleted values would resurface
-        // (issue #3523). See the single-key delete for the full argument.
-        var applyStartTicks = Stopwatch.GetTimestamp();
         Dictionary<string, LwwValue<byte[]>>? stranded = null;
-        if (predicate is null)
+        List<(WalRecord Record, long Offset)>? logged = null;
+        foreach (var keys in WalRecordBuilder.ListsForDeleteRange(keysToDelete))
         {
-            var delete = new LatticeMutation
+            // step 1 (wal)
+            var walStartTicks = Stopwatch.GetTimestamp();
+            if (writer is not null)
             {
-                TreeId = state.State.TreeId ?? string.Empty,
-                Kind = MutationKind.DeleteRange,
-                Key = startInclusive,
-                EndExclusiveKey = endExclusive,
-                Timestamp = stamp,
-                DeleteScope = scope,
-            };
-            RememberDelete(delete, tombstone);
-            if (rangeEntry is { } logged)
-            {
-                HoldClaimBelowDelete(OverrideHoldPartitionOf(logged, Math.Max(1, _options?.WalPartitions ?? 1)), rangeOffset, _mutationScope.Number);
+                // Stamp the leaf's owning chain-shard index; see SetAsync for the rationale.
+                var entry = WalRecordBuilder.ForDeleteRange(
+                    state.State.TreeId ?? string.Empty,
+                    state.State.ShardIndex ?? 0,
+                    startInclusive,
+                    endExclusive,
+                    tombstone,
+                    keys) with { DeleteScope = scope };
+                var offset = await (writer is IRoutingStampedCommitLogWriter routed
+                    ? routed.AppendAsync(entry, routing, CancellationToken.None)
+                    : writer.AppendAsync(entry));
+                (logged ??= []).Add((entry, offset));
             }
+            RecordCommitStep("wal", walStartTicks);
 
-            foreach (var key in beingLogged.Landed ?? [])
-            {
-                if (scope.Covers(delete, key) && Cache.TryPeekRow(key, out var row, out _)
-                    && !row.IsTombstone && row.Timestamp <= stamp && !keysToDelete.Contains(key))
+            // step 2 (apply) - tombstone every listed key with the same HLC.
+            // A split that interleaved with the WAL append above may have moved
+            // some of them, with their live values, to a new sibling; their
+            // tombstones are relocated to the leaf that now declares them rather
+            // than stored out of span, where the deleted values would resurface
+            // (issue #3523). See the single-key delete for the full argument.
+            RememberDelete(
+                new()
                 {
-                    keysToDelete.Add(key);
-                }
+                    TreeId = state.State.TreeId ?? string.Empty,
+                    Kind = MutationKind.DeleteRange,
+                    Key = startInclusive,
+                    EndExclusiveKey = endExclusive,
+                    Timestamp = stamp,
+                    MatchedKeys = keys,
+                    DeleteScope = scope,
+                },
+                tombstone);
+            foreach (var key in keys)
+            {
+                StoreAdmittedEntry(key, tombstone, ref stranded);
+                // Range tombstone has IsMigrated=false (default); merge
+                // inside StoreEntry naturally clears any stale migration
+                // marker - the flag rides with the value, not in a
+                // side-channel map.
             }
-        }
-
-        foreach (var key in keysToDelete)
-        {
-            StoreAdmittedEntry(key, tombstone, ref stranded);
-            // Range tombstone has IsMigrated=false (default); merge
-            // inside StoreEntry naturally clears any stale migration
-            // marker - the flag rides with the value, not in a
-            // side-channel map.
         }
 
         beingLogged.Dispose();
+        var applyStartTicks = Stopwatch.GetTimestamp();
         SplitResult? relocatedSplit = null;
         if (stranded is not null)
         {
             relocatedSplit = await RelocateStrandedAsync(stranded, isCrossShardMigration: false);
         }
-        if (rangeEntry is { } appliedRange)
+        foreach (var (record, offset) in logged ?? [])
         {
-            MarkLiveAppendApplied(appliedRange, rangeOffset);
+            MarkLiveAppendApplied(record, offset);
         }
         RecordCommitStep("apply", applyStartTicks);
 
@@ -4233,7 +4216,7 @@ internal sealed partial class BPlusLeafGrain(
 
                 if (writer is not null)
                 {
-                    using var beingLogged = wasExpired ? BeginLoggingDelete(key, endExclusive: null, reapAt) : null;
+                    using var beingLogged = wasExpired ? BeginLoggingDelete(key, endExclusive: null) : null;
                     var entry = new WalRecord
                     {
                         TreeId = treeId,
@@ -5410,6 +5393,27 @@ internal sealed partial class BPlusLeafGrain(
         return SplitResult.Combine(recovered, SplitResult.Combine(splitResult, forwardedSplit));
     }
 
+    /// <summary>Whether <paramref name="entries"/> are the tombstones of one range delete, or could be.</summary>
+    private static bool AreOneRangeDelete(Dictionary<string, LwwValue<byte[]>> entries)
+    {
+        if (entries.Count < 2)
+            return false;
+
+        LwwValue<byte[]>? first = null;
+        foreach (var value in entries.Values)
+        {
+            first ??= value;
+            if (!value.IsTombstone || value.IsMigrated || value.Timestamp != first.Value.Timestamp
+                || value.OriginClusterId != first.Value.OriginClusterId || !AreEqual(value.VectorClock, first.Value.VectorClock))
+                return false;
+        }
+
+        return true;
+
+        static bool AreEqual(VersionVector? x, VersionVector? y) =>
+            ReferenceEquals(x, y) || (x is not null && y is not null && x.DominatesOrEquals(y) && y.DominatesOrEquals(x));
+    }
+
     /// <summary>
     /// Durably commits and applies a merge batch. Returns the entries a split
     /// interleaved with the WAL append has since moved out of this leaf's
@@ -5474,6 +5478,9 @@ internal sealed partial class BPlusLeafGrain(
         var walRented = false;
         var appended = false;
         List<KeyValuePair<string, LwwValue<byte[]>>>? accepted = null;
+        // What a peer's range delete, or one that a view follows, brings here: logged as one record
+        // that lists the keys, like the range delete it comes from (issue #7055).
+        var isRangeDelete = !isCrossShardMigration && transactionId == Guid.Empty && AreOneRangeDelete(entries);
         if (writer is not null && entries.Count > 0)
         {
             // Threshold-gated pooling, mirroring CommitSetManyAsync; see
@@ -5605,7 +5612,7 @@ internal sealed partial class BPlusLeafGrain(
                 (joinedWith ??= new(entries.Count)).Add((Cache.TryPeekRow(key, out var found, out _) ? found.Timestamp : HybridLogicalClock.Zero, buildsOnDelete));
             }
 
-            if (walEntries is not null)
+            if (walEntries is not null && !isRangeDelete)
             {
                 walEntries[walCount++] = new WalRecord
                 {
@@ -5629,6 +5636,27 @@ internal sealed partial class BPlusLeafGrain(
                     KnowsDeletes = isTold,
                 };
             }
+        }
+
+        if (walEntries is not null && isRangeDelete)
+        {
+            List<string> keys = [.. entries.Keys.Order(StringComparer.Ordinal)];
+            var scope = ScopeOfRangeDelete(keys);
+            foreach (var listed in WalRecordBuilder.ListsForDeleteRange(keys))
+            {
+                walEntries[walCount++] = WalRecordBuilder.ForDeleteRange(
+                    treeId, shardIndex, listed[0], listed[^1] + "\0", entries[listed[0]], listed) with
+                {
+                    Category = maintenance,
+                    Delta = null,
+                    Principal = null,
+                    IsMerge = true,
+                    DeleteScope = scope,
+                };
+            }
+
+            // As for every range delete that comes without a ticket of the tree's fence.
+            routing = WalRoutingStamp.Unstamped;
         }
 
         // step 1 (wal) - one batched dispatch for the whole accepted

@@ -44,7 +44,7 @@ public partial class BPlusLeafGrainTests
     private static void LogRangeDeleteOfOldShard(DeletedBatchLeaf it, int partition, HybridLogicalClock at, bool scoped) =>
         Log(it.Leaf, partition, BuildDeleteRange(it.RangeStart, it.Neighbour + "\0", at.WallClockTicks, treeId: MaterialiserTreeId) with
         {
-            Timestamp = at, ShardIndex = 1, DeleteScope = scoped ? DeleteScope.NoneOpen : null,
+            Timestamp = at, ShardIndex = 1, DeleteScope = scoped ? DeleteScope.NoneOpen : null, MatchedKeys = scoped ? [it.Key, it.Neighbour] : null,
         });
 
     [Test]

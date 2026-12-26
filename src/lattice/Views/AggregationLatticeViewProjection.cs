@@ -222,7 +222,7 @@ public sealed class AggregationLatticeViewProjection : ILatticeAggregationProjec
                     yield break;
                 }
 
-                // An unconstrained range delete cannot be lowered to exact
+                // One that an older version logged without its keys cannot be lowered to exact
                 // per-key retractions without a reverse index: ask the maintainer
                 // to reconcile the affected range by rebuilding.
                 if (!string.IsNullOrEmpty(mutation.EndExclusiveKey))

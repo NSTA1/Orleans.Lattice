@@ -310,7 +310,7 @@ internal sealed partial class BPlusLeafGrain
 
                     if (SnapshotProjectionFolder.IsDeferredKind(entry.Mutation.Kind))
                     {
-                        deferred.Add(entry.Mutation);
+                        deferred.Add(ownership.OwnedPart(entry.Mutation));
                     }
                     else
                     {

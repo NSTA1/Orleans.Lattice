@@ -68,7 +68,7 @@ an older stamp, and a batch that the delete overlapped (#7057, #7006).
 | `BeginChange` | A counter change waits for a delete of its key, gets its stamp, and notes the delete it is made on. | `BPlusLeafGrain.ApplyCrdtDeltaCoreAsync`, with `BPlusLeafGrain.DeleteBeingLoggedOver` and `BPlusLeafGrain.DeleteUnder`. | Yes: `BPlusLeafGrainTests.A_change_waits_only_for_a_delete_of_its_key_and_not_beyond_its_failure`, `BPlusLeafGrainTests.A_change_after_a_range_delete_leaves_out_an_older_one_that_lands_late` and `BPlusLeafGrainTests.A_write_beside_a_delete_is_before_it_or_after_it`. |
 | `BeginPut` | A plain write gets its stamp. | `BPlusLeafGrain.CommitSetAsync`. | Yes: `BPlusLeafGrainTests.A_write_beside_a_delete_is_before_it_or_after_it`. |
 | `BeginBatch` | A batch's prepare gets its stamp. | `BPlusLeafGrain.BeginLoggingPrepare`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left`. |
-| `BeginDelete(kind, t)` | A delete applies the batches whose end is on its way, gets its stamp and names what it found. One that finds nothing ends. | `BPlusLeafGrain.DeleteRangeCoreAsync` with `BPlusLeafGrain.ScopeOfRangeDelete`, and `BPlusLeafGrain.CommitDeleteAsync` with `BPlusLeafGrain.ScopeOfDelete`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left`, `BPlusLeafGrainTests.A_row_that_was_deleted_or_expired_before_a_range_delete_is_the_same_after_an_opening` and `BPlusLeafGrainTests.A_delete_removes_what_a_batch_had_committed_before_its_end_arrived`. |
+| `BeginDelete(kind, t)` | A delete applies the batches whose end is on its way, gets its stamp and names what it found. One that finds nothing ends. | `BPlusLeafGrain.ApplyDecidedBatchesAsync`, then `BPlusLeafGrain.DeleteRangeCoreAsync` with `BPlusLeafGrain.ScopeOfRangeDelete`, or `BPlusLeafGrain.CommitDeleteAsync` with `BPlusLeafGrain.ScopeOfDelete`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left`, `BPlusLeafGrainTests.A_row_that_was_deleted_or_expired_before_a_range_delete_is_the_same_after_an_opening` and `BPlusLeafGrainTests.A_delete_removes_what_a_batch_had_committed_before_its_end_arrived`. |
 | `FromElsewhere(kind, t)` | A plain value, or a range delete with the keys it found, comes from another shard or region with its stamp. The leaf may have no row for it. | `BPlusLeafGrain.MergeManyAsync`. | Yes: `BPlusLeafGrainTests.What_arrives_after_a_range_delete_with_an_older_stamp_is_there_after_an_opening_too`. |
 | `StoreRecord(i)` | The call's record is stored. | The append to the WAL shard. | Yes: `BPlusLeafGrainTests.Two_changes_count_in_either_order_in_the_log`. |
 | `LandChange(i)` | The change is added to what the row holds now, or is deleted if a newer delete has come between. | `BPlusLeafGrain.TakeWhatLandedMeanwhile` and `BPlusLeafGrain.IsDeletedWhileLogged`. | Yes: `BPlusLeafGrainTests.Two_changes_that_are_logged_at_the_same_time_both_count` and `BPlusLeafGrainTests.A_write_beside_a_delete_is_before_it_or_after_it`. |
@@ -158,9 +158,8 @@ an older stamp, and a batch that the delete overlapped (#7057, #7006).
   `OnlyTheFirstChangeNames` shows why.
   Production symbols: `BPlusLeafGrain.DeleteUnder`.
 - **A write ends within two minutes.** The model forgets a delete only when no older write is under
-  way. Production forgets it after two minutes, and a snapshot then claims it, well past the time an
-  append may take.
-  Production symbols: `BPlusLeafGrain.RememberDelete`, `BPlusLeafGrain.HoldClaimBelowDeletesOverWrites`.
+  way. Production forgets it after two minutes, well past the time an append may take.
+  Production symbols: `BPlusLeafGrain.RememberDelete`.
 - **Caches, expiry and the digest are left out.** A caller that reads through a cache needs every
   change of a row to raise its stamp.
   No production symbol: the gap bounds what the model observes.

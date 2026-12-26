@@ -20,7 +20,7 @@ public partial class BPlusLeafGrainTests
         var stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()) with { Counter = 100 };
         Log(it.Leaf, rangeIn, BuildDeleteRange(it.RangeStart, it.Neighbour + "\0", stamp.WallClockTicks, treeId: MaterialiserTreeId) with
         {
-            Timestamp = stamp, ShardIndex = 1, DeleteScope = scoped ? DeleteScope.NoneOpen : null,
+            Timestamp = stamp, ShardIndex = 1, DeleteScope = scoped ? DeleteScope.NoneOpen : null, MatchedKeys = scoped ? [it.Key, it.Neighbour] : null,
         });
     }
 

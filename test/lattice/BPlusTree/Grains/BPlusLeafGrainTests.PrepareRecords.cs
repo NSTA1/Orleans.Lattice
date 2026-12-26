@@ -34,6 +34,7 @@ public partial class BPlusLeafGrainTests
             partition.GrowTo(Math.Max(1, partition.NewestOffset + 1), _ => WalRecordConverter.FromWalRecord(entry) with {
                 Mode = entry.Mode != LatticeMergeMode.LwwRegister ? entry.Mode : mode,
                 DeleteScope = DropsDeleteScope ? null : entry.DeleteScope,
+                MatchedKeys = DropsDeleteScope ? null : entry.MatchedKeys,
             });
             return reportsOffsets ? partition.NewestOffset : -1L;
         }

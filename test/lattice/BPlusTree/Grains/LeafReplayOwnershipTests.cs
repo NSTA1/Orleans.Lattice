@@ -211,6 +211,31 @@ public sealed class LeafReplayOwnershipTests
             "An unbounded leaf owns every key, so no range delete is disjoint from it.");
     }
 
+    /// <summary>
+    /// A listed key is judged as the single delete of it would be, and a record that lists none of the leaf's is
+    /// disjoint. Without a shard map only the range decides, as for the leaf's own record.
+    /// </summary>
+    [Test]
+    public void Of_the_keys_a_range_delete_lists_a_leaf_keeps_those_whose_single_delete_it_would_apply()
+    {
+        Assert.Multiple(() =>
+        {
+            foreach (var (state, map) in Ownerships())
+            {
+                var ownership = LeafReplayOwnership.Capture(state, map);
+                foreach (var stamp in new[] { 0, LeafShard, 3 })
+                {
+                    var delete = new LatticeMutation { TreeId = "t", Kind = MutationKind.DeleteRange, Key = "", EndExclusiveKey = "\uFFFF", ShardIndex = stamp, MatchedKeys = Keys };
+                    string[] expected = [.. Keys.Where(key => ownership.ShouldApply(new() { TreeId = "t", Kind = MutationKind.Delete, Key = key, ShardIndex = map is null ? LeafShard : stamp }))];
+
+                    Assert.That(ownership.OwnedPart(delete).MatchedKeys, Is.EqualTo(expected));
+                    Assert.That(ownership.IsDisjointRangeDelete(delete), Is.EqualTo(expected.Length == 0));
+                }
+            }
+        });
+        Assert.That(LeafReplayOwnership.Capture(State(LeafShard, "m", "n"), Map).OwnedPart(RangeDelete("a", "z")).MatchedKeys, Is.Null);
+    }
+
     [Test]
     public void A_range_delete_judged_disjoint_covers_no_key_the_leaf_owns()
     {
