@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Orleans.Lattice.BPlusTree.State;
 
@@ -157,7 +158,8 @@ internal sealed partial class BPlusLeafGrain
         var work = state.State.UnresolvedReplayWork ??= [];
         var unapplied = work.Count - (_replayWorkAwaitingSnapshot?.Count ?? 0);
         if ((unapplied >= cap || work.Count >= 2L * cap)
-            && !RefusalWouldFreezePartition(consumedBelowOffset, windowStartCheckpoint))
+            && !RefusalWouldFreezePartition(consumedBelowOffset, windowStartCheckpoint)
+            && !HasRoomPastLimit(mutation))
             return false;
 
         work.Add(new UnresolvedReplayWorkEntry(partition, offset, mutation));
@@ -168,7 +170,7 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// The first record this attempt could not note in the row, for
-    /// <see cref="LogReplayStoppedAtLimit"/>; <see langword="null"/> when none.
+    /// <see cref="NoteReplayStoppedAtLimit"/>; <see langword="null"/> when none.
     /// </summary>
     private (int Partition, long Offset)? _refusedReplayWork;
 
@@ -201,8 +203,59 @@ internal sealed partial class BPlusLeafGrain
         order[^1] = outcomes;
     }
 
-    /// <summary>Says that an attempt cut short lost progress to the limit of the row's replay work.</summary>
-    private void LogReplayStoppedAtLimit()
+    /// <summary>
+    /// The most the records in the row may take, serialized, for the row to take one over
+    /// <see cref="LatticeOptions.MaxDurableUnresolvedReplayWork"/>. A row larger than its store
+    /// accepts is not stored at all, and an opening then keeps nothing. The smallest limit the
+    /// documentation lists is 400 KB, and Azure Table Storage takes about 960 KB.
+    /// </summary>
+    internal const long MaxReplayWorkBytesPastLimit = 256 * 1024;
+
+    /// <summary>
+    /// Whether the row may hold more records than the limit while this activation opens the leaf,
+    /// because an attempt was cut short there (issue #7014).
+    /// </summary>
+    private bool _replayWorkMayPassLimit;
+
+    /// <summary>
+    /// What the records in the row take, or -1 until this attempt asks. One that leaves the row during
+    /// the attempt still counts.
+    /// </summary>
+    private long _replayWorkBytes = -1;
+
+    /// <summary>Whether the row takes <paramref name="mutation"/> over the limit.</summary>
+    private bool HasRoomPastLimit(in LatticeMutation mutation)
+    {
+        if (!_replayWorkMayPassLimit || ReplayWorkSerializer is null)
+            return false;
+
+        if (_replayWorkBytes < 0)
+        {
+            _replayWorkBytes = 0;
+            foreach (var entry in state.State.UnresolvedReplayWork ?? [])
+                _replayWorkBytes += StoredBytes(entry.Mutation);
+        }
+
+        var bytes = StoredBytes(mutation);
+        if (_replayWorkBytes + bytes > MaxReplayWorkBytesPastLimit)
+            return false;
+        _replayWorkBytes += bytes;
+        return true;
+    }
+
+    private Orleans.Serialization.Serializer? ReplayWorkSerializer =>
+        context.ActivationServices?.GetService<Orleans.Serialization.Serializer>();
+
+    /// <summary>What a record takes in the row, with its partition and offset.</summary>
+    private long StoredBytes(in LatticeMutation mutation) =>
+        ReplayWorkSerializer!.SerializeToArray(mutation).LongLength + 16;
+
+    /// <summary>
+    /// Says that an attempt cut short lost progress to the limit of the row's replay work, and lets
+    /// the next one of this activation hold more: with a full row it would keep about one record
+    /// per partition, however much it reads (issue #7014).
+    /// </summary>
+    private void NoteReplayStoppedAtLimit()
     {
         if (_refusedReplayWork is not { } refused || _options is not { MaxDurableUnresolvedReplayWork: > 0 and var limit })
             return;
@@ -210,13 +263,17 @@ internal sealed partial class BPlusLeafGrain
         ResolveLogger()?.LogWarning(
             "Leaf {LeafId} of tree {TreeId} was cut short while catching up with its log, and its row holds {Held} "
             + "records it cannot apply yet, at the limit MaxDurableUnresolvedReplayWork of {Limit}. The next attempt "
-            + "reads log partition {Partition} again from offset {Offset}. If this repeats for the same leaf, raise the limit.",
+            + "reads log partition {Partition} again from offset {Offset}. {Outlook}",
             context.GrainId,
             MetricTreeId,
             state.State.UnresolvedReplayWork?.Count ?? 0,
             limit,
             refused.Partition,
-            refused.Offset);
+            refused.Offset,
+            _replayWorkMayPassLimit
+                ? "The row has also used the room past the limit an opening may take, so the next one keeps little of what it reads. Raise the limit if the grain storage accepts a larger row."
+                : "It may keep more records than this one. If this repeats for the same leaf, raise the limit.");
+        _replayWorkMayPassLimit = !_replayBarrierSatisfied;
     }
 
     /// <summary>
@@ -383,6 +440,8 @@ internal sealed partial class BPlusLeafGrain
         var entry = new UnresolvedReplayWorkEntry(partition, offset, mutation);
         if (thresholdCap <= 0 || !ReplaceRepeatedPrepare(work, entry))
             work.Add(entry);
+        if (_replayWorkBytes >= 0)
+            _replayWorkBytes += StoredBytes(mutation);
         (_replayWorkNotInStoredRow ??= []).Add((partition, offset));
         ResumeDivisionThatAwaitedPrepares();
 

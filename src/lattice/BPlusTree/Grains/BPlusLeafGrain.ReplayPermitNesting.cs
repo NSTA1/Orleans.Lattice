@@ -203,11 +203,15 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Takes the permit <see cref="SuspendReplayPermit"/> returned back from the
-    /// gate. The wait is FIFO behind any waiter already queued, and it is not
-    /// cancellable: the replay must hold its permit again before control returns
-    /// to the frame that releases it. It strands nothing, because the replay holds
-    /// no permit while it waits. If that frame has ended meanwhile, the permit
-    /// just taken is released at once.
+    /// gate. The wait is FIFO behind any waiter already queued. It strands nothing,
+    /// because the replay holds no permit while it waits. If the frame that owns the
+    /// permit has ended meanwhile, the permit just taken is released at once.
+    /// <para>
+    /// A caller that goes on with the replay's work after a cancelled wait must not
+    /// pass a token: the replay must hold its permit again first. One that lets the
+    /// cancellation end the replay may. The permit is then still out, so the frame that
+    /// owns it releases none.
+    /// </para>
     /// <para>
     /// Nothing between the wait and the hand-back can throw: the lease changes
     /// state first, and the bookkeeping after it reads no grain state. The
@@ -217,7 +221,7 @@ internal sealed partial class BPlusLeafGrain
     /// never be returned.
     /// </para>
     /// </summary>
-    private async Task ResumeReplayPermitAsync(object suspended)
+    private async Task ResumeReplayPermitAsync(object suspended, CancellationToken cancellationToken = default)
     {
         var lease = (ReplayPermitLease)suspended;
         var queuedAt = Stopwatch.GetTimestamp();
@@ -227,7 +231,12 @@ internal sealed partial class BPlusLeafGrain
             var permitWaitScope = LatticeMetrics.EnterWalReplayPermitWait(CensusTreeId);
             try
             {
-                await lease.Gate.WaitAsync().ConfigureAwait(true);
+                await lease.Gate.WaitAsync(cancellationToken).ConfigureAwait(true);
+            }
+            catch (OperationCanceledException)
+            {
+                RecordReplayPermitQueueWait(queuedAt, LatticeMetrics.PermitQueueWaitCanceled);
+                throw;
             }
             finally
             {

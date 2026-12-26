@@ -106,7 +106,8 @@ other. An effect is named after the record that caused it.
   Production symbols: `BPlusLeafGrain.IsHarmlessToApplyAgain`.
 - **The ledger's bound.** The model's ledger has no cap. In production a deferred terminal
   over `LatticeOptions.MaxDurableUnresolvedReplayWork` is not recorded, and the checkpoint
-  waits below it instead. Pinned by
+  waits below it instead. After an attempt that was cut short there, the next may record more
+  (`BPlusLeafGrain.NoteReplayStoppedAtLimit`). Pinned by
   `BPlusLeafGrainTests.Deferred_terminal_at_cap_is_retained_and_drained_by_pass_two` and
   `BPlusLeafGrainTests.Applied_records_that_wait_for_a_snapshot_take_no_ledger_slot`.
   Production symbols: `LatticeOptions.MaxDurableUnresolvedReplayWork`.

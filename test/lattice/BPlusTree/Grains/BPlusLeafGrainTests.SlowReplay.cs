@@ -117,6 +117,84 @@ public partial class BPlusLeafGrainTests
         });
     }
 
+    /// <summary>
+    /// #7014: with a full list an opening that ends keeps next to nothing, so a log read that storage
+    /// did not answer in time is made again within the same opening.
+    /// </summary>
+    [Test]
+    [NonParallelizable]
+    public async Task A_log_read_given_up_at_its_deadline_is_made_again_in_the_same_opening()
+    {
+        BPlusLeafGrain.DriveSliceReadDeadlineForTest = TestSliceReadDeadline;
+        try
+        {
+            var (gate, baseline) = await WarmReplayGateAsync();
+            var (reads, stuck) = (0, new TaskCompletionSource());
+            var leaf = await SlowLeafAsync(TimeSpan.FromSeconds(5), read =>
+            {
+                reads = read;
+                return read is 6 or 30 or 31 ? stuck.Task : Task.CompletedTask;
+            });
+
+            var (attempts, _) = await CallUntilOpenAsync(leaf, rangeReads: false);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(attempts, Is.EqualTo(1));
+                Assert.That(reads, Is.EqualTo((2 * SlowReplayRecords / 4) + 3), "every slice was read once, and three of them were asked for again");
+                Assert.That(gate.CurrentCount, Is.EqualTo(baseline), "every permit is back");
+            });
+        }
+        finally
+        {
+            BPlusLeafGrain.DriveSliceReadDeadlineForTest = null;
+        }
+    }
+
+    [Test]
+    [NonParallelizable]
+    public async Task An_opening_that_waits_for_its_permit_again_ends_when_its_caller_gives_it_up()
+    {
+        // Between the two reads the permit goes to whoever waits for it, here for good. An opening
+        // that could not be cancelled there would hold up the next one for as long (#7004).
+        var budget = TimeSpan.FromMilliseconds(500);
+        var held = 0;
+        SemaphoreSlim? gate = null;
+        Task? other = null;
+        BPlusLeafGrain.DriveSliceReadDeadlineForTest = TestSliceReadDeadline;
+        try
+        {
+            (gate, var baseline) = await WarmReplayGateAsync();
+            var stuck = new TaskCompletionSource();
+            var leaf = await SlowLeafAsync(budget, read =>
+            {
+                if (read != 6)
+                    return Task.CompletedTask;
+                held = DrainEveryReplayPermit(gate);
+                other = gate.WaitAsync();
+                return stuck.Task;
+            });
+            var opening = leaf.ReplayBarrierForTest!;
+
+            while (ReferenceEquals(leaf.ReplayBarrierForTest, opening))
+                await CallAsync(leaf, rangeReads: false);
+
+            Assert.That(async () => await opening.WaitAsync(TimeSpan.FromSeconds(10)), Throws.InstanceOf<OperationCanceledException>());
+            Assert.That(other!.IsCompleted, Is.True, "precondition: another replay got the permit");
+            gate.Release(held + 1);
+            (held, other) = (0, null);
+
+            await CallUntilOpenAsync(leaf, rangeReads: false);
+            Assert.That(gate.CurrentCount, Is.EqualTo(baseline), "the opening that ended without its permit returned none");
+        }
+        finally
+        {
+            BPlusLeafGrain.DriveSliceReadDeadlineForTest = null;
+            if (gate is not null && held + (other is null ? 0 : 1) is > 0 and var owed)
+                gate.Release(owed);
+        }
+    }
+
     [TestCase(2.6, 1)]
     [TestCase(6, 2)]
     [NonParallelizable]

@@ -136,7 +136,9 @@ internal sealed partial class BPlusLeafGrain
         var sinceYield = 0;
         for (var next = fromInclusive; next <= through;)
         {
-            var page = await reader.ReadSettledPageAsync(shard, next, through, onNarrowed: null, cancellationToken);
+            var from = next;
+            var page = await ReadAgainPastDeadlineAsync(
+                () => reader.ReadSettledPageAsync(shard, from, through, onNarrowed: null, cancellationToken), cancellationToken);
             NoteReplayHolderProgress();
             NoteReplayBarrierProgress();
             foreach (var entry in page.Entries)

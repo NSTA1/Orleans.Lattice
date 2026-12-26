@@ -5700,7 +5700,7 @@ internal sealed partial class BPlusLeafGrain
         catch (Exception interruption) when (IsBankableReplayInterruption(interruption))
         {
             _warmCacheReplayFailed = true;
-            LogReplayStoppedAtLimit();
+            NoteReplayStoppedAtLimit();
             // Bank whatever this replay absorbed before it was cut short. This
             // is the ONLY reachable banking point on this path: Orleans does not
             // run OnDeactivateAsync when OnActivateAsync throws, and a cancelled
@@ -5893,7 +5893,7 @@ internal sealed partial class BPlusLeafGrain
         var partitionCount = Math.Max(1, resolvedOptions.WalPartitions);
         var detector = context.ActivationServices?.GetService<ILatticeFallOffLogDetector>();
         var projection = (ILeafProjection)this;
-        _refusedReplayWork = null;
+        (_refusedReplayWork, _replayWorkBytes) = (null, -1);
 
         // Resolve the leaf's current slot-ownership view once for the whole
         // replay. After an adaptive split a post-split write routed to the
@@ -9154,7 +9154,7 @@ internal sealed partial class BPlusLeafGrain
             var sliceStarted = AwaitDiagnostics.StartedAt();
             try
             {
-                slice = await sliceReader.ReadSliceAsync(
+                slice = await ReadAgainPastDeadlineAsync(() => sliceReader.ReadSliceAsync(
                     fromExclusive,
                     newestOffset,
                     (ex, narrowedTo) => ReplayLogger(context)?.LogWarning(
@@ -9168,7 +9168,7 @@ internal sealed partial class BPlusLeafGrain
                         fromExclusive,
                         narrowedTo,
                         maxScanned),
-                    cancellationToken);
+                    cancellationToken), cancellationToken);
                 if (AwaitDiagnostics.Enabled)
                 {
                     _replaySlicesRead++;

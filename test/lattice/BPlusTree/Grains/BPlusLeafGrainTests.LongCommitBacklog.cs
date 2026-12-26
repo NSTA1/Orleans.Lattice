@@ -1,5 +1,7 @@
+using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Serialization;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -145,5 +147,135 @@ public partial class BPlusLeafGrainTests
             var held = mode == LatticeMergeMode.GCounter ? (int)((GCounter)CrdtShape.ForGCounter().DeserializeState(value!)).Value : value![0];
             Assert.That(held, Is.EqualTo(expected[key]), key);
         }
+    }
+
+    /// <summary>
+    /// Records that must wait until every partition is read, far more than the row may hold, and an
+    /// activation whose attempts are all cut short (#7014). Each attempt has to keep what it read.
+    /// </summary>
+    [Test]
+    public async Task An_attempt_after_one_cut_short_at_the_limit_keeps_what_it_reads([Values] bool rangeDeletes)
+    {
+        const int Records = 600;
+        var (first, second) = (DeferredWorkKey(1, 0), DeferredWorkKey(1, 1));
+        var batch = Guid.NewGuid();
+        var leaf = new DeferredWorkLeaf { Cap = 50, RoutedTo = 1 };
+        leaf.EditRow(row => row.ShardIndex = 1); // so the partition read last cannot be the one with these records
+
+        // With a shard map, another shard's outcome may settle a prepare that moved here with its key.
+        leaf.Wal[0].GrowTo(Records, o => rangeDeletes
+            ? BuildDeleteRange(first, first + "\0", hlcPhysical: 300, hlcLogical: o, treeId: MaterialiserTreeId)
+            : BuildTerminal(o == 1 ? batch : Guid.NewGuid(), committed: true) with { Key = "2", ShardIndex = 2 });
+        leaf.Wal[1].GrowTo(Records + 1, o => o == 1
+            ? BuildPreparedSet(batch, first, [7], hlcPhysical: 100) with { PrepareStampOriginal = true, ShardIndex = 2 }
+            : BuildCommittedSet(second, [1], hlcPhysical: 100));
+        var (attempts, reads) = (0, 0);
+        foreach (var wal in leaf.Wal)
+        {
+            wal.MaxRecordsPerSlice = 10;
+            wal.OnRead = () => ++reads > 6 ? throw new OperationCanceledException("cut short") : Task.CompletedTask;
+        }
+
+        Assert.That(async () => await leaf.ActivateAsync(), Throws.InstanceOf<OperationCanceledException>());
+        var activation = leaf.Grain;
+        for (var open = false; !open && attempts < 100; attempts++)
+        {
+            reads = 0;
+            try
+            {
+                await leaf.Grain.GetAsync(second);
+                open = true;
+            }
+            catch (LatticeSaturatedException)
+            {
+                // Reported once; the next call starts another attempt.
+            }
+        }
+
+        Assert.That(attempts, Is.LessThanOrEqualTo(60), "every attempt gets further");
+        Assert.That(leaf.Grain, Is.SameAs(activation));
+        reads = int.MinValue;
+        Assert.That(await leaf.Grain.GetAsync(first), Is.EqualTo(rangeDeletes ? null : new byte[] { 7 }), "what waited in the row was applied");
+    }
+
+    /// <summary>
+    /// The room past the limit is limited by size: a store refuses a row that is too large, and an
+    /// opening would then keep nothing at all (#7014). The warning says when it is used up.
+    /// </summary>
+    [Test]
+    public async Task The_room_past_the_limit_ends_below_what_a_store_accepts()
+    {
+        const int Records = 600;
+        var (first, second) = (DeferredWorkKey(1, 0), DeferredWorkKey(1, 1));
+        var leaf = new DeferredWorkLeaf { Cap = 50 };
+        leaf.EditRow(row => row.ShardIndex = 1);
+        leaf.Wal[0].GrowTo(Records, o => BuildDeleteRange(first, first + "\0", hlcPhysical: 300, hlcLogical: o, treeId: MaterialiserTreeId)
+            with { ShardIndex = 1, Principal = new string('p', 1_000) });
+        leaf.Wal[1].GrowTo(Records + 1, o => BuildCommittedSet(o == 1 ? first : second, [1], hlcPhysical: 100) with { ShardIndex = 1 });
+        var reads = 0;
+        foreach (var wal in leaf.Wal)
+        {
+            wal.MaxRecordsPerSlice = 10;
+            wal.OnRead = () => ++reads > 6 ? throw new OperationCanceledException("cut short") : Task.CompletedTask;
+        }
+
+        Assert.That(async () => await leaf.ActivateAsync(), Throws.InstanceOf<OperationCanceledException>());
+        for (var attempt = 0; attempt < 20; attempt++)
+        {
+            reads = 0;
+            Assert.That(async () => await leaf.Grain.GetAsync(second), Throws.InstanceOf<LatticeSaturatedException>());
+        }
+
+        using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
+        var stored = services.GetRequiredService<Serializer>().SerializeToArray(leaf.Row).Length;
+        Assert.That(stored, Is.InRange(BPlusLeafGrain.MaxReplayWorkBytesPastLimit * 3 / 4, BPlusLeafGrain.MaxReplayWorkBytesPastLimit * 5 / 4), "the row used its room and stopped there");
+        Assert.That(leaf.Logs.Warnings[0], Does.Contain("may keep more records"));
+        Assert.That(leaf.Logs.Warnings[^1], Does.Contain("has also used the room past the limit"));
+
+        reads = int.MinValue;
+        while (await ReadAsync() is null)
+        {
+        }
+
+        Assert.That(await leaf.Grain.GetAsync(first), Is.Null, "every delete was applied");
+
+        async Task<byte[]?> ReadAsync()
+        {
+            try
+            {
+                return await leaf.Grain.GetAsync(second);
+            }
+            catch (LatticeSaturatedException)
+            {
+                return null; // the last attempt's failure, reported once
+            }
+        }
+    }
+
+    /// <summary>
+    /// Another shard's outcome seems of no use to a leaf of a tree without a shard map, which refuses that
+    /// shard's prepares. It is kept all the same (#7014): before the next attempt a fold may bring the
+    /// prepare's key to this shard, and write the tree's first map. By then the registry may have
+    /// forgotten the batch, so nothing else would settle the prepare.
+    /// </summary>
+    [Test]
+    public async Task Outcome_of_another_shard_settles_a_prepare_that_a_later_shard_map_brings()
+    {
+        var (key, other, batch) = (DeferredWorkKey(1, 0), DeferredWorkKey(1, 1), Guid.NewGuid());
+        var leaf = new DeferredWorkLeaf();
+        leaf.EditRow(row => row.ShardIndex = 1);
+        leaf.Wal[0].GrowTo(1, _ => BuildTerminal(batch, committed: true) with { Key = "2", ShardIndex = 2 });
+        leaf.Wal[1].GrowTo(2, o => o == 1
+            ? BuildPreparedSet(batch, key, [7], hlcPhysical: 100) with { PrepareStampOriginal = true, ShardIndex = 2 }
+            : BuildCommittedSet(other, [1], hlcPhysical: 100));
+        leaf.Wal[1].OnRead = () => throw new OperationCanceledException("cut short");
+        Assert.That(async () => await leaf.ActivateAsync(), Throws.InstanceOf<OperationCanceledException>());
+
+        leaf.Crash();
+        leaf.Wal[1].OnRead = null;
+        leaf.Map = new ShardMap { Slots = [.. Enumerable.Repeat(1, LatticeConstants.DefaultVirtualShardCount)] };
+        await leaf.ActivateAsync();
+
+        Assert.That(await leaf.Grain.GetAsync(key), Is.EqualTo(new byte[] { 7 }));
     }
 }

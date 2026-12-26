@@ -92,19 +92,19 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
-    public async Task A_request_driven_replay_gives_up_a_parked_slice_read_as_retriable_saturation_and_rearms()
+    public async Task An_opening_whose_log_read_never_answers_ends_by_itself_and_the_next_request_starts_another()
     {
-        // Issue #6447, which supersedes the drive-only scope of #6007 (D7). An
-        // unbounded request-driven slice read parked the replay on one stalled
-        // slice, and every data call queued behind its barrier for the life of
-        // the activation. The read is now bounded by the same deadline, and the
-        // fault reaches the caller as retriable saturation, not a replay fault.
+        // Issue #6447: an unbounded read parked the opening on one stalled slice, and every data call
+        // queued behind it for the life of the activation. Issue #7014: the read is made again, but
+        // only until the opening has stood still for four wait budgets.
         var wal = new GrowingWal();
         wal.GrowTo(3);
+        var budget = TimeSpan.FromMilliseconds(500);
         var (grain, _, _, _) = CreateGrainWithMaterialiser(
             wal.Coordinator,
             treeId: UniqueStarvationDriveTree(),
-            persistedCheckpoint: -1L);
+            persistedCheckpoint: -1L,
+            waitBudget: budget);
 
         // Ignores cancellation, as storage that has stopped answering does.
         var park = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -119,28 +119,19 @@ public partial class BPlusLeafGrainTests
         try
         {
             await ((IGrainBase)grain).OnActivateAsync(CancellationToken.None);
+            var opening = grain.ReplayBarrierForTest!;
 
-            var stopwatch = Stopwatch.StartNew();
             var ex = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await grain.GetAsync("k1"));
-            stopwatch.Stop();
+            Assert.That(ex!.SaturationSource, Is.EqualTo(LatticeSaturationSource.ReplayPermitAdmission), "the caller may try again");
+            Assert.ThrowsAsync<ReplaySliceReadDeadlineExceededException>(() => opening.WaitAsync(TimeSpan.FromSeconds(30)));
+            Assert.That(Volatile.Read(ref reads), Is.GreaterThan(1), "it made the read again before it gave up");
+            Assert.That(park.Task.IsCompleted, Is.False, "storage must still be parked, or this measures recovery");
 
-            Assert.Multiple(() =>
-            {
-                Assert.That(Volatile.Read(ref reads), Is.GreaterThan(0),
-                    "instrument validation: the replay must have reached the parked slice read");
-                Assert.That(park.Task.IsCompleted, Is.False,
-                    "storage must still be parked, or this measures recovery rather than the deadline");
-                Assert.That(ex!.SaturationSource, Is.EqualTo(LatticeSaturationSource.ReplayPermitAdmission));
-                Assert.That(stopwatch.Elapsed, Is.LessThan(TimeSpan.FromSeconds(10)),
-                    "the per-read deadline, not the activation lifetime, must end the wait");
-                Assert.That(grain.ReplayBarrierForTest, Is.Null,
-                    "the faulted replay must be disarmed so the next request re-arms it");
-            });
-
-            // Storage recovers: the next request re-arms the replay and is served.
+            // Storage recovers. The first request learns that the opening failed, and the next starts another.
             wal.OnRead = null;
-            var value = await grain.GetAsync("k1");
-            Assert.That(value, Is.EqualTo(Encoding.UTF8.GetBytes("v1")));
+            Assert.ThrowsAsync<LatticeSaturatedException>(async () => await grain.GetAsync("k1"));
+            Assert.That(grain.ReplayBarrierForTest, Is.Null, "the failed opening is disarmed");
+            Assert.That(await grain.GetAsync("k1"), Is.EqualTo(Encoding.UTF8.GetBytes("v1")));
         }
         finally
         {

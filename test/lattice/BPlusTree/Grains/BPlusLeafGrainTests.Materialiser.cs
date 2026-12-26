@@ -44,7 +44,8 @@ public partial class BPlusLeafGrainTests
         IWalSaturationSignal? saturationSignal = null,
         int maxLeafKeys = 128,
         Action<IGrainFactory>? configureGrainFactory = null,
-        LeafNodeState? recoveredState = null)
+        LeafNodeState? recoveredState = null,
+        TimeSpan? waitBudget = null)
     {
         reporter ??= TestLeafCursorReporter.Create();
 
@@ -120,6 +121,8 @@ public partial class BPlusLeafGrainTests
         // unit test.
         if (starvationDriveBudget is { } driveBudget)
             baseOptions.StarvationDriveBudget = driveBudget;
+        if (waitBudget is { } callerBudget)
+            baseOptions.LeafReplayBarrierWaitBudget = callerBudget;
         if (maxConcurrentReplays is { } replayCeiling)
             baseOptions.WalMaterialiserMaxConcurrentReplays = replayCeiling;
         var optionsResolver = TestOptionsResolver.Create(
