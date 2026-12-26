@@ -806,6 +806,11 @@ internal sealed partial class ShardRootGrain
             pending[idx++] = TimedApplyTxTerminalAsync(leaf, transactionId, committed, subset);
         }
         await Task.WhenAll(pending);
+
+        // Issue #7143. Not when the delete is staged: a clean-up that comes by before the end finds nothing to remove yet, and
+        // takes the mark away.
+        foreach (var leafId in leafDeletes?.Keys ?? Enumerable.Empty<GrainId>())
+            await MarkLeafDirtyAsync(leafId);
     }
 
     private static void AddLeafDelete(
