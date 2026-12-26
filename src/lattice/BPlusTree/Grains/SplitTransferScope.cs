@@ -20,6 +20,12 @@ internal static class SplitTransferScope
     private const string TreeKindKey = "lattice.split.transfer.tree-kind";
     private const string CopiesKey = "lattice.split.transfer.copies";
 
+    /// <summary>
+    /// Every key of this scope. <see cref="LatticeCapabilityStrippingCallFilter"/> removes them from an external
+    /// client's call, so a new key belongs here (issue #7137).
+    /// </summary>
+    internal static readonly string[] Keys = [ContextKey, DeletesKey, DeletesUnknownUpToKey, KindsKey, TreeKindKey, CopiesKey];
+
     /// <summary>What a donor says about the rows it transfers (issue #7080). One of an earlier build says nothing.</summary>
     /// <param name="DeletesUnderRows">The newest delete it knows under each row that stands on one.</param>
     /// <param name="DeletesUnknownUpTo">Rows stamped up to here may stand on a delete it does not know.</param>

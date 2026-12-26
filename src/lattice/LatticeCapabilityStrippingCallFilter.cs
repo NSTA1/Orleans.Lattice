@@ -1,3 +1,4 @@
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Runtime;
 
 namespace Orleans.Lattice;
@@ -160,6 +161,10 @@ internal sealed class LatticeCapabilityStrippingCallFilter : IIncomingGrainCallF
     /// and the replication snapshot provider may assert one.
     /// </para>
     /// <para>
+    /// The keys of a leaf division's transfer are included because a leaf takes from them which
+    /// deletes lie under the rows it gets (issue #7137); only a dividing leaf may assert them.
+    /// </para>
+    /// <para>
     /// The author principal is included because a leaf records it on the
     /// write's history revision (issue #6394); only a trusted server-side writer
     /// that resolved the caller's authenticated subject may assert it.
@@ -200,6 +205,7 @@ internal sealed class LatticeCapabilityStrippingCallFilter : IIncomingGrainCallF
         LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey,
         LatticeEventConstants.CopyKindsRequestContextKey,
         LatticeEventConstants.CopyTreeKindRequestContextKey,
+        .. SplitTransferScope.Keys,
     ];
 
     /// <inheritdoc />
