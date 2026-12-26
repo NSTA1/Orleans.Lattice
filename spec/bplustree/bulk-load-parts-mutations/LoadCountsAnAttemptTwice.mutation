@@ -1,0 +1,12 @@
+# Pairs with TypeOK.
+MODULE: LoadCountsAnAttemptTwice
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a load that begins counts two attempts and passes the model's bound
+PERTURBS: Begin
+
+--- FIND
+    /\ attempts' = attempts + 1
+--- REPLACE
+    /\ attempts' = attempts + 2
+--- END

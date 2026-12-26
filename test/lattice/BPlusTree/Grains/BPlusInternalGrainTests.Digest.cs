@@ -86,6 +86,20 @@ public partial class BPlusInternalGrainTests
 
     // --- OnChildDigestPublishedAsync ---
 
+    /// <summary>Issue #7139: a leaf's late report wrote the row of its cleared parent back.</summary>
+    [Test]
+    public async Task OnChildDigestPublishedAsync_does_not_bring_a_cleared_node_back()
+    {
+        var (grain, state, _) = CreateDigestGrain();
+        await grain.ClearGrainStateAsync();
+        Assert.That(state.RecordExists, Is.False, "precondition: the node has no row");
+        var writes = state.WriteCount;
+
+        await grain.OnChildDigestPublishedAsync(DigestChild0, new ChildDigestSnapshot { EntryCount = 1, PublishSequence = 9 });
+
+        Assert.That(state.WriteCount, Is.EqualTo(writes));
+    }
+
     [Test]
     public async Task OnChildDigestPublishedAsync_folds_first_child_into_subtree_aggregate()
     {

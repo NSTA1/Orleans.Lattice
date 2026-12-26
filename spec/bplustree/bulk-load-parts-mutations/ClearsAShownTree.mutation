@@ -1,0 +1,14 @@
+# Pairs with TreeIsWhole.
+MODULE: ClearsAShownTree
+TARGET: TreeIsWhole
+CLASS: Invariant
+SUMMARY: the parts are cleared when the tree is shown and not stored yet
+PERTURBS: ClearBegins
+
+--- FIND
+/\ shown # "loaded"
+    /\ job'
+--- REPLACE
+/\ TRUE
+    /\ job'
+--- END

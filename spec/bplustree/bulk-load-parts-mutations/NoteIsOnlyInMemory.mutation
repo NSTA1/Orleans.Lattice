@@ -1,0 +1,13 @@
+# Pairs with EveryPartIsNamed.
+MODULE: NoteIsOnlyInMemory
+TARGET: EveryPartIsNamed
+CLASS: Invariant
+SUMMARY: the note is not in the row, so a crash loses it
+PERTURBS: Crash
+
+--- FIND
+/\ UNCHANGED <<root, note, made, inFirst, wrote, purged, attempts>>
+--- REPLACE
+/\ note' = FALSE
+    /\ UNCHANGED <<root, made, inFirst, wrote, purged, attempts>>
+--- END

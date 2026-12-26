@@ -1,0 +1,12 @@
+# Pairs with EveryPartIsNamed.
+MODULE: LoadLeavesNoNote
+TARGET: EveryPartIsNamed
+CLASS: Invariant
+SUMMARY: a load makes its parts without a note, as before #7139
+PERTURBS: Begin
+
+--- FIND
+/\ note' = TRUE
+--- REPLACE
+/\ note' = note
+--- END

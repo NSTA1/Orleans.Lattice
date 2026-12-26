@@ -1,0 +1,12 @@
+# Pairs with PurgeLeavesNothing.
+MODULE: PurgeMissesTheParts
+TARGET: PurgeLeavesNothing
+CLASS: Invariant
+SUMMARY: a purge clears only what the tree leads to
+PERTURBS: Purge
+
+--- FIND
+IF note \/ shown = "loaded" THEN
+--- REPLACE
+IF shown = "loaded" THEN
+--- END
