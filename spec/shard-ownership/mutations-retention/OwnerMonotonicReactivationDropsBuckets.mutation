@@ -9,8 +9,9 @@ PERTURBS: Reactivate
 
 --- FIND
     /\ term[c][s] \/ (c = spCopy /\ s = s2 /\ (lk \/ pend[c][s][k2] = "left"))
+    /\ remembers \/ reads \/ pend[c][s][k2] # "left"
     /\ term' = [term EXCEPT ![c][s] = FALSE]
-    /\ pend' = [pend EXCEPT ![c][s] = [k \in Keys |-> IF @[k] = "left" THEN "found" ELSE @[k]]]
+    /\ pend' = [pend EXCEPT ![c][s] = [k \in Keys |-> IF @[k] = "left" /\ reads THEN "found" ELSE @[k]]]
 --- REPLACE
 \* MUTATION: replay does not rebuild the prepared buckets.
     /\ term' = [term EXCEPT ![c][s] = FALSE]

@@ -274,10 +274,12 @@ public partial class BPlusLeafGrainTests
     {
         var it = new DeletedBatchLeaf(mode, range, rangeIn, readLast);
         await it.OpenAsync();
-        var batch = await HandOnAsync(it, 3, HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()));
+        var prepared = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        var batch = await HandOnAsync(it, 3, prepared);
         await StoreSnapshotOfAllReadAsync(it);
         Assert.That(it.Leaf.Stored!.BatchesOpenElsewhere, Is.Null, "precondition: the leaf itself does not name it");
         it.Leaf.Stored.BatchesOpenElsewhere = new() { [it.Key] = [batch] };
+        it.Leaf.Stored.StampsOfBatchesOpenElsewhere = [new(it.Key, batch, prepared)];
         it.Leaf.Crash();
         await it.Leaf.ActivateAsync();
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(3), "precondition: held by the snapshot");

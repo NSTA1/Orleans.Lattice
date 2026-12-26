@@ -202,4 +202,11 @@ internal readonly record struct SiblingInitialization
     /// a key alone if it has no value. An older silo skips the member.
     /// </summary>
     [Id(18)] public Dictionary<string, Guid[]>? BatchesOpenElsewhere { get; init; }
+
+    /// <summary>
+    /// Every batch that is undecided on the donor on a moved key (issue #7010), or <see langword="null"/> for
+    /// none. The new leaf stores it with its birth, for an opening before its first snapshot. An older silo
+    /// skips the member.
+    /// </summary>
+    [Id(19)] public BatchOpenElsewhere[]? BatchesOpenAtBirth { get; init; }
 }

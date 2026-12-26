@@ -400,7 +400,8 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     /// The atomic batches that were open on another leaf when their keys moved here, and had not ended
     /// here yet (issue #7043), or <see langword="null"/> for none, as in nearly every snapshot. A range
     /// delete logged after an opening from it leaves such a key alone if it has no value, so that what
-    /// the batch brings later stays.
+    /// the batch brings later stays. A read of such a key waits once the batch has committed, until its
+    /// value has come (issue #7010).
     /// </summary>
     [Id(17)] public Dictionary<string, Guid[]>? BatchesOpenElsewhere { get; set; }
 
@@ -410,6 +411,12 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     /// tells it what it has already seen. <see langword="null"/> from a build that does not record it.
     /// </summary>
     [Id(18)] public HybridLogicalClock? LeafClock { get; set; }
+
+    /// <summary>
+    /// Those of <see cref="BatchesOpenElsewhere"/> whose original prepare stamp is known (issue #7010), or
+    /// <see langword="null"/> for none. Without it a read would wait for a value that the key's row already holds.
+    /// </summary>
+    [Id(19)] public BatchOpenElsewhere[]? StampsOfBatchesOpenElsewhere { get; set; }
 
     /// <summary>
     /// <see langword="true"/> when this blob is a segmented manifest whose rows

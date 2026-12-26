@@ -691,20 +691,25 @@ RegistryForget ==
     /\ masked' = FALSE
     /\ UNCHANGED <<alias, rmap, published, rmapR, rmapOld, row, pend, term, sp, spCopy, rz, rzShards, fence, redir, sg, bound, prepped, told, dec, late, wDone, reacted, ackOn, lk, wit>>
 
-\* A leaf activation is replaced: its memory of applied terminals and its shadow
-\* markers are lost; its prepared buckets are rebuilt from the log. A leaf that
-\* k2 has moved to finds the saga's prepare there too. It then has a bucket that
+\* A leaf activation is replaced: its memory of applied terminals is lost, and its
+\* prepared buckets are rebuilt from the log. A leaf that k2 has moved to can find
+\* the saga's prepare there too (reads). It then has a bucket that
 \* only its next replay ends if the saga aborts, and that replay is left out.
+\* It need not find it: the donor's log position may have passed the prepare, and
+\* the log may be trimmed past it (#7010). The leaf remembers the marker then, from
+\* its snapshot or its birth. One it does find, or one without a prepare left on
+\* the donor, may be lost.
 \* Next offers it on s2 only: nothing reaches a shard after its terminal except
 \* at the split destination (a late forward, a sweep replay or its marker), so
 \* on s1 the lost memory is never read and the step would only spend the budget.
-Reactivate(c, s) ==
+Reactivate(c, s, reads, remembers) ==
     /\ ~reacted
     /\ term[c][s] \/ (c = spCopy /\ s = s2 /\ (lk \/ pend[c][s][k2] = "left"))
+    /\ remembers \/ reads \/ pend[c][s][k2] # "left"
     /\ term' = [term EXCEPT ![c][s] = FALSE]
-    /\ pend' = [pend EXCEPT ![c][s] = [k \in Keys |-> IF @[k] = "left" THEN "found" ELSE @[k]]]
+    /\ pend' = [pend EXCEPT ![c][s] = [k \in Keys |-> IF @[k] = "left" /\ reads THEN "found" ELSE @[k]]]
     /\ reacted' = TRUE
-    /\ lk' = IF c = spCopy /\ s = s2 THEN FALSE ELSE lk
+    /\ lk' = IF c = spCopy /\ s = s2 THEN lk /\ remembers ELSE lk
     /\ UNCHANGED <<alias, rmap, published, rmapR, rmapOld, row, sp, spCopy, rz, rzShards, fence, redir, sg, bound, prepped, told, dec, masked, forgotten, wit, late, wDone, ackOn>>
 
 \* Nothing is in flight: every operation that started has finished. An operation
@@ -748,7 +753,7 @@ Next ==
     \/ DeliverLate
     \/ LeafSplit
     \/ LaterWrite(CurrentPair)
-    \/ \E c \in Copies : Reactivate(c, s2)
+    \/ \E c \in Copies, reads, remembers \in BOOLEAN : Reactivate(c, s2, reads, remembers)
     \/ Stutter
 
 \* Every step a running coordinator takes on its own is weakly fair. Starting

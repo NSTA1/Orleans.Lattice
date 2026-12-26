@@ -79,9 +79,10 @@ public sealed class CarriedPrepareRecordTests
         {
             Assert.That(records.Deserialize(records.SerializeToArray(record)).DeleteScope!.CarriedPreparesUpTo, Is.EqualTo(new long[] { -1, 7 }));
             var batch = Guid.NewGuid();
-            var blob = blobs.Deserialize(blobs.SerializeToArray(new() { CarriedPreparesUpTo = [-1, 7], BatchesOpenElsewhere = new() { ["k"] = [batch] } }))!;
+            var blob = blobs.Deserialize(blobs.SerializeToArray(new() { CarriedPreparesUpTo = [-1, 7], BatchesOpenElsewhere = new() { ["k"] = [batch] }, StampsOfBatchesOpenElsewhere = [new("k", batch, new() { WallClockTicks = 20 })] }))!;
             Assert.That(blob.CarriedPreparesUpTo, Is.EqualTo(new long[] { -1, 7 }));
             Assert.That(blob.BatchesOpenElsewhere!["k"], Is.EqualTo(new[] { batch }));
+            Assert.That(blob.StampsOfBatchesOpenElsewhere, Is.EqualTo(new[] { new BatchOpenElsewhere("k", batch, new() { WallClockTicks = 20 }) }));
         });
     }
 
@@ -103,7 +104,7 @@ public sealed class CarriedPrepareRecordTests
 
         var older = olderRecords.Deserialize(records.SerializeToArray(record));
         var fromOlder = records.Deserialize(olderRecords.SerializeToArray(new() { Op = MutationKind.DeleteRange, Key = "k", Timestamp = stamp, ShardIndex = 2 }));
-        var olderBlob = olderBlobs.Deserialize(blobs.SerializeToArray(new() { SnapshotOffset = 5, CarriedPreparesUpTo = [-1, 7], BatchesOpenElsewhere = new() { ["k"] = [Guid.NewGuid()] } }));
+        var olderBlob = olderBlobs.Deserialize(blobs.SerializeToArray(new() { SnapshotOffset = 5, CarriedPreparesUpTo = [-1, 7], BatchesOpenElsewhere = new() { ["k"] = [Guid.NewGuid()] }, StampsOfBatchesOpenElsewhere = [new("k", Guid.NewGuid(), stamp)] }));
         var fromOlderBlob = blobs.Deserialize(olderBlobs.SerializeToArray(new() { SnapshotOffset = 5 }));
 
         Assert.Multiple(() =>

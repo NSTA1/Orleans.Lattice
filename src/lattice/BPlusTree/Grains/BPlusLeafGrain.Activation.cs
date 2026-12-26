@@ -4641,6 +4641,13 @@ internal sealed partial class BPlusLeafGrain
                 _coldRebuildEntryCheckpoints = null;
                 _coldReplayFrontierByPartition = null;
                 _cacheRebuiltFromWalStartThisActivation = false;
+
+                // The snapshot names the batches of the birth that are still open.
+                state.State.BatchesOpenAtBirth = null;
+            }
+            else
+            {
+                AdoptBatchesOpenAtBirth();
             }
 
             // The cache is anchored unless this replay is a cold rebuild, which

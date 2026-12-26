@@ -978,6 +978,9 @@ internal sealed class LeafSnapshotStorageGrain(
                 .ToDictionary(static open => open.Key, static open => open.SelectMany(static batches => batches).Distinct().ToArray()) is { Count: > 0 } open
                     ? open
                     : null,
+            StampsOfBatchesOpenElsewhere = (existing.StampsOfBatchesOpenElsewhere ?? []).Union(incoming.StampsOfBatchesOpenElsewhere ?? []).ToArray() is { Length: > 0 } stamps
+                ? stamps
+                : null,
             DeletesUnknownUpTo = existing.DeletesUnknownUpTo is { } stored && incoming.DeletesUnknownUpTo is { } offered
                 ? (stored > offered ? stored : offered)
                 : null,

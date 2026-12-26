@@ -191,6 +191,7 @@ internal sealed partial class BPlusLeafGrain
         // change would be added with a new stamp; without its delta it is a plain value with an
         // old one.
         MergeIntoProjection(key, tombstone);
+        NoteBatchSettledKey(batch, key);
         if (_pendingTxDeltas?.TryGetValue(batch, out var deltas) == true && deltas.Remove(key))
             SettleReplayWorkOfPrepare(batch, key);
     }

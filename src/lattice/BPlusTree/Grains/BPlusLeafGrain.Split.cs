@@ -1650,6 +1650,7 @@ internal sealed partial class BPlusLeafGrain
             // already applied to one of those keys is recognised there too.
             TerminalWitnesses = CollectTerminalWitnessesForSibling(splitKey),
             BatchesOpenElsewhere = BatchesOpenElsewhereFrom(splitKey),
+            BatchesOpenAtBirth = BatchesOpenFrom(splitKey),
         };
 
         // What the sibling has a marker for or needs none for, so that no key is marked twice. In a resumed
@@ -2207,7 +2208,7 @@ internal sealed partial class BPlusLeafGrain
     private Dictionary<Guid, (List<string> Keys, Dictionary<string, HybridLogicalClock>? Stamps)>? CollectShadowMarkers(
         IReadOnlyCollection<string> movedKeys)
     {
-        var haveMarkers = _shadowedSagas is { Count: > 0 };
+        var haveMarkers = HasMarkers;
         var havePending = _pendingTx is { Count: > 0 };
         if (!haveMarkers && !havePending)
             return null;
@@ -2219,7 +2220,7 @@ internal sealed partial class BPlusLeafGrain
         {
             foreach (var key in movedKeys)
             {
-                if (_shadowedSagas!.TryGetValue(key, out var sagas))
+                if (TryGetShadowedSagas(key, out var sagas))
                 {
                     foreach (var txid in sagas)
                     {

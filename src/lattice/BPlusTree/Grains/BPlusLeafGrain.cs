@@ -3292,7 +3292,7 @@ internal sealed partial class BPlusLeafGrain(
     /// </summary>
     private async Task TransferShadowMarkersToGraftAsync(List<LwwEntry> rows, List<GraftEntry> targets)
     {
-        if (_shadowedSagas is not { Count: > 0 } && _pendingTx is not { Count: > 0 })
+        if (!HasMarkers && _pendingTx is not { Count: > 0 })
             return;
 
         var byTarget = new Dictionary<GrainId, List<string>>();
@@ -3710,11 +3710,12 @@ internal sealed partial class BPlusLeafGrain(
             var prevParentAwaitsLink = _birthParentAwaitsLink;
             var prevReadPositions = state.State.BirthReadPositions;
             var prevLogEnds = state.State.LogEndsAtBirth;
+            var prevOpenBatches = state.State.BatchesOpenAtBirth;
             var prevBirthHints = _birthHints;
 
             // #5837, P1: this call performs the birth only if it seeds the unseeded range.
             bornHere = state.State.LowKeyInclusive is null && init.LowKeyInclusive is not null;
-            AdoptBatchesOpenElsewhere(init.BatchesOpenElsewhere);
+            AdoptBatchesOpenElsewhere(init.BatchesOpenElsewhere, init.BatchesOpenAtBirth);
             var changed = false;
 
             // Tree id: write-once.
@@ -3758,6 +3759,12 @@ internal sealed partial class BPlusLeafGrain(
             if (bornHere && init.LogEndsAtBirth is { } logEnds)
             {
                 state.State.LogEndsAtBirth = [.. logEnds];
+                changed = true;
+            }
+
+            if (bornHere && init.BatchesOpenAtBirth is { } openBatches)
+            {
+                state.State.BatchesOpenAtBirth = [.. openBatches];
                 changed = true;
             }
 
@@ -3869,6 +3876,7 @@ internal sealed partial class BPlusLeafGrain(
                     _birthParentAwaitsLink = prevParentAwaitsLink;
                     state.State.BirthReadPositions = prevReadPositions;
                     state.State.LogEndsAtBirth = prevLogEnds;
+                    state.State.BatchesOpenAtBirth = prevOpenBatches;
                     _birthHints = prevBirthHints;
                     throw;
                 }

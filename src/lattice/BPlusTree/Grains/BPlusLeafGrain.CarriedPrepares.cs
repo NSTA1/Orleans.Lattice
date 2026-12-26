@@ -1,3 +1,5 @@
+using Orleans.Lattice.BPlusTree.State;
+
 namespace Orleans.Lattice.BPlusTree.Grains;
 
 /// <summary>
@@ -76,39 +78,68 @@ internal sealed partial class BPlusLeafGrain
     private long[]? CaptureCarriedPreparesUpTo() => _carriedPreparesUpTo?.AsSpan().ToArray();
 
     /// <summary>
-    /// The batches that were open elsewhere on keys that had moved here, as far as the loaded snapshot or
-    /// the leaf this one divided from knew them without a marker (issue #7043). A range delete leaves such a key alone if it has no value, as it does with
-    /// a marker. Nothing else is done with them: a marker also holds reads back, and must not outlive
-    /// what the leaf knows of the batch's end.
+    /// The batches that were open elsewhere on keys that had moved here, as far as the loaded snapshot, the
+    /// leaf's birth or the leaf this one divided from knew them (issues #7043 and #7010). They are what is left of
+    /// the markers after an opening: a read of such a key waits as it does for a marker, and a range delete
+    /// leaves the key alone if it has no value.
     /// </summary>
     /// <remarks>
+    /// A read does not wait for a value that is here already. What ended a batch here is in the log above the
+    /// snapshot or in the witness, and a row that came with the value is at or above the prepare's stamp,
+    /// which is kept in <see cref="_shadowMarkerStamps"/>.
     /// An entry too many brings nothing back, since the delete had no value of that key to remove. An
     /// entry goes when its batch ends here, committed, handed on or aborted, and when the key moves on.
     /// One whose batch never ends here stays, but entries only come with a key that moves here, one
-    /// for each batch open on it then, so they do not add up while the leaf lives.
+    /// for each batch open on it then, so they do not add up while the leaf lives. Reads pass it once the
+    /// registry has dropped the batch.
     /// </remarks>
     private Dictionary<string, HashSet<Guid>>? _openElsewhere;
+
+    /// <summary>Whether the leaf holds a marker, one of this activation or one it has kept over an opening.</summary>
+    private bool HasMarkers => _shadowedSagas is { Count: > 0 } || _openElsewhere is { Count: > 0 };
+
+    /// <summary>Both kinds of markers. A key that has both comes twice.</summary>
+    private IEnumerable<KeyValuePair<string, HashSet<Guid>>> Markers() => (_shadowedSagas ?? []).Concat(_openElsewhere ?? []);
+
+    /// <summary>
+    /// Whether the key has a marker of the batch without the prepare's stamp. The row cannot tell then that it holds
+    /// the batch's value, and the store may bring the marker back: of two snapshots it merges, it keeps the names of both.
+    /// </summary>
+    private bool HasUnstampedMarker(Guid batch, string key) =>
+        TryGetShadowedSagas(key, out var batches) && batches.Contains(batch) && ShadowMarkerStamp(key, batch) is null;
 
     private Dictionary<string, Guid[]>? CaptureBatchesOpenElsewhere()
     {
         Dictionary<string, Guid[]>? captured = null;
-        foreach (var known in new[] { _openElsewhere, _shadowedSagas })
+        foreach (var (key, batches) in Markers())
         {
-            foreach (var (key, batches) in known ?? [])
-            {
-                if (!DeclaresKey(key) || batches.Where(batch => !IsTerminalWitnessed(batch, key)).ToArray() is not { Length: > 0 } open)
-                    continue;
-                captured ??= [];
-                captured[key] = captured.TryGetValue(key, out var others) ? [.. others.Union(open)] : open;
-            }
+            if (!DeclaresKey(key) || batches.Where(batch => !IsTerminalWitnessed(batch, key)).ToArray() is not { Length: > 0 } open)
+                continue;
+            captured ??= [];
+            captured[key] = captured.TryGetValue(key, out var others) ? [.. others.Union(open)] : open;
         }
 
         return captured;
     }
 
+    private BatchOpenElsewhere[]? StampsOf(Dictionary<string, Guid[]>? batches)
+    {
+        List<BatchOpenElsewhere>? stamps = null;
+        foreach (var (key, open) in batches ?? [])
+        {
+            foreach (var batch in open)
+            {
+                if (ShadowMarkerStamp(key, batch) is { } preparedAt)
+                    (stamps ??= []).Add(new(key, batch, preparedAt));
+            }
+        }
+
+        return stamps?.ToArray();
+    }
+
     /// <summary>
-    /// What a division at <paramref name="splitKey"/> passes on at the new leaf's birth. The markers go
-    /// their own way; these must not become markers there, or they would hold reads back.
+    /// What a division at <paramref name="splitKey"/> passes on at the new leaf's birth of what this leaf has
+    /// kept over an opening. The markers of this activation go their own way.
     /// </summary>
     private Dictionary<string, Guid[]>? BatchesOpenElsewhereFrom(string splitKey) =>
         _openElsewhere?.Where(open => string.CompareOrdinal(open.Key, splitKey) >= 0)
@@ -116,25 +147,79 @@ internal sealed partial class BPlusLeafGrain
                 ? moved
                 : null;
 
-    private void AdoptBatchesOpenElsewhere(Dictionary<string, Guid[]>? batches)
+    /// <summary>Every batch that is undecided here on a key from <paramref name="splitKey"/> on, for the new leaf to store.</summary>
+    private BatchOpenElsewhere[]? BatchesOpenFrom(string splitKey)
+    {
+        if (!HasMarkers && _pendingTx is not { Count: > 0 })
+            return null;
+
+        var moved = Markers().Select(static open => open.Key)
+            .Concat((_pendingTx ?? []).Values.SelectMany(static bucket => bucket.Keys))
+            .Where(key => string.CompareOrdinal(key, splitKey) >= 0)
+            .ToHashSet(StringComparer.Ordinal);
+        List<BatchOpenElsewhere>? open = null;
+        foreach (var (batch, (keys, stamps)) in CollectShadowMarkers(moved) ?? [])
+        {
+            foreach (var key in keys)
+                (open ??= []).Add(new(key, batch, stamps?.TryGetValue(key, out var preparedAt) == true ? preparedAt : null));
+        }
+
+        return open?.ToArray();
+    }
+
+    private void AdoptBatchesOpenElsewhere(Dictionary<string, Guid[]>? batches, BatchOpenElsewhere[]? stamps)
     {
         foreach (var (key, open) in batches ?? [])
         {
-            _openElsewhere ??= [];
-            if (_openElsewhere.TryGetValue(key, out var known))
-                known.UnionWith(open);
-            else
-                _openElsewhere[key] = [.. open];
+            foreach (var batch in open)
+                AddOpenElsewhere(key, batch);
         }
+
+        foreach (var (key, batch, preparedAt) in stamps ?? [])
+        {
+            if (preparedAt is { } stamp && _openElsewhere?.TryGetValue(key, out var open) == true && open.Contains(batch))
+                RecordShadowMarkerStamp(key, batch, stamp);
+        }
+    }
+
+    /// <summary>For an opening without a snapshot.</summary>
+    private void AdoptBatchesOpenAtBirth()
+    {
+        var atBirth = state.State.BatchesOpenAtBirth;
+        foreach (var (key, batch, _) in atBirth ?? [])
+            AddOpenElsewhere(key, batch);
+        AdoptBatchesOpenElsewhere(null, atBirth);
+    }
+
+    private void AddOpenElsewhere(string key, Guid batch)
+    {
+        _openElsewhere ??= [];
+        if (_openElsewhere.TryGetValue(key, out var known))
+            known.Add(batch);
+        else
+            _openElsewhere[key] = [batch];
     }
 
     private void ForgetBatchOpenElsewhere(Guid batch)
     {
-        foreach (var (key, batches) in _openElsewhere ?? [])
-        {
-            if (batches.Remove(batch) && batches.Count == 0)
-                _openElsewhere!.Remove(key);
-        }
+        foreach (var key in _openElsewhere?.Keys ?? Enumerable.Empty<string>())
+            ForgetBatchOpenElsewhere(batch, key);
+        if (state.State.BatchesOpenAtBirth is { } atBirth && Array.Exists(atBirth, open => open.Batch == batch))
+            state.State.BatchesOpenAtBirth = Array.FindAll(atBirth, open => open.Batch != batch) is { Length: > 0 } left ? left : null;
+    }
+
+    /// <summary>What the batch wrote to the key is here, or a later write or delete has taken its place: no read waits for it.</summary>
+    private void NoteBatchSettledKey(Guid batch, string key)
+    {
+        if (HasUnstampedMarker(batch, key))
+            RecordTerminalWitness(batch, key);
+        ForgetBatchOpenElsewhere(batch, key);
+    }
+
+    private void ForgetBatchOpenElsewhere(Guid batch, string key)
+    {
+        if (_openElsewhere?.TryGetValue(key, out var batches) == true && batches.Remove(batch) && batches.Count == 0)
+            _openElsewhere.Remove(key);
     }
 
     private void ForgetCarriedPreparesOf(Guid batch)

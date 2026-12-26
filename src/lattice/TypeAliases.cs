@@ -1094,4 +1094,7 @@ internal static class TypeAliases
 
     /// <summary>Alias for what a leaf knew of open batches when it stamped a delete (#7006).</summary>
     internal const string DeleteScope = "ol.xds";
+
+    /// <summary>Alias for a batch that was undecided elsewhere when its key moved to a leaf (#7010).</summary>
+    internal const string BatchOpenElsewhere = "ol.xbo";
 }
