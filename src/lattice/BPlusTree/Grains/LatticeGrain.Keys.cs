@@ -186,6 +186,7 @@ internal sealed partial class LatticeGrain
         // scan re-resolves onto the current physical tree rather than surfacing
         // the transient routing error to the caller.
         var movedReported = isSystemTree ? null : new HashSet<int>();
+        var missingValues = NewMissingValueWait();
         List<IKeyCursor> cursors;
         var scanInitDeadline = DateTime.UtcNow + StaleRoutingWriteRetryBudget;
         var refused = new RefusedCallRetry();
@@ -197,7 +198,7 @@ internal sealed partial class LatticeGrain
             {
                 var sc = new ShardCursor(
                     GetShardGrainByIndex(physicalTreeId, physicalShards[i]),
-                    startInclusive, endExclusive, pageSize, reverse, usePrefetch, movedReported, predicate);
+                    startInclusive, endExclusive, pageSize, reverse, usePrefetch, movedReported, predicate, missingValues);
                 cursors.Add(sc);
                 initTasks[i] = ShardActivationRetry.RunAsync(
                     () => sc.MoveNextAsync());
@@ -298,7 +299,7 @@ internal sealed partial class LatticeGrain
                     var buffer = await DrainSlotsToBufferAsync(
                         physicalTreeId, startInclusive, endExclusive, pageSize,
                         needSlots, shardMapNow, virtualShardCount, yielded, predicate,
-                        comparer, lastYieldedKey);
+                        comparer, lastYieldedKey, missingValues);
 
                     foreach (var s in needSlots) coveredSlots!.Add(s);
 
@@ -349,7 +350,7 @@ internal sealed partial class LatticeGrain
                 var finalBuffer = await DrainSlotsToBufferAsync(
                     physicalTreeId, startInclusive, endExclusive, pageSize,
                     finalNeedSlots, shardMapFinal, virtualShardCount, yielded, predicate,
-                    comparer, lastYieldedKey);
+                    comparer, lastYieldedKey, missingValues);
 
                 foreach (var s in finalNeedSlots) coveredSlots!.Add(s);
 
@@ -404,7 +405,8 @@ internal sealed partial class LatticeGrain
         HashSet<string>? yielded,
         LatticePredicateNode? predicate,
         IComparer<string> comparer,
-        string? frontier)
+        string? frontier,
+        MissingValueWait missingValues)
     {
         var buffer = new List<string>();
         // On predicate scans, drop any drained key the merge frontier has
@@ -419,9 +421,9 @@ internal sealed partial class LatticeGrain
             string? resumeFrom = null;
             while (true)
             {
-                var page = await shard.GetSortedKeysBatchForSlotsAsync(
+                var page = await missingValues.RunAsync(() => shard.GetSortedKeysBatchForSlotsAsync(
                     startInclusive, endExclusive, pageSize, continuation,
-                    sortedSlots, virtualShardCount, predicate, resumeFrom);
+                    sortedSlots, virtualShardCount, predicate, resumeFrom));
 
                 foreach (var k in page.Keys)
                 {
@@ -493,7 +495,8 @@ internal sealed partial class LatticeGrain
         bool reverse,
         bool prefetch,
         HashSet<int>? movedSlotSink,
-        LatticePredicateNode? predicate) : IKeyCursor
+        LatticePredicateNode? predicate,
+        MissingValueWait missingValues) : IKeyCursor
     {
         private List<string>? _page;
         private int _index;
@@ -562,11 +565,11 @@ internal sealed partial class LatticeGrain
 
         private Task<KeysPage> FetchPageAsync(string? continuation, string? resumeFrom)
         {
-            return reverse
+            return missingValues.RunAsync(() => reverse
                 ? shard.GetSortedKeysBatchReverseAsync(
                     startInclusive, endExclusive, pageSize, continuation, predicate, resumeFrom)
                 : shard.GetSortedKeysBatchAsync(
-                    startInclusive, endExclusive, pageSize, continuation, predicate, resumeFrom);
+                    startInclusive, endExclusive, pageSize, continuation, predicate, resumeFrom));
         }
     }
 }

@@ -633,6 +633,10 @@ internal sealed partial class LatticeGrain(
                 ?? new SiloMessagingOptions().ResponseTimeout,
             StaleRoutingWriteRetryBudget);
 
+    /// <summary>The time one scan or count may wait for committed values that are still on their way (issue #7117).</summary>
+    private MissingValueWait NewMissingValueWait() =>
+        new(TimeSpan.FromTicks(Math.Min(LatticeMissingValueContext.MaxWait.Ticks, StaleRoutingReadRetryBudget.Ticks)), TreeId, logger);
+
     /// <summary>
     /// Paces stale-routing retry number <paramref name="retry"/> of one read
     /// (issue #4545): no wait for the first few, then a doubling wait capped at
@@ -4353,6 +4357,7 @@ internal sealed partial class LatticeGrain(
         var registry = grainFactory.GetLatticeRegistry();
         var maxRetries = Math.Max(1, Options.MaxScanRetries);
         LatticeTransactionOutcomeUnavailableException? unavailableCause = null;
+        var missingValues = NewMissingValueWait();
 
         for (int attempt = 0; attempt < maxRetries; attempt++)
         {
@@ -4399,7 +4404,7 @@ internal sealed partial class LatticeGrain(
             if (versionAtStart == 0L)
             {
                 var simplePass = await RunRegistryVerifiedPassAsync(
-                    () => SimpleSumCountAsync(physicalTreeId, physicalShards, startInclusive, endExclusive));
+                    () => SimpleSumCountAsync(physicalTreeId, physicalShards, startInclusive, endExclusive, missingValues));
                 var mapAfter = await registry.GetShardMapAsync(TreeId) ?? shardMap0;
                 if (mapAfter.Version != 0L) { shardMap0 = mapAfter; continue; }
                 if (!simplePass.Accepted) { unavailableCause = simplePass.UnavailableCause; continue; }
@@ -4433,7 +4438,7 @@ internal sealed partial class LatticeGrain(
                     // is released between batches instead of being held for its
                     // whole leaf chain.
                     pass1Tasks[i] = DriveShardCountForSlotsAsync(
-                        shard, owned, virtualShardCount, startInclusive, endExclusive);
+                        shard, owned, virtualShardCount, startInclusive, endExclusive, missingValues);
                 }
                 await Task.WhenAll(pass1Tasks);
 
@@ -4464,7 +4469,8 @@ internal sealed partial class LatticeGrain(
             "Increase LatticeOptions.MaxScanRetries or reduce concurrent split activity.");
     }
 
-    private async Task<int> SimpleSumCountAsync(string physicalTreeId, IReadOnlyList<int> physicalShards, string? startInclusive, string? endExclusive)
+    private async Task<int> SimpleSumCountAsync(
+        string physicalTreeId, IReadOnlyList<int> physicalShards, string? startInclusive, string? endExclusive, MissingValueWait missingValues)
     {
         // Per-shard ShardActivationRetry wrap: a single shard's cold-start
         // seed-timeout retries only that shard, not the whole fan-out.
@@ -4485,7 +4491,7 @@ internal sealed partial class LatticeGrain(
         for (int i = 0; i < physicalShards.Count; i++)
         {
             var shard = GetShardGrainByIndex(physicalTreeId, physicalShards[i]);
-            tasks[i] = DriveShardCountAsync(shard, startInclusive, endExclusive);
+            tasks[i] = DriveShardCountAsync(shard, startInclusive, endExclusive, missingValues);
         }
         await Task.WhenAll(tasks);
         var total = 0;
@@ -4505,14 +4511,14 @@ internal sealed partial class LatticeGrain(
     /// </para>
     /// </summary>
     private static async Task<int> DriveShardCountAsync(
-        IShardRootGrain shard, string? startInclusive, string? endExclusive)
+        IShardRootGrain shard, string? startInclusive, string? endExclusive, MissingValueWait missingValues)
     {
         var total = 0;
         var cursor = startInclusive;
         while (true)
         {
-            var page = await ShardActivationRetry.RunAsync(
-                () => shard.CountBoundedAsync(cursor, endExclusive));
+            var page = await missingValues.RunAsync(
+                () => ShardActivationRetry.RunAsync(() => shard.CountBoundedAsync(cursor, endExclusive)));
             total += page.Count;
             if (page.ResumeFromInclusive is not { } next)
                 return total;
@@ -4526,14 +4532,15 @@ internal sealed partial class LatticeGrain(
     /// </summary>
     private static async Task<int> DriveShardCountForSlotsAsync(
         IShardRootGrain shard, int[] owned, int virtualShardCount,
-        string? startInclusive, string? endExclusive)
+        string? startInclusive, string? endExclusive, MissingValueWait missingValues)
     {
         var total = 0;
         var cursor = startInclusive;
         while (true)
         {
-            var page = await ShardActivationRetry.RunAsync(
-                () => shard.CountForSlotsBoundedAsync(owned, virtualShardCount, cursor, endExclusive));
+            var page = await missingValues.RunAsync(
+                () => ShardActivationRetry.RunAsync(
+                    () => shard.CountForSlotsBoundedAsync(owned, virtualShardCount, cursor, endExclusive)));
             total += page.Count;
             if (page.ResumeFromInclusive is not { } next)
                 return total;
@@ -4837,6 +4844,7 @@ internal sealed partial class LatticeGrain(
         var registry = grainFactory.GetLatticeRegistry();
         var maxRetries = Math.Max(1, Options.MaxScanRetries);
         LatticeTransactionOutcomeUnavailableException? unavailableCause = null;
+        var missingValues = NewMissingValueWait();
 
         for (int attempt = 0; attempt < maxRetries; attempt++)
         {
@@ -4874,8 +4882,8 @@ internal sealed partial class LatticeGrain(
                         var sh = GetShardGrainByIndex(physicalTreeId, physicalShards[i]);
                         // Per-shard ShardActivationRetry wrap: see
                         // SimpleSumCountAsync for the rationale.
-                        fastTasks[i] = ShardActivationRetry.RunAsync(
-                            () => sh.CountAsync());
+                        fastTasks[i] = missingValues.RunAsync(
+                            () => ShardActivationRetry.RunAsync(() => sh.CountAsync()));
                     }
                     await Task.WhenAll(fastTasks);
                     var fastCounts = new int[physicalShards.Count];
@@ -4904,7 +4912,7 @@ internal sealed partial class LatticeGrain(
                     // Per-shard ShardActivationRetry wrap: see the pass-1
                     // fan-out above for the rationale.
                     tasks[i] = DriveShardCountForSlotsAsync(
-                        shard, owned, virtualShardCount, null, null);
+                        shard, owned, virtualShardCount, null, null, missingValues);
                 }
                 await Task.WhenAll(tasks);
                 var counts = new int[physicalShards.Count];

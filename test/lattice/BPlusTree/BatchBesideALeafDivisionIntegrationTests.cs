@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Text;
 using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
@@ -6,6 +7,7 @@ using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 using Orleans.Lattice.Testing;
 using Orleans.Runtime;
+using Orleans.Serialization.Invocation;
 using Orleans.TestingHost;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
@@ -38,6 +40,21 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
 
         /// <summary>Whether the key exists.</summary>
         Exists,
+
+        /// <summary>How many keys there are from the key on.</summary>
+        Count,
+
+        /// <summary>How many keys there are.</summary>
+        CountAll,
+
+        /// <summary>A scan of the keys from the key on.</summary>
+        KeyScan,
+
+        /// <summary>A scan of all keys and values.</summary>
+        EntryScan,
+
+        /// <summary>A scan of the keys and values from the key on.</summary>
+        EntryScanFromKey,
 
         /// <summary>A write that asks for the key to be absent, and returns the value otherwise.</summary>
         GetOrSet,
@@ -78,6 +95,54 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
     public Task Key_that_a_batch_changes_has_its_new_value_on_the_new_leaf_once_the_batch_committed([Values] Ask ask) =>
         AskNewLeafAfterCommitAsync(ask, existed: true);
 
+    /// <summary>
+    /// A caller of an older build does not say that it asks again, so a scan or a count must not refuse it:
+    /// it gets what the leaf has, as before. The shard root is asked directly, as such a caller does.
+    /// </summary>
+    [Test]
+    public async Task Scan_or_count_of_an_older_caller_is_not_refused_while_a_committed_value_is_on_its_way()
+    {
+        using var origin = LatticeAccessGateContext.EnterSystemOrigin();
+        var (_, shard, batch, end) = await CommitOnADividedLeafAsync(existed: false);
+
+        var count = await shard.CountBoundedAsync(Key, null).WaitAsync(Limit);
+        var keys = await shard.GetSortedKeysBatchAsync(Key, null, 10, null, null, null).WaitAsync(Limit);
+        Assert.That(async () => await LatticeMissingValueContext.AskAsync(() => shard.CountBoundedAsync(Key, null)),
+            Throws.TypeOf<StaleShardRoutingException>(), "the same call of a caller that asks again");
+        end.LetGo();
+        await batch.WaitAsync(Limit);
+
+        Assert.That((count.Count, keys.Keys.Count), Is.EqualTo((0, 0)));
+    }
+
+    /// <summary>
+    /// A leaf of an older build does not pass on a delete whose key it has handed over, so the new leaf keeps
+    /// the marker of the committed batch. Scans and counts then answer as such a build does, and only the
+    /// first one waits.
+    /// </summary>
+    [Test]
+    public async Task Scans_and_counts_answer_when_the_end_of_a_committed_batch_never_comes()
+    {
+        using var origin = LatticeAccessGateContext.EnterSystemOrigin();
+        var (tree, shard, batch, end) = await CommitOnADividedLeafAsync(existed: true, deletes: true);
+        var newLeaf = await LeafOfAsync(shard);
+        using var lost = HeldCall.Drop(typeof(IBPlusLeafGrain), nameof(IBPlusLeafGrain.ApplyTxTerminalAsync), call => call.TargetId == newLeaf);
+        end.LetGo();
+        await batch.WaitAsync(Limit);
+
+        var clock = Stopwatch.StartNew();
+        var first = await AskAsync(tree, Ask.CountAll).WaitAsync(Limit);
+        var firstTook = clock.Elapsed;
+        clock.Restart();
+        var later = new[] { await AskAsync(tree, Ask.CountAll), await AskAsync(tree, Ask.KeyScan), await AskAsync(tree, Ask.EntryScanFromKey) };
+        var laterTook = clock.Elapsed;
+
+        TestContext.Out.WriteLine($"first: {first} after {firstTook}; later: {string.Join("; ", later)} after {laterTook}");
+        Assert.That((first, string.Join("; ", later)), Is.EqualTo(("9", $"9; {Key}; old")));
+        Assert.That(firstTook, Is.GreaterThan(TimeSpan.FromSeconds(5)), "precondition: the marker stayed");
+        Assert.That(laterTook, Is.LessThan(TimeSpan.FromSeconds(5)));
+    }
+
     private async Task AskNewLeafAfterCommitAsync(Ask ask, bool existed)
     {
         using var origin = LatticeAccessGateContext.EnterSystemOrigin();
@@ -95,20 +160,26 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         Assert.That((answer, stored), Is.EqualTo((ask switch
         {
             Ask.ReadBoth => "new, new",
+            Ask.EntryScan => "new, new",
             Ask.Exists => "True",
+            Ask.Count => "1",
+            Ask.CountAll => "9",
+            Ask.KeyScan => Key,
             Ask.SetIfAbsent => "False",
             _ => "new",
         }, "new")));
     }
 
     /// <summary>Commits a batch whose key a division has taken to a new leaf, and holds the delivery of its values.</summary>
-    private async Task<(ILattice Tree, IShardRootGrain Shard, Task Batch, HeldCall End)> CommitOnADividedLeafAsync(bool existed)
+    private async Task<(ILattice Tree, IShardRootGrain Shard, Task Batch, HeldCall End)> CommitOnADividedLeafAsync(bool existed, bool deletes = false)
     {
         var (tree, shard) = await CreateTreeAsync();
         if (existed)
             await tree.SetAsync(Key, Bytes("old"));
         var commit = HeldCall.OfRegistry(nameof(ITxRegistryGrain.MarkCommittedAsync));
-        var batch = tree.SetManyAtomicAsync([new("a", Bytes("new")), new(Key, Bytes("new"))]);
+        var batch = deletes
+            ? tree.SetManyAtomicAsync([new("a", Bytes("new"))], [Key], Guid.NewGuid().ToString("N"))
+            : tree.SetManyAtomicAsync([new("a", Bytes("new")), new(Key, Bytes("new"))]);
         await commit.Reached.WaitAsync(Limit);
 
         var oldLeaf = await LeafOfAsync(shard);
@@ -159,6 +230,7 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         Assert.That((answer, stored), Is.EqualTo((ask == Ask.GetOrSet ? "old" : "False", "old")));
     }
 
+    // The scans go through the extensions, which start again if the wait let another worker take the call.
     private static async Task<string> AskAsync(ILattice tree, Ask ask)
     {
         switch (ask)
@@ -172,6 +244,25 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
                 return Text((await tree.GetWithVersionAsync(Key)).Value);
             case Ask.Exists:
                 return (await tree.ExistsAsync(Key)).ToString();
+            case Ask.Count:
+                return (await tree.CountAsync(Key, null)).ToString();
+            case Ask.KeyScan:
+                var keys = new List<string>();
+                await foreach (var key in tree.ScanKeysAsync(Key))
+                    keys.Add(key);
+                return string.Join(", ", keys);
+            case Ask.CountAll:
+                return (await tree.CountAsync()).ToString();
+            case Ask.EntryScanFromKey:
+                var last = new List<string>();
+                await foreach (var entry in tree.ScanEntriesAsync(Key))
+                    last.Add(Text(entry.Value));
+                return string.Join(", ", last);
+            case Ask.EntryScan:
+                var entries = new Dictionary<string, byte[]>();
+                await foreach (var entry in tree.ScanEntriesAsync())
+                    entries[entry.Key] = entry.Value;
+                return $"{Text(entries.GetValueOrDefault("a"))}, {Text(entries.GetValueOrDefault(Key))}";
             case Ask.GetOrSet:
                 return Text(await tree.GetOrSetAsync(Key, Bytes("other")));
             default:
@@ -220,6 +311,21 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
 
         private static readonly ConcurrentQueue<HeldCall> All = new();
 
+        private static readonly ConcurrentDictionary<HeldCall, bool> Dropping = new();
+
+        /// <summary>Drops every such call until the result is disposed. The caller takes it for done.</summary>
+        internal static IDisposable Drop(Type grain, string method, Func<IOutgoingGrainCallContext, bool> only)
+        {
+            var dropped = new HeldCall(grain, method, only);
+            Dropping[dropped] = true;
+            return new Disposing(() => Dropping.TryRemove(dropped, out _));
+        }
+
+        private sealed class Disposing(Action action) : IDisposable
+        {
+            public void Dispose() => action();
+        }
+
         internal void LetGo()
         {
             Waiting.TryRemove(this, out _);
@@ -243,7 +349,10 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
                 }
             }
 
-            await call.Invoke();
+            if (Dropping.Keys.Any(dropped => dropped.Matches(call)))
+                call.Response = Response.Completed;
+            else
+                await call.Invoke();
         }
 
         private bool Matches(IOutgoingGrainCallContext call) =>

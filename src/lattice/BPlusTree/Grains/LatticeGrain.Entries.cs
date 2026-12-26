@@ -138,6 +138,7 @@ internal sealed partial class LatticeGrain
         // shadow-cutover restore that supersedes this tree mid-setup makes the
         // scan re-resolve onto the current physical tree (see KeysAsyncCore).
         var movedReported = isSystemTree ? null : new HashSet<int>();
+        var missingValues = NewMissingValueWait();
         List<IEntriesCursor> cursors;
         var scanInitDeadline = DateTime.UtcNow + StaleRoutingWriteRetryBudget;
         var refused = new RefusedCallRetry();
@@ -149,7 +150,7 @@ internal sealed partial class LatticeGrain
             {
                 var sc = new EntriesCursor(
                     GetShardGrainByIndex(physicalTreeId, physicalShards[i]),
-                    startInclusive, endExclusive, pageSize, reverse, usePrefetch, movedReported, predicate);
+                    startInclusive, endExclusive, pageSize, reverse, usePrefetch, movedReported, predicate, missingValues);
                 cursors.Add(sc);
                 initTasks[i] = ShardActivationRetry.RunAsync(
                     () => sc.MoveNextAsync());
@@ -241,7 +242,7 @@ internal sealed partial class LatticeGrain
                     var buffer = await DrainEntrySlotsToBufferAsync(
                         physicalTreeId, startInclusive, endExclusive, pageSize,
                         needSlots, shardMapNow, virtualShardCount, yielded, predicate,
-                        comparer, lastYieldedKey);
+                        comparer, lastYieldedKey, missingValues);
 
                     foreach (var s in needSlots) coveredSlots!.Add(s);
 
@@ -289,7 +290,7 @@ internal sealed partial class LatticeGrain
                 var finalBuffer = await DrainEntrySlotsToBufferAsync(
                     physicalTreeId, startInclusive, endExclusive, pageSize,
                     finalNeedSlots, shardMapFinal, virtualShardCount, yielded, predicate,
-                    comparer, lastYieldedKey);
+                    comparer, lastYieldedKey, missingValues);
 
                 foreach (var s in finalNeedSlots) coveredSlots!.Add(s);
 
@@ -392,7 +393,8 @@ internal sealed partial class LatticeGrain
         HashSet<string>? yielded,
         LatticePredicateNode? predicate,
         IComparer<string> comparer,
-        string? frontier)
+        string? frontier,
+        MissingValueWait missingValues)
     {
         var buffer = new List<KeyValuePair<string, byte[]>>();
         // On predicate scans, drop any drained key the merge frontier has
@@ -407,9 +409,9 @@ internal sealed partial class LatticeGrain
             string? resumeFrom = null;
             while (true)
             {
-                var page = await shard.GetSortedEntriesBatchForSlotsAsync(
+                var page = await missingValues.RunAsync(() => shard.GetSortedEntriesBatchForSlotsAsync(
                     startInclusive, endExclusive, pageSize, continuation,
-                    sortedSlots, virtualShardCount, predicate, resumeFrom);
+                    sortedSlots, virtualShardCount, predicate, resumeFrom));
 
                 foreach (var entry in page.Entries)
                 {
@@ -477,7 +479,8 @@ internal sealed partial class LatticeGrain
         bool reverse,
         bool prefetch,
         HashSet<int>? movedSlotSink,
-        LatticePredicateNode? predicate) : IEntriesCursor
+        LatticePredicateNode? predicate,
+        MissingValueWait missingValues) : IEntriesCursor
     {
         private List<KeyValuePair<string, byte[]>>? _page;
         private int _index;
@@ -546,11 +549,11 @@ internal sealed partial class LatticeGrain
 
         private Task<EntriesPage> FetchPageAsync(string? continuation, string? resumeFrom)
         {
-            return reverse
+            return missingValues.RunAsync(() => reverse
                 ? shard.GetSortedEntriesBatchReverseAsync(
                     startInclusive, endExclusive, pageSize, continuation, predicate, resumeFrom)
                 : shard.GetSortedEntriesBatchAsync(
-                    startInclusive, endExclusive, pageSize, continuation, predicate, resumeFrom);
+                    startInclusive, endExclusive, pageSize, continuation, predicate, resumeFrom));
         }
     }
 }

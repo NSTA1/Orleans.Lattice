@@ -69,6 +69,7 @@ internal sealed partial class BPlusLeafGrain
         // here. Kept without that memory it would hold its key back for as long as the leaf lives.
         _shadowedSagas = null;
         _shadowMarkerStamps = null;
+        _scansRefusedFor = null;
     }
 
     /// <summary>

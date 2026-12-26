@@ -816,11 +816,21 @@ answer, or none, the key stays hidden
 
 A key that a shard split or a leaf split moved while a saga had it prepared
 is guarded at its new place, even if it has no row there yet, until the
-saga's outcome is known there. Once the saga has committed, a read that
-reaches the key there is refused until the value has arrived,
-and the library asks again. So it returns the committed value a little later,
-and never one part of the saga without the other
+saga's outcome is known there. Once the saga has committed, a read, a scan or
+a count that reaches the key there is refused until the value has arrived,
+and the library asks again. So it returns the committed value a little later
 (issue [#7117](https://github.com/NSTA1/Orleans.Lattice/issues/7117)).
+
+A scan or a count waits for such values for ten seconds in all. If one does not
+come by then, it answers without it and logs a warning: the key then shows its
+value from before the saga, or not at all. This can happen while a cluster is
+being upgraded, because a leaf of an older build does not pass on a delete whose
+key has moved. A read of the key itself does not give up like that; it fails with
+`StaleShardRoutingException`.
+
+A saga that commits while a scan runs is another matter: later pages can show it
+although earlier ones did not
+(issue [#7120](https://github.com/NSTA1/Orleans.Lattice/issues/7120)).
 
 Snapshots carry the masked row explicitly rather than dropping it, so
 absence from a snapshot means only "no decision recorded". That

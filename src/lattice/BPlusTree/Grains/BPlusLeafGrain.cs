@@ -2813,6 +2813,7 @@ internal sealed partial class BPlusLeafGrain(
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
         var (outcomes, pendingKeys) = await SnapshotPendingForReadAsync();
+        await ThrowIfCommittedValueIsMissingInRangeAsync(startInclusive, endExclusive);
 
         // #6966: a count over the half a division is moving needs the keys, to count one
         // that is on both leaves once.
@@ -4784,6 +4785,7 @@ internal sealed partial class BPlusLeafGrain(
         // with nothing written. See PublishLeafExpiryHorizon.
         var earliestExpiry = long.MaxValue;
         var (outcomes, pendingKeys) = await SnapshotPendingForReadAsync();
+        await ThrowIfCommittedValueIsMissingInRangeAsync(startInclusive, endExclusive);
 
         // Pre-size the result list to bound the small-end resize chain
         // (0 -> 4 -> 8 -> 16 -> ... -> 256 = 7 resizes for the common
@@ -4959,6 +4961,7 @@ internal sealed partial class BPlusLeafGrain(
         // with nothing written. See PublishLeafExpiryHorizon.
         var earliestExpiry = long.MaxValue;
         var (outcomes, pendingKeys) = await SnapshotPendingForReadAsync();
+        await ThrowIfCommittedValueIsMissingInRangeAsync(startInclusive, endExclusive);
 
         // Pre-size the result list to bound the small-end resize chain, mirroring
         // the sibling GetKeysAsync path above: capped at 256 so small leaves
