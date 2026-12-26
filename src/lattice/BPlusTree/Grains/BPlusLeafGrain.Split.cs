@@ -1605,6 +1605,10 @@ internal sealed partial class BPlusLeafGrain
             BatchesOpenElsewhere = BatchesOpenElsewhereFrom(splitKey),
         };
 
+        // What the sibling has a marker for or needs none for, so that no key is marked twice. In a resumed
+        // division a key without a row may have left before.
+        var marked = walHeadsAtSplit is null ? null : DeletesOfAbsentKeys(splitKey, donorPreSplitHigh);
+
         // Epic #5605, member 2: the split's hand-off marker opens on the sibling
         // before its birth, so the sibling is held from its first moment; a resume
         // re-runs this, which opens a marker a split begun with the gate closed lacks.
@@ -1714,8 +1718,6 @@ internal sealed partial class BPlusLeafGrain
         var batchBoundaries = Cache.GetTransferBatchBoundariesWithoutHydrating(
             splitKey, transferOptions.LeafHydrationResidentBytes);
 
-        // What the sibling has a marker for, so that no key is marked twice.
-        HashSet<(Guid Batch, string Key)>? marked = null;
         var batchStart = splitKey;
         for (var boundary = 0; boundary <= batchBoundaries.Count; boundary++)
         {
@@ -2019,6 +2021,30 @@ internal sealed partial class BPlusLeafGrain
                 RemoveEntry(key);
             }
         }
+    }
+
+    /// <summary>
+    /// The deletes in [<paramref name="from"/>, <paramref name="to"/>) that a batch has prepared for a key
+    /// without a row, or <see langword="null"/>. The key is absent whether or not the batch commits, so a
+    /// marker would only hold up reads. The sibling's clock starts above these prepares.
+    /// </summary>
+    private HashSet<(Guid Batch, string Key)>? DeletesOfAbsentKeys(string from, string? to)
+    {
+        HashSet<(Guid Batch, string Key)>? deletes = null;
+        foreach (var (batch, bucket) in _pendingTx ?? [])
+        {
+            foreach (var (key, prepared) in bucket)
+            {
+                if (prepared.IsTombstone
+                    && string.CompareOrdinal(key, from) >= 0 && (to is null || string.CompareOrdinal(key, to) < 0)
+                    && !Cache.TryGetRow(key, out _))
+                {
+                    (deletes ??= []).Add((batch, key));
+                }
+            }
+        }
+
+        return deletes;
     }
 
     /// <summary>

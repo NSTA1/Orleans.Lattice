@@ -143,6 +143,29 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         Assert.That(laterTook, Is.LessThan(TimeSpan.FromSeconds(5)));
     }
 
+    /// <summary>A key without a row that the batch deletes is absent either way, so nobody has to wait for the end.</summary>
+    [Test]
+    public async Task Key_that_never_existed_is_absent_at_once_when_a_batch_deletes_it([Values(Ask.Read, Ask.ReadBoth, Ask.Exists, Ask.CountAll, Ask.KeyScan)] Ask ask)
+    {
+        using var origin = LatticeAccessGateContext.EnterSystemOrigin();
+        var (tree, _, batch, end) = await CommitOnADividedLeafAsync(existed: false, deletes: true);
+
+        var asked = AskAsync(tree, ask);
+        var atOnce = await Task.WhenAny(asked, Task.Delay(TimeSpan.FromSeconds(5))) == asked;
+        end.LetGo();
+        await batch.WaitAsync(Limit);
+        var answer = await asked.WaitAsync(Limit);
+
+        Assert.That((atOnce, answer), Is.EqualTo((true, ask switch
+        {
+            Ask.ReadBoth => "new, absent",
+            Ask.Exists => "False",
+            Ask.CountAll => "8",
+            Ask.KeyScan => "",
+            _ => "absent",
+        })));
+    }
+
     private async Task AskNewLeafAfterCommitAsync(Ask ask, bool existed)
     {
         using var origin = LatticeAccessGateContext.EnterSystemOrigin();
