@@ -1,0 +1,12 @@
+# Pairs with ClockCoversRows.
+MODULE: OpeningForgetsTheLogsClock
+TARGET: ClockCoversRows
+CLASS: Invariant
+SUMMARY: an opening reads records from the log and does not take their stamps into its clock
+PERTURBS: Open
+
+--- FIND
+Max(Newest(kept.rows), Newest(ReadsOn))
+--- REPLACE
+Newest(kept.rows)
+--- END

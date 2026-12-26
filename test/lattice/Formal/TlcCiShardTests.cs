@@ -223,6 +223,8 @@ public sealed partial class TlcCiShardTests
                         ? TlcCiShard.WalLiveAdvanceComposite
                         : module.Name == "ShardOwnershipCounter"
                         ? TlcCiShard.ShardOwnershipCounterVariants
+                        : module.Name == "ShardOwnershipCounterBase"
+                        ? TlcCiShard.ShardOwnershipCounterBaseVariants
                         : GroupedModules.TryGetValue(module.Name, out var group)
                         ? group
                         : module.Name == "SchemaViewComposition"

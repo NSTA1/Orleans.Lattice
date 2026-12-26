@@ -356,29 +356,41 @@ internal sealed partial class ShardRootGrain
     /// An import of a fold's earlier drains, which may come from the very shard the slot was
     /// given to, never gets here: a fold's survivor reclaims the slots before it finalises.
     /// </para>
+    /// <para>
+    /// <b>Only one this shard has taken itself (#7067).</b> A row this shard wrote is newer than
+    /// anything the source sends, whatever the stamps say, and keeps its place here. The slot's
+    /// owner has that row as a copy and goes by the stamps, so the tombstone would replace it
+    /// there. One that was taken has also moved this shard's clock, so no later write is below it.
+    /// </para>
     /// </remarks>
     private async Task ForwardLateTombstonesAsync(Dictionary<string, LwwValue<byte[]>> entries)
     {
         if (state.State.SplitInProgress is null && state.State.MovedAwaySlots.Count == 0)
             return;
 
-        Dictionary<IShardRootGrain, Dictionary<string, LwwValue<byte[]>>>? byOwner = null;
+        List<string>? late = null;
         foreach (var (key, row) in entries)
         {
-            if (row.IsTombstone && TryResolveSplitShadowTarget(key) is { } owner)
-            {
-                byOwner ??= [];
-                if (!byOwner.TryGetValue(owner, out var batch))
-                {
-                    byOwner[owner] = batch = [];
-                }
-
-                batch[key] = row;
-            }
+            if (row.IsTombstone && TryResolveSplitShadowTarget(key) is not null)
+                (late ??= []).Add(key);
         }
 
-        if (byOwner is null)
+        if (late is null)
             return;
+
+        var held = new Dictionary<string, LwwEntry>(late.Count);
+        await ReadAppliedRowsAsync(late, held);
+        Dictionary<IShardRootGrain, Dictionary<string, LwwValue<byte[]>>> byOwner = [];
+        foreach (var (key, row) in held)
+        {
+            if (!row.IsTombstone || row.Timestamp != entries[key].Timestamp
+                || TryResolveSplitShadowTarget(key) is not { } owner)
+                continue;
+
+            if (!byOwner.TryGetValue(owner, out var batch))
+                byOwner[owner] = batch = [];
+            batch[key] = entries[key];
+        }
 
         foreach (var (owner, batch) in byOwner)
         {
@@ -411,7 +423,7 @@ internal sealed partial class ShardRootGrain
             if (raw is null) continue;
 
             await ForwardWithDeadlineAsync(() =>
-                target.MergeManyAsync(new Dictionary<string, LwwValue<byte[]>>(1) { [key] = raw.Value.ToLwwValue() }, isCrossShardMigration: true));
+                CopyBatch.SendAsync(raw.Value, rows => target.MergeManyAsync(rows, isCrossShardMigration: true)));
         }
     }
 
@@ -731,7 +743,7 @@ internal sealed partial class ShardRootGrain
         if (raw is null) return;
 
         await ForwardWithDeadlineAsync(() =>
-            target.MergeManyAsync(new Dictionary<string, LwwValue<byte[]>>(1) { [key] = raw.Value.ToLwwValue() }, isCrossShardMigration: true));
+            CopyBatch.SendAsync(raw.Value, rows => target.MergeManyAsync(rows, isCrossShardMigration: true)));
     }
 
     /// <summary>

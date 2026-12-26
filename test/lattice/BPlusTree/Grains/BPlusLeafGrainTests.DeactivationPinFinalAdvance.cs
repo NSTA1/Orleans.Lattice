@@ -549,6 +549,9 @@ public partial class BPlusLeafGrainTests
         wal.GrowTo(3);
         var leaf = CreateFinalAdvanceLeaf(wal.Coordinator, digestCoalescingWindowMs: windowMs);
         await ActivateAsync(leaf.Grain);
+
+        // The opening has sent its digest (issues #7039 and #7063); what is pending is owed since.
+        leaf.Grain.MarkDigestDirty();
         leaf.Calls.Clear();
 
         var paths = new List<string>();

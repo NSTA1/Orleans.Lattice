@@ -2357,18 +2357,15 @@ internal sealed partial class ShardRootGrain(
         EnsureInternalOrigin(LatticeOperation.RangeDelete);
         ThrowIfShuttingDown();
         if (!await PrepareForReadAsync()) return new ShardRangeDeletePage();
-        // The tombstones are mirrored to a fold's survivor leaf by leaf below; a split's
-        // target gets them from the coordinator's drains. No explicit reject check is
+        // The tombstones are mirrored to a fold's survivor and to a resize's or online
+        // snapshot's copy leaf by leaf below; a split's target gets them from the
+        // coordinator's drains. No explicit reject check is
         // performed here because the LatticeGrain has already routed the range delete
         // to the correct shard via the current ShardMap.
         // The affected-record count is the number of entries actually tombstoned,
         // known only once the leaf-chain walk completes, so the operation is
         // counted here and the record count published just before returning.
         RecordWrite(records: 0);
-        // in parallel - LWW on the destination shard absorbs any interleaving
-        // with drain and live forwards. The predicate rides along so the
-        // destination filters identically.
-        var forwardTask = TrackShadowForward((startInclusive, endExclusive, predicate), static (t, s) => t.DeleteRangeAsync(s.startInclusive, s.endExclusive, s.predicate));
 
         // Find the starting leaf for the range.
         scan.Phase = ScanPagePhase.Descent;
@@ -2496,11 +2493,12 @@ internal sealed partial class ShardRootGrain(
             if (result.Split is { } rangeSplit)
                 await LinkSplitAsync(rangeSplit);
 
-            if (mirrorFault is null && state.State.SplitInProgress is not null)
+            if (mirrorFault is null && (state.State.SplitInProgress is not null || HasShadowTarget()))
             {
                 try
                 {
                     await MirrorRangeDeleteToFoldSurvivorAsync(leafGrain, startInclusive, endExclusive, result.SealedSlots);
+                    await MirrorRangeDeleteToCopyAsync(leafGrain, startInclusive, endExclusive, result.PastRange);
                 }
                 catch (Exception ex)
                 {
@@ -2540,7 +2538,6 @@ internal sealed partial class ShardRootGrain(
             leafId = nextSibling.Value;
         }
 
-        await forwardTask;
         // Published per batch: the union across batches is the same tombstone
         // closure the single unbounded notification carried, so replication
         // apply still reproduces it without re-evaluating the predicate.
@@ -3883,6 +3880,7 @@ internal sealed partial class ShardRootGrain(
 
     public async Task MergeManyAsync(Dictionary<string, LwwValue<byte[]>> entries, bool isCrossShardMigration = false)
     {
+        CopyBatch.HoldNotes();
         EnsureInternalOrigin(LatticeOperation.Write);
         await (isCrossShardMigration ? PrepareForOperationAsync() : PrepareForWriteAsync());
         // A merge that is not a split's own migration import is a write like
@@ -3945,7 +3943,7 @@ internal sealed partial class ShardRootGrain(
         // grouped internal-routing path below instead of blind-casting.
         if (RootIsLeafTyped)
         {
-            await MergeGroupAsync(entries, isCrossShardMigration, routing,
+            await MergeGroupInLeafSizesAsync(entries, isCrossShardMigration, routing,
                 Volatile.Read(ref _routingGeneration), state.State.RootNodeId);
             return;
         }
@@ -3987,8 +3985,48 @@ internal sealed partial class ShardRootGrain(
 
         foreach (var group in groups.Values)
         {
-            await MergeGroupAsync(group, isCrossShardMigration, routing, groupedAtGeneration, groupedAtRoot);
+            await MergeGroupInLeafSizesAsync(group, isCrossShardMigration, routing, groupedAtGeneration, groupedAtRoot);
         }
+    }
+
+    /// <summary>
+    /// <see cref="MergeGroupAsync"/> for a group that may hold more than a leaf does. A merge divides the
+    /// leaf it writes to once, which leaves both halves of a larger group over their limit (issue #6997).
+    /// They divide on afterwards (<see cref="DivideFurtherAfterMergeAsync"/>), except with
+    /// <see cref="LatticeOptions.AsyncLeafSplitCompletion"/> off, which asks for every division inside the
+    /// call. The rows then go in the order of the keys and one leaf's worth at a time, so one division is
+    /// always enough. After a division <see cref="MergeGroupAsync"/> routes the keys anew.
+    /// </summary>
+    private async Task MergeGroupInLeafSizesAsync(
+        Dictionary<string, LwwValue<byte[]>> group, bool isCrossShardMigration, WalRoutingStamp routing, long groupedAtGeneration, GrainId? groupedAtRoot)
+    {
+        var options = await GetOptionsAsync();
+        if (options.AsyncLeafSplitCompletion || !HoldsMoreThanALeaf(group, options))
+        {
+            await MergeGroupAsync(group, isCrossShardMigration, routing, groupedAtGeneration, groupedAtRoot);
+            return;
+        }
+
+        var keys = group.Keys.ToArray();
+        Array.Sort(keys, StringComparer.Ordinal);
+        var part = new Dictionary<string, LwwValue<byte[]>>(Math.Min(group.Count, options.MaxLeafKeys));
+        var bytes = 0L;
+        foreach (var key in keys)
+        {
+            var row = group[key];
+            var size = LeafEntryCache.EntryBytes(key, row.Value);
+            if (part.Count > 0 && (part.Count >= options.MaxLeafKeys || (options.MaxLeafBytes > 0 && bytes + size > options.MaxLeafBytes)))
+            {
+                await MergeGroupAsync(part, isCrossShardMigration, routing, groupedAtGeneration, groupedAtRoot);
+                part = new Dictionary<string, LwwValue<byte[]>>(part.Count);
+                bytes = 0;
+            }
+
+            part[key] = row;
+            bytes += size;
+        }
+
+        await MergeGroupAsync(part, isCrossShardMigration, routing, groupedAtGeneration, groupedAtRoot);
     }
 
     /// <summary>
@@ -4172,9 +4210,11 @@ internal sealed partial class ShardRootGrain(
     /// <paramref name="routing"/>, re-admitting the batch under the current routing
     /// generation when a hand-off close re-claimed the one it was admitted under
     /// (epic #5605, member 2; section 5). A migration import has no phase check to
-    /// re-run: it is this shard's own drain target.
+    /// re-run: it is this shard's own drain target. A leaf the batch leaves over its limit
+    /// divides further afterwards (<see cref="DivideFurtherAfterMergeAsync"/>).
     /// </summary>
     private async Task<SplitResult?> MergeOnLeafAsync(
+        GrainId leafId,
         IBPlusLeafGrain leaf,
         Dictionary<string, LwwValue<byte[]>> entries,
         bool isCrossShardMigration,
@@ -4185,7 +4225,9 @@ internal sealed partial class ShardRootGrain(
         {
             try
             {
-                return await LeafMergeManyAsync(leaf, entries, isCrossShardMigration, routing);
+                var split = await LeafMergeManyAsync(leaf, entries, isCrossShardMigration, routing);
+                await DivideFurtherAfterMergeAsync(leafId, entries, split);
+                return split;
             }
             catch (WalRoutingGenerationStaleException routingStale)
             {
@@ -4204,8 +4246,9 @@ internal sealed partial class ShardRootGrain(
     {
         if (RootIsLeafTyped)
         {
-            var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(state.State.RootNodeId!.Value);
-            return await MergeOnLeafAsync(leaf, entries, isCrossShardMigration, routing);
+            var leafRoot = state.State.RootNodeId!.Value;
+            var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(leafRoot);
+            return await MergeOnLeafAsync(leafRoot, leaf, entries, isCrossShardMigration, routing);
         }
 
         var path = StackPool.Get();
@@ -4231,7 +4274,7 @@ internal sealed partial class ShardRootGrain(
 
             var leafId = path.Pop();
             var leafGrain = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
-            var splitResult = await MergeOnLeafAsync(leafGrain, entries, isCrossShardMigration, routing);
+            var splitResult = await MergeOnLeafAsync(leafId, leafGrain, entries, isCrossShardMigration, routing);
 
             // Issue #3265: routed through the durable-intent helper so an
             // interrupted promotion cannot strand a spliced, pinned sibling

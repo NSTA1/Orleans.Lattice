@@ -1,17 +1,17 @@
-# Pairs with NoOldValue. The survivor has taken writes since the first swap.
+# Pairs with NoOldValue. The new owner has taken writes since the first swap.
 MODULE: SecondSwapOverwrites
 TARGET: NoOldValue
 CLASS: Invariant
-SUMMARY: a swap that starts over puts the donor's row over whatever the survivor holds
+SUMMARY: a swap that starts over puts the source's row over whatever the new owner holds
 PERTURBS: SwapAgain
 BOUNDS: MaxStamp = 5, Batches = 0
 
 --- FIND
-    /\ row' = [row EXCEPT ![2] = Import(2, row[1])]
-    /\ Logs
-    /\ UNCHANGED <<migration, last, batch, latest, deletion>>
+    /\ phase[m] = "moved"
+    /\ UNCHANGED vars
 --- REPLACE
-    /\ row' = [row EXCEPT ![2] = [row[1] EXCEPT !.copy = TRUE]]
+    /\ phase[m] = "moved"
+    /\ row' = [row EXCEPT ![m + 1] = [row[m] EXCEPT !.copy = TRUE]]
     /\ Logs
     /\ UNCHANGED <<migration, last, batch, latest, deletion>>
 --- END

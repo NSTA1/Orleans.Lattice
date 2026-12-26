@@ -1,0 +1,13 @@
+# Pairs with KindIsKnown. This is #7088.
+MODULE: DivisionDoesNotSayTheKind
+TARGET: KindIsKnown
+CLASS: Invariant
+SUMMARY: the new leaf does not log what kind of value the row is
+PERTURBS: Divide
+BOUNDS: MaxCopies = 2, Divides = 2
+
+--- FIND
+dead |-> l.row.dead, mig |-> TRUE, joined |-> l.row.known])
+--- REPLACE
+dead |-> l.row.dead, mig |-> TRUE, joined |-> FALSE])
+--- END

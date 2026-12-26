@@ -2,6 +2,7 @@ using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.Runtime;
 using Orleans.Serialization.Invocation;
@@ -167,6 +168,92 @@ public sealed partial class ShardRootGrainSplitLinkTests
         leaf.Answer(null);
         await UntilAsync(() => h.Grain.LeafDivisionRuns == 0, "the run to finish");
         Assert.That(h.Grain.LeafDivisionsInFlight, Is.Zero);
+    });
+
+    /// <summary>
+    /// Issue #6997: a merge of far more rows than a leaf holds divides its leaf once in the call, however
+    /// many divisions the rows need. A drain that made them all in its calls took 25 times as long.
+    /// </summary>
+    [Test]
+    public Task A_large_merge_divides_once_in_the_call_and_its_leaves_divide_on_afterwards() => OnActivationSchedulerAsync(async () =>
+    {
+        var h = CreateOneLevelHarness();
+        var donor = new DividingLeaf(h, LeftLeafId);
+        var firstHalf = new DividingLeaf(h, GrainId.Create("leaf", "sibling-g"));
+        var secondHalf = new DividingLeaf(h, GrainId.Create("leaf", "sibling-c"));
+        h.Leaf(LeftLeafId).MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>())
+            .Returns(new SplitResult { PromotedKey = "g", NewSiblingId = firstHalf.Id, ChildIsLeaf = true, Donor = LeftLeafId });
+        var rows = Enumerable.Range(0, 1_024).ToDictionary(i => $"a{i:D4}", i => LwwValue<byte[]>.Create([1], new HybridLogicalClock { WallClockTicks = i + 1 }));
+
+        await SerialTurn(h.Grain, async () =>
+        {
+            await h.Grain.MergeManyAsync(rows, isCrossShardMigration: true);
+            await SettleAsync();
+            Assert.That(donor.Calls + firstHalf.Calls, Is.Zero, "no further division in the call");
+        });
+        await h.Leaf(LeftLeafId).Received(1).MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>());
+
+        await UntilAsync(() => donor.Calls == 1, "the old half to divide");
+        donor.Answer("c");
+        await UntilAsync(() => donor.Calls == 2, "the old half to be asked again");
+        Assert.That(firstHalf.Calls, Is.Zero, "one leaf at a time");
+        donor.Answer(null);
+        await UntilAsync(() => firstHalf.Calls == 1, "the new half to divide");
+        firstHalf.Answer(null);
+        await UntilAsync(() => secondHalf.Calls == 1, "the half of the half to divide");
+        secondHalf.Answer(null);
+        await UntilAsync(() => h.Grain.LeavesOverLimit == 0, "every leaf to be within its limit");
+        Assert.That(h.Grain.LeafDivisionRuns, Is.Zero);
+    });
+
+    /// <summary>With the option off, every division is made inside the call: one leaf's worth of rows at a time.</summary>
+    [Test]
+    public Task A_large_merge_arrives_in_leaf_sizes_when_leaves_divide_only_inside_a_call() => OnActivationSchedulerAsync(async () =>
+    {
+        var h = CreateOneLevelHarness(new LatticeOptions { AsyncLeafSplitCompletion = false });
+        var donor = new DividingLeaf(h, LeftLeafId);
+        var sizes = new List<int>();
+        h.Leaf(LeftLeafId).MergeManyAsync(Arg.Do<Dictionary<string, LwwValue<byte[]>>>(part => sizes.Add(part.Count)), Arg.Any<bool>())
+            .Returns(Task.FromResult<SplitResult?>(null));
+        var rows = Enumerable.Range(0, 1_024).ToDictionary(i => $"a{i:D4}", i => LwwValue<byte[]>.Create([1], new HybridLogicalClock { WallClockTicks = i + 1 }));
+
+        await SerialTurn(h.Grain, () => h.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+        await SettleAsync();
+
+        Assert.That(sizes, Is.EqualTo(Enumerable.Repeat(LatticeConstants.DefaultMaxLeafKeys, 8)));
+        Assert.That(donor.Calls, Is.Zero, "nothing is left for afterwards");
+    });
+
+    /// <summary>A leaf that opened over its limit asks by itself; its new half is over the limit too.</summary>
+    [Test]
+    public Task The_new_half_of_a_leaf_that_asked_for_its_division_divides_too() => OnActivationSchedulerAsync(async () =>
+    {
+        var h = CreateOneLevelHarness();
+        var leaf = new DividingLeaf(h, LeftLeafId);
+        var half = new DividingLeaf(h, GrainId.Create("leaf", "sibling-g"));
+
+        Assert.That(await h.Grain.RequestLeafDivisionAsync(LeftLeafId, requestedByWrite: false), Is.True);
+        await UntilAsync(() => leaf.Calls == 1, "the leaf to divide");
+        leaf.Answer("g");
+        await UntilAsync(() => leaf.Calls == 2, "the leaf to be asked again");
+        leaf.Answer(null);
+        await UntilAsync(() => half.Calls == 1, "its new half to divide");
+        half.Answer(null);
+        await UntilAsync(() => h.Grain.LeavesOverLimit == 0 && h.Grain.LeafDivisionRuns == 0, "both to be done");
+    });
+
+    [Test]
+    public Task A_merge_of_no_more_rows_than_a_leaf_holds_leaves_nothing_to_divide() => OnActivationSchedulerAsync(async () =>
+    {
+        var h = CreateOneLevelHarness();
+        var donor = new DividingLeaf(h, LeftLeafId);
+        var rows = Enumerable.Range(0, 128).ToDictionary(i => $"a{i:D4}", i => LwwValue<byte[]>.Create([1], new HybridLogicalClock { WallClockTicks = i + 1 }));
+
+        await SerialTurn(h.Grain, () => h.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+        await SettleAsync();
+
+        Assert.That(donor.Calls, Is.Zero);
+        Assert.That(h.Grain.LeavesOverLimit, Is.Zero);
     });
 
     [Test]

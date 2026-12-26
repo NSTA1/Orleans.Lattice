@@ -90,6 +90,7 @@ public sealed partial class TlcCiShardTests
         ["ShardOwnershipAdmission"] = TlcCiShard.ShardOwnershipAdmission,
         ["ShardOwnershipRangeDelete"] = TlcCiShard.ShardOwnershipRangeDelete,
         ["ShardOwnershipCounter"] = TlcCiShard.ShardOwnershipCounter,
+        ["ShardOwnershipCounterBase"] = TlcCiShard.ShardOwnershipCounterBase,
         ["DeferredReplayWork"] = TlcCiShard.DeferredReplay,
         ["BulkAppendTail"] = TlcCiShard.LeafDivision,
         ["DivisionReads"] = TlcCiShard.LeafDivision,

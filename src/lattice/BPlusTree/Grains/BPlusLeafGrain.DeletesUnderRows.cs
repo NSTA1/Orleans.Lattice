@@ -36,13 +36,41 @@ internal sealed partial class BPlusLeafGrain
     private HybridLogicalClock _deletesUnknownUpTo;
 
     /// <summary>
+    /// The newest stamp of a row that was cleaned up. The leaf no longer knows of such a delete, and an opening from an
+    /// older snapshot reads the changes from before it again. Not stored: the clean-up's record says it, and an opening
+    /// that starts behind that starts behind the changes too, which are in the same log partition.
+    /// </summary>
+    private HybridLogicalClock _newestRemoved;
+
+    private void NoteRemoved(HybridLogicalClock stamp)
+    {
+        if (stamp > _newestRemoved)
+            _newestRemoved = stamp;
+    }
+
+    /// <summary>
+    /// Call before a change stamped <paramref name="stamp"/> starts the row of <paramref name="key"/> anew: a row of it
+    /// can have been deleted and cleaned up (issue #7078). The stamp the leaf remembers can be another key's, so a change
+    /// that is not newer, or whose stamp is not known yet, does not name it.
+    /// </summary>
+    private void NoteRemovedUnder(string key, HybridLogicalClock stamp)
+    {
+        if (_newestRemoved != default && stamp > _newestRemoved)
+            NoteDeleteUnder(key, _newestRemoved);
+    }
+
+    /// <summary>
     /// The delete that a change of <paramref name="key"/> stamped <paramref name="stamp"/> has to name;
     /// <paramref name="row"/> is what the key holds. Every change names it, not only the first after it: an
     /// opening can start between two of them, and read a change there that landed late and that the delete had
     /// removed (issue #7080). A batch's change, which has no stamp of its own yet, passes <see langword="default"/>.
+    /// <paramref name="sent"/> is the delete a copy names, and <paramref name="isPlain"/> is set for one that says it is no CRDT value.
     /// </summary>
-    private HybridLogicalClock? DeleteUnder(string key, in LwwValue<byte[]> row, HybridLogicalClock stamp)
+    private HybridLogicalClock? DeleteUnder(string key, in LwwValue<byte[]> row, HybridLogicalClock stamp, HybridLogicalClock? sent = null, bool isPlain = false)
     {
+        // A copy brings the delete it stood on where it comes from.
+        if (sent is { } there)
+            NoteDeleteUnder(key, there);
         if (row.IsTombstone)
             NoteDeleteUnder(key, row.Timestamp);
         else if (row.Timestamp == default)
@@ -56,6 +84,9 @@ internal sealed partial class BPlusLeafGrain
                 if ((stamp == default || stamp > tombstone.Timestamp) && passed.DeleteScope!.Covers(passed, key))
                     NoteDeleteUnder(key, tombstone.Timestamp);
             }
+
+            if (!isPlain)
+                NoteRemovedUnder(key, stamp);
         }
 
         return _deletesUnderRows?.TryGetValue(key, out var delete) == true ? delete : null;
@@ -64,6 +95,26 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Whether the CRDT row of <paramref name="key"/> lives on a delete that is newer than <paramref name="stamp"/>.</summary>
     private bool IsBelowDeleteUnder(string key, HybridLogicalClock stamp) =>
         _deletesUnderRows?.TryGetValue(key, out var delete) == true && stamp < delete;
+
+    /// <summary>The newest delete noted under the row of <paramref name="key"/>.</summary>
+    private HybridLogicalClock? NotedDeleteUnder(string key) =>
+        _deletesUnderRows?.TryGetValue(key, out var delete) == true ? delete : null;
+
+    /// <summary>
+    /// Whether <paramref name="delete"/> removed what a record holds that is read. One of the same stamp too, as a joined
+    /// copy can have: it is logged before the delete arrives. A copy that does not say what had been deleted under it is
+    /// left alone then, because the leaf may have noted the copy's own stamp (<see cref="NoteWhatWasPassedOver"/>).
+    /// </summary>
+    internal static bool IsRemovedBy(in LatticeMutation change, HybridLogicalClock delete) =>
+        (change.Timestamp < delete || (change.KnowsDeletes && change.Timestamp == delete)) && !(change.BuildsOnDelete >= delete);
+
+    /// <summary>
+    /// Whether a row stamped <paramref name="stamp"/>, which knows of the delete <paramref name="own"/>, was put on the
+    /// newer <paramref name="delete"/>. A delete removes a row of the same stamp, so one that is only as new was put on
+    /// it if it names it.
+    /// </summary>
+    private static bool StandsOn(HybridLogicalClock stamp, HybridLogicalClock? own, HybridLogicalClock? delete) =>
+        delete is not { } newest || stamp > newest || (stamp == newest && own == newest);
 
     private void NoteDeleteUnder(string key, HybridLogicalClock delete)
     {
@@ -92,7 +143,7 @@ internal sealed partial class BPlusLeafGrain
             return Cache.TryPeekRow(change.Key, out var copied, out _) && !copied.IsTombstone && copied.Timestamp > change.Timestamp;
 
         if (_deletesUnderRows?.TryGetValue(change.Key, out var delete) == true)
-            return change.Timestamp < delete && !(change.BuildsOnDelete >= delete);
+            return IsRemovedBy(change, delete);
 
         return change.Timestamp <= _deletesUnknownUpTo
             && Cache.TryPeekRow(change.Key, out var row, out _) && !row.IsTombstone && row.Timestamp > change.Timestamp;
@@ -145,11 +196,13 @@ internal sealed partial class BPlusLeafGrain
 
         // A change logged beside this one can stand behind it in the log. The delete removed that one. Every
         // later change names the same delete, and one entry is enough.
-        var isNew = !(_deletesUnderRows?.TryGetValue(change.Key, out var known) == true && known >= delete) || _unnamedDeletes?.Contains(change.Key) == true;
+        var ownDelete = NotedDeleteUnder(change.Key);
+        var isNew = !(ownDelete >= delete) || _unnamedDeletes?.Contains(change.Key) == true;
         NoteDeleteUnder(change.Key, delete);
         if (isNew)
             RememberDelete(new() { Kind = MutationKind.Delete, Key = change.Key, Timestamp = delete, DeleteScope = DeleteScope.NoneOpen }, LwwValue<byte[]>.Tombstone(delete));
-        if (!Cache.TryPeekRow(change.Key, out var row, out _) || row.IsTombstone || row.Timestamp >= delete)
+        if (!Cache.TryPeekRow(change.Key, out var row, out _) || row.IsTombstone || row.Timestamp > delete
+            || (row.Timestamp == delete && (ownDelete == delete || !IsCrdtRow(change.Key) || HoldsUntoldCopy(change.Key, row))))
             return;
 
         // It stays marked as copied, or a later copy of the key would be refused (issue #7032).

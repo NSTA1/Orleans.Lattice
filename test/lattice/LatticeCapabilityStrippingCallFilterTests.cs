@@ -1,5 +1,6 @@
 using System.Net;
 using NSubstitute;
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Runtime;
 
 namespace Orleans.Lattice.Tests;
@@ -51,6 +52,11 @@ public sealed class LatticeCapabilityStrippingCallFilterTests
         LatticeEventConstants.RegistrySnapshotRequestContextKey,
         LatticeEventConstants.RegistrySnapshotUnavailableRequestContextKey,
         LatticeEventConstants.AuthorPrincipalRequestContextKey,
+        LatticeEventConstants.CopyDeletesRequestContextKey,
+        LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey,
+        LatticeEventConstants.CopyKindsRequestContextKey,
+        LatticeEventConstants.CopyTreeKindRequestContextKey,
+        .. SplitTransferScope.Keys,
     ];
 
     [TearDown]

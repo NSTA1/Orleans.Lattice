@@ -80,7 +80,13 @@ internal static class ResizeMigrationHoldSeam
             await grainFactory.GetGrain<IShardRootGrain>($"{replaced}/{index}").ClearShadowForwardAsync(operationId);
         }
 
-        if (await resize.HoldsShardMigrationsAsync())
-            throw new InvalidOperationException($"The resize of '{treeId}' still holds shard migrations after its replaced copy '{replaced}' stopped mirroring.");
+        // The resize keeps a "yes" for a few seconds (issue #7083), so it may still give that answer.
+        var asking = System.Diagnostics.Stopwatch.StartNew();
+        while (await resize.HoldsShardMigrationsAsync())
+        {
+            if (asking.Elapsed > TimeSpan.FromSeconds(60))
+                throw new InvalidOperationException($"The resize of '{treeId}' still holds shard migrations after its replaced copy '{replaced}' stopped mirroring.");
+            await Task.Delay(200);
+        }
     }
 }

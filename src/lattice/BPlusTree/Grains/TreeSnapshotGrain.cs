@@ -1504,10 +1504,15 @@ internal sealed partial class TreeSnapshotGrain(
         return new LeafChainLink { KeyRange = page.KeyRange, NextSibling = page.NextSibling };
     }
 
+    /// <summary>The most rows one merge of an online copy carries, as many as a shard division's drain sends by default.</summary>
+    private const int MaxRowsPerCopyMerge = LatticeOptions.DefaultSplitDrainBatchSize;
+
     /// <summary>
     /// Merges <paramref name="entries"/> into <paramref name="destination"/>. Both halves of a dividing
     /// leaf can hold a key, the old one the newer row. The destination gets each by itself, so it takes
-    /// the newer one, or joins them.
+    /// the newer one, or joins them. A call carries at most <see cref="MaxRowsPerCopyMerge"/> rows: a
+    /// pass can read many more, and the leaf they go to holds them all until it has divided often
+    /// enough (issue #6997).
     /// </summary>
     private static async Task MergeCopiedRowsAsync(IShardRootGrain destination, List<LwwEntry> entries)
     {
@@ -1515,20 +1520,10 @@ internal sealed partial class TreeSnapshotGrain(
         // terminal of a CRDT key at its own stamp, so a drained source row
         // below that stamp still carries contributions the fold lacks; join
         // CRDT rows instead of keeping only the last-writer-wins winner.
+        // Issue #7138: the rows say which deletes lie under them. Without that, a joined row gets a new
+        // time, and a delete that is on its way there is older than the row it has to remove.
         using var join = LatticeCrdtJoinMergeContext.BeginScope();
-        var merge = new Dictionary<string, LwwValue<byte[]>>(entries.Count);
-        foreach (var entry in entries)
-        {
-            if (merge.ContainsKey(entry.Key))
-            {
-                await destination.MergeManyAsync(merge);
-                merge.Clear();
-            }
-
-            merge[entry.Key] = entry.ToLwwValue();
-        }
-
-        await destination.MergeManyAsync(merge);
+        await CopyBatch.SendAsync(entries, MaxRowsPerCopyMerge, rows => destination.MergeManyAsync(rows));
     }
 
     /// <summary>

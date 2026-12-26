@@ -371,7 +371,7 @@
         "tlc": true,
         "tiers": ["deterministic"],
         "includeCategories": ["TlcShardShardOwnershipRangeDelete"],
-        "note": "Every base, variant and mutation of ShardOwnershipRangeDelete (epic #6938), 35 cases. The Batch variant is the longest single case of the epic: 25.2 minutes beside other cases in ci.yml run 51815400958."
+        "note": "Every base, variant and mutation of ShardOwnershipRangeDelete (epic #6938), 39 cases. The Batch variant is the longest single case of the epic: 25.2 minutes beside other cases in ci.yml run 51815400958."
       },
       {
         "shard": "formal-tlc-shard-ownership-counter",
@@ -386,6 +386,20 @@
         "tiers": ["deterministic"],
         "includeCategories": ["TlcShardShardOwnershipCounterVariants"],
         "note": "The eleven variant configurations of ShardOwnershipCounter (epic #6938), about 80 case-minutes. A variant serves no control, so they run apart from the module's base and mutations."
+      },
+      {
+        "shard": "formal-tlc-shard-ownership-counter-base",
+        "tlc": true,
+        "tiers": ["deterministic"],
+        "includeCategories": ["TlcShardShardOwnershipCounterBase"],
+        "note": "The base and every mutation of ShardOwnershipCounterBase (epic #7131), 39 cases."
+      },
+      {
+        "shard": "formal-tlc-shard-ownership-counter-base-variants",
+        "tlc": true,
+        "tiers": ["deterministic"],
+        "includeCategories": ["TlcShardShardOwnershipCounterBaseVariants"],
+        "note": "The thirteen variant configurations of ShardOwnershipCounterBase (epic #7131), apart from its base and mutations as those of ShardOwnershipCounter are."
       },
       {
         "shard": "formal-tlc-deferred-replay",

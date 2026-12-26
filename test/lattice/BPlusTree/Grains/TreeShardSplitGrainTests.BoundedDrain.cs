@@ -138,7 +138,7 @@ public class TreeShardSplitGrainBoundedDrainTests
                 OperationId = "op-1",
                 SourceShardIndex = 0,
                 TargetShardIndex = 1,
-                MovedSlots = [1, 3, 5, 7],
+                MovedSlots = [0, 2, 4, 6],
                 OriginalShardMap = map,
             },
         };

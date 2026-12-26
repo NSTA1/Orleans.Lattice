@@ -608,15 +608,43 @@ public partial class ShardRootGrainShadowForwardTests
             Arg.Is<Dictionary<string, LwwValue<byte[]>>>(d => MirrorsRow(h, d, "k") && d["k"].IsTombstone), false);
     }
 
+    private static LeafDeltaPage Rows(GrainId? next, string? high, params (string Key, bool Deleted)[] rows)
+    {
+        var stamp = new HybridLogicalClock { WallClockTicks = 5 };
+        return new()
+        {
+            Delta = new()
+            {
+                Version = new(),
+                Entries = rows.ToDictionary(static row => row.Key, row => row.Deleted ? LwwValue<byte[]>.Tombstone(stamp) : LwwValue<byte[]>.Create([1], stamp)),
+            },
+            NextSibling = next,
+            KeyRange = new() { HighKeyExclusive = high },
+        };
+    }
+
+    /// <summary>
+    /// A range delete is forwarded as the tombstones it left (issue #7062). A leaf that divided while the delete was
+    /// being logged ends the walk before its new sibling, which holds the rest of the range.
+    /// </summary>
     [Test]
-    public async Task DeleteRangeAsync_forwards_during_draining()
+    public async Task DeleteRangeAsync_forwards_the_tombstones_of_the_range_during_draining([Values] bool divided)
     {
         var h = CreateHarness();
         SetShadowPhase(h.State, ShadowForwardPhase.Draining);
+        var next = GrainId.Create("leaf", "next");
+        var sibling = LeafSubstituteCombinedCalls.CreateComposed();
+        h.Factory.GetGrain<IBPlusLeafGrain>(next).Returns(sibling);
+        h.Leaf.GetDeltaSinceAndNextSiblingAsync(Arg.Any<VersionVector>()).Returns(Rows(next, divided ? "m" : "z", ("0", true), ("b", true), ("c", false)));
+        sibling.GetDeltaSinceAndNextSiblingAsync(Arg.Any<VersionVector>()).Returns(Rows(null, null, ("n", true), ("z", true)));
+        var sent = new List<string>();
+        h.ShadowTarget.When(static target => target.MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), false))
+            .Do(call => sent.AddRange(call.Arg<Dictionary<string, LwwValue<byte[]>>>().Where(static row => row.Value.IsTombstone).Select(static row => row.Key)));
 
         await h.Grain.DeleteRangeAsync("a", "z");
 
-        await h.ShadowTarget.Received().DeleteRangeAsync("a", "z");
+        Assert.That(sent, Is.EqualTo(divided ? new[] { "b", "n" } : ["b"]));
+        await h.ShadowTarget.DidNotReceive().DeleteRangeAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<LatticePredicateNode?>());
     }
 
     [Test]

@@ -373,6 +373,21 @@ public static class LatticeEventConstants
     internal const string CrdtJoinMergeRequestContextKey = "ol.crdt.join";
 
     /// <summary>
+    /// What the sender of copied rows knows of them, beside the merge call (see <c>CopyBatch</c>): the newest delete
+    /// under each. A caller that could assert it could make a leaf drop amounts, so it is stripped from external clients.
+    /// </summary>
+    internal const string CopyDeletesRequestContextKey = "ol.copy.deletes";
+
+    /// <summary>As <see cref="CopyDeletesRequestContextKey"/>: rows stamped up to here may stand on a delete the sender does not know.</summary>
+    internal const string CopyDeletesUnknownUpToRequestContextKey = "ol.copy.deletes-unknown-up-to";
+
+    /// <summary>As <see cref="CopyDeletesRequestContextKey"/>: the kind of each row, where it is not the tree's.</summary>
+    internal const string CopyKindsRequestContextKey = "ol.copy.kinds";
+
+    /// <summary>As <see cref="CopyDeletesRequestContextKey"/>: the kind the whole tree is declared for.</summary>
+    internal const string CopyTreeKindRequestContextKey = "ol.copy.tree-kind";
+
+    /// <summary>
     /// <see cref="Orleans.Runtime.RequestContext"/> key that keeps a whole-row merge from the
     /// mutation observers: a bulk append that fills the shard's last leaf. Internal - set through
     /// <see cref="LatticeSilentMergeContext"/>, and stripped from external clients.

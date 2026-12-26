@@ -1,0 +1,13 @@
+# Pairs with DeletedStaysDeleted.
+MODULE: BaseRangeDeleteSkipsCopies
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a range delete leaves copied rows alone
+PERTURBS: Visit
+BOUNDS: Ranges = 1, MaxCopies = 1, MaxOpens = 0
+
+--- FIND
+!.row = IF Live(@) /\ @.ts <= t THEN
+--- REPLACE
+!.row = IF Live(@) /\ @.ts <= t /\ ~@.mig THEN
+--- END

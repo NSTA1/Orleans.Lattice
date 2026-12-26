@@ -547,7 +547,10 @@ public interface ILattice : IGrainWithStringKey
     /// <summary>
     /// Returns the total number of live (non-tombstoned) keys across all shards.
     /// Fans out to every shard in parallel and sums the per-shard counts.
+    /// While a resize, a split or a merge of the tree is switching over, the call waits for it, for up to
+    /// five sixths of the silo's response timeout (25 seconds by default) and never more than a minute.
     /// </summary>
+    /// <exception cref="TimeoutException">The switch did not end in that time. Counting again later works.</exception>
     Task<int> CountAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -562,7 +565,10 @@ public interface ILattice : IGrainWithStringKey
     /// strong-consistency and concurrent-split reconciliation guarantees as
     /// <see cref="CountAsync(CancellationToken)"/>; bounded by
     /// <see cref="LatticeOptions.MaxScanRetries"/>.
+    /// While a resize, a split or a merge of the tree is switching over, the call waits for it, for up to
+    /// five sixths of the silo's response timeout (25 seconds by default) and never more than a minute.
     /// </summary>
+    /// <exception cref="TimeoutException">The switch did not end in that time. Counting again later works.</exception>
     [System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]
     Task<int> CountAsync(string? startInclusive, string? endExclusive, CancellationToken cancellationToken = default);
 
@@ -575,7 +581,10 @@ public interface ILattice : IGrainWithStringKey
     /// consolidation that folds a shard away does not; read the indices from
     /// <see cref="GetRoutingAsync(CancellationToken)"/> to address a shard.
     /// Useful for diagnostics and load-balancing analysis.
+    /// While a resize, a split or a merge of the tree is switching over, the call waits for it, for up to
+    /// five sixths of the silo's response timeout (25 seconds by default) and never more than a minute.
     /// </summary>
+    /// <exception cref="TimeoutException">The switch did not end in that time. Counting again later works.</exception>
     Task<IReadOnlyList<int>> CountPerShardAsync(CancellationToken cancellationToken = default);
 
     /// <summary>

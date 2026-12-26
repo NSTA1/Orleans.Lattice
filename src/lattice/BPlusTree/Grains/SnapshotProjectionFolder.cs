@@ -155,7 +155,7 @@ internal sealed class SnapshotProjectionFolder(
     }
 
     private bool IsOlderThanCopyUnder(in LatticeMutation copy) =>
-        copy.JoinedAs is LatticeMergeMode.LwwRegister && _copiesUnderRows.TryGetValue(copy.Key, out var newest) && copy.Timestamp < newest
+        copy is { JoinedAs: LatticeMergeMode.LwwRegister, KnowsDeletes: false } && _copiesUnderRows.TryGetValue(copy.Key, out var newest) && copy.Timestamp < newest
         && GetMode(copy.Key) is not null && _entries.TryGetValue(copy.Key, out var row) && !row.IsTombstone;
 
     /// <summary>The seeded rows the leaf had only from another shard's records.</summary>
@@ -236,8 +236,13 @@ internal sealed class SnapshotProjectionFolder(
             NoteCarriedPrepare(mutation.TransactionId, mutation.Key, new(mutation.ShardIndex, partition, offset));
     }
 
+    // The rows whose newest record is a copy. The folded row itself does not say so.
+    private readonly HashSet<string> _copiedRows = new(StringComparer.Ordinal);
+
     private void ApplyKind(in LatticeMutation mutation)
     {
+        if (mutation is { Kind: MutationKind.Set, IsPrepared: false })
+            _ = mutation.IsMigrated ? _copiedRows.Add(mutation.Key) : _copiedRows.Remove(mutation.Key);
 
         switch (mutation.Kind)
         {
@@ -367,7 +372,8 @@ internal sealed class SnapshotProjectionFolder(
         var hasRow = _entries.TryGetValue(change.Key, out var row);
         if (change.BuildsOnDelete is { } delete)
         {
-            if (hasRow && row.Timestamp < delete)
+            if (hasRow && (row.Timestamp < delete || (!row.IsTombstone && row.Timestamp == delete && GetMode(change.Key) is not null
+                && !HoldsUntoldCopy(change.Key, row) && !(_deletesUnderRows.TryGetValue(change.Key, out var own) && own == delete))))
                 MergeIntoEntries(change.Key, LwwValue<byte[]>.Tombstone(BPlusLeafGrain.StampToDropAt(change, delete, row)) with { IsMigrated = row.IsMigrated });
         }
         else if (row.IsTombstone)
@@ -386,7 +392,7 @@ internal sealed class SnapshotProjectionFolder(
             return _entries.TryGetValue(change.Key, out var copied) && !copied.IsTombstone && copied.Timestamp > change.Timestamp;
 
         if (_deletesUnderRows.TryGetValue(change.Key, out var delete))
-            return change.Timestamp < delete && !(change.BuildsOnDelete >= delete);
+            return BPlusLeafGrain.IsRemovedBy(change, delete);
 
         return change.Timestamp <= _deletesUnknownUpTo
             && _entries.TryGetValue(change.Key, out var row) && !row.IsTombstone && row.Timestamp > change.Timestamp;
@@ -396,9 +402,17 @@ internal sealed class SnapshotProjectionFolder(
     private bool TryBuildJoined(in LatticeMutation mutation, LatticeMergeMode mode, out LwwValue<byte[]> copied)
     {
         copied = BuildLww(mutation, isTombstone: false);
-        NoteCopyUnder(mutation.Key);
-        if (mutation.JoinedAs is LatticeMergeMode.LwwRegister)
-            NoteCopyUnder(mutation.Key, mutation.Timestamp);
+        if (mutation.KnowsDeletes)
+        {
+            _copiesUnderRows.Remove(mutation.Key);
+        }
+        else
+        {
+            NoteCopyUnder(mutation.Key);
+            if (mutation.JoinedAs is LatticeMergeMode.LwwRegister)
+                NoteCopyUnder(mutation.Key, mutation.Timestamp);
+        }
+
         if (!_entries.TryGetValue(mutation.Key, out var row) || row is not { IsTombstone: false, Value: { } held })
             return true;
 
@@ -482,9 +496,13 @@ internal sealed class SnapshotProjectionFolder(
             _entries.Remove(key);
     }
 
+    private bool HoldsUntoldCopy(string key, in LwwValue<byte[]> row) =>
+        _copiesUnderRows.ContainsKey(key) || row.Timestamp <= _deletesUnknownUpTo;
+
     private bool IsOutOfReach(in LatticeMutation delete, string key) =>
         IsOtherShards(delete) && !_rowsOfOtherShards.Contains(key)
-        && !(_entries.TryGetValue(key, out var row) && row.IsMigrated && GetMode(key) is not null);
+        && !(_entries.TryGetValue(key, out var row) && row.IsMigrated && GetMode(key) is not null
+            && HoldsUntoldCopy(key, row));
 
     private void ApplyDeleteRange(in LatticeMutation mutation)
     {
@@ -792,14 +810,15 @@ internal sealed class SnapshotProjectionFolder(
 
     private void ApplyTombstoneReap(in LatticeMutation mutation)
     {
-        if (!_entries.TryGetValue(mutation.Key, out var existing))
+        if (!_entries.TryGetValue(mutation.Key, out var existing) || (IsOtherShards(mutation) && !_rowsOfOtherShards.Contains(mutation.Key)))
             return;
         if (existing.Timestamp > mutation.Timestamp)
             return;
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
-        // As on the live leaf: a CRDT row older than the reaped one is what a range delete had removed.
+        // As on the live leaf: a CRDT row older than the reaped one is what a range delete had removed, and
+        // a copied row can be one without its log saying so (issue #7078).
         if (!existing.IsTombstone && !existing.IsExpired(nowTicks)
-            && (existing.Timestamp == mutation.Timestamp || !_modes.ContainsKey(mutation.Key)))
+            && (existing.Timestamp == mutation.Timestamp || !(existing.IsMigrated || _copiedRows.Contains(mutation.Key) || _modes.ContainsKey(mutation.Key))))
             return;
         _entries.Remove(mutation.Key);
         _modes.Remove(mutation.Key);

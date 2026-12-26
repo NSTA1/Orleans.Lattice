@@ -223,6 +223,8 @@ internal interface ITreeResizeGrain : IGrainWithStringKey
     /// <para>
     /// Fails closed: an answer it cannot establish - a shard probe that throws or
     /// times out, a state change not yet persisted - is <see langword="true"/>.
+    /// That the copy still mirrors is answered again for a few seconds without asking
+    /// its shards, so the hold can outlast the purge by that long (issue #7083).
     /// Marked <see cref="Orleans.Concurrency.AlwaysInterleaveAttribute"/> so a
     /// migration's check is not held behind a resize phase or snapshot slice.
     /// </para>

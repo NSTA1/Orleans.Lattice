@@ -1,0 +1,11 @@
+# Pairs with KindIsKnown.
+MODULE: CopyDoesNotSayItsKind
+TARGET: KindIsKnown
+CLASS: Invariant
+SUMMARY: a copy is logged without what kind of value it is
+
+--- FIND
+mig |-> a.v.mig, joined |-> a.v.known]
+--- REPLACE
+mig |-> a.v.mig, joined |-> FALSE]
+--- END

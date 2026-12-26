@@ -73,6 +73,7 @@ public partial class BPlusLeafGrainTests
         internal ShardMap? Map { get; set; }
         internal long MaxLeafBytes { get; set; }
         internal int MaxLeafKeys { get; init; } = 128;
+        internal bool AsyncSplits { get; init; } = true;
         internal TimeSpan WaitBudget { get; init; } = LatticeOptions.DefaultLeafReplayBarrierWaitBudget;
         internal int Cap { get; init; } = LatticeOptions.DefaultMaxDurableUnresolvedReplayWork;
         internal TimeSpan PersistInterval { get; init; } = TimeSpan.Zero;
@@ -275,6 +276,7 @@ public partial class BPlusLeafGrainTests
                     MaxLeafBytes = MaxLeafBytes,
                     LeafReplayBarrierWaitBudget = WaitBudget,
                     MaxDurableUnresolvedReplayWork = Cap,
+                    AsyncLeafSplitCompletion = AsyncSplits,
                 },
                 maxLeafKeys: MaxLeafKeys,
                 shardCount: 1,

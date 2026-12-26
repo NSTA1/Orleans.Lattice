@@ -1,0 +1,11 @@
+# Pairs with OpeningBringsNothingBack. This is one of the forms of #7036.
+MODULE: BaseOtherShardsChangeIsJoined
+TARGET: OpeningBringsNothingBack
+CLASS: Invariant
+SUMMARY: an older change that another shard logged is joined with a newer row
+
+--- FIND
+    IF c.sh # s THEN Live(l.row) /\ l.row.ts > c.ts
+--- REPLACE
+    IF c.sh # s THEN FALSE
+--- END

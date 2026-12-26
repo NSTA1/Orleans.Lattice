@@ -1,0 +1,12 @@
+# Pairs with TypeOK.
+MODULE: BaseMovesWithoutEnd
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a move is counted as more moves than there are
+PERTURBS: BeginMove
+
+--- FIND
+    /\ moves' = moves + 1
+--- REPLACE
+    /\ moves' = MaxMoves + 1
+--- END

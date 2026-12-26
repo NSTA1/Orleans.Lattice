@@ -370,7 +370,7 @@ internal sealed partial class BPlusLeafGrain
     /// </para>
     /// </summary>
     private async Task<(Dictionary<string, LwwValue<byte[]>> Local, SplitResult? ForwardedSplit)> ForwardOutOfSpanMergeAsync(
-        Dictionary<string, LwwValue<byte[]>> entries, bool isCrossShardMigration, WalRoutingStamp routing)
+        Dictionary<string, LwwValue<byte[]>> entries, bool isCrossShardMigration, WalRoutingStamp routing, SplitTransferScope.Notes notes = default)
     {
         var local = new Dictionary<string, LwwValue<byte[]>>(entries.Count);
         Dictionary<GrainId, Dictionary<string, LwwValue<byte[]>>>? buckets = null;
@@ -445,8 +445,8 @@ internal sealed partial class BPlusLeafGrain
                         () => ForwardedStampedOrPlainAsync(
                             target,
                             routing,
-                            () => sibling.MergeManyStampedAsync(bucket, isCrossShardMigration, routing),
-                            () => sibling.MergeManyAsync(bucket, isCrossShardMigration)),
+                            () => CopyBatch.RunAsync(() => sibling.MergeManyStampedAsync(bucket, isCrossShardMigration, routing), notes.For(bucket)),
+                            () => CopyBatch.RunAsync(() => sibling.MergeManyAsync(bucket, isCrossShardMigration), notes.For(bucket))),
                         WalFenceSeamRetry.CallerLeaf,
                         state.State.TreeId)));
             }
@@ -545,7 +545,8 @@ internal sealed partial class BPlusLeafGrain
             (local, forwardedSplit) = await ForwardOutOfSpanMergeAsync(
                 stranded,
                 isCrossShardMigration,
-                IsHandOffGateOpen() ? WalRoutingStamp.None : WalRoutingStamp.Unstamped);
+                IsHandOffGateOpen() ? WalRoutingStamp.None : WalRoutingStamp.Unstamped,
+                NotesFor(stranded, PlainValuesOfACrdtTree(stranded)));
         }
 
         foreach (var (key, lww) in local)

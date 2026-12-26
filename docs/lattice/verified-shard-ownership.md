@@ -79,7 +79,7 @@ reader is most likely to over-read are these.
   the rules that keep every other call right do not cover it.
   `ShardOwnershipRangeDelete` checks one beside two moves of a slot, together with
   what clients write after it and with tombstone compaction (#6962, #6963, #6974,
-  #6976, #6978, #6981, all fixed). One of the writes can be an atomic batch that another cluster
+  #6976, #6978, #6981, #7067, all fixed). One of the writes can be an atomic batch that another cluster
   sent (#7065, fixed). It assumes that clocks agree; [consistency](consistency.md)
   names the one case where that matters.
 - **An atomic batch beside a fold onto a sealed slot has a module of its own.**
@@ -100,11 +100,10 @@ reader is most likely to over-read are these.
   lacks an amount can be too old to have it, or the amount can have been deleted.
   `ShardOwnershipCounter` checks that no copy, no second reading of the log and no
   opening of a leaf brings a deleted amount back or loses an acknowledged one (#7036,
-  #7050, #7061, #7077, #7079, #7080, all fixed). It follows one counter between two shards,
-  and leaves the clean-up of deleted rows out
-  ([#7078](https://github.com/NSTA1/Orleans.Lattice/issues/7078)). Where the counter
-  comes back to a shard that still holds its old row, the module models the intended design
-  ([#7049](https://github.com/NSTA1/Orleans.Lattice/issues/7049)).
+  #7050, #7061, #7077, #7079, #7080, all fixed). It follows one counter between two shards.
+  Its copies do not say what had been deleted under them, as those of v10.6.0. Since
+  #7049 a copy says so, and `ShardOwnershipCounterBase` checks the same promises for that, with
+  the clean-up of deleted rows (#7049, #7053, #7064, #7078, all fixed). No module has copies of both kinds.
 - **Cross-cluster replication is not modelled.** Unlike the
   [atomic-commit protocol](verified-atomic-commit.md#the-replicated-half), whose
   replicated half has its own module, shard ownership's has no formal artefact.
@@ -136,6 +135,7 @@ reader is most likely to over-read are these.
 | `NoStrayRows` | A batch, a split and a fold leave no live row in view on a shard that neither owns its key nor is being given it. | `ShardOwnershipFold` |
 | `DeletedKeyGone`, `NoOldValue`, `ScanShowsNoOldValue` | A key a range delete removed stays gone, and no older value comes back, by key or in a scan, however its slot moves. While two shards are being merged, a scan can still show the value of an atomic batch (#7069). | `ShardOwnershipRangeDelete`; `ShardOwnershipFold` checks the scan beside atomic batches |
 | `WriteKept` | A write made after a range delete took effect is kept. | `ShardOwnershipRangeDelete` |
+| `SlotStaysMoved` | A slot that has moved never goes back to a shard that has given it away, also if the coordinator of a split or merge stops and starts over (#7067). | `ShardOwnershipRangeDelete` |
 | `DeleteSettles`, `CountedOnce` | A range delete ends, and counts a key once. The count can be wrong for a key whose slot moves meanwhile. | `ShardOwnershipRangeDelete` |
 | `RunningFoldAccepts`, `AdmissionEnds` | A fold does not refuse the atomic writes on the keys it moves, and the permission for that ends with the fold. | `ShardOwnershipAdmission` |
 | `CommittedBatchSeen`, `AcknowledgedKept`, `NothingLeftInView` | A committed batch is seen whole and is kept, and no other shard shows the key, whatever moves its slot meanwhile. | `ShardOwnershipAdmission` |
@@ -143,9 +143,10 @@ reader is most likely to over-read are these.
 | `NoLiveKeyIsDeleted`, `EveryRowArrives`, `ForgottenKeysGo`, `MergeEnds` | A fold brings every key over and deletes only what the retiring shard has deleted, also while a leaf of that shard divides, and it ends. | `FoldComparison` |
 | `WholeBatch`, `NewestIsCopied`, `OnlyTheCommitted`, `CommittedIsCopied`, `SnapshotEnds` | An offline snapshot has an atomic batch on all its keys or on none, has what was written or deleted before it, and ends. | `OfflineSnapshot` |
 | `SeededInMap` | A call that a re-created tree refuses creates nothing on a shard outside the new tree's map. | `ShardOwnershipReuse`, which also checks `UniqueOwner` and `NoKeyLost` for the re-created tree |
-| `DeletedStaysDeleted`, `OpeningBringsNothingBack`, `LogBringsNothingBack` | A deleted amount of a counter is not shown again, neither on the open leaf nor after it opens from a snapshot or from the whole log. | `ShardOwnershipCounter` |
-| `IncreasesCount`, `OpeningLosesNothing`, `LogLosesNothing` | An acknowledged increase counts in the same three cases, unless a delete may have come after it. | `ShardOwnershipCounter` |
+| `DeletedStaysDeleted`, `OpeningBringsNothingBack`, `LogBringsNothingBack` | A deleted amount of a counter is not shown again, neither on the open leaf nor after it opens from a snapshot or from the whole log. | `ShardOwnershipCounter`, `ShardOwnershipCounterBase` |
+| `IncreasesCount`, `OpeningLosesNothing`, `LogLosesNothing` | An acknowledged increase counts in the same three cases, unless a delete may have come after it. | `ShardOwnershipCounter`, `ShardOwnershipCounterBase` |
 | `DivisionHandsOnTheCopy` | A new leaf knows of a counter what the leaf that divided knew. | `ShardOwnershipCounter` |
+| `KindIsKnown`, `ClockIsNotBehind` | A leaf knows that a row it was given is a counter, and what it writes next is newer than the row. | `ShardOwnershipCounterBase` |
 
 Every property has a mutation that breaks it: the full-bound clean control
 holds and the targeted mutant fails. If the mutant cfg differs, the clean source

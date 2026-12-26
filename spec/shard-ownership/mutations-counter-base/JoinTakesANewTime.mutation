@@ -1,0 +1,13 @@
+# Pairs with DeletedStaysDeleted. This is #7053.
+MODULE: JoinTakesANewTime
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a joined row gets a new time, above that of a range delete that is on its way
+BOUNDS: Ranges = 1, MaxCopies = 2, MaxOpens = 0
+
+--- FIND
+JoinedStamp(a, r) == IF a.ts >= r.ts /\ r.shows \subseteq a.shows THEN a.ts
+                     ELSE IF r.ts > a.ts /\ a.shows \subseteq r.shows THEN r.ts ELSE Max(a.ts, r.ts) + 1
+--- REPLACE
+JoinedStamp(a, r) == Max(a.ts, r.ts) + 12
+--- END

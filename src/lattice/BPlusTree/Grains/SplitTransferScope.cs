@@ -1,3 +1,4 @@
+using Orleans.Lattice.Primitives;
 using Orleans.Runtime;
 
 namespace Orleans.Lattice.BPlusTree.Grains;
@@ -19,6 +20,12 @@ internal static class SplitTransferScope
     private const string TreeKindKey = "lattice.split.transfer.tree-kind";
     private const string CopiesKey = "lattice.split.transfer.copies";
 
+    /// <summary>
+    /// Every key of this scope. <see cref="LatticeCapabilityStrippingCallFilter"/> removes them from an external
+    /// client's call, so a new key belongs here (issue #7137).
+    /// </summary>
+    internal static readonly string[] Keys = [ContextKey, DeletesKey, DeletesUnknownUpToKey, KindsKey, TreeKindKey, CopiesKey];
+
     /// <summary>What a donor says about the rows it transfers (issue #7080). One of an earlier build says nothing.</summary>
     /// <param name="DeletesUnderRows">The newest delete it knows under each row that stands on one.</param>
     /// <param name="DeletesUnknownUpTo">Rows stamped up to here may stand on a delete it does not know.</param>
@@ -39,7 +46,31 @@ internal static class SplitTransferScope
         /// <summary>The newest copy <paramref name="key"/>'s row holds, if the donor named one.</summary>
         internal HybridLogicalClock? CopyUnder(string key) => CopiesUnderRows?.TryGetValue(key, out var copy) == true ? copy : null;
 
+        /// <summary>What is said about <paramref name="rows"/> alone.</summary>
+        internal Notes For(Dictionary<string, LwwValue<byte[]>> rows) => this with
+        {
+            DeletesUnderRows = Pick(DeletesUnderRows, rows),
+            Kinds = Pick(Kinds, rows),
+            CopiesUnderRows = Pick(CopiesUnderRows, rows),
+        };
+
+        private static Dictionary<string, T>? Pick<T>(Dictionary<string, T>? of, Dictionary<string, LwwValue<byte[]>> rows)
+        {
+            Dictionary<string, T>? picked = null;
+            foreach (var key in of is null ? [] : rows.Keys.ToArray())
+            {
+                if (of!.TryGetValue(key, out var value))
+                    (picked ??= new(StringComparer.Ordinal))[key] = value;
+            }
+
+            return picked;
+        }
+
         internal HybridLogicalClock? DeleteUnder(string key) => DeletesUnderRows?.TryGetValue(key, out var delete) == true ? delete : null;
+
+        /// <summary>Whether the sender knows every delete under the row of <paramref name="key"/>, sent with <paramref name="stamp"/>.</summary>
+        internal bool KnowsDeletesUnder(string key, HybridLogicalClock stamp) =>
+            DeletesUnknownUpTo is { } unknownUpTo && stamp > unknownUpTo && CopyUnder(key) is null;
     }
 
     /// <summary>

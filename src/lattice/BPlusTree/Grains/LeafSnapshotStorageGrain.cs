@@ -806,6 +806,9 @@ internal sealed class LeafSnapshotStorageGrain(
     /// stored row while advancing coverage past the delete resurrects the key
     /// permanently (issue #2436). See the decline below for the full argument.
     /// </para>
+    /// <para>
+    /// It declines as well when a counter, or another CRDT value, differs between the two (issue #7081).
+    /// </para>
     /// </summary>
     private static LeafSnapshotBlob MergeMonotone(LeafSnapshotBlob existing, LeafSnapshotBlob incoming)
     {
@@ -921,6 +924,16 @@ internal sealed class LeafSnapshotStorageGrain(
                 return existing;
             }
 
+            // Of two states of one CRDT value the newer need not hold more: a leaf that opened again can
+            // show a fuller one with an older stamp. The merged coverage would claim the changes that
+            // the chosen one lacks, and nobody would read them again. Joining the two takes the shape of
+            // the value, which this grain does not have.
+            if ((row.MergeMode ?? fresh.MergeMode) is not null && !row.Value.IsTombstone && !fresh.Value.IsTombstone
+                && !row.Value.Value.AsSpan().SequenceEqual(fresh.Value.Value))
+            {
+                return existing;
+            }
+
             // LWW.Merge returns one of its two arguments verbatim, so the
             // winning row is the one whose value the merge kept - preserving
             // that row's per-key MergeMode discriminator alongside its value.
@@ -966,7 +979,10 @@ internal sealed class LeafSnapshotStorageGrain(
                     ? open
                     : null,
             DeletesUnknownUpTo = existing.DeletesUnknownUpTo is { } stored && incoming.DeletesUnknownUpTo is { } offered
-                ? HybridLogicalClock.Merge(stored, offered)
+                ? (stored > offered ? stored : offered)
+                : null,
+            LeafClock = existing.LeafClock is { } older && incoming.LeafClock is { } newer
+                ? older > newer ? older : newer
                 : null,
             // A key only one side names may have become this shard's own since.
             RowsOfOtherShards = existing.RowsOfOtherShards is { } known && incoming.RowsOfOtherShards is { } named

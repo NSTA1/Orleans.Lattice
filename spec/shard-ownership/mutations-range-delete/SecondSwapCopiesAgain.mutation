@@ -1,0 +1,17 @@
+# Pairs with WriteKept. The rule of v10.6.0 (#7067). In a slot that the new owner has frozen the copy goes by the stamps.
+MODULE: SecondSwapCopiesAgain
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: a swap that starts over makes the last copy once more, and a tombstone replaces a write with a lagging clock
+PERTURBS: SwapAgain
+BOUNDS: MaxStamp = 5, Batches = 0
+
+--- FIND
+    /\ phase[m] = "moved"
+    /\ UNCHANGED vars
+--- REPLACE
+    /\ phase[m] = "moved"
+    /\ row' = [row EXCEPT ![m + 1] = Import(m + 1, row[m])]
+    /\ Logs
+    /\ UNCHANGED <<migration, last, batch, latest, deletion>>
+--- END

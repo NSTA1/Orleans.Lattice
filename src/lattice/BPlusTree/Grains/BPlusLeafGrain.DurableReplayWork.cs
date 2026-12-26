@@ -167,6 +167,59 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// The first record this attempt could not note in the row, for
+    /// <see cref="LogReplayStoppedAtLimit"/>; <see langword="null"/> when none.
+    /// </summary>
+    private (int Partition, long Offset)? _refusedReplayWork;
+
+    /// <summary>
+    /// Whether the row holds as much unapplied replay work as it may, so that a replay cut
+    /// short would keep almost nothing of what it reads next.
+    /// </summary>
+    private bool IsReplayWorkFull =>
+        _options is { MaxDurableUnresolvedReplayWork: > 0 and var limit }
+        && (state.State.UnresolvedReplayWork?.Count ?? 0) - (_replayWorkAwaitingSnapshot?.Count ?? 0) >= limit;
+
+    /// <summary>
+    /// Once the row is full, has the partition of this leaf's batch outcomes read last
+    /// (issue #7030). Read earlier, every outcome waits for the values in the other partitions
+    /// and needs a place in the row; with none left, each opening that was cut short started
+    /// again where the one before had. Read last, an outcome is applied as it is read, and the
+    /// values the other partitions hold always have a place.
+    /// </summary>
+    private void MoveOutcomesLastWhenReplayWorkIsFull(int[] order, Func<int, bool> hasMoreToRead)
+    {
+        if (!IsReplayWorkFull || state.State.ShardIndex is null)
+            return;
+
+        var outcomes = CommitPartition(order.Length);
+        if (!hasMoreToRead(outcomes))
+            return;
+
+        var at = Array.IndexOf(order, outcomes);
+        Array.Copy(order, at + 1, order, at, order.Length - at - 1);
+        order[^1] = outcomes;
+    }
+
+    /// <summary>Says that an attempt cut short lost progress to the limit of the row's replay work.</summary>
+    private void LogReplayStoppedAtLimit()
+    {
+        if (_refusedReplayWork is not { } refused || _options is not { MaxDurableUnresolvedReplayWork: > 0 and var limit })
+            return;
+
+        ResolveLogger()?.LogWarning(
+            "Leaf {LeafId} of tree {TreeId} was cut short while catching up with its log, and its row holds {Held} "
+            + "records it cannot apply yet, at the limit MaxDurableUnresolvedReplayWork of {Limit}. The next attempt "
+            + "reads log partition {Partition} again from offset {Offset}. If this repeats for the same leaf, raise the limit.",
+            context.GrainId,
+            MetricTreeId,
+            state.State.UnresolvedReplayWork?.Count ?? 0,
+            limit,
+            refused.Partition,
+            refused.Offset);
+    }
+
+    /// <summary>
     /// Liveness-priority admission (issue #2746). Reports whether refusing the
     /// offer currently in front of the cap would freeze this partition's
     /// checkpoint outright, rather than merely slowing it down.

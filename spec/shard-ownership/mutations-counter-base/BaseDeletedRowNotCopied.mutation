@@ -1,0 +1,14 @@
+# Pairs with DeletedStaysDeleted.
+MODULE: BaseDeletedRowNotCopied
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a copy pass leaves out a deleted key, so the older copy stays
+PERTURBS: ReadRow
+
+--- FIND
+    /\ IF leaf[Source].row.ts = 0
+
+--- REPLACE
+    /\ IF ~Live(leaf[Source].row)
+
+--- END

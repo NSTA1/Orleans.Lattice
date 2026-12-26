@@ -146,6 +146,9 @@ ScanShowsNoOldValue ==
 WriteKept ==
     Serving /\ latest.live /\ (del = "idle" \/ latest.when = "after") => Visible(owner)
 
+\* A slot that has moved never goes back to a shard that has given it away.
+SlotStaysMoved == \A m \in Migrations : phase[m] \in {"moved", "done"} => owner > m
+
 \* Once the delete is acknowledged, a key written before it is gone for good, by key and
 \* from every scan, but for that limit.
 DeletedKeyGone ==
@@ -193,15 +196,10 @@ Step(m, from, to) ==
     /\ phase' = [phase EXCEPT ![m] = to]
     /\ UNCHANGED fold
 
-\* The new owner holds a write from below a range delete that the source has taken. A
-\* second migration that begins before the first has finished then loses it: a known limit (#7067).
-LateOverAnOldDelete == stamp # 0 /\ row[2].at = stamp - 1 /\ row[1].at >= stamp
-
 \* The source starts sending, and passes on the open prepares it has. The second migration starts once
 \* shard 2 owns the slot.
 Begin(m) ==
     /\ owner = m
-    /\ m = 2 /\ phase[1] # "done" => ~LateOverAnOldDelete
     /\ Step(m, "none", "shadow")
     /\ batch' = [batch EXCEPT !.open[m + 1] = IF batch.open[m] # "none" THEN "copy" ELSE @]
     /\ UNCHANGED <<records, veil, owner, row, last, latest, deletion>>
@@ -257,14 +255,12 @@ Repair ==
     /\ Logs
     /\ UNCHANGED <<veil, owner, last, batch, latest, deletion>>
 
-\* The coordinator stops after the map has changed and before it has noted that, and makes the last
-\* copy once more. It gives nothing back then, as the survivor may have taken writes.
-SwapAgain ==
-    /\ fold
-    /\ phase[1] = "moved"
-    /\ row' = [row EXCEPT ![2] = Import(2, row[1])]
-    /\ Logs
-    /\ UNCHANGED <<migration, last, batch, latest, deletion>>
+\* The coordinator stops after the map has changed and before it has noted that, and starts its swap over.
+\* It sees that the map has changed, and does nothing more: the new owner has taken writes, and may have
+\* handed the slot on (#7067).
+SwapAgain(m) ==
+    /\ phase[m] = "moved"
+    /\ UNCHANGED vars
 
 \* The map gives the slot to the new owner.
 Move(m) ==
@@ -273,14 +269,23 @@ Move(m) ==
     /\ UNCHANGED <<records, veil, row, last, batch, latest, deletion>>
 
 \* The source sends every row once more. A receiver that is giving the slot away itself,
-\* or has done so, passes a tombstone on and nothing else. A fold's donor is then cleared.
-Finish(m) ==
-    /\ Step(m, "moved", "done")
-    /\ LET passedOn == m = 1 /\ phase[2] # "none" /\ row[1].at # 0 /\ ~row[1].live
+\* or has done so, passes a tombstone on and nothing else, and only if it has taken it: a row it
+\* wrote itself is newer, whatever the stamps say, also in a slot it has given away since (#7067).
+\* If the tombstone does not get there, the source sends every row again. Where the receiver passes
+\* nothing on, that changes nothing. A fold's donor is then cleared.
+ImportLate(s, r) == IF row[s].at # 0 /\ ~row[s].copy /\ s \notin foreign THEN row[s] ELSE Import(s, r)
+Finish(m, whole) ==
+    /\ phase[m] = "moved"
+    /\ whole \/ (m = 1 /\ phase[2] # "none")
+    /\ phase' = [phase EXCEPT ![m] = IF whole THEN "done" ELSE @]
+    /\ UNCHANGED fold
+    /\ LET now == ImportLate(m + 1, row[m])
+           taken == now.at = row[m].at /\ now.live = row[m].live
+           passedOn == m = 1 /\ phase[2] # "none" /\ row[1].at # 0 /\ ~row[1].live /\ taken
        IN row' = [s \in Shards |->
-              CASE s = m + 1 -> Import(s, row[m])
-                [] s = 3 /\ passedOn -> Import(3, row[1])
-                [] s = 1 /\ m = 1 /\ fold -> None
+              CASE s = m + 1 -> now
+                [] s = 3 /\ passedOn /\ whole -> Import(3, row[1])
+                [] s = 1 /\ m = 1 /\ fold /\ whole -> None
                 [] OTHER -> row[s]]
     /\ Logs
     /\ UNCHANGED <<veil, owner, last, batch, latest, deletion>>
@@ -333,8 +338,7 @@ ReadsTheDelete(s) ==
 Unseen == \/ \A s \in Shards : row[s].at < stamp - 1
           \/ /\ fold => owner = 2
              /\ row[owner].at < stamp - 1
-             /\ owner = 2 => \/ phase[2] = "none"
-                             \/ phase[1] = "done" /\ row[3].at < stamp - 1
+             /\ owner = 2 => row[3].at < stamp - 1
 Behind ==
     IF /\ del # "idle" /\ latest.at < stamp - 1 /\ Unseen
        /\ ~(latest.at = batch.at /\ latest.when = "during")
@@ -482,9 +486,9 @@ Next ==
     \/ \E m \in Migrations : LastCopy(m)
     \/ Reclaim
     \/ Repair
-    \/ SwapAgain
+    \/ \E m \in Migrations : SwapAgain(m)
     \/ \E m \in Migrations : Move(m)
-    \/ \E m \in Migrations : Finish(m)
+    \/ \E m \in Migrations, whole \in BOOLEAN : Finish(m, whole)
     \/ SurvivorRestarts
     \/ \E s \in Shards : ReadsOldRecords(s)
     \/ \E s \in Shards : ReadsTheDelete(s)

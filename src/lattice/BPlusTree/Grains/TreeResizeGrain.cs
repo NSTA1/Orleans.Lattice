@@ -2596,10 +2596,23 @@ internal sealed class TreeResizeGrain(
         [.. Enumerable.Range(0, Math.Max(routed.DefaultIfEmpty(-1).Max(), highestAllocated ?? -1) + 1)];
 
     /// <summary>
-    /// How long <see cref="HoldsShardMigrationsAsync"/> waits for one old-copy
-    /// shard to say whether it still mirrors before counting it as mirroring.
+    /// How long <see cref="HoldsShardMigrationsAsync"/> waits for the old copy's
+    /// shards to say whether they still mirror before counting them as mirroring.
     /// </summary>
-    internal static readonly TimeSpan MirrorProbeTimeout = TimeSpan.FromSeconds(5);
+    internal TimeSpan MirrorProbeTimeout { get; set; } = TimeSpan.FromSeconds(5);
+
+    /// <summary>
+    /// How long <see cref="HoldsShardMigrationsAsync"/> goes on answering that the replaced copy
+    /// still mirrors before it asks the shards again (issue #7083). Every leaf of the resized copy
+    /// asks regularly, until the replaced copy is purged. A kept answer is on the safe side: it can
+    /// only hold a migration a little longer.
+    /// </summary>
+    internal TimeSpan MirrorAnswerLifetime { get; set; } = TimeSpan.FromSeconds(5);
+
+    private (string Replaced, string Resized) _mirrorAnswerFor;
+    private long _mirrorAnswerUntil = long.MinValue;
+    private Task<bool>? _mirrorQuestion;
+    private readonly Dictionary<string, Task<string?>> _mirrorProbes = new(StringComparer.Ordinal);
 
     // Turns that are running an undo. The undo moves the alias, clears the old
     // copy's fence and rewrites the logical registry row before it resets the
@@ -2668,20 +2681,44 @@ internal sealed class TreeResizeGrain(
         // holding there would block every split of a tree sized that way for good.
         if (!durable.HasUndoTargets) return false;
 
-        var oldPhysical = durable.OldPhysicalTreeId!;
-        var resized = durable.SnapshotTreeId!;
-        var shardIndices = OldShardIndices;
-        var probes = new Task<string?>[shardIndices.Length];
-        for (var i = 0; i < shardIndices.Length; i++)
+        var copies = (durable.OldPhysicalTreeId!, durable.SnapshotTreeId!);
+        if (_mirrorAnswerFor != copies)
         {
-            probes[i] = grainFactory.GetGrain<IShardRootGrain>($"{oldPhysical}/{shardIndices[i]}")
-                .GetMirrorDestinationAsync()
-                .WaitAsync(MirrorProbeTimeout);
+            // Another resize: what is known, or being asked, is about other copies.
+            (_mirrorAnswerFor, _mirrorAnswerUntil, _mirrorQuestion) = (copies, long.MinValue, null);
+            _mirrorProbes.Clear();
         }
 
+        if (Environment.TickCount64 < _mirrorAnswerUntil) return true;
+
+        var question = _mirrorQuestion ??= StillMirrorsAsync(copies.Item1, copies.Item2, OldShardIndices);
+        var mirrors = await question;
+        if (ReferenceEquals(_mirrorQuestion, question))
+        {
+            _mirrorQuestion = null;
+            if (mirrors) _mirrorAnswerUntil = Environment.TickCount64 + (long)MirrorAnswerLifetime.TotalMilliseconds;
+        }
+
+        return mirrors;
+    }
+
+    /// <summary>
+    /// Whether a shard of <paramref name="replaced"/> still mirrors into <paramref name="resized"/>, or
+    /// that could not be established within <see cref="MirrorProbeTimeout"/>, however many shards there
+    /// are. Asks the first shard alone, which is enough until the purge, and the others only if it says no.
+    /// </summary>
+    private async Task<bool> StillMirrorsAsync(string replaced, string resized, int[] shardIndices)
+    {
         try
         {
-            await Task.WhenAll(probes);
+            using var limit = new CancellationTokenSource(MirrorProbeTimeout);
+            foreach (var shards in new[] { shardIndices.Take(1), shardIndices.Skip(1) })
+            {
+                var answers = await Task.WhenAll(shards.Select(index => AskMirrorDestination($"{replaced}/{index}"))).WaitAsync(limit.Token);
+                if (answers.Contains(resized, StringComparer.Ordinal)) return true;
+            }
+
+            return false;
         }
         catch (Exception ex)
         {
@@ -2690,13 +2727,19 @@ internal sealed class TreeResizeGrain(
                 TreeId, resized);
             return true;
         }
+    }
 
-        foreach (var probe in probes)
-        {
-            if (string.Equals(probe.Result, resized, StringComparison.Ordinal)) return true;
-        }
+    /// <summary>
+    /// Asks one shard. A call that nobody waits for any more is still in the shard's queue, so the next
+    /// question about that shard takes up the same call.
+    /// </summary>
+    private Task<string?> AskMirrorDestination(string shard)
+    {
+        if (_mirrorProbes.TryGetValue(shard, out var waiting) && !waiting.IsCompleted) return waiting;
 
-        return false;
+        var answer = grainFactory.GetGrain<IShardRootGrain>(shard).GetMirrorDestinationAsync();
+        answer.Ignore();
+        return _mirrorProbes[shard] = answer;
     }
 
     /// <inheritdoc />

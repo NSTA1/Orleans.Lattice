@@ -495,6 +495,15 @@ internal sealed partial class ShardRootGrain
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private static async ValueTask<SplitResult?> LeafMergeManyAsync(IBPlusLeafGrain leaf, Dictionary<string, LwwValue<byte[]>> entries, bool isCrossShardMigration, WalRoutingStamp routing)
     {
+        if (CopyBatch.NotesFor(entries) is { DeletesUnknownUpTo: not null } notes)
+            return await CopyBatch.RunAsync(() => LeafMergeManyBareAsync(leaf, entries, isCrossShardMigration, routing).AsTask(), notes);
+
+        return await LeafMergeManyBareAsync(leaf, entries, isCrossShardMigration, routing);
+    }
+
+    [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
+    private static async ValueTask<SplitResult?> LeafMergeManyBareAsync(IBPlusLeafGrain leaf, Dictionary<string, LwwValue<byte[]>> entries, bool isCrossShardMigration, WalRoutingStamp routing)
+    {
         if (!routing.ForcesUnstamped)
         {
             try

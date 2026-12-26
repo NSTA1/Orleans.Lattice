@@ -1,0 +1,56 @@
+{
+  "mutations": "mutations-counter-base",
+  "refinement": "RefinementCounterBase.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 9,
+    "properties": 0,
+    "actions": 22,
+    "mutations": 38,
+    "behaviourRows": 29,
+    "distinctStates": 54415
+  },
+  "variants": {
+    "Overlap": {
+      "distinctStates": 1231167
+    },
+    "GivenUp": {
+      "distinctStates": 80440
+    },
+    "Snapshot": {
+      "distinctStates": 215415
+    },
+    "Range": {
+      "distinctStates": 1345876
+    },
+    "RangeLagging": {
+      "distinctStates": 1336436
+    },
+    "WayBack": {
+      "distinctStates": 120467
+    },
+    "ThereAgain": {
+      "distinctStates": 347361
+    },
+    "GivenBack": {
+      "distinctStates": 512758
+    },
+    "Divided": {
+      "distinctStates": 227842
+    },
+    "DividedOpens": {
+      "distinctStates": 80088
+    },
+    "DividedBack": {
+      "distinctStates": 243624
+    },
+    "Removed": {
+      "distinctStates": 324914
+    },
+    "RemovedBack": {
+      "distinctStates": 157047
+    }
+  }
+}

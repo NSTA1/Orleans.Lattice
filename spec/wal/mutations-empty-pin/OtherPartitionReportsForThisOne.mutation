@@ -7,9 +7,9 @@ PERTURBS: WriteElsewhere
 
 --- FIND
     /\ clock' = clock + 1
-    /\ UNCHANGED <<write, log, trimmed, rows, pin, open, said, saving, kept, stops>>
+    /\ UNCHANGED <<rowClock, write, log, trimmed, rows, pin, open, said, saving, kept, stops>>
 --- REPLACE
     /\ clock' = clock + 1
     /\ pin' = [pin EXCEPT !.f = clock + 1]
-    /\ UNCHANGED <<write, log, trimmed, rows, open, said, saving, kept, stops>>
+    /\ UNCHANGED <<rowClock, write, log, trimmed, rows, open, said, saving, kept, stops>>
 --- END

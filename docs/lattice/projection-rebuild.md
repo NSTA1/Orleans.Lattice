@@ -1002,7 +1002,10 @@ write, and a resumed activation reconstructs the work from the ledger
 instead of re-reading it from the WAL. For deferred terminals the ledger
 is bounded by `MaxDurableUnresolvedReplayWork` (default `1 024`); past
 that bound the flush falls back to holding the checkpoint below the
-deferred entry until the second pass applies it. An unresolved prepare
+deferred entry until the second pass applies it. A leaf that starts an
+activation with a full ledger reads the partition of its batches'
+outcomes last, so that they are applied as they are read and need no
+ledger slot (issue #7030). An unresolved prepare
 is always recorded (issue #2183), because nothing drains a prepare whose
 saga never terminates. A retried batch logs the same prepare again; the
 ledger keeps only the newest per batch and key (issue #7020).

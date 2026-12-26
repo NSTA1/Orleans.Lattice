@@ -285,10 +285,11 @@ internal sealed class ReplicationShipperState
 
     /// <summary>
     /// Per partition, the bound log's next sequence when the binding's lineage
-    /// last changed (issue #4673). Every record below it was appended before the
-    /// re-seed marker that change set, so the settling export carries it, and
+    /// last changed (issue #4673), or when a CRDT tree got a peer that must not read
+    /// its older deletes (issue #7026). Every record below it was appended before the
+    /// re-seed marker that was set then, so the settling export carries it, and
     /// it is consumed without shipping for as long as the binding holds. Empty
-    /// when no lineage change is in force; cleared on a rebind to another log.
+    /// when there was neither; cleared on a rebind to another log.
     /// A state written before this slot decodes to an empty map.
     /// </summary>
     [Id(24)]

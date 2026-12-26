@@ -1,0 +1,12 @@
+# Pairs with LogLosesNothing.
+MODULE: BaseRecordHoldsNoAmount
+TARGET: LogLosesNothing
+CLASS: Invariant
+SUMMARY: the record of an increase does not hold its amount
+PERTURBS: StoreIncrease
+
+--- FIND
+                           shows |-> {i}, dead |-> FALSE,
+--- REPLACE
+                           shows |-> {}, dead |-> FALSE,
+--- END

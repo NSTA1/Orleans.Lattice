@@ -792,8 +792,8 @@ internal sealed class TreeShardSplitGrain(
     /// destination serving the drained pre-saga value (<c>IsMigrated=true</c>,
     /// no shadow marker) for that key after the map flips, producing the
     /// non-atomic mixed-round batch the reshard chaos fixture catches. The
-    /// final drain is LWW-idempotent, so a crash-recovery re-entry into
-    /// <see cref="SwapAsync"/> re-drains harmlessly.
+    /// final drain is LWW-idempotent, so a re-entry into <see cref="SwapAsync"/>
+    /// before the map changes re-drains harmlessly. One after it only records the change.
     /// </para>
     /// <para>
     /// <b>Alias-cutover fence.</b> The diff names shard indices of the physical
@@ -814,6 +814,15 @@ internal sealed class TreeShardSplitGrain(
         if (!await IsBoundTreeCurrentAsync())
         {
             await AbandonRetargetedSplitAsync(sourceFrozen: false);
+            return;
+        }
+
+        // An earlier pass changed the map and could not note it. The target has taken writes
+        // since, and may have handed slots on itself: a copy would put the source's rows over
+        // them, and the map change below would take the slots back (issue #7067).
+        if (await HasMapChangedAsync())
+        {
+            await NoteMapChangeAsync();
             return;
         }
 
@@ -860,8 +869,8 @@ internal sealed class TreeShardSplitGrain(
         // source's final committed state before any reader can route to
         // the destination. The drain scans the source leaf chain directly
         // (bypassing the shard read gate) so the post-reject freeze does
-        // not block it, and MergeManyAsync is LWW-idempotent so a crash-
-        // recovery re-entry into SwapAsync re-drains harmlessly.
+        // not block it, and MergeManyAsync is LWW-idempotent so a pass that
+        // starts over before the map changes re-drains harmlessly.
         await ForwardMovedSlotEntriesAtomicallyAsync("SplitSwapFinalDrain");
 
         var registry = grainFactory.GetLatticeRegistry();
@@ -892,9 +901,21 @@ internal sealed class TreeShardSplitGrain(
             return;
         }
 
-        // The registry ReassignSlotsAsync side effect is cross-grain and
-        // idempotent on re-apply; only the in-memory Phase mutation needs
-        // to be reverted on a failing WriteStateAsync.
+        await NoteMapChangeAsync();
+    }
+
+    /// <summary>Whether the map gives none of the moved slots to the source any more. They change owner in one write.</summary>
+    private async Task<bool> HasMapChangedAsync()
+    {
+        var map = await grainFactory.GetLatticeRegistry().GetShardMapAsync(TreeId);
+        return map is not null
+            && state.State.MovedSlots.Count > 0
+            && !state.State.MovedSlots.Exists(slot => map.Slots[slot] == state.State.SourceShardIndex);
+    }
+
+    /// <summary>Records that the map has changed. Only the phase in memory is reverted if the write fails.</summary>
+    private async Task NoteMapChangeAsync()
+    {
         var prevPhase = state.State.Phase;
         state.State.Phase = ShardSplitPhase.Reject;
         try
@@ -1085,6 +1106,7 @@ internal sealed class TreeShardSplitGrain(
 
         var target = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{state.State.TargetShardIndex}");
         var emptyVector = new VersionVector();
+        Task MergeAsync(Dictionary<string, LwwValue<byte[]>> rows) => target.MergeManyAsync(rows, isCrossShardMigration: true);
 
         // Bounded retry: BoundedLeafWalk's cursor is always a key, so
         // restarting from the pass's ORIGINAL resumeFromInclusive (never a
@@ -1105,7 +1127,7 @@ internal sealed class TreeShardSplitGrain(
             var walk = await BoundedLeafWalk.StartAsync(grainFactory, source, resumeFromInclusive, budget);
             if (!walk.HasLeaf) return (true, null, 0);
 
-            var batch = new Dictionary<string, LwwValue<byte[]>>(batchSize);
+            var batch = new CopyBatch(batchSize);
 
             try
             {
@@ -1123,18 +1145,12 @@ internal sealed class TreeShardSplitGrain(
                     {
                         // Both halves of a dividing leaf can hold the key, the old one the newer row.
                         // The target takes the newer one, or joins them, if it gets each by itself.
-                        if (batch.ContainsKey(key))
-                        {
-                            await target.MergeManyAsync(batch, isCrossShardMigration: true);
-                            batch.Clear();
-                        }
+                        if (batch.Rows.ContainsKey(key))
+                            await batch.SendAsync(MergeAsync);
 
-                        batch[key] = lww;
-                        if (batch.Count >= batchSize)
-                        {
-                            await target.MergeManyAsync(batch, isCrossShardMigration: true);
-                            batch.Clear();
-                        }
+                        batch.Add(key, lww, page.Delta);
+                        if (batch.IsFull(batchSize))
+                            await batch.SendAsync(MergeAsync);
                     }
 
                     if (!await walk.MoveNextAsync(page.Link)) break;
@@ -1145,8 +1161,8 @@ internal sealed class TreeShardSplitGrain(
                 // accepted. Persisting a cursor past an unflushed batch would
                 // drop those entries permanently: the next pass resumes
                 // beyond them and no later sweep re-reads them.
-                if (batch.Count > 0)
-                    await target.MergeManyAsync(batch, isCrossShardMigration: true);
+                if (batch.Rows.Count > 0)
+                    await batch.SendAsync(MergeAsync);
 
                 return (walk.Completed, walk.ResumeFromInclusive, walk.LeavesVisited);
             }

@@ -1,0 +1,11 @@
+# Pairs with DeletedStaysDeleted. This is #7050.
+MODULE: BaseOldCopyIsJoined
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a copy older than the base under the row is joined with the row
+
+--- FIND
+old == Live(r) /\ ~l.row.dead /\ ~Stands(r, base, met.below)
+--- REPLACE
+old == FALSE
+--- END

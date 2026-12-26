@@ -1,0 +1,14 @@
+# Pairs with OpeningLosesNothing.
+MODULE: BaseSnapshotClaimsWhatHasNotLanded
+TARGET: OpeningLosesNothing
+CLASS: Invariant
+SUMMARY: a snapshot claims records of the shard that have not landed
+PERTURBS: StoreSnapshot
+BOUNDS: MaxCopies = 2, MaxOpens = 0, MaxSnapshots = 1
+
+--- FIND
+: /\ \A x \in Unsettled(s) : k <= x
+                                                          /\ k = Len(wal) + 1 \/ k \in Unsettled(s)]
+--- REPLACE
+: k = Len(wal) + 1]
+--- END

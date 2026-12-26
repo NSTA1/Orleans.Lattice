@@ -1,0 +1,184 @@
+using System.Text;
+using Orleans.Hosting;
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Tests.Fakes;
+using Orleans.Runtime;
+using Orleans.TestingHost;
+
+namespace Orleans.Lattice.Tests.BPlusTree;
+
+/// <summary>
+/// A split or a fold whose coordinator stops after the shard map has changed and before it has noted that. It
+/// repeats its swap. By then the new owner has taken writes, and can have handed the slot on itself (issue #7067).
+/// </summary>
+[TestFixture, Category("Integration"), NonParallelizable]
+public sealed class RepeatedSwapIntegrationTests
+{
+    private static readonly TimeSpan Limit = TimeSpan.FromSeconds(25);
+    private TestCluster _cluster = null!;
+
+    [OneTimeSetUp]
+    public async Task OneTimeSetUp()
+    {
+        var builder = new TestClusterBuilder(1);
+        builder.UseSharedInMemoryWal();
+        builder.AddSiloBuilderConfigurator<Silo>();
+        _cluster = builder.Build();
+        await _cluster.DeployAsync();
+    }
+
+    [OneTimeTearDown]
+    public async Task OneTimeTearDown()
+    {
+        MapChange.Disarm();
+        await _cluster.StopAllSilosAsync();
+        await _cluster.DisposeAsync();
+    }
+
+    [Test]
+    public async Task Repeated_swap_leaves_the_slots_and_the_rows_where_they_are_by_now(
+        [Values] bool fold, [Values] bool handedOn, [Values] bool rangeDeleteBefore)
+    {
+        var id = $"repeated-{Guid.NewGuid():N}";
+        await _cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).RegisterAsync(id, new TreeRegistryEntry { ShardCount = 1 });
+        var tree = _cluster.Client.GetGrain<ILattice>(id);
+        var keys = Enumerable.Range(0, 64).Select(static i => $"k-{i:D3}").ToArray();
+        foreach (var key in keys)
+            await tree.SetAsync(key, "first"u8.ToArray());
+        var (source, target) = fold ? (1, 0) : (0, 1);
+        if (fold)
+            await SplitAsync(id, 0);
+        var before = await MapAsync(id);
+        var written = Array.Empty<string>();
+        var map = before;
+        MapChange.Arm(
+            id,
+            beforeIt: async () =>
+            {
+                // A range delete that reaches the source after the last copy, and fails there. Its silo's clock is ahead.
+                if (!rangeDeleteBefore)
+                    return;
+                using var ahead = LatticeHlcOverrideContext.With(new HybridLogicalClock { WallClockTicks = DateTime.UtcNow.AddMinutes(1).Ticks });
+                await _cluster.Client.GetGrain<IShardRootGrain>($"{id}/{source}").DeleteRangeBoundedAsync("k-000", "k-999").WaitAsync(Limit);
+            },
+            afterIt: async () =>
+            {
+                if (handedOn)
+                    await SplitAsync(id, target);
+                await tree.GetRoutingAsync(forceRefresh: true);
+                map = await MapAsync(id);
+                written = [.. keys.Where(key => before.Resolve(key) == source && map.Resolve(key) != source)];
+                foreach (var key in written)
+                    await tree.SetAsync(key, "again"u8.ToArray());
+            });
+
+        await (fold ? FoldAsync(id, source, target) : SplitAsync(id, source));
+
+        Assert.That(MapChange.Lost, Is.True, "precondition: the coordinator did not hear of its map change");
+        Assert.That(written, Is.Not.Empty);
+        if (handedOn)
+            Assert.That(written.Any(key => map.Resolve(key) != target), Is.True, "precondition: keys moved on");
+        Assert.That((await MapAsync(id)).Slots, Is.EqualTo(map.Slots), "each slot stays with its owner");
+        await tree.GetRoutingAsync(forceRefresh: true);
+        var wrong = new List<string>();
+        foreach (var key in written)
+        {
+            if (await tree.GetAsync(key) is not { } value || Encoding.UTF8.GetString(value) != "again")
+                wrong.Add(key);
+        }
+
+        Assert.That(wrong, Is.Empty, "acknowledged writes");
+    }
+
+    private async Task<ShardMap> MapAsync(string id) =>
+        await _cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).GetShardMapAsync(id)
+            ?? ShardMap.CreateDefault(LatticeConstants.DefaultVirtualShardCount, 1);
+
+    private async Task SplitAsync(string id, int source)
+    {
+        var split = _cluster.Client.GetGrain<ITreeShardSplitGrain>($"{id}/{source}");
+        await split.SplitAsync(source);
+        await UntilIdleAsync(split.RunSplitPassAsync, split.IsIdleAsync);
+    }
+
+    private async Task FoldAsync(string id, int donor, int survivor)
+    {
+        var fold = _cluster.Client.GetGrain<ITreeShardConsolidationGrain>($"{id}/{donor}");
+        await fold.StartAsync(survivor);
+        await UntilIdleAsync(fold.RunConsolidationPassAsync, fold.IsIdleAsync);
+    }
+
+    private static async Task UntilIdleAsync(Func<Task> pass, Func<Task<bool>> isIdle)
+    {
+        for (var i = 0; i < 50 && !await isIdle(); i++)
+        {
+            try
+            {
+                await pass();
+            }
+            catch (IOException) when (MapChange.Lost)
+            {
+            }
+        }
+
+        Assert.That(await isIdle(), Is.True, "the migration completed");
+    }
+
+    /// <summary>Runs an action before and after a tree's next map change, and then loses the answer to it.</summary>
+    private sealed class MapChange : IOutgoingGrainCallFilter
+    {
+        private static string? _tree;
+        private static Func<Task>? _beforeIt;
+        private static Func<Task>? _afterIt;
+
+        internal static bool Lost { get; private set; }
+
+        internal static void Arm(string tree, Func<Task> beforeIt, Func<Task> afterIt) =>
+            (_beforeIt, _afterIt, Lost, _tree) = (beforeIt, afterIt, false, tree);
+
+        internal static void Disarm() => _tree = null;
+
+        public async Task Invoke(IOutgoingGrainCallContext context)
+        {
+            if (_tree is { } tree
+                && context.SourceContext?.GrainInstance is TreeShardSplitGrain or TreeShardConsolidationGrain
+                && context.MethodName == nameof(ILatticeRegistry.ReassignSlotsAsync)
+                && Equals(context.Request.GetArgument(0), tree)
+                && context.Request.GetArgument(1) is int[] { Length: > 0 }
+                && Interlocked.CompareExchange(ref _tree, null, tree) == tree)
+            {
+                await RunAsync(_beforeIt!);
+                await context.Invoke();
+                await RunAsync(_afterIt!);
+                Lost = true;
+                throw new IOException("the answer was lost");
+            }
+
+            await context.Invoke();
+        }
+
+        private static async Task RunAsync(Func<Task> action)
+        {
+            Task run;
+            using (ExecutionContext.SuppressFlow())
+            {
+                run = Task.Run(action);
+            }
+
+            await run;
+        }
+    }
+
+    private sealed class Silo : ISiloConfigurator
+    {
+        public void Configure(ISiloBuilder siloBuilder)
+        {
+            siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
+            siloBuilder.UseInMemoryReminderService();
+            siloBuilder.AddOutgoingGrainCallFilter<MapChange>();
+        }
+    }
+}

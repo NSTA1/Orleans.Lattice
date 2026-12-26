@@ -477,7 +477,7 @@ public partial class BPlusLeafGrainTests
         if (rowsAre == "plain" || (rowsAre == "copied" && declared))
         {
             // In a declared tree a plain value is the exception, and says so.
-            Assert.That(calls, declared && rowsAre == "plain" ? Has.Count.GreaterThan(1) : Has.Count.EqualTo(1));
+            Assert.That(calls, declared && rowsAre != "deleted before" ? Has.Count.GreaterThan(1) : Has.Count.EqualTo(1));
             Assert.That(calls.SelectMany(c => c.Rows.Keys.Select(c.Notes.KindOf)), Is.All.EqualTo(rowsAre == "plain" ? null : (LatticeMergeMode?)LatticeMergeMode.GCounter));
             return;
         }

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Reflection;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
@@ -19,15 +20,20 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 [TestFixture]
 [Category("Integration")]
 [NonParallelizable]
-public sealed class TrimBeforeSnapshotIntegrationTests
+public sealed partial class TrimBeforeSnapshotIntegrationTests
 {
     private const int Partitions = 2;
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(60);
     private static HeldSnapshotStorage s_storage = new();
     private static InMemoryWalStorageProvider s_wal = new();
     private static int s_heldPartition = -1;
+    private static int s_refusedPartition = -1;
     private static TaskCompletionSource s_append = new();
     private static TaskCompletionSource s_appendHeld = new();
+
+    /// <summary>A test that failed can leave appends held or refused.</summary>
+    [SetUp]
+    public void LetAppendsThrough() => (s_heldPartition, s_refusedPartition) = (-1, -1);
 
     [Test]
     public Task Acknowledged_write_survives_a_trim_and_a_crash_before_its_first_snapshot([Values] bool saveFails) =>
@@ -218,17 +224,23 @@ public sealed class TrimBeforeSnapshotIntegrationTests
             {
                 o.WalGcInterval = TimeSpan.Zero;
                 o.LeafSnapshotMaxCoverageLagSeconds = 2;
+
+                // Slow saves are counted per process. After the ones of an earlier test the leaves would wait with their reports.
+                o.EstateLoadSheddingEnabled = false;
             });
             siloBuilder.UseInMemoryReminderService();
         }
     }
 
-    /// <summary>The shared log, with the appends to one partition held.</summary>
+    /// <summary>The shared log, with the appends to one partition held, or refused.</summary>
     internal class HeldAppends : DispatchProxy
     {
         protected override object? Invoke(MethodInfo? method, object?[]? args)
         {
-            return method!.Name.StartsWith("Append", StringComparison.Ordinal) && args![1] is int partition && partition == s_heldPartition
+            var appendsTo = method!.Name.StartsWith("Append", StringComparison.Ordinal) && args![1] is int partition ? partition : -2;
+            if (appendsTo == s_refusedPartition)
+                throw new TimeoutException("not appended");
+            return appendsTo == s_heldPartition
                 ? AfterHoldAsync()
                 : method.Invoke(s_wal, args);
 
@@ -246,7 +258,20 @@ public sealed class TrimBeforeSnapshotIntegrationTests
     {
         private readonly EnumerableMemoryGrainStorage _inner = new();
 
-        public bool Fails { get; init; }
+        public bool Fails { get; set; }
+
+        /// <summary>The leaf whose row is not stored.</summary>
+        public string? FailsRowOf { get; set; }
+
+        /// <summary>The first snapshot save of a leaf after its row was stored with this clock waits for the gate.</summary>
+        public (string Leaf, HybridLogicalClock Row, TaskCompletionSource Opens)? Gate { get; set; }
+
+        public TaskCompletionSource Waiting { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>The clocks of the rows and the keys of the snapshots stored last, by leaf.</summary>
+        public ConcurrentDictionary<string, HybridLogicalClock> StoredRows { get; } = new();
+
+        public ConcurrentDictionary<string, string[]> StoredSnapshots { get; } = new();
 
         public string? HoldsBack { get; set; }
 
@@ -260,6 +285,15 @@ public sealed class TrimBeforeSnapshotIntegrationTests
 
         public async Task WriteStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
         {
+            if (FailsRowOf is { } failing && grainState.State is LeafNodeState && grainId.ToString().Contains(failing, StringComparison.Ordinal))
+                throw new TimeoutException("row not stored");
+            if (stateName == "leaf-snapshot" && Gate is { } gate && gate.Leaf == grainId.Key.ToString() && StoredRows.GetValueOrDefault(gate.Leaf) >= gate.Row)
+            {
+                Gate = null;
+                Waiting.TrySetResult();
+                await gate.Opens.Task;
+            }
+
             if (stateName == "leaf-snapshot" && HoldsBack is { } leaf && grainId.ToString().Contains(leaf, StringComparison.Ordinal))
             {
                 if (Fails)
@@ -268,7 +302,19 @@ public sealed class TrimBeforeSnapshotIntegrationTests
                 Saved = true;
             }
 
+            var clock = (grainState.State as LeafNodeState)?.Clock;
+            var keys = new List<string>();
+            if (grainState.State is LeafSnapshotBlob snapshot)
+            {
+                foreach (var row in snapshot.EnumerateRows())
+                    keys.Add(row.Key);
+            }
+
             await _inner.WriteStateAsync(stateName, grainId, grainState);
+            if (clock is { } stored)
+                StoredRows[grainId.Key.ToString()!] = stored;
+            else if (grainState.State is LeafSnapshotBlob)
+                StoredSnapshots[grainId.Key.ToString()!] = [.. keys];
         }
     }
 }

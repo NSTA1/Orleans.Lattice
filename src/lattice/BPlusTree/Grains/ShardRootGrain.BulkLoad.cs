@@ -1568,12 +1568,12 @@ internal sealed partial class ShardRootGrain
         for (var i = 0; i < belowEdge && redelivery; i++)
         {
             redelivery = rows.TryGetValue(sortedEntries[i].Key, out var held)
-                && HoldsIdentically(held, sortedEntries[i].Value);
+                && HoldsIdentically(held.ToLwwValue(), sortedEntries[i].Value);
         }
 
         if (redelivery)
         {
-            await MirrorRowsAsync(rows, joinCrdt: false);
+            await MirrorRowsAsync(ToRows(rows), joinCrdt: false);
             return (belowEdge, clock, false);
         }
 

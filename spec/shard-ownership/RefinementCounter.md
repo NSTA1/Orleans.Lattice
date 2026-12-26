@@ -4,6 +4,10 @@ This note maps [`ShardOwnershipCounter.tla`](ShardOwnershipCounter.tla) to
 Orleans.Lattice as it exists in code. It is a documented mapping, not a refinement proof:
 the gates check its names, detectors and coverage, and none checks its claims.
 
+Its copies do not say what had been deleted under them. Since #7049 only those of a silo of v10.6.0 are
+like that, and the module stands for them. [`ShardOwnershipCounterBase`](RefinementCounterBase.md) has the
+others. Which code belongs to which of the two is in that module's note.
+
 The model follows one counter while a shard split or merge moves it, with increases, deletes
 of the key and range deletes beside it. In some configurations a merge brings it back, and in
 one it then leaves again. A counter's row says how much each client has added, and nothing in it

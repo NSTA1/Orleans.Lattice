@@ -2534,7 +2534,7 @@ internal sealed partial class ReplicationShipperGrain(
         // acknowledged against the WAL GC on any silo, before the first read
         // (issue #4579).
         await EnsureReadPositionsPublishedAsync();
-
+        await StartNewPeerAfterOlderDeletesAsync(partitions, pageSize, cancellationToken);
 
         // and _partitionPageIndex always reset (they're tick-scoped);
         // _partitionNextSeq seeds from the durable cursor;

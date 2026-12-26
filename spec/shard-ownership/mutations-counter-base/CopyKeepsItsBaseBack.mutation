@@ -1,0 +1,11 @@
+# Pairs with DeletedStaysDeleted. This is #7049 and #7064.
+MODULE: CopyKeepsItsBaseBack
+TARGET: DeletedStaysDeleted
+CLASS: Invariant
+SUMMARY: a copy does not say what had been deleted under its row
+
+--- FIND
+BaseOf(l) == IF Live(l.row) THEN l.below ELSE 0
+--- REPLACE
+BaseOf(l) == 0
+--- END

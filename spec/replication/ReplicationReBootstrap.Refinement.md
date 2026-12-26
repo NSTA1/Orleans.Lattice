@@ -455,6 +455,12 @@ Porting #4549's drop floor into the module (the Floor variant), for the
   applied into another. Duplicate emits within one drain (a split or merge's
   shadow forward) are the main module's identity cache.
   Production symbols: `RecentApplyCache`.
+- **A new peer of a CRDT tree.** The model's values are plain ones, and `oldS` holds what was logged before
+  a new lineage. Production uses the same boundary for a CRDT tree's new or returning peer, below which the
+  log can hold deletes from before the tree was declared (#7026). That such a peer shows no deleted amount
+  is pinned by `NewPeerOfAnOlderCrdtTreeIntegrationTests`, not by the model.
+  Production symbols: `ReplicationShipperGrain.StartNewPeerAfterOlderDeletesAsync`,
+  `ReplicationShipperGrain.ShipOnlyWhatComesNextAsync`.
 - **A failed export.** The source's cutover is the only failure modelled; a
   transient export fault re-drives the same way and adds no behaviour.
   No production symbol: the gap is a modelling abstraction with no single
