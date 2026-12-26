@@ -146,6 +146,9 @@ ScanShowsNoOldValue ==
 WriteKept ==
     Serving /\ latest.live /\ (del = "idle" \/ latest.when = "after") => Visible(owner)
 
+\* A slot that has moved never goes back to a shard that has given it away.
+SlotStaysMoved == \A m \in Migrations : phase[m] \in {"moved", "done"} => owner > m
+
 \* Once the delete is acknowledged, a key written before it is gone for good, by key and
 \* from every scan, but for that limit.
 DeletedKeyGone ==
@@ -252,14 +255,12 @@ Repair ==
     /\ Logs
     /\ UNCHANGED <<veil, owner, last, batch, latest, deletion>>
 
-\* The coordinator stops after the map has changed and before it has noted that, and makes the last
-\* copy once more. It gives nothing back then, as the survivor may have taken writes.
-SwapAgain ==
-    /\ fold
-    /\ phase[1] = "moved"
-    /\ row' = [row EXCEPT ![2] = Import(2, row[1])]
-    /\ Logs
-    /\ UNCHANGED <<migration, last, batch, latest, deletion>>
+\* The coordinator stops after the map has changed and before it has noted that, and starts its swap over.
+\* It sees that the map has changed, and does nothing more: the new owner has taken writes, and may have
+\* handed the slot on (#7067).
+SwapAgain(m) ==
+    /\ phase[m] = "moved"
+    /\ UNCHANGED vars
 
 \* The map gives the slot to the new owner.
 Move(m) ==
@@ -485,7 +486,7 @@ Next ==
     \/ \E m \in Migrations : LastCopy(m)
     \/ Reclaim
     \/ Repair
-    \/ SwapAgain
+    \/ \E m \in Migrations : SwapAgain(m)
     \/ \E m \in Migrations : Move(m)
     \/ \E m \in Migrations, whole \in BOOLEAN : Finish(m, whole)
     \/ SurvivorRestarts

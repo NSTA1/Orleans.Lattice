@@ -5,11 +5,11 @@
     "Stutter"
   ],
   "counts": {
-    "invariants": 6,
+    "invariants": 7,
     "properties": 1,
     "actions": 22,
-    "mutations": 35,
-    "behaviourRows": 27,
+    "mutations": 37,
+    "behaviourRows": 28,
     "distinctStates": 1
   },
   "variants": {

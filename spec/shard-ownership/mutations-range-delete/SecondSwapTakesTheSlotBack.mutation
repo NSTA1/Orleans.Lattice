@@ -1,0 +1,16 @@
+# Pairs with SlotStaysMoved. The rule of v10.6.0 (#7067).
+MODULE: SecondSwapTakesTheSlotBack
+TARGET: SlotStaysMoved
+CLASS: Invariant
+SUMMARY: a swap that starts over changes the map once more, and takes the slot back from the shard that has it by now
+PERTURBS: SwapAgain
+BOUNDS: MaxStamp = 5, Batches = 0
+
+--- FIND
+    /\ phase[m] = "moved"
+    /\ UNCHANGED vars
+--- REPLACE
+    /\ phase[m] = "moved"
+    /\ owner' = m + 1
+    /\ UNCHANGED <<fold, phase, veil, row, records, last, batch, latest, deletion>>
+--- END

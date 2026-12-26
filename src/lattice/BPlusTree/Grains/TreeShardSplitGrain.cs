@@ -792,8 +792,8 @@ internal sealed class TreeShardSplitGrain(
     /// destination serving the drained pre-saga value (<c>IsMigrated=true</c>,
     /// no shadow marker) for that key after the map flips, producing the
     /// non-atomic mixed-round batch the reshard chaos fixture catches. The
-    /// final drain is LWW-idempotent, so a crash-recovery re-entry into
-    /// <see cref="SwapAsync"/> re-drains harmlessly.
+    /// final drain is LWW-idempotent, so a re-entry into <see cref="SwapAsync"/>
+    /// before the map changes re-drains harmlessly. One after it only records the change.
     /// </para>
     /// <para>
     /// <b>Alias-cutover fence.</b> The diff names shard indices of the physical
@@ -814,6 +814,15 @@ internal sealed class TreeShardSplitGrain(
         if (!await IsBoundTreeCurrentAsync())
         {
             await AbandonRetargetedSplitAsync(sourceFrozen: false);
+            return;
+        }
+
+        // An earlier pass changed the map and could not note it. The target has taken writes
+        // since, and may have handed slots on itself: a copy would put the source's rows over
+        // them, and the map change below would take the slots back (issue #7067).
+        if (await HasMapChangedAsync())
+        {
+            await NoteMapChangeAsync();
             return;
         }
 
@@ -860,8 +869,8 @@ internal sealed class TreeShardSplitGrain(
         // source's final committed state before any reader can route to
         // the destination. The drain scans the source leaf chain directly
         // (bypassing the shard read gate) so the post-reject freeze does
-        // not block it, and MergeManyAsync is LWW-idempotent so a crash-
-        // recovery re-entry into SwapAsync re-drains harmlessly.
+        // not block it, and MergeManyAsync is LWW-idempotent so a pass that
+        // starts over before the map changes re-drains harmlessly.
         await ForwardMovedSlotEntriesAtomicallyAsync("SplitSwapFinalDrain");
 
         var registry = grainFactory.GetLatticeRegistry();
@@ -892,9 +901,21 @@ internal sealed class TreeShardSplitGrain(
             return;
         }
 
-        // The registry ReassignSlotsAsync side effect is cross-grain and
-        // idempotent on re-apply; only the in-memory Phase mutation needs
-        // to be reverted on a failing WriteStateAsync.
+        await NoteMapChangeAsync();
+    }
+
+    /// <summary>Whether the map gives none of the moved slots to the source any more. They change owner in one write.</summary>
+    private async Task<bool> HasMapChangedAsync()
+    {
+        var map = await grainFactory.GetLatticeRegistry().GetShardMapAsync(TreeId);
+        return map is not null
+            && state.State.MovedSlots.Count > 0
+            && !state.State.MovedSlots.Exists(slot => map.Slots[slot] == state.State.SourceShardIndex);
+    }
+
+    /// <summary>Records that the map has changed. Only the phase in memory is reverted if the write fails.</summary>
+    private async Task NoteMapChangeAsync()
+    {
         var prevPhase = state.State.Phase;
         state.State.Phase = ShardSplitPhase.Reject;
         try

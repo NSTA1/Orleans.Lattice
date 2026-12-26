@@ -136,6 +136,7 @@ reader is most likely to over-read are these.
 | `NoStrayRows` | A batch, a split and a fold leave no live row in view on a shard that neither owns its key nor is being given it. | `ShardOwnershipFold` |
 | `DeletedKeyGone`, `NoOldValue`, `ScanShowsNoOldValue` | A key a range delete removed stays gone, and no older value comes back, by key or in a scan, however its slot moves. While two shards are being merged, a scan can still show the value of an atomic batch (#7069). | `ShardOwnershipRangeDelete`; `ShardOwnershipFold` checks the scan beside atomic batches |
 | `WriteKept` | A write made after a range delete took effect is kept. | `ShardOwnershipRangeDelete` |
+| `SlotStaysMoved` | A slot that has moved never goes back to a shard that has given it away, also if the coordinator of a split or merge stops and starts over (#7067). | `ShardOwnershipRangeDelete` |
 | `DeleteSettles`, `CountedOnce` | A range delete ends, and counts a key once. The count can be wrong for a key whose slot moves meanwhile. | `ShardOwnershipRangeDelete` |
 | `RunningFoldAccepts`, `AdmissionEnds` | A fold does not refuse the atomic writes on the keys it moves, and the permission for that ends with the fold. | `ShardOwnershipAdmission` |
 | `CommittedBatchSeen`, `AcknowledgedKept`, `NothingLeftInView` | A committed batch is seen whole and is kept, and no other shard shows the key, whatever moves its slot meanwhile. | `ShardOwnershipAdmission` |
