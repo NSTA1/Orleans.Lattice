@@ -1,8 +1,10 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.Runtime;
 using Orleans.Storage;
@@ -21,38 +23,82 @@ public sealed class AbandonedBulkAppendIntegrationTests
 {
     private const string TreeId = "t";
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan Cadence = TimeSpan.FromMilliseconds(200);
     private static Storage s_storage = new();
     private static string? s_failsAt;
     private static int s_callsBefore;
+    private static List<GrainId> s_failsFor = [];
+    private static int s_failures;
+    private static bool s_gateIsClosed;
 
     [SetUp]
-    public void SetUp() => (s_storage, s_failsAt, ShardRootGrain.AbandonedAppendAgeForTest) = (new(), null, TimeSpan.FromSeconds(1));
+    public void SetUp()
+    {
+        (s_storage, s_failsAt, s_failsFor, s_failures, s_gateIsClosed, ShardRootGrain.AbandonedAppendAgeForTest) = (new(), null, [], 0, false, TimeSpan.FromSeconds(1));
+    }
 
     [TearDown]
     public void TearDown() => ShardRootGrain.AbandonedAppendAgeForTest = null;
 
     [Test]
-    public async Task Leaves_of_an_append_that_is_never_repeated_are_cleared([Values] bool rootIsReplaced)
+    public async Task Leaves_of_an_append_that_is_never_repeated_are_cleared([Values] bool rootIsReplaced, [Values] bool besideAnOldSilo)
     {
         await using var cluster = await DeployAsync();
         var (tree, shard) = await StartAsync(cluster);
         var before = LeafRows();
+        s_gateIsClosed = besideAnOldSilo;
         await BreakOffAsync(shard, nameof(IBPlusLeafGrain.InitializeSiblingAsync), callsBefore: 2);
+        s_gateIsClosed = false;
         var left = LeafRows().Except(before).ToList();
         Assert.That(left, Has.Count.EqualTo(2), "precondition: two new leaves are left");
-        await UntilAsync(async () => (await PinnedAsync(cluster, left)).Count > 0, "precondition: they hold the log");
+        await TestPoll.UntilAsync(async () => (await PinnedAsync(cluster, left)).Count > 0, "precondition: they hold the log", Limit, Cadence);
         if (rootIsReplaced)
         {
             await CollectAsync(cluster);
             await tree.SetAsync("a00", [1]);
         }
 
-        await UntilAsync(async () => !LeafRows().Intersect(left).Any() && (await PinnedAsync(cluster, left)).Count == 0, "they are cleared");
+        await TestPoll.UntilAsync(
+            async () =>
+            {
+                // A shard clears them while it is in use. Its root can have been collected again since the last call.
+                if (rootIsReplaced)
+                    await tree.SetAsync("a00", [1]);
+                return !LeafRows().Intersect(left).Any();
+            },
+            "the leaves are cleared",
+            Limit,
+            Cadence);
+        await TestPoll.UntilAsync(async () => (await PinnedAsync(cluster, left)).Count == 0, "they hold the log no longer", Limit, Cadence);
         Assert.That(await tree.CountAsync(), Is.GreaterThanOrEqualTo(10));
 
         // A caller that comes back after all makes them anew.
         await shard.BulkAppendAsync("op", Entries);
         await ExpectAllAsync(tree);
+        await cluster.StopAllSilosAsync();
+    }
+
+    /// <summary>Nobody calls the shard again after the attempt that fails, so it has to come back by itself.</summary>
+    [TestCase(nameof(IBPlusLeafGrain.GetKeyRangeAndNextSiblingAsync))]
+    [TestCase(nameof(IBPlusLeafGrain.ClearGrainStateAsync))]
+    [TestCase("the marker's write")]
+    public async Task A_clean_up_that_fails_is_tried_again(string failsAt)
+    {
+        await using var cluster = await DeployAsync();
+        var (_, shard) = await StartAsync(cluster);
+        var before = LeafRows();
+        await BreakOffAsync(shard, nameof(IBPlusLeafGrain.InitializeSiblingAsync), callsBefore: 2);
+        var left = LeafRows().Except(before).ToList();
+        Assert.That(left, Has.Count.EqualTo(2), "precondition: two new leaves are left");
+        (s_failsFor, s_failures) = (left, 2);
+        if (failsAt == "the marker's write")
+            s_storage.RefusesToForget = true;
+        else
+            s_failsAt = failsAt;
+
+        await TestPoll.UntilAsync(() => !LeafRows().Intersect(left).Any(), "the leaves are cleared", Limit, Cadence);
+        Assert.That(s_failures, Is.LessThanOrEqualTo(0), "precondition: the first attempts failed");
+        await TestPoll.UntilAsync(async () => (await MarkerAsync()).BulkLeafCounts.Count == 0, "the marker does not name them any more", Limit, Cadence);
         await cluster.StopAllSilosAsync();
     }
 
@@ -68,7 +114,7 @@ public sealed class AbandonedBulkAppendIntegrationTests
         await CollectAsync(cluster);
         await tree.SetAsync("a00", [1]);
 
-        await UntilAsync(async () => (await MarkerAsync()).BulkLeafCounts.Count == 0, "the shard root has looked at the leaves");
+        await TestPoll.UntilAsync(async () => (await MarkerAsync()).BulkLeafCounts.Count == 0, "the shard root has looked at the leaves", Limit, Cadence);
         Assert.That(LeafRows(), Is.SupersetOf(leaves));
         await ExpectAllAsync(tree);
         await cluster.StopAllSilosAsync();
@@ -89,6 +135,34 @@ public sealed class AbandonedBulkAppendIntegrationTests
 
         Assert.That(LeafRows().Except(others), Is.Empty);
         await cluster.StopAllSilosAsync();
+    }
+
+    /// <summary>The purge takes the shard's row away, so it must not go on without a leaf that has not answered.</summary>
+    [Test]
+    public async Task A_purge_fails_while_a_leaf_that_an_append_left_does_not_answer()
+    {
+        await using var cluster = await DeployAsync();
+        var (_, shard) = await StartAsync(cluster);
+        var before = LeafRows();
+        ShardRootGrain.AbandonedAppendAgeForTest = TimeSpan.FromHours(1);
+        await BreakOffAsync(shard, nameof(IBPlusLeafGrain.InitializeSiblingAsync), callsBefore: 2);
+        var left = LeafRows().Except(before).ToList();
+        (s_failsFor, s_failures, s_failsAt) = (left, 1, nameof(IBPlusLeafGrain.GetKeyRangeAndNextSiblingAsync));
+
+        Assert.That(async () => await shard.PurgeAsync(), Throws.InstanceOf<IOException>());
+        await shard.PurgeAsync();
+
+        Assert.That(LeafRows().Intersect(left), Is.Empty);
+        await cluster.StopAllSilosAsync();
+    }
+
+    [Test]
+    public void The_pause_after_failed_clean_ups_grows_up_to_ten_minutes()
+    {
+        var pauses = Enumerable.Range(1, 40).Select(ShardRootGrain.PauseAfterFailedIdleCloses).ToList();
+        Assert.That(pauses, Is.Ordered.Ascending);
+        Assert.That(pauses[0], Is.EqualTo(ShardRootGrain.BulkSwitchIdleClose));
+        Assert.That(pauses[^1], Is.EqualTo(TimeSpan.FromMinutes(10)));
     }
 
     /// <summary>
@@ -171,12 +245,6 @@ public sealed class AbandonedBulkAppendIntegrationTests
 
     private static Task CollectAsync(TestCluster cluster) => cluster.Client.GetGrain<IManagementGrain>(0).ForceActivationCollection(TimeSpan.Zero);
 
-    private static async Task UntilAsync(Func<Task<bool>> met, string expected)
-    {
-        for (var deadline = Environment.TickCount64 + (long)Limit.TotalMilliseconds; !await met(); await Task.Delay(200))
-            Assert.That(Environment.TickCount64, Is.LessThan(deadline), $"not within {Limit}: {expected}");
-    }
-
     private static async Task<TestCluster> DeployAsync()
     {
         var builder = new TestClusterBuilder(1);
@@ -184,13 +252,17 @@ public sealed class AbandonedBulkAppendIntegrationTests
         builder.AddSiloBuilderConfigurator<Silo>();
         var cluster = builder.Build();
         await cluster.DeployAsync();
+        await cluster.WaitForAppendFenceGateAsync();
         return cluster;
     }
 
     private sealed class FailingCall : IOutgoingGrainCallFilter
     {
         public Task Invoke(IOutgoingGrainCallContext context) =>
-            context.MethodName == s_failsAt && Interlocked.Decrement(ref s_callsBefore) < 0
+            context.MethodName == s_failsAt
+                && (s_failsFor.Count == 0
+                    ? Interlocked.Decrement(ref s_callsBefore) < 0
+                    : s_failsFor.Contains(context.TargetId) && Interlocked.Decrement(ref s_failures) >= 0)
                 ? throw new IOException("the call failed")
                 : context.Invoke();
     }
@@ -202,8 +274,18 @@ public sealed class AbandonedBulkAppendIntegrationTests
             siloBuilder.AddLattice((silo, name) => silo.Services.AddKeyedSingleton<IGrainStorage>(name, (_, _) => s_storage));
             siloBuilder.AddWalCursorRegistry();
             siloBuilder.AddOutgoingGrainCallFilter<FailingCall>();
+            siloBuilder.Services.Replace(ServiceDescriptor.Singleton<IWalAppendFenceGate>(
+                services => new Gate(ActivatorUtilities.CreateInstance<ClusterManifestWalAppendFenceGate>(services))));
             siloBuilder.UseInMemoryReminderService();
         }
+    }
+
+    /// <summary>Closed beside a silo that is too old, as the real one is.</summary>
+    private sealed class Gate(IWalAppendFenceGate inner) : IWalAppendFenceGate
+    {
+        public bool IsOpen => !s_gateIsClosed && inner.IsOpen;
+
+        public bool IsPreArmOpen => !s_gateIsClosed && inner.IsPreArmOpen;
     }
 
     /// <summary>Storage that hands out one leaf's snapshot with damaged rows.</summary>
@@ -213,6 +295,9 @@ public sealed class AbandonedBulkAppendIntegrationTests
 
         public GrainId? Damaged { get; set; }
 
+        /// <summary>Refuses to store a shard's marker that names no append's leaves, as long as failures are left.</summary>
+        public bool RefusesToForget { get; set; }
+
         public async Task ReadStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
         {
             await Inner.ReadStateAsync(stateName, grainId, grainState);
@@ -220,7 +305,10 @@ public sealed class AbandonedBulkAppendIntegrationTests
                 blob.EncodedRows = [1, 2, 3];
         }
 
-        public Task WriteStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState) => Inner.WriteStateAsync(stateName, grainId, grainState);
+        public Task WriteStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState) =>
+            RefusesToForget && grainState.State is ShardHandOffState { BulkLeafCounts.Count: 0 } && Interlocked.Decrement(ref s_failures) >= 0
+                ? throw new IOException("the write failed")
+                : Inner.WriteStateAsync(stateName, grainId, grainState);
 
         public Task ClearStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState) => Inner.ClearStateAsync(stateName, grainId, grainState);
     }

@@ -249,6 +249,11 @@ internal sealed partial class BPlusLeafGrain
             var emptyClock = StoredClock(ClockBelowWritesInFlight(clock));
             var partitionsWithEmptyWal = await ComputeEmptyWalPartitionsAsync(
                 partitionCount, partitionsWithLiveData, treeId);
+            if (_leafStateCleared)
+            {
+                return;
+            }
+
             for (var partition = 0; partition < partitionCount; partition++)
             {
                 var consumerId = BuildConsumerId(idBase, partition, partitionCount);
@@ -465,6 +470,13 @@ internal sealed partial class BPlusLeafGrain
 
         var partitionsWithEmptyWal = await ComputeEmptyWalPartitionsAsync(
             partitionCount, partitionsWithLiveData, treeId);
+
+        // Its pins have been taken back; a report from before that must not bring them back (issue #7121).
+        if (_leafStateCleared)
+        {
+            return 0;
+        }
+
         var reports = new MaterialiserPinReport[partitionCount];
         var releases = 0;
         for (var partition = 0; partition < partitionCount; partition++)
@@ -852,6 +864,11 @@ internal sealed partial class BPlusLeafGrain
         var emptyClock = StoredClock(ClockBelowWritesInFlight(clock));
         var partitionsWithEmptyWal = await ComputeEmptyWalPartitionsAsync(
             partitionCount, partitionsWithLiveData, treeId);
+        if (_leafStateCleared)
+        {
+            return;
+        }
+
         for (var partition = 0; partition < partitionCount; partition++)
         {
             var consumerId = BuildConsumerId(idBase, partition, partitionCount);
@@ -1118,7 +1135,8 @@ internal sealed partial class BPlusLeafGrain
     private bool _birthPinOwed;
 
     /// <summary>
-    /// Deregisters every one of this leaf's materialiser cursors - the death
+    /// Names every one of this leaf's materialiser cursors, for
+    /// <see cref="RetireMaterialiserPinsAsync"/> to deregister - the death
     /// seam that mirrors <see cref="SeedDurableMaterialiserBlockPinAsync"/>'s
     /// birth seam (issue #3101).
     /// </summary>
@@ -1138,7 +1156,10 @@ internal sealed partial class BPlusLeafGrain
     /// <c>state.ClearStateAsync()</c> nulls. Deregistering afterwards is not
     /// merely late, it is impossible: the ids can no longer be computed. The
     /// ordering is the whole correctness of the fix, so
-    /// <see cref="ClearGrainStateAsync"/> calls this first.
+    /// <see cref="ClearGrainStateAsync"/> calls this first. A purge retires the
+    /// pins only after the row is gone (issue #4700), so one interrupted before
+    /// that leaves a leaf whose data recovery hands back still pinned. Any other
+    /// clear retires them before, and once more after (issue #7121).
     /// </para>
     /// <para>
     /// <b>Why it is safe.</b> This runs only from
@@ -1157,18 +1178,6 @@ internal sealed partial class BPlusLeafGrain
     /// corruption, and the GC's own orphan sweep retires the pin independently.
     /// </para>
     /// </remarks>
-    private async Task UnregisterMaterialiserPinsAsync()
-    {
-        await RetireMaterialiserPinsAsync(await ResolveMaterialiserPinRetirementAsync());
-    }
-
-    /// <summary>
-    /// Names every materialiser pin this leaf could have registered, while its
-    /// tree id is still bound - the half of <see cref="UnregisterMaterialiserPinsAsync"/>
-    /// that must run before the state clear. A purge resolves here and retires
-    /// only after the row is gone (issue #4700), so a purge interrupted before
-    /// its row clear leaves a leaf whose data recovery hands back still pinned.
-    /// </summary>
     /// <returns>The pins to retire, or <see langword="null"/> when there are none.</returns>
     private async Task<MaterialiserPinRetirement?> ResolveMaterialiserPinRetirementAsync()
     {

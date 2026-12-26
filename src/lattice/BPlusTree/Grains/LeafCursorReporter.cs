@@ -1273,6 +1273,7 @@ internal sealed partial class LeafCursorReporter(
         }
 
         cancellationToken.ThrowIfCancellationRequested();
+        await WithdrawMirrorAsync(treeName, consumerId, cancellationToken).ConfigureAwait(false);
 
         // Remove from every key the GC reads, not only the one the current
         // build writes. Routing composes the write key from the current

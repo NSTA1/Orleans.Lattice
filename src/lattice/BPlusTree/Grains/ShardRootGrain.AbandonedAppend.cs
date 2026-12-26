@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.ExceptionServices;
 using Microsoft.Extensions.Logging;
 using Orleans.Lattice.BPlusTree.State;
 
@@ -49,12 +50,13 @@ internal sealed partial class ShardRootGrain
     /// Clears the leaves of appends that broke off, once <see cref="AbandonedAppendAge"/> has passed. Runs in a turn of the
     /// idle close, which no append shares.
     /// </summary>
-    private async Task ClearLeavesOfAbandonedAppendsAsync()
+    /// <returns><see langword="false"/> when something failed and has to be tried again.</returns>
+    private async Task<bool> ClearLeavesOfAbandonedAppendsAsync()
     {
         if (!HasHandOffStorage() || (await LoadHandOffMarkerAsync()).BulkLeafCounts.Count == 0)
         {
             _abandonedAppendSince = 0;
-            return;
+            return await RetryAllPendingLeafClearsAsync();
         }
 
         if (_abandonedAppendSince == 0)
@@ -62,12 +64,13 @@ internal sealed partial class ShardRootGrain
         var left = AbandonedAppendAge - Stopwatch.GetElapsedTime(_abandonedAppendSince);
         if (left > TimeSpan.Zero)
         {
-            ArmBulkIdleClose(left > BulkSwitchIdleClose ? left : BulkSwitchIdleClose);
-            return;
+            var cleared = await RetryAllPendingLeafClearsAsync();
+            if (cleared)
+                ArmBulkIdleClose(left > BulkSwitchIdleClose ? left : BulkSwitchIdleClose);
+            return cleared;
         }
 
-        _abandonedAppendSince = 0;
-        var decided = await OweClearsOfAbandonedAppendsAsync();
+        var (decided, failure) = await OweClearsOfAbandonedAppendsAsync();
         if (_pendingLeafClearsNeedPersist)
         {
             // Owed durably before anything is cleared or forgotten.
@@ -86,20 +89,36 @@ internal sealed partial class ShardRootGrain
             });
         }
 
-        await RetryPendingLeafClearsAsync();
+        if (!await RetryAllPendingLeafClearsAsync() || failure is not null)
+            return false;
+
+        _abandonedAppendSince = 0;
         if ((await LoadHandOffMarkerAsync()).BulkLeafCounts.Count > 0)
             ArmBulkIdleClose();
+        return true;
+    }
+
+    /// <summary>Tries the clears that are owed, also from an earlier pass whose append the marker no longer names.</summary>
+    /// <returns>Whether none is left.</returns>
+    private async Task<bool> RetryAllPendingLeafClearsAsync()
+    {
+        // A pass clears a limited number. One that got on is no failure, so the next comes soon.
+        if ((await RetryPendingLeafClearsAsync()).Count > 0)
+            _failedIdleCloses = 0;
+        return state.State.PendingLeafClears.Count == 0;
     }
 
     /// <summary>
     /// Records a clear, in memory, for every leaf of a broken off append that the tree does not lead to, and returns the
-    /// appends about which nothing is open any more. A leaf about which the tree gives no clear answer is left alone.
+    /// appends about which nothing is open any more. A leaf about which the tree gives no clear answer is left alone. One
+    /// that does not answer holds up only its own append.
     /// </summary>
-    private async Task<List<string>> OweClearsOfAbandonedAppendsAsync()
+    private async Task<(List<string> Decided, Exception? Failure)> OweClearsOfAbandonedAppendsAsync()
     {
         var decided = new List<string>();
+        Exception? failure = null;
         if (!HasHandOffStorage())
-            return decided;
+            return (decided, failure);
 
         foreach (var (operationId, count) in (await LoadHandOffMarkerAsync()).BulkLeafCounts.ToArray())
         {
@@ -108,17 +127,29 @@ internal sealed partial class ShardRootGrain
 
             var unclear = false;
             var outside = new List<GrainId>();
-            for (var i = 0; i < count; i++)
+            try
             {
-                var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(DeterministicGuid($"{context.GrainId.Key}/append/{operationId}/leaf/{i}"));
+                for (var i = 0; i < count; i++)
+                {
+                    var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(DeterministicGuid($"{context.GrainId.Key}/append/{operationId}/leaf/{i}"));
 
-                // Without a range it was never made, or it has been cleared.
-                if ((await leaf.GetKeyRangeAndNextSiblingAsync()).KeyRange.LowKeyInclusive is not { } low)
-                    continue;
-                if (await IsInTreeAsync(leaf.GetGrainId(), low) is not { } inTree)
-                    unclear = true;
-                else if (!inTree)
-                    outside.Add(leaf.GetGrainId());
+                    // Without a range it was never made, or it has been cleared.
+                    if ((await leaf.GetKeyRangeAndNextSiblingAsync()).KeyRange.LowKeyInclusive is not { } low)
+                        continue;
+                    if (await IsInTreeAsync(leaf.GetGrainId(), low) is not { } inTree)
+                        unclear = true;
+                    else if (!inTree)
+                        outside.Add(leaf.GetGrainId());
+                }
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(
+                    ex,
+                    "Shard {ShardIndex} of tree '{TreeId}' could not look at the leaves of bulk append '{OperationId}', which is not known to be complete. It tries again (issue #7121).",
+                    MyShardIndex, TreeId, operationId);
+                failure ??= ex;
+                continue;
             }
 
             // One that is in the tree and one that is not cannot come from the same append; the tree is damaged then.
@@ -143,7 +174,7 @@ internal sealed partial class ShardRootGrain
             decided.Add(operationId);
         }
 
-        return decided;
+        return (decided, failure);
     }
 
     /// <summary>
@@ -156,7 +187,8 @@ internal sealed partial class ShardRootGrain
             return;
 
         var needsPersist = _pendingLeafClearsNeedPersist;
-        await OweClearsOfAbandonedAppendsAsync();
+        if ((await OweClearsOfAbandonedAppendsAsync()).Failure is { } failure)
+            ExceptionDispatchInfo.Throw(failure);
         foreach (var entry in state.State.PendingBulkGraft?.NewLeaves ?? [])
         {
             if (await IsInTreeAsync(entry.LeafId, entry.SeparatorKey) == false && !state.State.PendingLeafClears.Contains(entry.LeafId))

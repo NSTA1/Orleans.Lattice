@@ -30,13 +30,7 @@ public sealed class LeafCursorReporterMirrorCoalescingTests
     public async Task Reports_arriving_while_a_mirror_call_is_in_flight_share_the_next_call()
     {
         var pin = new GatedPinGrain();
-        var monitor = Substitute.For<IOptionsMonitor<LatticeOptions>>();
-        var options = new LatticeOptions { WalPartitions = 1, WalMaterialiserPinShards = 1 };
-        monitor.CurrentValue.Returns(options);
-        monitor.Get(Arg.Any<string>()).Returns(options);
-        var factory = Substitute.For<IGrainFactory>();
-        factory.GetGrain<IWalMaterialiserPinGrain>(Arg.Any<string>()).Returns(pin);
-        var reporter = new LeafCursorReporter(Substitute.For<IWalCursorRegistry>(), factory, monitor);
+        var reporter = Reporter(pin);
         var frontier = new HybridLogicalClock { WallClockTicks = 100 };
 
         reporter.NoteDurableMaterialiserFrontier(Tree, Consumer(0), frontier, 10);
@@ -59,6 +53,37 @@ public sealed class LeafCursorReporterMirrorCoalescingTests
         });
     }
 
+    /// <summary>Issue #7121: a report that still waited, or was being sent, brought the pin of a cleared leaf back.</summary>
+    [Test]
+    public async Task A_report_from_before_the_removal_of_its_pin_does_not_bring_it_back([Values] bool isBeingSent)
+    {
+        var pin = new GatedPinGrain();
+        var reporter = Reporter(pin);
+        var frontier = new HybridLogicalClock { WallClockTicks = 100 };
+        for (var i = 0; i < 3; i++)
+            reporter.NoteDurableMaterialiserFrontier(Tree, Consumer(i), frontier, 10);
+        Assert.That(pin.Calls.Single().Single().ConsumerId, Is.EqualTo(Consumer(0)), "precondition: one report is being sent, two wait");
+
+        var removed = Consumer(isBeingSent ? 0 : 1);
+        var removal = reporter.UnregisterAsync(Tree, removed, CancellationToken.None);
+        pin.Release();
+        await removal.WaitAsync(TimeSpan.FromSeconds(30));
+        await TestPoll.UntilAsync(() => pin.Pins.ContainsKey(Consumer(2)), "the last report arrives");
+
+        Assert.That(pin.Pins.Keys, Is.EquivalentTo(new[] { Consumer(0), Consumer(1), Consumer(2) }.Except([removed])));
+    }
+
+    private static LeafCursorReporter Reporter(GatedPinGrain pin)
+    {
+        var monitor = Substitute.For<IOptionsMonitor<LatticeOptions>>();
+        var options = new LatticeOptions { WalPartitions = 1, WalMaterialiserPinShards = 1 };
+        monitor.CurrentValue.Returns(options);
+        monitor.Get(Arg.Any<string>()).Returns(options);
+        var factory = Substitute.For<IGrainFactory>();
+        factory.GetGrain<IWalMaterialiserPinGrain>(Arg.Any<string>()).Returns(pin);
+        return new LeafCursorReporter(Substitute.For<IWalCursorRegistry>(), factory, monitor);
+    }
+
     /// <summary>A pin grain whose first report call waits until <see cref="Release"/>.</summary>
     private sealed class GatedPinGrain : IWalMaterialiserPinGrain
     {
@@ -66,12 +91,17 @@ public sealed class LeafCursorReporterMirrorCoalescingTests
 
         public ConcurrentQueue<IReadOnlyList<MaterialiserPinReport>> Calls { get; } = new();
 
+        public ConcurrentDictionary<string, long> Pins { get; } = new();
+
         public void Release() => _gate.TrySetResult();
 
-        public Task ReportManyAsync(IReadOnlyList<MaterialiserPinReport> reports)
+        public async Task ReportManyAsync(IReadOnlyList<MaterialiserPinReport> reports)
         {
             Calls.Enqueue(reports.ToArray());
-            return Calls.Count == 1 ? _gate.Task : Task.CompletedTask;
+            if (Calls.Count == 1)
+                await _gate.Task;
+            foreach (var report in reports)
+                Pins[report.ConsumerId] = report.CheckpointOffset;
         }
 
         public Task ReportAsync(string consumerId, HybridLogicalClock frontier) => Task.CompletedTask;
@@ -86,7 +116,11 @@ public sealed class LeafCursorReporterMirrorCoalescingTests
         public Task RaiseOverrideHoldsAsync(IReadOnlyList<string> consumerIds) => Task.CompletedTask;
         public Task<IReadOnlyCollection<string>> GetOverrideHoldsAsync() =>
             Task.FromResult<IReadOnlyCollection<string>>(Array.Empty<string>());
-        public Task RemoveAsync(string consumerId) => Task.CompletedTask;
+        public Task RemoveAsync(string consumerId)
+        {
+            Pins.TryRemove(consumerId, out _);
+            return Task.CompletedTask;
+        }
         public Task<WalMaterialiserPinToken> GetRetirementTokenAsync() => throw new NotSupportedException();
         public Task<bool> RemoveIfUnmergedSinceAsync(string consumerId, WalMaterialiserPinToken token) => throw new NotSupportedException();
         public Task ClearAsync() => Task.CompletedTask;

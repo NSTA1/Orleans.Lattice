@@ -7,6 +7,7 @@ using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Testing;
 using Orleans.Runtime;
 using Orleans.Storage;
 using Orleans.TestingHost;
@@ -168,11 +169,8 @@ public sealed partial class TrimBeforeSnapshotIntegrationTests
         await cluster.StopAllSilosAsync();
     }
 
-    private static async Task UntilAsync(Func<Task<bool>> met, string expected)
-    {
-        for (var deadline = Environment.TickCount64 + (long)Limit.TotalMilliseconds; !await met(); await Task.Delay(50))
-            Assert.That(Environment.TickCount64, Is.LessThan(deadline), $"not within {Limit}: {expected}");
-    }
+    private static Task UntilAsync(Func<Task<bool>> met, string expected) =>
+        TestPoll.UntilAsync(met, expected, Limit, TimeSpan.FromMilliseconds(50));
 
     private static async Task<bool> EmptyPinAsync(IServiceProvider services, string treeId, string leaf)
     {

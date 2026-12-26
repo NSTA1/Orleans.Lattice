@@ -4,6 +4,7 @@ using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Testing;
 using Orleans.Runtime;
 using Orleans.TestingHost;
 
@@ -87,6 +88,7 @@ public sealed partial class TrimBeforeSnapshotIntegrationTests
         var treeId = $"clock-at-opening-{Guid.NewGuid():N}";
         string leaf;
         string[] elsewhere, own, others;
+        bool claimsTooMuch;
         await using (var first = await DeployAsync())
         {
             await first.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
@@ -118,8 +120,10 @@ public sealed partial class TrimBeforeSnapshotIntegrationTests
             gate.SetResult();
 
             var claimed = HybridLogicalClock.Zero;
-            for (var i = 0; i < 100 && claimed <= stored; i++, await Task.Delay(100))
-                claimed = (await PinsAsync(services, treeId)).Single(p => p.Consumer.Contains(leaf, StringComparison.Ordinal)).Clock;
+            claimsTooMuch = await TestPoll.TryUntilAsync(
+                async () => (claimed = (await PinsAsync(services, treeId)).Single(p => p.Consumer.Contains(leaf, StringComparison.Ordinal)).Clock) > stored,
+                TimeSpan.FromSeconds(10),
+                TimeSpan.FromMilliseconds(100));
             TestContext.Out.WriteLine($"the row has {stored}, the empty pin claims {claimed}");
             await first.KillSiloAsync(first.Primary!);
         }
@@ -164,6 +168,7 @@ public sealed partial class TrimBeforeSnapshotIntegrationTests
         Assert.That(
             await third.Client.GetGrain<ILattice>(treeId).GetAsync(own[0]) is { } value ? Encoding.UTF8.GetString(value) : "absent",
             Is.EqualTo("acknowledged"));
+        Assert.That(claimsTooMuch, Is.False, "the empty pin claimed a clock that no row had");
         await third.StopAllSilosAsync();
     }
 

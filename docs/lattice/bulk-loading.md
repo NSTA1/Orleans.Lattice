@@ -280,9 +280,10 @@ chunk index: it writes its entries again, in case the leaf's log was no longer c
 **Repeat a failed `BulkAppendChunkAsync` with the same operation id.** An append that breaks off
 has made new leaves that are not part of the tree yet, and they can hold its log back. So can one
 that another call to the shard gives up. If the append is not repeated, the shard clears them after
-about ten minutes, and a purge of the tree clears them at once (issue #7121). A repeat after that
-is still safe. A shard that nobody calls any more keeps them until the next write to it, or the purge;
-no report lists them. A silo on v10.6.0 never clears them.
+about ten minutes, and a purge of the tree clears them at once (issue #7121). If that fails, it tries
+again after five seconds and then ever less often, at most ten minutes apart, and logs a warning each
+time. A repeat after that is still safe. The clean-up happens while the shard is in use: one that
+nobody calls any more keeps the leaves until the next write to it, or the purge; no report lists them. A silo on v10.6.0 never clears them.
 
 A bulk entry is stamped with the wall-clock time of the append, like any write.
 So for a key both the chunk and an earlier write hold, **the later-stamped

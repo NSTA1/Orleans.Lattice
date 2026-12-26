@@ -50,6 +50,37 @@ internal sealed partial class LeafCursorReporter
         public Dictionary<string, MaterialiserPinReport> Spare = new(StringComparer.Ordinal);
 
         public bool Draining;
+
+        /// <summary>The map whose reports are being sent now, or <see langword="null"/>.</summary>
+        public Dictionary<string, MaterialiserPinReport>? Sending;
+
+        /// <summary>Set by the first removal that has to wait until <see cref="Sending"/> has been sent.</summary>
+        public TaskCompletionSource? Sent;
+    }
+
+    /// <summary>
+    /// Takes a removed consumer's waiting report back, and waits for one that is being sent, so that neither brings its pin
+    /// back after the removal (issue #7121).
+    /// </summary>
+    private Task WithdrawMirrorAsync(string treeName, string consumerId, CancellationToken cancellationToken)
+    {
+        var grainKey = WalMaterialiserPinRouting.ShardKey(treeName, consumerId, WalMaterialiserPinRouting.ResolveShardCount(options));
+        if (!_mirrorQueues.TryGetValue(grainKey, out var queue))
+        {
+            return Task.CompletedTask;
+        }
+
+        lock (queue.Gate)
+        {
+            queue.Waiting.Remove(consumerId);
+            if (queue.Sending?.ContainsKey(consumerId) != true)
+            {
+                return Task.CompletedTask;
+            }
+
+            queue.Sent ??= new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            return queue.Sent.Task.WaitAsync(cancellationToken);
+        }
     }
 
     /// <summary>
@@ -104,16 +135,26 @@ internal sealed partial class LeafCursorReporter
                 batch = queue.Waiting;
                 queue.Waiting = queue.Spare;
                 queue.Spare = batch;
+                queue.Sending = batch;
             }
 
             var all = new MaterialiserPinReport[batch.Count];
             batch.Values.CopyTo(all, 0);
-            batch.Clear();
             for (var start = 0; start < all.Length; start += MaxMirrorReportsPerCall)
             {
                 await SendMirrorAsync(grainKey, queue.TreeName, new ArraySegment<MaterialiserPinReport>(
                     all, start, Math.Min(MaxMirrorReportsPerCall, all.Length - start))).ConfigureAwait(false);
             }
+
+            TaskCompletionSource? sent;
+            lock (queue.Gate)
+            {
+                batch.Clear();
+                queue.Sending = null;
+                (sent, queue.Sent) = (queue.Sent, null);
+            }
+
+            sent?.SetResult();
         }
     }
 

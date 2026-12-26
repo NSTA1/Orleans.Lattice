@@ -45,12 +45,34 @@ public partial class BPlusLeafGrainTests
 
         await grain.ClearGrainStateAsync();
 
-        await reporter.Received(1).UnregisterAsync(
+        await reporter.Received().UnregisterAsync(
             CursorTreeId,
             Arg.Is<string>(s => s.StartsWith(ILeafCursorReporter.MaterialiserConsumerIdPrefix)
                 && s.Contains(CursorTreeId)
                 && s.Contains(CursorReplicaId)),
             Arg.Any<CancellationToken>());
+    }
+
+    [Test]
+    public async Task ClearGrainState_retires_a_pin_that_is_reported_while_the_row_is_cleared()
+    {
+        // A leaf that is still opening reports its position when it gets there (issue #7121).
+        var pins = new HashSet<string>();
+        string? taken = null;
+        var reporter = Substitute.For<ILeafCursorReporter>();
+        reporter.UnregisterAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                pins.Remove(taken = call.ArgAt<string>(1));
+                return Task.CompletedTask;
+            });
+        var (grain, _, state) = CreateGrainWithReporter(reporter: reporter);
+        state.OnClearState = () => pins.Add(taken!);
+
+        await grain.ClearGrainStateAsync();
+
+        Assert.That(taken, Is.Not.Null, "precondition: the leaf has a pin to retire");
+        Assert.That(pins, Is.Empty);
     }
 
     [Test]
@@ -67,7 +89,7 @@ public partial class BPlusLeafGrainTests
         reporter.UnregisterAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(call =>
             {
-                observedTreeId = call.ArgAt<string>(0);
+                observedTreeId ??= call.ArgAt<string>(0);
                 return Task.CompletedTask;
             });
 
@@ -155,6 +177,7 @@ public partial class BPlusLeafGrainTests
         var retired = reporter.ReceivedCalls()
             .Where(c => c.GetMethodInfo().Name == nameof(ILeafCursorReporter.UnregisterAsync))
             .Select(c => (string)c.GetArguments()[1]!)
+            .Take(Partitions)
             .ToArray();
 
         Assert.Multiple(() =>

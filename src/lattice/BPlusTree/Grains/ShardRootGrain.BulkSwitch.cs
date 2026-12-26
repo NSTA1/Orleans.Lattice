@@ -107,6 +107,7 @@ internal sealed partial class ShardRootGrain
     {
         if (!IsAppendFenceGateOpen() || !HasHandOffStorage())
         {
+            await NoteLeavesWithoutASwitchAsync(operationId, bornLeaves);
             return null;
         }
 
@@ -160,12 +161,7 @@ internal sealed partial class ShardRootGrain
                 changed |= m.BulkBirthHints.TryAdd(operationId, hint);
             }
 
-            // An attempt that broke off can have made another number of leaves.
-            if (bornLeaves > m.BulkLeafCounts.GetValueOrDefault(operationId))
-            {
-                m.BulkLeafCounts[operationId] = bornLeaves;
-                changed = true;
-            }
+            changed |= NoteBornLeaves(m, operationId, bornLeaves);
 
             if (narrowedLeaf != Guid.Empty)
             {
@@ -186,6 +182,29 @@ internal sealed partial class ShardRootGrain
         // An operation that breaks off never gets to the arming at its end (issue #7121).
         ArmBulkIdleClose();
         return durable;
+    }
+
+    /// <summary>An attempt that broke off can have made another number of leaves, so the larger one stays.</summary>
+    private static bool NoteBornLeaves(ShardHandOffState marker, string operationId, int bornLeaves)
+    {
+        if (bornLeaves <= marker.BulkLeafCounts.GetValueOrDefault(operationId))
+            return false;
+
+        marker.BulkLeafCounts[operationId] = bornLeaves;
+        return true;
+    }
+
+    /// <summary>
+    /// Notes the leaves of an append that opens no switch because the gate is closed, as right after a start or beside an old
+    /// silo. If it breaks off, nothing else names them (issue #7121). The idle close forgets those that are in the tree.
+    /// </summary>
+    private async Task NoteLeavesWithoutASwitchAsync(string operationId, int bornLeaves)
+    {
+        if (bornLeaves == 0 || !HasHandOffStorage())
+            return;
+
+        await UpdateHandOffMarkerAsync(m => NoteBornLeaves(m, operationId, bornLeaves));
+        ArmBulkIdleClose();
     }
 
     /// <summary>
@@ -416,8 +435,8 @@ internal sealed partial class ShardRootGrain
     /// Review S1 of #5815: arms the idle close on an activation of a shard that has
     /// completed a bulk operation, which is the only kind whose switch can have been left
     /// open by a previous activation (a tail that faulted, or a deactivation before the
-    /// run's close). Reads nothing: the timer reads the marker, and closes only when a
-    /// bulk switch is open. A shard that never bulk-loaded pays one null check.
+    /// run's close), and of a shard that still owes a leaf its clear (issue #7121). Reads
+    /// nothing: the timer reads the marker, and closes only when a bulk switch is open. A shard that never bulk-loaded pays one null check.
     /// <para>
     /// <b>Cost (review N1 of #5815).</b> A completed bulk append records its id too, so
     /// "has completed a bulk operation" covers every shard a bulk load or a streaming
@@ -428,7 +447,7 @@ internal sealed partial class ShardRootGrain
     /// </summary>
     private void ArmBulkIdleCloseOnActivation()
     {
-        if (state.State.LastCompletedBulkOperationId is not null && HasHandOffStorage())
+        if ((state.State.LastCompletedBulkOperationId is not null && HasHandOffStorage()) || state.State.PendingLeafClears.Count > 0)
         {
             ArmBulkIdleClose();
         }
@@ -449,19 +468,39 @@ internal sealed partial class ShardRootGrain
         }
     }
 
+    /// <summary>How many idle closes in a row have left something undone.</summary>
+    private int _failedIdleCloses;
+
+    /// <summary>
+    /// The pause before the idle close is tried again: <see cref="BulkSwitchIdleClose"/>, doubled with every failure up to
+    /// about ten minutes.
+    /// </summary>
+    internal static TimeSpan PauseAfterFailedIdleCloses(int failures) =>
+        BulkSwitchIdleClose * Math.Min(1 << Math.Min(failures - 1, 7), 120);
+
     private async Task OnBulkIdleCloseAsync(CancellationToken cancellationToken)
     {
+        var done = false;
         try
         {
             await CloseBulkSwitchesAsync(drainBatchWrites: true);
-            await ClearLeavesOfAbandonedAppendsAsync();
+            done = await ClearLeavesOfAbandonedAppendsAsync();
         }
         catch (Exception ex)
         {
             // The switches stay open, which only holds their leaves on the replay-based
-            // advance; the next bulk operation or the next idle close retries.
+            // advance.
             logger.LogWarning(ex, "The bulk switch idle close failed on shard {ShardKey}.", context.GrainId.Key.ToString());
         }
+
+        if (done)
+        {
+            _failedIdleCloses = 0;
+            return;
+        }
+
+        // Nobody may call the shard again, and a leaf that is left holds the log of the whole tree back (issue #7121).
+        ArmBulkIdleClose(PauseAfterFailedIdleCloses(++_failedIdleCloses));
     }
 
     /// <summary>Test seam: opens bulk operation <paramref name="operationId"/>'s switch.</summary>

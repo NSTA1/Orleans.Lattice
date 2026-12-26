@@ -7,6 +7,7 @@ using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Testing;
 using Orleans.Runtime;
 using Orleans.Storage;
 using Orleans.TestingHost;
@@ -93,18 +94,24 @@ public sealed class PositionBeyondTheLogIntegrationTests
             await PlacePinsBeyondTheLogAsync(services, treeId, leafId);
             s_storage.FailsOnce = failsToStore;
             var tree = second.Client.GetGrain<ILattice>(treeId);
-            for (var deadline = Environment.TickCount64 + (long)Limit.TotalMilliseconds; ; await Task.Delay(100))
-            {
-                try
+            await TestPoll.UntilAsync(
+                async () =>
                 {
-                    await WriteAsync(tree, "late");
-                    break;
-                }
-                catch (Exception) when (Environment.TickCount64 < deadline)
-                {
-                    // The call that met the failure; the next one opens the leaf again.
-                }
-            }
+                    try
+                    {
+                        await WriteAsync(tree, "late");
+                        return true;
+                    }
+                    catch (Exception fault)
+                    {
+                        // The call that met the failure; the next one opens the leaf again.
+                        TestContext.Out.WriteLine(fault.Message);
+                        return false;
+                    }
+                },
+                "the leaf takes the writes after the correction that failed",
+                Limit,
+                TimeSpan.FromMilliseconds(100));
 
             Assert.That(s_storage.FailsOnce, Is.Null, "precondition: the write failed");
             await services.GetRequiredService<ILatticeWalGc>().RunOnceAsync(treeId);
@@ -124,13 +131,17 @@ public sealed class PositionBeyondTheLogIntegrationTests
         {
             var (tree, leaf) = await StartAsync(first, treeId, partitions);
             var gc = ((InProcessSiloHandle)first.Primary!).SiloHost.Services.GetRequiredService<ILatticeWalGc>();
-            for (var deadline = Environment.TickCount64 + (long)Limit.TotalMilliseconds; await RecordsAsync(treeId, partitions) > 0; await Task.Delay(100))
-            {
-                await leaf.DriveStarvedCheckpointAsync();
-                await leaf.CaptureSnapshotAsync();
-                await gc.RunOnceAsync(treeId);
-                Assert.That(Environment.TickCount64, Is.LessThan(deadline), "precondition: the log is trimmed completely");
-            }
+            await TestPoll.UntilAsync(
+                async () =>
+                {
+                    await leaf.DriveStarvedCheckpointAsync();
+                    await leaf.CaptureSnapshotAsync();
+                    await gc.RunOnceAsync(treeId);
+                    return await RecordsAsync(treeId, partitions) == 0;
+                },
+                "precondition: the log is trimmed completely",
+                Limit,
+                TimeSpan.FromMilliseconds(100));
 
             await ExpectAsync(tree, "early");
             await first.KillSiloAsync(first.Primary!);
@@ -246,7 +257,7 @@ public sealed class PositionBeyondTheLogIntegrationTests
     {
         var row = new GrainState<T>();
         await s_storage.ReadStateAsync(name, id, row);
-        change(row.State);
+        change(row.State ?? throw new InvalidOperationException($"{id} has no row {name}."));
         await s_storage.WriteStateAsync(name, id, row);
     }
 

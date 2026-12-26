@@ -5881,14 +5881,10 @@ internal sealed partial class BPlusLeafGrain(
         // LeafProjectionStaleException. Once the row is gone the pins protect
         // nothing; one left by an interruption is retired by the GC's orphan sweep,
         // which finds no tree id bound, or replaced by the block pin a re-create seeds.
-        MaterialiserPinRetirement? purgePins = null;
-        if (forPurge)
+        var pins = await ResolveMaterialiserPinRetirementAsync();
+        if (!forPurge)
         {
-            purgePins = await ResolveMaterialiserPinRetirementAsync();
-        }
-        else
-        {
-            await UnregisterMaterialiserPinsAsync();
+            await RetireMaterialiserPinsAsync(pins);
         }
 
         // Stop any new snapshot capture, and let one already under way land,
@@ -5969,10 +5965,11 @@ internal sealed partial class BPlusLeafGrain(
             {
                 await ClearRowRecordAsync();
             }
-            else
-            {
-                await RetireMaterialiserPinsAsync(purgePins);
-            }
+
+            // Not only for a purge: a leaf that was still opening can have reported its position after
+            // its pins were taken back above, and that pin would hold the log until the WAL GC's orphan
+            // sweep (issue #7121). Without a tree id it reports nothing any more.
+            await RetireMaterialiserPinsAsync(pins);
         }
         finally
         {
