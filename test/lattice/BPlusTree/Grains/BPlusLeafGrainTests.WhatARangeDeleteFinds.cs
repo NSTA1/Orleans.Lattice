@@ -124,4 +124,32 @@ public partial class BPlusLeafGrainTests
         var opened = it.Leaf.Grain.EntriesForTest[it.Key];
         Assert.That((opened.IsTombstone, opened.Timestamp), Is.EqualTo((held.IsTombstone, held.Timestamp)));
     }
+
+    /// <summary>
+    /// A batch is committed, and its end has not reached the leaf yet. A read shows its value already,
+    /// so a delete that comes then removes it (issue #7136).
+    /// </summary>
+    [Test]
+    public async Task A_delete_removes_what_a_batch_had_committed_before_its_end_arrived(
+        [Values(LatticeMergeMode.LwwRegister, LatticeMergeMode.GCounter)] LatticeMergeMode mode, [Values] bool range, [Values] bool written, [Values] bool readBefore)
+    {
+        var it = new DeletedBatchLeaf(mode, range, 0, 1);
+        await it.OpenAsync();
+        if (written)
+            await it.WriteAsync(it.Key, 1);
+        var batch = Guid.NewGuid();
+        await it.PrepareAsync(batch, 3);
+        it.LogCommit(batch);
+        if (readBefore)
+            Assert.That(await it.Leaf.Grain.GetAsync(it.Key), Is.Not.Null, "precondition: a read shows it");
+
+        await it.DeleteAsync();
+        await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true);
+        Assert.That(await it.ReadAsync(it.Key), Is.Null, "the open leaf");
+        it.Leaf.Crash();
+
+        await it.Leaf.ActivateAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.Null, "the leaf after an opening");
+    }
 }

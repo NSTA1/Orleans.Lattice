@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees.
+MODULE: WriteReplacesANewerRow
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a write takes the row whatever its stamp is
+PERTURBS: LandPut
+
+--- FIND
+    /\ row' = [row EXCEPT !["plain"] = Merge(@, [ts |-> call[i].ts, deleted |-> FALSE, shows |-> {i}])]
+--- REPLACE
+    /\ row' = [row EXCEPT !["plain"] = [ts |-> call[i].ts, deleted |-> FALSE, shows |-> {i}]] \* MUTATION
+--- END

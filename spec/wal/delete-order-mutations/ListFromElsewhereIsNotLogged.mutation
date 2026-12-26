@@ -1,0 +1,13 @@
+# Pairs with OpeningAgrees.
+MODULE: ListFromElsewhereIsNotLogged
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a range delete from another region is applied, and its record does not name the keys
+PERTURBS: FromElsewhere
+BOUNDS: Elsewhere = TRUE, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+!.covers = named, !.targets = named])
+--- REPLACE
+!.covers = {}, !.targets = named]) \* MUTATION
+--- END

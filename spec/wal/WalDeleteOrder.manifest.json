@@ -7,23 +7,29 @@
   "counts": {
     "invariants": 4,
     "properties": 0,
-    "actions": 16,
-    "mutations": 30,
-    "behaviourRows": 18,
-    "distinctStates": 221468
+    "actions": 18,
+    "mutations": 32,
+    "behaviourRows": 20,
+    "distinctStates": 1
   },
   "variants": {
     "Batches": {
-      "distinctStates": 1270068
+      "distinctStates": 1
     },
     "Copies": {
-      "distinctStates": 69873
+      "distinctStates": 1
+    },
+    "Elsewhere": {
+      "distinctStates": 1
+    },
+    "LateEnds": {
+      "distinctStates": 1
     },
     "OldSnapshot": {
-      "distinctStates": 351617
+      "distinctStates": 1
     },
     "RouterStamp": {
-      "distinctStates": 2470470
+      "distinctStates": 1
     }
   }
 }

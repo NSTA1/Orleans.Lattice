@@ -14,14 +14,23 @@ A leaf's rows can also be ahead of the log it reads: after an opening from a sna
 less than it holds, which is the rule, or when a running leaf reads its log again. It then meets
 changes that it had applied and that were deleted since.
 
+A range delete is the single deletes of the keys it found. Its record names them (#7057, #7046). Before,
+it stood for the whole range, and each reader worked out from the stamps and from what it held at that
+moment what the delete had removed. A write that was under way, a key without a row, a value that came
+later with an older stamp, and a snapshot taken in between each needed a rule of its own (#7027). None of
+them does now, since the record says nothing about these keys.
+
 Each fix has a mutation that takes it away again: `SettledPrepareComesBack`, `DeleteNamesNoBatch`
 and `CopyReplacesTheOwnPrepare` (#7006), `ChangeDoesNotNameTheDelete` (#7021),
-`ChangeDoesNotWaitForADelete` (#7022), `WriteLandsBesideTheDelete` and
-`SnapshotClaimsADeleteOverWrites` (#7027), `ChangeIsAddedToWhatItRead` and
-`DeletedChangeIsReadAgain` (#7036). `ChangeOnNoRowNamesNoDelete` is a fault this model found: the
-first change of a new counter lands under a range delete that had passed over the key, and the next
-change brought it back. So is `SnapshotClaimsADeleteOverWrites`. An earlier version of this model
+`ChangeDoesNotWaitForADelete` (#7022), `ChangeIsAddedToWhatItRead` and
+`DeletedChangeIsReadAgain` (#7036), `RecordNamesTheWholeRange` (#7027, #7046, #7057) and
+`NamedKeyNeedsARow` (#7055). An earlier version of this model
 had no snapshot, and so did not show `DeletedChangeIsReadAgain`, which a rig found.
+
+Two variants came with that rule. In `Elsewhere`, plain values and range deletes also come from another
+shard or region, with the stamp they had there. In `LateEnds`, reads show a batch before its end arrives
+at the leaf, and a delete that begins in between has to remove its value
+(`DeleteDoesNotAskHowABatchEnded`, #7136).
 
 ## Variable mapping
 
@@ -29,7 +38,7 @@ had no snapshot, and so did not show `DeletedChangeIsReadAgain`, which a rig fou
 |---------------|---------------|------------------|
 | `n`, `call` | The calls begun so far: kind, phase, stamp, and what each has noted. | The calls the leaf is working on; for a delete the entry that `BPlusLeafGrain.BeginLoggingDelete` makes. |
 | `call[i].on` | The delete a change was made on. | `WalRecord.BuildsOnDelete`. |
-| `call[i].covers`, `call[i].open` | The keys a delete removes, and the undecided batches it names. | `DeleteScope`. |
+| `call[i].targets`, `call[i].covers`, `call[i].open` | The keys a delete found, those its record names, and the undecided batches it names. | `WalRecord.MatchedKeys` for a range delete, and `DeleteScope`. |
 | `clock` | The leaf's clock. | `LeafNodeState.Clock`. |
 | `row` | The leaf's rows, named by the calls whose effect they show. | The row cache. |
 | `recent` | The deletes the leaf remembers for writes that land late. | What `BPlusLeafGrain.RememberDelete` keeps. |
@@ -47,16 +56,18 @@ had no snapshot, and so did not show `DeletedChangeIsReadAgain`, which a rig fou
 | `BeginChange` | A counter change waits for a delete of its key, gets its stamp, and notes the delete it is made on. | `BPlusLeafGrain.ApplyCrdtDeltaCoreAsync`, with `BPlusLeafGrain.DeleteBeingLoggedOver` and `BPlusLeafGrain.DeleteUnder`. | Yes: `BPlusLeafGrainTests.A_change_waits_only_for_a_delete_of_its_key_and_not_beyond_its_failure`, `BPlusLeafGrainTests.A_change_after_a_range_delete_leaves_out_an_older_one_that_lands_late` and `BPlusLeafGrainTests.A_write_beside_a_delete_is_before_it_or_after_it`. |
 | `BeginPut` | A plain write gets its stamp. | `BPlusLeafGrain.CommitSetAsync`. | Yes: `BPlusLeafGrainTests.A_write_beside_a_delete_is_before_it_or_after_it`. |
 | `BeginBatch` | A batch's prepare gets its stamp. | `BPlusLeafGrain.BeginLoggingPrepare`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left`. |
-| `BeginDelete(kind, t)` | A delete gets its stamp and records what it leaves alone. One that finds nothing ends. | `BPlusLeafGrain.DeleteRangeCoreAsync` with `BPlusLeafGrain.ScopeOfRangeDelete`, and `BPlusLeafGrain.CommitDeleteAsync` with `BPlusLeafGrain.ScopeOfDelete`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left`. |
+| `BeginDelete(kind, t)` | A delete applies the batches whose end is on its way, gets its stamp and names what it found. One that finds nothing ends. | `BPlusLeafGrain.DeleteRangeCoreAsync` with `BPlusLeafGrain.ScopeOfRangeDelete`, and `BPlusLeafGrain.CommitDeleteAsync` with `BPlusLeafGrain.ScopeOfDelete`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left`, `BPlusLeafGrainTests.A_row_that_was_deleted_or_expired_before_a_range_delete_is_the_same_after_an_opening` and `BPlusLeafGrainTests.A_delete_removes_what_a_batch_had_committed_before_its_end_arrived`. |
+| `FromElsewhere(kind, t)` | A plain value, or a range delete with the keys it found, comes from another shard or region with its stamp. The leaf may have no row for it. | `BPlusLeafGrain.MergeManyAsync`. | Yes: `BPlusLeafGrainTests.What_arrives_after_a_range_delete_with_an_older_stamp_is_there_after_an_opening_too`. |
 | `StoreRecord(i)` | The call's record is stored. | The append to the WAL shard. | Yes: `BPlusLeafGrainTests.Two_changes_count_in_either_order_in_the_log`. |
 | `LandChange(i)` | The change is added to what the row holds now, or is deleted if a newer delete has come between. | `BPlusLeafGrain.TakeWhatLandedMeanwhile` and `BPlusLeafGrain.IsDeletedWhileLogged`. | Yes: `BPlusLeafGrainTests.Two_changes_that_are_logged_at_the_same_time_both_count` and `BPlusLeafGrainTests.A_write_beside_a_delete_is_before_it_or_after_it`. |
-| `LandPut(i)` | The write reaches its row, or is deleted if a newer range delete has come between. | `BPlusLeafGrain.SettledAgainstDeletes`. | Yes: `BPlusLeafGrainTests.A_write_beside_a_delete_is_before_it_or_after_it` and `BPlusLeafGrainTests.A_write_after_a_range_delete_stays`. |
-| `LandDelete(i)` | The delete removes what it found and what has landed since with an older stamp. | `BPlusLeafGrain.DeleteRangeCoreAsync` and `BPlusLeafGrain.CommitDeleteAsync`. | Yes: `BPlusLeafGrainTests.A_write_beside_a_delete_is_before_it_or_after_it`. |
+| `LandPut(i)` | The write reaches its row, unless that is newer. | `BPlusLeafGrain.StoreAdmittedEntry`. | Yes: `BPlusLeafGrainTests.A_write_beside_a_delete_is_before_it_or_after_it`, `BPlusLeafGrainTests.A_write_after_a_range_delete_stays` and `BPlusLeafGrainTests.A_write_with_a_stamp_from_before_a_range_delete_reads_the_same_after_an_opening`. |
+| `LandDelete(i)` | The delete puts its tombstone on what it found. | `BPlusLeafGrain.DeleteRangeCoreAsync` and `BPlusLeafGrain.CommitDeleteAsync`. | Yes: `BPlusLeafGrainTests.A_write_beside_a_delete_is_before_it_or_after_it`. |
 | `LandPrepare(i)` | The prepare waits for its batch. | `BPlusLeafGrain.AddPreparedMutation`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left`. |
 | `CopyPrepare(i)` | A shard split hands the undecided batch to the new shard, which logs its prepare a second time. The old shard's leaf reads both when it opens. | The new shard's record of the prepare, and `BPlusLeafGrain.AddPreparedMutation`. | Yes: `BPlusLeafGrainTests.What_a_delete_removed_stays_removed_when_the_log_also_holds_the_prepare_another_shard_got`. |
-| `Commit(i)` | The batch is decided. Its change waits for a delete of its key and is added; its plain value keeps its stamp. | `BPlusLeafGrain.AwaitDeletesUnderCommitAsync` and `BPlusLeafGrain.FoldPreparedCrdtDelta`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left` and `BPlusLeafGrainTests.A_change_that_lands_after_a_batch_of_changes_counts_beside_it`. |
+| `Decide(i)` | The batch is decided, and its end is on its way to the leaf. A read shows its value already. | The mark in the batch's registry, which a read asks (`BPlusLeafGrain.ApplyTxTerminalAsync` comes later). | Yes: `BPlusLeafGrainTests.A_delete_removes_what_a_batch_had_committed_before_its_end_arrived`. |
+| `Commit(i)` | The batch's end arrives. Its change waits for a delete of its key and is added; its plain value keeps its stamp. | `BPlusLeafGrain.AwaitDeletesUnderCommitAsync` and `BPlusLeafGrain.FoldPreparedCrdtDelta`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left` and `BPlusLeafGrainTests.A_change_that_lands_after_a_batch_of_changes_counts_beside_it`. |
 | `Reopen` | The leaf stops at any moment, and opens from its log. | `BPlusLeafGrain.ReplayWalSinceCheckpointAsync`, with `BPlusLeafGrain.ApplySet`, `BPlusLeafGrain.ApplyDeleteRange`, `BPlusLeafGrain.DropWhatWasDeletedUnder` and `BPlusLeafGrain.CancelPreparesSettledBefore`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left` and `BPlusLeafGrainTests.Two_changes_count_in_either_order_in_the_log`. |
-| `Snapshot(keyed, ranged, settled)` | A snapshot is stored. Its claim may lag, and it claims no range delete while a write that was under way when the delete landed still is. | `BPlusLeafGrain.CaptureSnapshotCoreAsync`, with `BPlusLeafGrain.CaptureDeletesUnderRows` and `BPlusLeafGrain.HoldClaimBelowDeletesOverWrites`. | Yes: `BPlusLeafGrainTests.A_deleted_change_stays_deleted_when_the_snapshot_claims_less_than_it_holds`, `BPlusLeafGrainTests.A_write_the_range_delete_reached_stays_deleted_when_a_snapshot_was_stored_before_it_landed` and `BPlusLeafGrainTests.A_snapshot_claims_a_range_delete_once_no_older_write_can_land`. |
+| `Snapshot(keyed, ranged, settled)` | A snapshot is stored. Its claim may lag. | `BPlusLeafGrain.CaptureSnapshotCoreAsync`, with `BPlusLeafGrain.CaptureDeletesUnderRows`. | Yes: `BPlusLeafGrainTests.A_deleted_change_stays_deleted_when_the_snapshot_claims_less_than_it_holds` and `BPlusLeafGrainTests.A_write_with_a_stamp_from_before_a_range_delete_reads_the_same_after_an_opening`. |
 | `Reread(i)` | The running leaf reads a record again that its rows have absorbed. | `BPlusLeafGrain.DriveStarvedCheckpointAsync`, with `BPlusLeafGrain.WasDeletedSince`. | Yes: `BPlusLeafGrainTests.A_deleted_change_a_running_leaf_reads_again_stays_deleted`. |
 | `Forget` | The leaf forgets a delete. | The end of the two minutes that `BPlusLeafGrain.RememberDelete` allows. | Yes: `BPlusLeafGrainTests.A_deleted_change_a_running_leaf_reads_again_stays_deleted`. |
 | `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock. | Not applicable: a modelling device with no production step. | Not applicable |
@@ -95,10 +106,20 @@ had no snapshot, and so did not show `DeletedChangeIsReadAgain`, which a rig fou
   Both need a batch and a delete on one counter, which a tree declared with a CRDT mode refuses but
   inside a batch and from a peer. This model has found both, a known issue (#7044).
   Production symbols: `BPlusLeafGrain.FoldPreparedCrdtDelta`.
-- **A write that brings an older stamp along.** It can come after the snapshot and be deleted because
-  the leaf remembers the delete. An opening from that snapshot shows it again. That holds for plain
-  writes from a peer or with an idempotency key, a known issue (#7046). A change of a CRDT value names
-  the delete instead. Pinned by `BPlusLeafGrainTests.A_change_with_an_old_stamp_that_lands_after_the_delete_counts`.
+- **A change of a counter that brings an older stamp along.** `Elsewhere` has plain values only. A change
+  of a CRDT value that comes after a delete of its key names the delete. Pinned by
+  `BPlusLeafGrainTests.A_change_with_an_old_stamp_that_lands_after_the_delete_counts`. Copied counters are
+  the subject of `ShardOwnershipCounter`.
+  Production symbols: `BPlusLeafGrain.DeleteUnder`.
+- **Range delete records without a list.** v10.6.0 writes them, and an opening still applies them to every
+  row in the range by its stamp. What it makes of them is not modelled, and the known faults stay for them
+  (#7057).
+  Production symbols: `BPlusLeafGrain.ApplyDeleteRange`.
+- **Several records for one range delete.** A long list is spread over records with the same stamp. The
+  model has one. The delete is answered after the last, and one that stops between them is repeated.
+  Production symbols: `WalRecord.MatchedKeys`.
+- **More care than needed.** For a range delete production also remembers what a late write must be
+  settled against. The rows hold the same tombstones, so the model's plain writes go by their row alone.
   Production symbols: `BPlusLeafGrain.SettledAgainstDeletes`.
 - **Only the old shard's leaf.** The new shard's leaf reads the same two prepares. There its own
   record is the copy and stays one (#7032), and the old shard's record does not change that. Pinned by

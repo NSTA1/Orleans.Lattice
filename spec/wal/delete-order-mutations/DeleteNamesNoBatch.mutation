@@ -6,7 +6,7 @@ SUMMARY: a delete does not name the undecided batches it met
 BOUNDS: Batches = TRUE, MaxCalls = 4, MaxSnapshots = 0, MaxRereads = 0
 
 --- FIND
-                                        !.targets = found, !.open = Undecided])
+                                        !.covers = found, !.targets = found, !.open = Undecided])
 --- REPLACE
-                                        !.targets = found, !.open = {}]) \* MUTATION
+                                        !.covers = found, !.targets = found, !.open = {}]) \* MUTATION
 --- END

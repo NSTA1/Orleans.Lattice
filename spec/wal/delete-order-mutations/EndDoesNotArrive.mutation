@@ -1,0 +1,13 @@
+# Pairs with SomeOrderExplains.
+MODULE: EndDoesNotArrive
+TARGET: SomeOrderExplains
+CLASS: Invariant
+SUMMARY: a batch is over once it is decided, and the leaf does not get its values
+PERTURBS: Decide
+BOUNDS: Batches = TRUE, LateEnds = TRUE, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+    /\ call' = [call EXCEPT ![i].phase = "decided"]
+--- REPLACE
+    /\ call' = [call EXCEPT ![i].phase = "done"] \* MUTATION
+--- END

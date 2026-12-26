@@ -2,7 +2,7 @@
 EXTENDS Integers, FiniteSets, Sequences
 
 \* Writes, deletes and a batch that overlap on one leaf, and what the leaf shows when it opens
-\* again (#7006, #7021, #7022, #7027, #7036).
+\* again (#7006, #7021, #7022, #7027, #7036, #7046, #7057, #7136).
 \*
 \* A leaf gives a call its stamp, waits until the call's record is in the log, and only then
 \* changes the row. Other calls run in between. The log does not say in which order the calls
@@ -15,16 +15,20 @@ EXTENDS Integers, FiniteSets, Sequences
 \* The rules. A change waits while a delete of its key is being logged. A write that was stamped
 \* before a delete and lands after it is deleted. A change is added to what the row holds when it
 \* lands. A change made on a deleted row names that delete, and an opening drops what is older.
-\* A delete names the undecided batches it met and the keys it left alone, and an opening removes
-\* with it what any other batch had prepared before.
+\* A delete names the undecided batches it met, and an opening removes with it what any other batch
+\* had prepared before. A range delete also names the keys it found, and it is then nothing but the
+\* single deletes of these: it says nothing about a key it did not find, whatever arrives there later
+\* and however old its stamp is. A named key gets the delete's tombstone also where it has no row. A
+\* delete first applies the batches that are decided and whose end has not arrived yet.
 \*
 \* A snapshot claims less than its rows hold, as a rule. An opening then reads records again that
 \* the rows have absorbed already, or that were absorbed and deleted since. A running leaf does the
 \* same when it reads its log again from an older position. Neither may change what a key shows.
 \*
 \* One counter key and one plain key; up to four calls, each of any kind. A range delete covers
-\* both keys, a single delete the counter. A row is named by the calls whose effect it shows. See
-\* DeleteOrderRefinement.md.
+\* both keys, a single delete the counter. A row is named by the calls whose effect it shows. From
+\* elsewhere, another shard or another region, a plain value can come, and a range delete with the keys
+\* it found there. Both bring their stamp along. See DeleteOrderRefinement.md.
 CONSTANTS
     MaxCalls,       \* calls the clients make
     MaxReopens,     \* how often the leaf stops and opens again
@@ -33,16 +37,20 @@ CONSTANTS
     Batches,        \* TRUE: a call can be a batch
     Copies,         \* TRUE: a shard split logs a batch's prepare a second time, for the new shard
     OldSnapshots,   \* TRUE: a snapshot does not say which deletes lie under its rows
-    RouterStamps    \* TRUE: a delete brings a stamp along that was given before it arrived
+    RouterStamps,   \* TRUE: a delete brings a stamp along that was given before it arrived
+    Elsewhere,      \* TRUE: values and range deletes can also come from elsewhere
+    LateEnds        \* TRUE: a batch is decided, and reads show it, before its end arrives at the leaf
 
 Calls == 1..MaxCalls
 Keys == {"count", "plain"}
-Kinds == {"change", "put", "range", "delete", "batch"}
+Kinds == {"change", "put", "range", "delete", "batch", "sent", "listed"}
 Deletes == {"range", "delete"}
+IsRange(k) == k \in {"range", "listed"}
 Covered(k) == IF k = "range" THEN Keys ELSE {"count"}
 
 \* Stamps. The leaf's clock gives multiples of 8; a stamp that is brought along lies between two
-\* of them; and a sum that has to lie just above a row takes the next number.
+\* of them, 8x+4 from the router and 8x+2 from elsewhere; and a sum that has to lie just above a row
+\* takes the next number.
 Next8(t) == ((t \div 8) + 1) * 8
 Empty == [ts |-> 0, deleted |-> FALSE, shows |-> {}]
 Live(r) == r.shows # {}
@@ -53,9 +61,8 @@ Max(x, y) == IF x > y THEN x ELSE y
 VARIABLES
     n,        \* the calls begun so far
     call,     \* per call: its kind, its phase, its stamp; the delete a change names (0: none);
-              \* what a change read when it began; and for a delete the keys it removes or leaves
-              \* alone (covers), those it will write (targets), the batches it names (open), and
-              \* the keys of older writes that landed while it was being logged (landed)
+              \* what a change read when it began; and for a delete the keys it found (targets),
+              \* those its record names (covers), and the batches it names (open)
     clock,    \* the leaf's clock
     row,      \* the leaf's rows
     recent,   \* the deletes the leaf remembers for writes that come late: stamp and keys
@@ -77,15 +84,15 @@ known == <<below, unsure>>
 vars == <<n, call, clock, row, recent, under, below, unsure, wal, commits, ended, reopens, extra>>
 
 NoCall == [kind |-> "none", phase |-> "new", ts |-> 0, on |-> 0, read |-> {}, covers |-> {},
-           targets |-> {}, open |-> {}, landed |-> {}]
+           targets |-> {}, open |-> {}]
 
 TypeOK ==
     /\ n \in 0..MaxCalls
     /\ \A i \in Calls :
           /\ call[i].kind \in Kinds \cup {"none"}
-          /\ call[i].phase \in {"new", "stamped", "logged", "prepared", "done", "lost"}
+          /\ call[i].phase \in {"new", "stamped", "logged", "prepared", "decided", "done", "lost"}
           /\ call[i].covers \subseteq Keys /\ call[i].targets \subseteq Keys
-          /\ call[i].landed \subseteq Keys
+
           /\ call[i].open \subseteq Calls /\ call[i].read \subseteq Calls
           /\ i > n => call[i] = NoCall
     /\ \A k \in Keys : row[k].shows \subseteq 1..n /\ (row[k].deleted => row[k].shows = {})
@@ -101,7 +108,8 @@ TypeOK ==
 
 Logged(j) == IF wal[j] > MaxCalls THEN wal[j] - MaxCalls ELSE wal[j]
 InFlight(i) == call[i].phase \in {"stamped", "logged"}
-Quiet == \A i \in Calls : ~InFlight(i)
+OnItsWay == \E i \in Calls : call[i].phase = "decided"
+Quiet == ~OnItsWay /\ \A i \in Calls : ~InFlight(i)
 Undecided == {i \in Calls : call[i].kind = "batch" /\ call[i].phase \in {"stamped", "logged", "prepared"}}
 
 \* The delete that a change made on row r has to name: the one the row holds or, if the key has no
@@ -160,8 +168,7 @@ ReplayChange(s, i) ==
                            !.below = Under(base, mem, Max(@, c.on))]
 
 ReplayPut(s, i) ==
-    [s EXCEPT !.row["plain"] =
-        Merge(@, Settled(s.recent, "plain", [ts |-> call[i].ts, deleted |-> FALSE, shows |-> {i}]))]
+    [s EXCEPT !.row["plain"] = Merge(@, [ts |-> call[i].ts, deleted |-> FALSE, shows |-> {i}])]
 
 \* The prepares whose batch the leaf had settled when the delete came: the delete removed them.
 SettledBefore(s, d, k) ==
@@ -172,9 +179,7 @@ SettledBefore(s, d, k) ==
 ReplayDelete(s, d) ==
     LET gone(k) == SettledBefore(s, d, k)
     IN  [s EXCEPT !.row = [k \in Keys |->
-                              IF \/ k \in call[d].covers /\ s.row[k].ts # 0
-                                 \/ gone(k) # {}
-                              THEN Merge(s.row[k], Tomb(call[d].ts)) ELSE s.row[k]],
+                              IF k \in call[d].covers THEN Merge(s.row[k], Tomb(call[d].ts)) ELSE s.row[k]],
                   !.held = [k \in Keys |-> s.held[k] \ gone(k)],
                   !.recent = IF call[d].kind = "range"
                              THEN @ \cup {[ts |-> call[d].ts, covers |-> call[d].covers]} ELSE @]
@@ -205,13 +210,13 @@ ReadLog(s, i) ==
     ELSE LET c == Logged(i)
          IN  ReadLog(IF wal[i] > MaxCalls THEN ReplayCopy(s, c)
                      ELSE CASE call[c].kind = "change" -> ReplayChange(s, c)
-                            [] call[c].kind = "put" -> ReplayPut(s, c)
+                            [] call[c].kind \in {"put", "sent"} -> ReplayPut(s, c)
                             [] call[c].kind = "delete" -> ReplayDelete(s, c)
                             [] call[c].kind = "batch" -> ReplayPrepare(s, c)
                             [] OTHER -> s, i + 1)
 RangeDeletes(s, i) ==
     IF i > Len(wal) THEN s
-    ELSE RangeDeletes(IF call[Logged(i)].kind = "range" THEN ReplayDelete(s, Logged(i)) ELSE s, i + 1)
+    ELSE RangeDeletes(IF IsRange(call[Logged(i)].kind) THEN ReplayDelete(s, Logged(i)) ELSE s, i + 1)
 Commits(s, i) == IF i > Len(commits) THEN s ELSE Commits(ReplayCommit(s, commits[i]), i + 1)
 
 \* A prepare that is read again after its batch was settled: the leaf asks how the batch ended.
@@ -238,7 +243,7 @@ NothingComesBack == Quiet => \A k \in Keys : Opened.row[k].shows \subseteq row[k
 
 \* What a key shows is what some order of the calls gives that puts each call before those that
 \* began after it had ended.
-Answered == {i \in Calls : call[i].phase = "done"}
+Answered == {i \in Calls : call[i].phase \in {"decided", "done"}}
 Orders == {f \in [Answered -> 1..Cardinality(Answered)] :
               /\ \A i, j \in Answered : f[i] = f[j] => i = j
               /\ \A i, j \in Answered : <<i, j>> \in ended => f[i] < f[j]}
@@ -248,7 +253,7 @@ Result(k, f) ==
     LET left == {i \in Adds(k) : \A d \in Removes(k) : f[d] < f[i]}
     IN  IF k = "count" THEN left ELSE {i \in left : \A j \in left : f[j] <= f[i]}
 SomeOrderExplains ==
-    (Quiet /\ ~RouterStamps /\ ~OldSnapshots) =>
+    (Quiet /\ ~RouterStamps /\ ~OldSnapshots /\ ~Elsewhere) =>
         \A k \in Keys : \E f \in Orders : Result(k, f) = row[k].shows
 
 Init ==
@@ -305,22 +310,31 @@ BeginBatch ==
     /\ clock' = Next8(clock)
     /\ UNCHANGED <<recent, under>>
 
+\* A plain value comes from elsewhere, or a range delete with the keys it found there. The leaf may
+\* have no row for them.
+FromElsewhere(kind, t) ==
+    /\ Elsewhere
+    /\ n < MaxCalls
+    /\ \A i \in 1..n : call[i].ts # t
+    /\ LET named == IF kind = "listed" THEN {"plain"} ELSE {}
+       IN  Begin([NoCall EXCEPT !.kind = kind, !.phase = "stamped", !.ts = t, !.covers = named, !.targets = named])
+    /\ clock' = Max(clock, t)
+    /\ UNCHANGED <<recent, under>>
+
 DeleteStamps == IF RouterStamps THEN {8 * x + 4 : x \in 0..(clock \div 8)} ELSE {Next8(clock)}
 
-\* A delete that finds nothing ends at once. One whose stamp is older than the counter's row
-\* leaves the counter alone. One that is older than a change being logged does not arrive in this
-\* model: what the leaf shows can then change when it opens again, a known issue (#7033).
+\* A delete that finds nothing ends at once. A row that is newer than its stamp counts as not found.
+\* One that is older than a change being logged does not arrive in this model: what the leaf shows can
+\* then change when it opens again, a known issue (#7033).
 BeginDelete(kind, t) ==
     /\ n < MaxCalls
+    /\ ~OnItsWay
     /\ \A i \in Calls : call[i].kind = "change" /\ InFlight(i) => call[i].ts < t
-    /\ LET found == {k \in Covered(kind) : Live(row[k])}
-           outlived == IF Live(row["count"]) /\ row["count"].ts >= t THEN {"count"} ELSE {}
-           spared == IF Undecided # {} /\ ~Live(row["plain"]) THEN {"plain"} ELSE {}
+    /\ LET found == {k \in Covered(kind) : Live(row[k]) /\ row[k].ts < t}
        IN  IF found = {}
            THEN Begin([NoCall EXCEPT !.kind = kind, !.phase = "done"]) /\ UNCHANGED clock
            ELSE /\ Begin([NoCall EXCEPT !.kind = kind, !.phase = "stamped", !.ts = t,
-                                        !.covers = Covered(kind) \ (outlived \cup spared),
-                                        !.targets = found, !.open = Undecided])
+                                        !.covers = found, !.targets = found, !.open = Undecided])
                 /\ clock' = Max(clock, t)
     /\ UNCHANGED <<recent, under>>
 
@@ -333,9 +347,6 @@ StoreRecord(i) ==
     /\ wal' = Append(wal, i)
     /\ UNCHANGED <<n, clock, row, recent, under, known, commits, ended, reopens, extra>>
 
-\* Deletes that are being logged learn of an older write that lands.
-Noticed(k, t) == [d \in Calls |-> IF d \in BeingLogged(k) /\ t < call[d].ts
-                                  THEN [call[d] EXCEPT !.landed = @ \cup {k}] ELSE call[d]]
 
 LandChange(i) ==
     /\ call[i].kind = "change" /\ call[i].phase = "logged"
@@ -350,25 +361,23 @@ LandChange(i) ==
                    THEN row' = [row EXCEPT !["count"] = Merge(@, tomb)] /\ UNCHANGED clock
                    ELSE /\ row' = [row EXCEPT !["count"] = [ts |-> t, deleted |-> FALSE, shows |-> base \cup {i}]]
                         /\ clock' = Max(clock, t)
-           /\ call' = [Noticed("count", c.ts) EXCEPT ![i].phase = "done"]
+           /\ call' = [call EXCEPT ![i].phase = "done"]
            /\ under' = IF c.on # 0 /\ under = c.on THEN 0 ELSE under
            /\ below' = IF Hits(recent, "count", c.ts) # {} THEN below
                        ELSE Under(was, recent, Max(below, c.on))
     /\ UNCHANGED <<n, recent, unsure, wal, commits, ended, reopens, extra>>
 
 LandPut(i) ==
-    /\ call[i].kind = "put" /\ call[i].phase = "logged"
-    /\ row' = [row EXCEPT !["plain"] =
-                  Merge(@, Settled(recent, "plain", [ts |-> call[i].ts, deleted |-> FALSE, shows |-> {i}]))]
-    /\ call' = [Noticed("plain", call[i].ts) EXCEPT ![i].phase = "done"]
+    /\ call[i].kind \in {"put", "sent"} /\ call[i].phase = "logged"
+    /\ row' = [row EXCEPT !["plain"] = Merge(@, [ts |-> call[i].ts, deleted |-> FALSE, shows |-> {i}])]
+    /\ call' = [call EXCEPT ![i].phase = "done"]
     /\ UNCHANGED <<n, clock, recent, under, known, wal, commits, ended, reopens, extra>>
 
 LandDelete(i) ==
-    /\ call[i].kind \in Deletes /\ call[i].phase = "logged"
-    /\ LET c == call[i]
-           late == {k \in c.landed \cap c.covers : Live(row[k]) /\ row[k].ts < c.ts}
-       IN  row' = [k \in Keys |-> IF k \in c.targets \cup late THEN Merge(row[k], Tomb(c.ts)) ELSE row[k]]
-    /\ recent' = recent \cup {[ts |-> call[i].ts, covers |-> call[i].covers]}
+    /\ call[i].kind \in Deletes \cup {"listed"} /\ call[i].phase = "logged"
+    /\ row' = [k \in Keys |-> IF k \in call[i].targets THEN Merge(row[k], Tomb(call[i].ts)) ELSE row[k]]
+    /\ recent' = IF call[i].kind = "listed" THEN recent
+                 ELSE recent \cup {[ts |-> call[i].ts, covers |-> call[i].covers]}
     /\ call' = [call EXCEPT ![i].phase = "done"]
     /\ UNCHANGED <<n, clock, under, known, wal, commits, ended, reopens, extra>>
 
@@ -386,9 +395,18 @@ CopyPrepare(i) ==
     /\ wal' = Append(wal, i + MaxCalls)
     /\ UNCHANGED <<n, call, clock, row, recent, under, known, commits, ended, reopens, extra>>
 
-\* The batch is decided. Its change waits, as every change does.
-Commit(i) ==
+\* The batch is decided. A read that meets the prepare asks and shows the value from now on, so what
+\* begins later comes after the batch.
+Decide(i) ==
+    /\ LateEnds
     /\ call[i].kind = "batch" /\ call[i].phase = "prepared"
+    /\ call' = [call EXCEPT ![i].phase = "decided"]
+    /\ UNCHANGED <<n, clock, row, recent, under, known, wal, commits, ended, reopens, extra>>
+
+\* Its end arrives, or a delete that comes over it applies it first. Its change waits, as every
+\* change does.
+Commit(i) ==
+    /\ call[i].kind = "batch" /\ call[i].phase = IF LateEnds THEN "decided" ELSE "prepared"
     /\ BeingLogged("count") = {}
     /\ LET was == row["count"]
            t == Max(clock, was.ts) + 1
@@ -423,12 +441,12 @@ Reopen ==
 
 \* A snapshot is stored. What it claims may lag behind its rows. It never claims a record that is
 \* still on its way to them, nor the prepare of an undecided batch. It does not hold the remembered
-\* deletes, so it claims no range delete while a write that was under way when it landed still is.
+\* deletes: what a range delete removed has its tombstone in the rows.
 Absorbed(i) == call[i].phase = "done"
-Reads(ranges) == {m \in 0..Len(wal) : \A j \in 1..m : (call[Logged(j)].kind = "range") = ranges => Absorbed(Logged(j))}
-OverWrites(d) == \E i \in Calls : InFlight(i) /\ call[i].kind \in {"change", "put"} /\ call[i].ts < call[d].ts
+Reads(ranges) == {m \in 0..Len(wal) : \A j \in 1..m : IsRange(call[Logged(j)].kind) = ranges => Absorbed(Logged(j))}
+
 Snapshot(keyed, ranged, settled) ==
-    /\ \A j \in 1..ranged : call[Logged(j)].kind = "range" => ~OverWrites(Logged(j))
+
     /\ snapshots < MaxSnapshots
     /\ snapshots' = snapshots + 1
     /\ snap' = [row |-> row, keyed |-> keyed, ranged |-> ranged, settled |-> settled,
@@ -445,7 +463,7 @@ Reread(i) ==
     /\ LET s == [row |-> row, recent |-> recent, under |-> under, below |-> below, unsure |-> unsure,
                  held |-> NoneHeld, copies |-> {}]
            r == IF call[i].kind = "change" THEN ReplayChange(s, i)
-                ELSE IF call[i].kind = "put" THEN ReplayPut(s, i) ELSE ReplayDelete(s, i)
+                ELSE IF call[i].kind \in {"put", "sent"} THEN ReplayPut(s, i) ELSE ReplayDelete(s, i)
        IN  /\ row' = r.row
            /\ recent' = r.recent
            /\ under' = r.under
@@ -467,12 +485,14 @@ Next ==
     \/ BeginPut
     \/ BeginBatch
     \/ \E kind \in Deletes, t \in DeleteStamps : BeginDelete(kind, t)
+    \/ \E kind \in {"sent", "listed"}, x \in 0..(clock \div 8) : FromElsewhere(kind, 8 * x + 2)
     \/ \E i \in Calls : StoreRecord(i)
     \/ \E i \in Calls : LandChange(i)
     \/ \E i \in Calls : LandPut(i)
     \/ \E i \in Calls : LandDelete(i)
     \/ \E i \in Calls : LandPrepare(i)
     \/ \E i \in Calls : CopyPrepare(i)
+    \/ \E i \in Calls : Decide(i)
     \/ \E i \in Calls : Commit(i)
     \/ Reopen
     \/ \E k \in Reads(FALSE), r \in Reads(TRUE), s \in 0..Len(commits) : Snapshot(k, r, s)

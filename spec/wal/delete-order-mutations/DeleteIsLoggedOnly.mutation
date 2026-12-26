@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees.
+MODULE: DeleteIsLoggedOnly
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a delete is logged and answered, and its rows stay until the leaf opens again
+PERTURBS: LandDelete
+
+--- FIND
+    /\ row' = [k \in Keys |-> IF k \in call[i].targets THEN Merge(row[k], Tomb(call[i].ts)) ELSE row[k]]
+--- REPLACE
+    /\ row' = row \* MUTATION
+--- END
