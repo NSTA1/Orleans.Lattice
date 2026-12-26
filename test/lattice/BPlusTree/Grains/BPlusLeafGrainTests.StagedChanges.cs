@@ -88,11 +88,29 @@ public partial class BPlusLeafGrainTests
         await it.Leaf.Grain.SetAsync(it.Key, "plain"u8.ToArray());
         await it.CommitAsync(batch);
         Assert.That(await it.Leaf.Grain.GetAsync(it.Key), Is.EqualTo("plain"u8.ToArray()), "the open leaf");
-        if (how == "reads on")
-            Assert.Ignore("issue #7146: a leaf cannot read a counter's change again under a plain value");
 
         await it.PadAsync();
         Assert.That(await ReadBytesAfterAsync(it, how, it.Key), Is.EqualTo("plain"u8.ToArray()), how);
+    }
+
+    /// <summary>The log has the counter's changes, and the leaf reads them again (issue #7146).</summary>
+    [Test]
+    public async Task A_plain_value_that_replaced_a_counter_stays([Values] bool deletedBetween, [Values] bool twice, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 1, 1) { Undeclared = true };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        if (deletedBetween)
+            await it.DeleteAsync();
+        await it.Leaf.Grain.SetAsync(it.Key, "plain"u8.ToArray());
+        if (twice)
+            await it.Leaf.Grain.SetAsync(it.Key, "newer"u8.ToArray());
+
+        await it.PadAsync();
+        Assert.That(await ReadBytesAfterAsync(it, how, it.Key), Is.EqualTo(twice ? "newer"u8.ToArray() : "plain"u8.ToArray()));
+        if (how != "reads on")
+            return;
+        Assert.That(await ReadBytesAfterAsync(it, how, it.Key), Is.EqualTo(twice ? "newer"u8.ToArray() : "plain"u8.ToArray()), "once more");
     }
 
     [Test]

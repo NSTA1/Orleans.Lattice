@@ -144,6 +144,10 @@ internal sealed partial class BPlusLeafGrain
         if (IsOtherShards(change))
             return Cache.TryPeekRow(change.Key, out var copied, out _) && !copied.IsTombstone && copied.Timestamp > change.Timestamp;
 
+        // A plain value has replaced all that is older (issue #7146).
+        if (Cache.HasReplacedCrdtRow(change.Key) && Cache.TryPeekRow(change.Key, out var plain, out _) && !plain.IsTombstone && plain.Timestamp > change.Timestamp)
+            return true;
+
         if (_deletesUnderRows?.TryGetValue(change.Key, out var delete) == true)
             return IsRemovedBy(change, delete);
 
