@@ -81,6 +81,15 @@ before calling `AddLatticeReplication`.
   a tombstone win an equal-HLC tie, while any receiver write with a newer
   HLC still wins.
 
+  So a row that the source still has must not be missing from the export. If
+  the export's scan finds a key and the read that follows says that it is
+  absent, the export leaves the key out only if its leaf holds a delete or an
+  expired row for it. Otherwise it reads the key up to three times and then
+  ends, and the bootstrap retries with a fresh export (#7103). The source logs
+  a warning. If it repeats, a leaf on the source still refuses keys after a
+  shard split and a merge back; a tombstone compaction of the tree on the
+  source repairs that (#7101).
+
   The reconcile is deliberately fail-safe. It runs only for unscoped,
   last-writer-wins exports whose open and close generation match, whose
   source was not deleted or purging at either end, and whose lineage

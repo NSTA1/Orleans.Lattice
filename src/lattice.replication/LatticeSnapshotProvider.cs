@@ -531,6 +531,9 @@ internal sealed class LatticeSnapshotProvider(
         var recordedResolved = new HashSet<Guid>();
         var preparedSagas = new HashSet<Guid>();
         var lateDecided = new HashSet<Guid>();
+        // The keys the prepared-row pass shipped. Such a key can read as absent, because the registry
+        // masks an old decision, and the export has a row for it all the same (#7103).
+        var shippedByBatch = new HashSet<string>(StringComparer.Ordinal);
         // Every row of a cross-tree sub-saga names its operation, so a receiver
         // can tell which cross-tree barriers the import settles (#4683).
         var crossTreeNames = new CrossTreeNames(_grainFactory, treeName);
@@ -538,6 +541,7 @@ internal sealed class LatticeSnapshotProvider(
                 treeName, physicalTreeId, snap0, recordedResolved, preparedSagas, asOfHlc, cancellationToken)
             .ConfigureAwait(false))
         {
+            shippedByBatch.Add(prepared.Key);
             yield return await crossTreeNames.NameAsync(prepared).ConfigureAwait(false);
         }
 
@@ -546,72 +550,106 @@ internal sealed class LatticeSnapshotProvider(
             await afterPrepared().ConfigureAwait(false);
         }
 
-        using (LatticeRegistrySnapshotContext.BeginScope(snap0))
+        // Committed-projection pass. Every leaf in the scan reads
+        // the ambient snap0 via
+        // <see cref="LatticeRegistrySnapshotContext.Current"/> when
+        // resolving the visibility of any pending-tx bucket on
+        // each requested key, so the committed view is
+        // linearizable against snap0. Sagas snap0 had as
+        // Committed surface their prepared (post-saga) value on
+        // the matching key; sagas snap0 had as Aborted are
+        // dropped; sagas snap0 had as InFlight or Indeterminate are
+        // hidden (already covered by the prepared-row pass above).
+        //
+        // Resilience: this is a long-running export - cross-cluster
+        // bootstrap drains it over a (potentially proxied, WAN)
+        // gRPC stream and interleaves a per-key
+        // GetWithVersionAsync round-trip between pulls, which
+        // widens the gap between successive MoveNextAsync calls and
+        // makes idle-expiry of the source grain enumerator likely.
+        // ScanEntriesAsync wraps EntriesAsync with
+        // EnumerationAbortedException recovery and deterministic
+        // resume from the last yielded key, so a reclaimed
+        // enumerator is transparently re-opened instead of aborting
+        // the whole snapshot stream (which would fail the receiver's
+        // bootstrap drain and trap replication in a re-bootstrap
+        // loop with the high-water-mark pinned at HLC(0:0)).
+        await foreach (var pair in InDecisionScopeAsync(
+                lattice.ScanEntriesAsync(cancellationToken: cancellationToken), snap0, cancellationToken)
+            .ConfigureAwait(false))
         {
-            // Committed-projection pass. Every leaf in the scan reads
-            // the ambient snap0 via
-            // <see cref="LatticeRegistrySnapshotContext.Current"/> when
-            // resolving the visibility of any pending-tx bucket on
-            // each requested key, so the committed view is
-            // linearizable against snap0. Sagas snap0 had as
-            // Committed surface their prepared (post-saga) value on
-            // the matching key; sagas snap0 had as Aborted are
-            // dropped; sagas snap0 had as InFlight or Indeterminate are
-            // hidden (already covered by the prepared-row pass above).
-            //
-            // Resilience: this is a long-running export - cross-cluster
-            // bootstrap drains it over a (potentially proxied, WAN)
-            // gRPC stream and interleaves a per-key
-            // GetWithVersionAsync round-trip between pulls, which
-            // widens the gap between successive MoveNextAsync calls and
-            // makes idle-expiry of the source grain enumerator likely.
-            // ScanEntriesAsync wraps EntriesAsync with
-            // EnumerationAbortedException recovery and deterministic
-            // resume from the last yielded key, so a reclaimed
-            // enumerator is transparently re-opened instead of aborting
-            // the whole snapshot stream (which would fail the receiver's
-            // bootstrap drain and trap replication in a re-bootstrap
-            // loop with the high-water-mark pinned at HLC(0:0)).
-            await foreach (var pair in lattice
-                .ScanEntriesAsync(cancellationToken: cancellationToken)
-                .ConfigureAwait(false))
+            cancellationToken.ThrowIfCancellationRequested();
+
+            if (BeforeCommittedEntryForTesting is { } beforeEntry)
             {
-                cancellationToken.ThrowIfCancellationRequested();
-
-                if (BeforeCommittedEntryForTesting is { } beforeEntry)
-                {
-                    await beforeEntry(pair.Key).ConfigureAwait(false);
-                }
-
-                EnsureSystemOrigin(treeName);
-                var versioned = await lattice
-                    .GetWithVersionAsync(pair.Key, cancellationToken)
-                    .ConfigureAwait(false);
-
-                if (versioned.Value is null)
-                {
-                    // Tombstoned between EntriesAsync emitting the key and
-                    // the per-key version read; skip - the snapshot reflects
-                    // the live state at that read point.
-                    continue;
-                }
-
-                if (hasUpperBound && versioned.Version > asOfHlc)
-                {
-                    continue;
-                }
-
-                // Carry the entry's absolute expiry. Last-writer-wins receivers
-                // install it verbatim; typed CRDT committed rows currently
-                // merge through a path that writes the resulting key durable.
-                yield return new SnapshotEntry
-                {
-                    Key = pair.Key,
-                    Value = versioned.Value,
-                    Timestamp = versioned.Version,
-                    ExpiresAtTicks = versioned.ExpiresAtTicks,
-                };
+                await beforeEntry(pair.Key).ConfigureAwait(false);
             }
+
+            EnsureSystemOrigin(treeName);
+            var versioned = await lattice
+                .GetWithVersionAsync(pair.Key, cancellationToken)
+                .ConfigureAwait(false);
+
+            for (var reads = 1; versioned.Value is null; reads++)
+            {
+                // Deleted or expired between EntriesAsync emitting the key and
+                // the per-key version read; skip - the snapshot reflects
+                // the live state at that read point.
+                if (shippedByBatch.Contains(pair.Key)
+                    || await IsDeletedOrExpiredAsync(treeName, physicalTreeId, pair.Key).ConfigureAwait(false))
+                {
+                    break;
+                }
+
+                // An empty read is no proof that the row is gone (#7103), and a receiver
+                // deletes a row the export leaves out.
+                if (reads == MaxUnprovenReads)
+                {
+                    _logger.LogWarning(
+                        "Snapshot export of tree '{TreeName}' ended because a key its scan found reads as absent, and its leaf holds no delete for it. "
+                        + "The receiver retries with a fresh export. If this repeats, run a tombstone compaction of the tree on the source.",
+                        treeName);
+                    throw new LatticeSnapshotExportDeferredException(
+                        $"A key of tree '{treeName}' was found by the snapshot export's scan but reads as absent, and its leaf holds no delete for it; "
+                        + "retry so that a receiver does not take the row for deleted.");
+                }
+
+                if (reads > 1)
+                {
+                    await Task.Delay(UnprovenReadDelay, cancellationToken).ConfigureAwait(false);
+                }
+
+                // By the export's decisions, as the scan: the registry masks an old one, and
+                // the leaf then hides the row that an aborted batch had left in place. Not for
+                // every key, because each such call carries all decisions with it.
+                using (LatticeRegistrySnapshotContext.BeginScope(snap0))
+                {
+                    versioned = await lattice
+                        .GetWithVersionAsync(pair.Key, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+            }
+
+            if (versioned.Value is null)
+            {
+                continue;
+            }
+
+            if (hasUpperBound && versioned.Version > asOfHlc)
+            {
+                continue;
+            }
+
+            // Carry the entry's absolute expiry. Last-writer-wins receivers
+            // install it verbatim; typed CRDT committed rows currently
+            // merge through a path that writes the resulting key durable.
+            yield return new SnapshotEntry
+            {
+                Key = pair.Key,
+                Value = versioned.Value,
+                Timestamp = versioned.Version,
+                ExpiresAtTicks = versioned.ExpiresAtTicks,
+            };
         }
 
         // Tombstone pass (#4504). The committed projection enumerates live
@@ -1101,6 +1139,59 @@ internal sealed class LatticeSnapshotProvider(
     /// tombstone pass, so a test can move the tree's alias between them (#5548).
     /// </summary>
     internal Func<Task>? BeforeTombstonePassForTesting { get; set; }
+
+    /// <summary>
+    /// Runs every step of <paramref name="source"/> under the export's decisions (issue #7103). The
+    /// scope is request-context state, which an async iterator does not keep across its yields: around a
+    /// loop that yields, it would hold for the first step only.
+    /// </summary>
+    private static async IAsyncEnumerable<KeyValuePair<string, byte[]>> InDecisionScopeAsync(
+        IAsyncEnumerable<KeyValuePair<string, byte[]>> source,
+        Dictionary<Guid, TxStatus>? decisions,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        await using var rows = source.GetAsyncEnumerator(cancellationToken);
+        while (true)
+        {
+            using (LatticeRegistrySnapshotContext.BeginScope(decisions))
+            {
+                if (!await rows.MoveNextAsync().ConfigureAwait(false))
+                {
+                    yield break;
+                }
+            }
+
+            yield return rows.Current;
+        }
+    }
+
+    /// <summary>How often the export reads a key that its scan found and that then reads as absent (#7103).</summary>
+    private const int MaxUnprovenReads = 3;
+
+    private static readonly TimeSpan UnprovenReadDelay = TimeSpan.FromMilliseconds(200);
+
+    /// <summary>
+    /// Whether the key's leaf holds a delete or an expired row for it (issue #7103). A point read says
+    /// "absent" for other reasons as well: the leaf still refuses a slot that a split had taken (#7101),
+    /// or it runs an earlier version and divides just now.
+    /// </summary>
+    private async Task<bool> IsDeletedOrExpiredAsync(string treeName, string physicalTreeId, string key)
+    {
+        try
+        {
+            var map = await ReadPinnedShardMapAsync(treeName, physicalTreeId).ConfigureAwait(false);
+            var rows = await _grainFactory
+                .GetGrain<IShardRootGrain>($"{physicalTreeId}/{map.Resolve(key)}")
+                .GetVisibleRawEntriesAsync([key])
+                .ConfigureAwait(false);
+            return rows is [{ } row] && (row.IsTombstone || row.ToLwwValue().IsExpired(DateTimeOffset.UtcNow.UtcTicks));
+        }
+        catch (StaleShardRoutingException)
+        {
+            // The key's slot moved to another shard since the map was read.
+            return false;
+        }
+    }
 
     /// <summary>
     /// Reads the shard map of the physical copy the export pinned when it

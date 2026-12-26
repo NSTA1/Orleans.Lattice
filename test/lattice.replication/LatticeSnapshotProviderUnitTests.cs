@@ -296,10 +296,43 @@ public class LatticeSnapshotProviderUnitTests
         Assert.That(collected.Select(e => e.Key), Is.EqualTo(new[] { "a", "b" }));
     }
 
-    [Test]
-    public async Task Entries_skips_keys_tombstoned_between_enumeration_and_version_read()
+    [TestCase("deleted")]
+    [TestCase("expired")]
+    public async Task Entries_skips_keys_that_went_between_enumeration_and_version_read(string how)
     {
-        var (provider, _, cursors, lattice, _) = Create();
+        var (row, collect) = ExportOfAKeyThatReadsAsAbsent();
+        row(how == "deleted"
+            ? new LwwEntry("ghost", LwwValue<byte[]>.Tombstone(Hlc(5)))
+            : new LwwEntry("ghost", LwwValue<byte[]>.CreateWithExpiry([9], Hlc(5), 1)));
+
+        Assert.That(await collect(), Is.Empty);
+    }
+
+    /// <summary>
+    /// Issue #7103: the source does not say that the key is gone, so the export must not leave it out. A
+    /// receiver would delete its row.
+    /// </summary>
+    [Test]
+    public void Entries_refuses_a_key_that_reads_as_absent_while_its_leaf_holds_no_delete([Values] bool leafHasRow)
+    {
+        var (row, collect) = ExportOfAKeyThatReadsAsAbsent();
+        row(leafHasRow ? new LwwEntry("ghost", LwwValue<byte[]>.Create([9], Hlc(5))) : null);
+
+        Assert.That(async () => await collect(), Throws.TypeOf<LatticeSnapshotExportDeferredException>());
+    }
+
+    [Test]
+    public async Task Entries_takes_a_key_that_reads_as_absent_only_once()
+    {
+        var (row, collect) = ExportOfAKeyThatReadsAsAbsent(isReadAgain: true);
+        row(null);
+
+        Assert.That((await collect()).Select(entry => (entry.Key, entry.Timestamp)), Is.EqualTo(new[] { ("ghost", Hlc(5)) }));
+    }
+
+    private static (Action<LwwEntry?> SetRow, Func<Task<List<SnapshotEntry>>> Collect) ExportOfAKeyThatReadsAsAbsent(bool isReadAgain = false)
+    {
+        var (provider, factory, cursors, lattice, _) = Create();
         cursors.GetCausalStableAsync(Tree, Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<VersionVector?>(new VersionVector()));
         lattice.EntriesAsync(
@@ -309,17 +342,23 @@ public class LatticeSnapshotProviderUnitTests
             Arg.Any<bool?>(),
             Arg.Any<CancellationToken>()).Returns(EntriesOf(
                 ("ghost", new byte[] { 9 })));
+        var absent = Task.FromResult(new VersionedValue { Value = null, Version = HybridLogicalClock.Zero });
         lattice.GetWithVersionAsync("ghost", Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult(new VersionedValue { Value = null, Version = HybridLogicalClock.Zero }));
+            .Returns(absent, isReadAgain ? Task.FromResult(new VersionedValue { Value = [9], Version = Hlc(5) }) : absent);
+        var shard = Substitute.For<IShardRootGrain>();
+        factory.GetGrain<IShardRootGrain>(Arg.Any<string>()).Returns(shard);
+        return (row => shard.GetVisibleRawEntriesAsync(Arg.Any<List<string>>()).Returns([row]), CollectAsync);
 
-        var snapshot = await provider.ExportAsync(Tree, HybridLogicalClock.Zero);
-        var collected = new List<SnapshotEntry>();
-        await foreach (var e in snapshot.Entries)
+        async Task<List<SnapshotEntry>> CollectAsync()
         {
-            collected.Add(e);
-        }
+            var collected = new List<SnapshotEntry>();
+            await foreach (var entry in (await provider.ExportAsync(Tree, HybridLogicalClock.Zero)).Entries)
+            {
+                collected.Add(entry);
+            }
 
-        Assert.That(collected, Is.Empty);
+            return collected;
+        }
     }
 
     [Test]

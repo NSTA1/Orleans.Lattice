@@ -108,6 +108,48 @@ public partial class BootstrapAtomicVisibilityTests
         });
     }
 
+    /// <summary>
+    /// Issue #7103: the registry masks the old decision, so a plain read hides the row that the aborted
+    /// batch had left in place. Without it in the export, a receiver deletes its copy of the row.
+    /// </summary>
+    [Test]
+    public async Task Export_ships_the_row_behind_a_stranded_prepare_of_an_aged_out_abort()
+    {
+        var source = _cluster.Client.GetGrain<IReplicationApplyGrain>(AgedTree);
+        var registry = _cluster.Client.GetGrain<ITxRegistryGrain>(AgedTree);
+        var tree = _cluster.Client.GetGrain<ILattice>(AgedTree);
+
+        // The leaf can settle the batch by itself before the export begins, and then nothing hides the row.
+        var key = "";
+        var isHidden = false;
+        for (var attempt = 0; attempt < 5 && !isHidden; attempt++)
+        {
+            key = $"stranded-abort-{attempt}";
+            var txid = Guid.NewGuid();
+            foreach (var plain in new[] { "a-first", "stranded-aaa", key })
+            {
+                await source.ApplySetAsync(plain, new byte[] { 5 }, Hlc(5_500), ClusterId, sourceVectorClock: null, expiresAtTicks: 0);
+            }
+
+            await source.ApplyPreparedSetAsync(
+                key, new byte[] { 6 }, Hlc(5_600), ClusterId, sourceVectorClock: null,
+                expiresAtTicks: 0, txid, atomicBatchSize: 1, atomicBatchIndex: 0);
+            await registry.MarkAbortedAsync(txid);
+            await registry.ForgetAsync(txid);
+            await Task.Delay(TimeSpan.FromMilliseconds(700));
+            Assert.That((await registry.SnapshotAsync()).GetValueOrDefault(txid), Is.EqualTo(TxStatus.Indeterminate),
+                "precondition: the decision has aged out while its row is stored");
+            isHidden = await tree.GetAsync(key) is null;
+        }
+
+        Assert.That(isHidden, Is.True, "precondition: a plain read does not find the row");
+
+        var stream = await _provider.ExportAsync(AgedTree, HybridLogicalClock.Zero);
+        var rows = (await DrainAsync(stream)).Where(entry => entry.Key == key).ToList();
+
+        Assert.That(rows.Select(row => (row.IsPrepared, row.Value[0], row.Timestamp)), Is.EqualTo(new[] { (false, (byte)5, Hlc(5_500)) }));
+    }
+
     [Test]
     public async Task Re_bootstrap_over_a_populated_receiver_deletes_a_key_a_recorded_commit_deleted()
     {
