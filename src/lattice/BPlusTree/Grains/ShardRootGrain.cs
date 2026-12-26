@@ -2357,18 +2357,15 @@ internal sealed partial class ShardRootGrain(
         EnsureInternalOrigin(LatticeOperation.RangeDelete);
         ThrowIfShuttingDown();
         if (!await PrepareForReadAsync()) return new ShardRangeDeletePage();
-        // The tombstones are mirrored to a fold's survivor leaf by leaf below; a split's
-        // target gets them from the coordinator's drains. No explicit reject check is
+        // The tombstones are mirrored to a fold's survivor and to a resize's or online
+        // snapshot's copy leaf by leaf below; a split's target gets them from the
+        // coordinator's drains. No explicit reject check is
         // performed here because the LatticeGrain has already routed the range delete
         // to the correct shard via the current ShardMap.
         // The affected-record count is the number of entries actually tombstoned,
         // known only once the leaf-chain walk completes, so the operation is
         // counted here and the record count published just before returning.
         RecordWrite(records: 0);
-        // in parallel - LWW on the destination shard absorbs any interleaving
-        // with drain and live forwards. The predicate rides along so the
-        // destination filters identically.
-        var forwardTask = TrackShadowForward((startInclusive, endExclusive, predicate), static (t, s) => t.DeleteRangeAsync(s.startInclusive, s.endExclusive, s.predicate));
 
         // Find the starting leaf for the range.
         scan.Phase = ScanPagePhase.Descent;
@@ -2496,11 +2493,12 @@ internal sealed partial class ShardRootGrain(
             if (result.Split is { } rangeSplit)
                 await LinkSplitAsync(rangeSplit);
 
-            if (mirrorFault is null && state.State.SplitInProgress is not null)
+            if (mirrorFault is null && (state.State.SplitInProgress is not null || HasShadowTarget()))
             {
                 try
                 {
                     await MirrorRangeDeleteToFoldSurvivorAsync(leafGrain, startInclusive, endExclusive, result.SealedSlots);
+                    await MirrorRangeDeleteToCopyAsync(leafGrain, startInclusive, endExclusive, result.PastRange);
                 }
                 catch (Exception ex)
                 {
@@ -2540,7 +2538,6 @@ internal sealed partial class ShardRootGrain(
             leafId = nextSibling.Value;
         }
 
-        await forwardTask;
         // Published per batch: the union across batches is the same tombstone
         // closure the single unbounded notification carried, so replication
         // apply still reproduces it without re-evaluating the predicate.
