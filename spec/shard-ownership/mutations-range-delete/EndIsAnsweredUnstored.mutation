@@ -1,0 +1,15 @@
+# Pairs with NoOldValue.
+MODULE: EndIsAnsweredUnstored
+TARGET: NoOldValue
+CLASS: Invariant
+SUMMARY: a batch is answered although no shard has stored the value that its end brings
+PERTURBS: EndComes
+BOUNDS: MaxStamp = 5, Batches = 2
+
+--- FIND
+    /\ batch' = [step |-> IF del \in {"done", "failed"} THEN "late" ELSE "prepared", at |-> 0, live |-> TRUE,
+                  open |-> [s \in Shards |-> IF s = owner THEN "value" ELSE "none"]]
+--- REPLACE
+    /\ batch' = [step |-> "prepared", at |-> MaxStamp, live |-> TRUE, \* MUTATION
+                  open |-> [s \in Shards |-> IF s = owner THEN "own" ELSE "none"]]
+--- END

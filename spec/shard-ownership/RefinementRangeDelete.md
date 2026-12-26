@@ -10,7 +10,7 @@ has finished. Beside that run one range delete, client writes and deletes of the
 tombstone compaction. A range delete is unlike every other call here. No shard refuses it,
 so a map that is out of date is never corrected for it, and it writes on shards that do not
 own the key. Nor does a scan ask who owns a key: it merges the rows of every shard in the map
-by stamp, and in a fold that includes the survivor. Twelve faults came from that, all fixed.
+by stamp, and in a fold that includes the survivor. Thirteen faults came from that, all fixed.
 Each is a mutation that fails, and so is one repair that must not be built:
 
 - `MapNotCheckedAfterTheWalk` (#6962): a slot moved during the walk, and the delete was
@@ -52,6 +52,12 @@ Each is a mutation that fails, and so is one repair that must not be built:
   written again on the shard between, by a silo whose clock is behind, and handed on. The finish of the
   first split then brought the delete's tombstone, and it won on the third shard, where the write is a
   copy. The shard between now keeps its own row and passes on only a tombstone it has taken.
+- `EndTakesAStampEverywhere` (#7066): an online resize had switched the tree while a batch was open, so
+  the batch's end came without the stamps of its prepares. During a split both shards then stored its
+  value with stamps of their own. The new shard took the value for its own write and refused the
+  tombstone of a range delete, and the key came back once the map moved. The slot's owner now stores
+  the value first and answers with its stamp, and the others get the value with that stamp, as a copy.
+  The variant `EndOnly` has such a batch.
 
 ## Variable mapping
 
@@ -66,6 +72,7 @@ Each is a mutation that fails, and so is one repair that must not be built:
 | `foreign` | The shards whose leaf knows its row from another shard's records alone | The keys that `BPlusLeafGrain.NoteWhoseRecord` and `BPlusLeafGrain.NoteWhoseRow` keep, and `LeafSnapshotBlob.RowsOfOtherShards` in a snapshot. |
 | `logged` | The shards that have logged the range delete | The `DeleteRange` records in the log partition. |
 | `batch` | One atomic batch from another cluster: its step, its stamp, and which shards have its prepare | The leaf's pending mutations of the batch; `"copy"` is a prepare for which `BPlusLeafGrain.IsReplicatedPreparePassedOn` holds, stored with `IsMigrated`. |
+| `batch.open`, `batch.at` in `EndOnly` | Which shard gets the value of a batch's end next, and the stamp that the first one took | The saga's deliveries (`AtomicWriteGrain.SendMovedValuesAsync`), and the stamps in the owner's `TxTerminalAnswer`. |
 | `last` | The newest stamp issued | The hybrid logical clocks, taken as one counter but for one late write (see the gaps). |
 | `latest` | The newest client write, and whether it came before, during or after the delete | A modelling device: what an observer of the acknowledged calls knows. |
 | `del`, `stamp`, `view`, `walk` | The range delete: its state, its one stamp, the map it walks by, and the shards left in this pass | The loop in `LatticeGrain` over `routing`, `stamp` and `shards`. |
@@ -99,6 +106,9 @@ Each is a mutation that fails, and so is one repair that must not be built:
 | `PassEnds` | The delete reads the map again, waits for a frozen slot to move, and walks the new owner or ends | `LatticeGrain.ConfirmRoutingAsync`, `LatticeGrain.AwaitFrozenSlotsMovedAsync` and `LatticeGrain.ChangedSlotOwners`. | Yes: `LatticeGrainTests.DeleteRangeAsync_waits_for_a_frozen_slot_to_move_and_then_walks_its_new_owner`, `LatticeGrainTests.DeleteRangeAsync_walks_the_owners_of_moved_slots_under_a_new_intent_and_the_same_stamp` and `RangeDeleteDuringMigrationIntegrationTests.A_delete_between_a_splits_last_drain_and_the_flip_leaves_no_key_alive_once_acknowledged`. |
 | `DeleteFails` | The slots kept moving, and the delete fails | `LatticeGrain.ThrowIfRangeDeleteCannotSettle`. | Yes: `LatticeGrainTests.DeleteRangeAsync_fails_when_the_map_never_settles` and `LatticeGrainTests.DeleteRangeAsync_fails_when_a_frozen_slot_never_moves`. |
 | `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock | Not applicable: a modelling device with no production step. | Not applicable |
+| `EndComes` | A batch is decided whose prepares have no stamp in this copy of the tree. Its end takes the value to the slot's owner | `AtomicWriteGrain.BroadcastTerminalsAsync`, where `AtomicWriteGrain.CarriedOriginalStamps` has none. | Yes: `AtomicWriteGrainTests.A_value_without_a_stamp_goes_to_its_owner_first`. |
+| `EndStored(s, at)` | The owner stores the value with a stamp of its own and answers with it | `BPlusLeafGrain.ApplyTxTerminalAsync` and `ShardRootGrain.AppendTxTerminalAsync`. | Yes: `ShardRootGrainTxTerminalStampTests.A_shard_answers_with_the_stamp_it_stored_a_value_at`. |
+| `EndPassedOn(s)` | The shard that the slot goes to gets the value with that stamp, as a copy | `AtomicWriteGrain.SendMovedValuesAsync`, with `LatticeOriginalPrepareStampContext`. | Yes: `AtomicWriteGrainTests.A_value_without_a_stamp_reaches_the_new_shard_with_its_owners_stamp`. |
 
 ## Property mapping
 
@@ -154,10 +164,9 @@ Each is a mutation that fails, and so is one repair that must not be built:
   delete removes can stay. The model's leaf never forgets.
   Production symbols: `LeafSnapshotBlob.RowsOfOtherShards`.
 - **Atomic writes.** The model has one batch, from another cluster, which keeps its stamp on every
-  shard. A batch whose shards store it at stamps of their own is not modelled. There the order
-  above stays broken in one case, a known issue (#7066): an online resize has switched the tree
-  while the batch was open, so its end arrives without the stamps of the prepares
-  (`BPlusLeafGrain.MintPreparedStamp`). Nor is the tombstone modelled that a committed atomic write
+  shard. In `EndOnly` it has no prepare and no stamp here, and its value comes with its end; there both
+  migrations are splits, and the batch only sets values. If a shard still runs v10.6.0, every shard
+  stores such a value with a stamp of its own, as before (#7066). Not modelled is the tombstone that a committed atomic write
   leaves on the survivor of a fold, which is not repaired
   (`TreeShardConsolidationGrain.ForgetRowsOfACommittedSagaAsync`). #7052 was found with a
   batch whose prepares had stamps below a range delete that only another shard had logged. The rule

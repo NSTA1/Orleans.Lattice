@@ -371,7 +371,7 @@
         "tlc": true,
         "tiers": ["deterministic"],
         "includeCategories": ["TlcShardShardOwnershipRangeDelete"],
-        "note": "Every base, variant and mutation of ShardOwnershipRangeDelete (epic #6938), 37 cases. The Batch variant is the longest single case of the epic: 25.2 minutes beside other cases in ci.yml run 51815400958."
+        "note": "Every base, variant and mutation of ShardOwnershipRangeDelete (epic #6938), 42 cases. The Batch variant is the longest single case of the epic: 25.2 minutes beside other cases in ci.yml run 51815400958."
       },
       {
         "shard": "formal-tlc-shard-ownership-counter",

@@ -77,6 +77,7 @@ ends and a leaf divides or is loaded again (see
 | [`ShardOwnershipRangeDelete.tla`](ShardOwnershipRangeDelete.tla) | Range delete: one key whose slot a split or a fold moves and a split then moves on, with one range delete, client writes and deletes, compaction, a restart of the fold's survivor, leaves that read another shard's records, a write whose stamp sorts below a delete that came before it, an atomic batch of another cluster, and a fold that is given up. |
 | [`ShardOwnershipRangeDelete.cfg`](ShardOwnershipRangeDelete.cfg) | Its TLC model. |
 | [`ShardOwnershipRangeDelete.Batch.cfg`](ShardOwnershipRangeDelete.Batch.cfg) | A variant: one of the writes is an atomic batch that another cluster has sent. |
+| [`ShardOwnershipRangeDelete.EndOnly.cfg`](ShardOwnershipRangeDelete.EndOnly.cfg) | A variant: one of the writes is an atomic batch whose end brings the value and no stamp. |
 | [`ShardOwnershipRangeDelete.manifest.json`](ShardOwnershipRangeDelete.manifest.json) | Its manifest. |
 | [`mutations-range-delete/`](mutations-range-delete/) | Its mutation catalogue. |
 | [`RefinementRangeDelete.md`](RefinementRangeDelete.md) | Its refinement note. |
@@ -467,6 +468,7 @@ standing mutation. The refinement notes record which are fixed.
 | #7061 | A deleted amount came back when an old copy arrived late, after the counter had been increased on its new shard (found by the counter module; fixed) | `ArrivedCopyIsNotChecked` |
 | #7065 | A key came back after a range delete: a batch of another cluster, passed on during a split, counted as the new shard's own write and refused the delete's tombstone (found by reading; fixed) | `PassedOnBatchCountsAsOwn` |
 | #7067 | A late tombstone passed on across two overlapping splits removed a write that came after the range delete with a lower stamp (fixed before any release) | `TombstonePassedOnOverAnOwnRow`, `LateTombstoneReplacesARowGivenAway` |
+| #7066 | A key that a range delete had removed during a split came back on the new shard, if its value had come with the end of an atomic batch without a stamp, as after an online resize (found by reading; fixed) | `EndTakesAStampEverywhere` |
 | #7069 | A key deleted during a merge came back for good if a batch on it committed after the merge: the survivor had refused the delete over the range delete's own tombstone, and the repair gave back only values (found by the range-delete module; fixed). Until the repair a scan can still show it (known, not fixed) | `NewerDeleteIsNotGivenBack` |
 | #7071 | After a merge's map change a key showed an older value than the one acknowledged last, until the merge copied once more: a batch had put its value over the survivor's tombstone before the repair looked for it (found by the range-delete module; fixed) | `BatchHidesTheTombstone` |
 | #7038 | A deleted amount came back when a copy of it was still being logged (found by the counter module in the first fix of #7038; fixed) | `LateCopyIsJoined` |
@@ -510,6 +512,7 @@ java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config Shard
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipReuse.cfg ShardOwnershipReuse.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipRangeDelete.cfg ShardOwnershipRangeDelete.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipRangeDelete.Batch.cfg ShardOwnershipRangeDelete.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipRangeDelete.EndOnly.cfg ShardOwnershipRangeDelete.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -lncheck final -config ShardOwnershipAdmission.cfg ShardOwnershipAdmission.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipAdmission.ThreeMoves.cfg ShardOwnershipAdmission.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipAdmission.WithoutStamps.cfg ShardOwnershipAdmission.tla
@@ -572,7 +575,7 @@ TLC's own state counts.
 | `ShardOwnershipCutover` | 3 | 1 | 14 | 15 | 16 | 2,088 |
 | `ShardOwnershipFold` | 8 | 3 | 18 | 31 | 27 | 403,217 |
 | `ShardOwnershipReuse` | 4 | 0 | 6 | 9 | 8 | 151 |
-| `ShardOwnershipRangeDelete` | 6 | 1 | 22 | 35 | 27 | 1 |
+| `ShardOwnershipRangeDelete` | 6 | 1 | 25 | 39 | 30 | 1 |
 | `ShardOwnershipCounter` | 7 | 1 | 21 | 42 | 27 | 116,183 |
 | `ShardOwnershipAdmission` | 6 | 2 | 26 | 38 | 32 | 2,000,815 |
 | `FoldComparison` | 4 | 1 | 14 | 29 | 17 | 19,264 |
