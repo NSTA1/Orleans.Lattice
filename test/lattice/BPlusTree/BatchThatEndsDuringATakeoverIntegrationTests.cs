@@ -1,0 +1,142 @@
+using NSubstitute;
+using Orleans.Hosting;
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Runtime;
+using Orleans.TestingHost;
+using Orleans.Lattice.Tests.Fakes;
+
+namespace Orleans.Lattice.Tests.BPlusTree;
+
+/// <summary>
+/// Issue #7035: a new shard takes over the prepare of a batch that ends while it does so. The batch's commit is
+/// in the log of the old shard only, and the batch's record is removed at once, so nothing tells the new
+/// shard's leaf how the batch ended. The batch's value must come with the row.
+/// </summary>
+[TestFixture]
+[Category("Integration")]
+public sealed class BatchThatEndsDuringATakeoverIntegrationTests
+{
+    private TestCluster _cluster = null!;
+
+    [OneTimeSetUp]
+    public async Task OneTimeSetUp()
+    {
+        var builder = new TestClusterBuilder(initialSilosCount: 1);
+        builder.AddSiloBuilderConfigurator<SiloConfigurator>();
+        _cluster = builder.Build();
+        await _cluster.DeployAsync();
+    }
+
+    [OneTimeTearDown]
+    public async Task OneTimeTearDown()
+    {
+        await _cluster.StopAllSilosAsync();
+        await _cluster.DisposeAsync();
+    }
+
+    [TearDown]
+    public void ClearAmbientContext() => LatticeTransactionContext.Set(Guid.Empty);
+
+    [Test]
+    public async Task Value_of_a_batch_that_ends_while_its_prepare_is_taken_over_is_read_on_the_new_shard(
+        [Values] bool endsBeforeThePrepareArrives, [Values] bool deletes, [Values] bool hadValue)
+    {
+        var grains = (IGrainFactory)_cluster.Client;
+        var tree = $"takeover-{Guid.NewGuid():N}";
+        var source = grains.GetGrain<IShardRootGrain>($"{tree}/0");
+        var target = grains.GetGrain<IShardRootGrain>($"{tree}/1");
+        var batch = Guid.NewGuid();
+        var registry = TxRegistryRouting.GetRegistry(grains, tree, batch);
+        byte[]? expected = deletes ? null : [2];
+
+        using (LatticeAccessGateContext.EnterSystemOrigin())
+        {
+            await source.SetAsync("seed", [0]);
+            if (hadValue)
+                await source.SetAsync("k", [1]);
+            await registry.RegisterParticipantsAsync(batch, [0]);
+            LatticeTransactionContext.Set(batch);
+            using (LatticePreparedContext.BeginScope())
+                await (deletes ? source.DeleteAsync("k") : source.SetAsync("k", [2]));
+            LatticeTransactionContext.Set(Guid.Empty);
+
+            // The batch ends on its own path: it has asked who takes part before the new shard is one of them.
+            var (takingOver, ended) = (new TaskCompletionSource(), new TaskCompletionSource());
+            var ending = Task.Run(async () =>
+            {
+                await takingOver.Task;
+                await registry.MarkCommittedAsync(batch);
+                await source.AppendTxTerminalAsync(batch, committed: true);
+                await registry.ForgetAsync(batch);
+                Assert.That(await registry.GetStatusAsync(batch), Is.EqualTo(TxStatus.InFlight), "precondition: the batch's record is gone");
+                ended.SetResult();
+            });
+
+            async Task EndBatchAsync()
+            {
+                takingOver.SetResult();
+                await Task.WhenAny(ended.Task, ending);
+                await ending;
+            }
+
+            async Task TakeOverAsync(Func<Task> prepare)
+            {
+                if (endsBeforeThePrepareArrives)
+                    await EndBatchAsync();
+                await prepare();
+                if (endsBeforeThePrepareArrives)
+                    return;
+                var first = grains.GetGrain<IBPlusLeafGrain>((await target.GetLeftmostLeafIdAsync())!.Value);
+                Assert.That(await first.GetPendingKeysViaCacheRefreshAsync(), Is.EqualTo(new[] { "k" }), "precondition: the new shard holds the prepare");
+                await EndBatchAsync();
+            }
+
+            var hooked = Substitute.For<IShardRootGrain>();
+            hooked.SetAsync(Arg.Any<string>(), Arg.Any<byte[]>())
+                .Returns(call => TakeOverAsync(() => target.SetAsync(call.ArgAt<string>(0), call.ArgAt<byte[]>(1))));
+            hooked.DeleteAsync(Arg.Any<string>()).Returns(async call =>
+            {
+                await TakeOverAsync(() => target.DeleteAsync(call.ArgAt<string>(0)));
+                return true;
+            });
+            hooked.MarkSagaShadowAsync(Arg.Any<Guid>(), Arg.Any<IReadOnlyList<string>>())
+                .Returns(call => target.MarkSagaShadowAsync(call.ArgAt<Guid>(0), call.ArgAt<IReadOnlyList<string>>(1)));
+            var progress = new PreparedBucketSweepProgress();
+            int[] slots = [.. Enumerable.Range(0, LatticeConstants.DefaultVirtualShardCount)];
+
+            await PreparedBucketSweep.RunAsync(grains, tree, (await source.GetLeftmostLeafIdAsync())!.Value, hooked, slots,
+                LatticeConstants.DefaultVirtualShardCount, progress, carryOriginalStamps: true);
+
+            Assert.That(progress.Replayed, Is.EqualTo(1), "precondition: the batch was undecided when the sweep asked");
+            await hooked.DidNotReceiveWithAnyArgs().AppendTxTerminalAsync(default, default, default, default, default);
+
+            // The drain that follows every sweep.
+            var sourceLeaf = grains.GetGrain<IBPlusLeafGrain>((await source.GetLeftmostLeafIdAsync())!.Value);
+            var rows = await sourceLeaf.GetDeltaSinceForSlotsAndNextSiblingAsync(new(), slots, LatticeConstants.DefaultVirtualShardCount);
+            await target.MergeManyAsync(new(rows.Delta.Entries), isCrossShardMigration: true);
+
+            Assert.That(await target.GetAsync("k"), Is.EqualTo(expected), "the open leaf");
+            var leaf = grains.GetGrain<IBPlusLeafGrain>((await target.GetLeftmostLeafIdAsync())!.Value);
+            var management = grains.GetGrain<IManagementGrain>(0);
+            await management.ForceActivationCollection(TimeSpan.Zero);
+            Assert.That(await target.GetAsync("k"), Is.EqualTo(expected), "the leaf after it has opened again");
+            Assert.That(await leaf.GetPendingKeysViaCacheRefreshAsync(), Is.Empty, "no prepare stays behind");
+            Assert.That(await leaf.ExistsAsync("k"), Is.EqualTo(!deletes));
+        }
+    }
+
+    private sealed class SiloConfigurator : ISiloConfigurator
+    {
+        public void Configure(ISiloBuilder siloBuilder)
+        {
+            siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
+            siloBuilder.ConfigureLattice(o =>
+            {
+                o.TxDecisionRetention = TimeSpan.Zero;
+                o.LeafSnapshotMaxCoverageLagSeconds = 0;
+            });
+            siloBuilder.UseInMemoryReminderService();
+        }
+    }
+}

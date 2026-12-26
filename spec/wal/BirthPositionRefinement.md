@@ -112,9 +112,12 @@ that were tried or shipped before are mutations that fail:
   Production symbols: `BPlusLeafGrain.ThrowIfTrimmedDuringReplayAsync`.
 - **The mark is true.** The model gives the leaf a mark at or below where the log ended at its own
   birth. Production reads it after the first leaf's pin is stored, and leaves it unknown when the
-  birth is repeated or the read fails. A batch whose commit lies below the mark is a known issue
-  (#7035).
-  Production symbols: `BPlusLeafGrain.NoteLogEndsAtBirthAsync`.
+  birth is repeated or the read fails. A batch's commit on the shard that a new shard was split from can lie
+  below the mark. The new shard's leaf does not need that record: its shard logs a commit of its own after the
+  leaf is born (`ShardRootGrain.AppendTxTerminalAsync`), and if the batch ends before the new shard takes part, its
+  value comes with the row (#7035). Pinned by
+  `BatchThatEndsDuringATakeoverIntegrationTests.Value_of_a_batch_that_ends_while_its_prepare_is_taken_over_is_read_on_the_new_shard`.
+  Production symbols: `BPlusLeafGrain.NoteLogEndsAtBirthAsync`, `ShardRootGrain.AppendTxTerminalAsync`.
 - **A division that stores no b.** The model's division always knows b, and
   [`WalDivisionPosition`](DivisionPositionRefinement.md) checks what it tells the new leaf. Production stores none
   for a division that is resumed, or while the donor holds undecided work for a moved key
