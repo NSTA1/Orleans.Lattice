@@ -1,10 +1,16 @@
-# Pairs with NoOldValue. This is the lasting form of #7069.
+# Pairs with NoOldValue. This is the lasting form of #7069. The survivor refuses the newer delete
+# over its own, and the repair does not give it back either.
 MODULE: NewerDeleteIsNotGivenBack
 TARGET: NoOldValue
 CLASS: Invariant
-SUMMARY: the repair gives newer values back and no newer deletes
+SUMMARY: the survivor refuses newer deletes over its own, and the repair gives newer values back and no deletes
 BOUNDS: MaxStamp = 5, Batches = 1
 
+--- FIND
+ /\ (mine.live \/ r.live)) \/ r.at <= mine.at
+--- REPLACE
+) \/ r.at <= mine.at
+--- END
 --- FIND
 (r[2].copy \/ ~r[2].live) /\ r[1].at > r[2].at
 --- REPLACE

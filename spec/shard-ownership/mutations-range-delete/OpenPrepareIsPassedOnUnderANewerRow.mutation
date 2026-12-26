@@ -1,0 +1,14 @@
+# Pairs with ScanShowsNoOldValue. The key was deleted before the fold began, and the batch commits
+# before the first copy.
+MODULE: OpenPrepareIsPassedOnUnderANewerRow
+TARGET: ScanShowsNoOldValue
+CLASS: Invariant
+SUMMARY: reproduces production before #6206 was fixed: the source passes on an open prepare although its row is newer
+PERTURBS: Begin
+BOUNDS: MaxStamp = 5, Batches = 1
+
+--- FIND
+IF batch.open[m] # "none" /\ row[m].at < batch.at THEN "copy" ELSE @]
+--- REPLACE
+IF batch.open[m] # "none" THEN "copy" ELSE @]
+--- END

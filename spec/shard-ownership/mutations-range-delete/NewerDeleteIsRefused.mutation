@@ -1,0 +1,13 @@
+# Pairs with ScanShowsNoOldValue. The survivor has the tombstone of a range delete. A batch is
+# prepared, the key is deleted by key, and the batch commits.
+MODULE: NewerDeleteIsRefused
+TARGET: ScanShowsNoOldValue
+CLASS: Invariant
+SUMMARY: reproduces production before #7069 was fixed: a shard refuses a newer delete over a delete of its own
+BOUNDS: MaxStamp = 5, Batches = 1
+
+--- FIND
+ /\ (mine.live \/ r.live)) \/ r.at <= mine.at
+--- REPLACE
+) \/ r.at <= mine.at
+--- END

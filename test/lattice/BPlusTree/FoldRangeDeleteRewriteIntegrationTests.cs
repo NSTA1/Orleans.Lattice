@@ -198,6 +198,72 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
     }
 
     /// <summary>
+    /// A batch has prepared the keys, they are deleted by key inside the fold, and the batch commits before the fold
+    /// has copied that. A scan reads both shards, so the survivor must not show the batch's value (issue #7069).
+    /// </summary>
+    /// <param name="rangeDeleted">Whether the survivor has a tombstone of its own under the later delete.</param>
+    /// <param name="replicated">Whether another cluster has sent the batch.</param>
+    [Test]
+    public async Task A_scan_inside_a_fold_does_not_show_a_key_deleted_after_a_batch_prepared_it([Values] bool rangeDeleted, [Values] bool replicated)
+    {
+        await using var cluster = await DeployAsync();
+        var (tree, id, keys) = await CreateAsync(cluster);
+        var shown = "the fold was not held";
+        FoldHold.Arm(HeldAt.Freeze, async () =>
+        {
+            if (rangeDeleted)
+            {
+                await DeleteCopiedRowsAsync(cluster, tree, id, keys);
+                await WriteAsync(tree, keys, atomic: false);
+            }
+
+            var commit = replicated ? await PrepareReplicatedBatchAsync(cluster, id, keys) : await PrepareLocalBatchAsync(tree, keys);
+            foreach (var key in keys)
+            {
+                Assert.That(await tree.DeleteAsync(key), Is.True, "precondition: there is a value to delete");
+            }
+
+            await commit();
+            shown = await ScanAsync(tree, keys);
+        });
+
+        await FoldAsync(cluster, id);
+
+        Assert.That(shown, Is.Empty, "in a scan inside the fold");
+        Assert.That(await ReadAsync(tree, keys), Is.All.EqualTo("absent"), "after the fold");
+        await cluster.StopAllSilosAsync();
+    }
+
+    /// <summary>
+    /// The keys are prepared and deleted before the fold begins, and the batch commits before the first row is copied.
+    /// The fold must not have passed the open prepare on (issue #7069).
+    /// </summary>
+    /// <param name="replicated">Whether another cluster has sent the batch.</param>
+    [Test]
+    public async Task A_scan_inside_a_fold_does_not_show_a_key_deleted_before_it_over_an_open_batch([Values] bool replicated)
+    {
+        await using var cluster = await DeployAsync();
+        var (tree, id, keys) = await CreateAsync(cluster);
+        var commit = replicated ? await PrepareReplicatedBatchAsync(cluster, id, keys) : await PrepareLocalBatchAsync(tree, keys);
+        foreach (var key in keys)
+        {
+            Assert.That(await tree.DeleteAsync(key), Is.True, "precondition: there is a value to delete");
+        }
+
+        var shown = "the fold was not held";
+        FoldHold.Arm(HeldAt.Drain, async () =>
+        {
+            await commit();
+            shown = await ScanAsync(tree, keys);
+        });
+
+        await FoldAsync(cluster, id);
+
+        Assert.That(shown, Is.Empty, "in a scan inside the fold");
+        Assert.That(await ReadAsync(tree, keys), Is.All.EqualTo("absent"), "after the fold");
+        await cluster.StopAllSilosAsync();
+    }
+    /// <summary>
     /// The batch is prepared after the later delete. The donor's delete is then given back to the
     /// survivor as well, and must not take the batch's value.
     /// </summary>
@@ -585,6 +651,46 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
         return [.. amounts];
     }
 
+    /// <summary>Prepares a batch of this cluster over the keys. The result commits it and returns once that has arrived.</summary>
+    private static async Task<Func<Task>> PrepareLocalBatchAsync(ILattice tree, string[] keys)
+    {
+        var batch = await PrepareBatchAsync(tree, keys, deletes: false);
+        return async () =>
+        {
+            BatchHold.Release();
+            await batch.WaitAsync(Limit);
+        };
+    }
+
+    /// <summary>The same with a batch that another cluster has sent.</summary>
+    private static async Task<Func<Task>> PrepareReplicatedBatchAsync(TestCluster cluster, string id, string[] keys)
+    {
+        const string Origin = "cluster-remote";
+        var apply = cluster.GrainFactory.GetGrain<IReplicationApplyGrain>(id);
+        var (transaction, stamp) = (Guid.NewGuid(), new HybridLogicalClock { WallClockTicks = DateTime.UtcNow.Ticks });
+        for (var i = 0; i < keys.Length; i++)
+        {
+            await apply.ApplyPreparedSetAsync(keys[i], "batch"u8.ToArray(), stamp, Origin, sourceVectorClock: null, expiresAtTicks: 0,
+                transaction, atomicBatchSize: keys.Length, atomicBatchIndex: i);
+        }
+
+        return () => apply.ApplyTxTerminalAsync(transaction, committed: true, shardIndex: Donor, stamp with { Counter = 1 }, Origin).WaitAsync(Limit);
+    }
+
+    /// <summary>What a scan shows of the keys.</summary>
+    private static async Task<string> ScanAsync(ILattice tree, string[] keys)
+    {
+        var rows = new List<string>();
+        await foreach (var row in tree.ScanEntriesAsync())
+        {
+            if (keys.Contains(row.Key))
+            {
+                rows.Add($"{row.Key}={Encoding.UTF8.GetString(row.Value)}");
+            }
+        }
+
+        return string.Join(", ", rows);
+    }
     private static async Task<string[]> ReadAsync(ILattice tree, string[] keys)
     {
         var values = new List<string>();

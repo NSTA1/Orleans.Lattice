@@ -45,6 +45,9 @@ Each is a mutation that fails, and so is one repair that must not be built:
   the tombstone first, a newer acknowledged write was hidden from the map change until the fold's
   copy after it (`Finish`). And if the donor held a newer delete, a batch that committed late brought
   the key back, for good if it committed after that copy.
+- `NewerDeleteIsRefused` (#7069): the survivor refused the newer delete when it was forwarded, because it
+  held a range delete's tombstone of its own. A batch prepared between the two deletes then showed its
+  value in scans when it committed inside the fold. A newer delete now replaces an older one.
 - `SecondSwapTakesTheSlotBack` and `SecondSwapCopiesAgain` (#7067): a coordinator that stopped after the
   map change and before it noted that started its swap over. If the new owner had handed the slot on by
   then, the map gave it back, and what the next owner had acknowledged was gone. And the copy brought a
@@ -82,7 +85,7 @@ Each is a mutation that fails, and so is one repair that must not be built:
 
 | Spec action | Protocol step | Code counterpart | Detector |
 |-------------|---------------|------------------|----------|
-| `Begin(m)` | The source starts sending the slot to its new owner | `ShardRootGrain.BeginSplitAsync`. The second migration is a split of the shard that owns the slot by then. | Yes: `RangeDeleteDuringMigrationIntegrationTests.A_tombstone_carried_across_late_follows_a_slot_its_new_owner_has_handed_on`. |
+| `Begin(m)` | The source starts sending the slot to its new owner, and passes on its open prepares but for those under a newer row | `ShardRootGrain.BeginSplitAsync` and `PreparedBucketSweep.RunAsync`. The second migration is a split of the shard that owns the slot by then. | Yes: `RangeDeleteDuringMigrationIntegrationTests.A_tombstone_carried_across_late_follows_a_slot_its_new_owner_has_handed_on` and `FoldRangeDeleteRewriteIntegrationTests.A_scan_inside_a_fold_does_not_show_a_key_deleted_before_it_over_an_open_batch`. |
 | `Copy(m)` | A background drain or a forwarded write copies the row, and the source keeps it | `TreeShardConsolidationGrain.DrainAsync` and `TreeShardSplitGrain.ForwardMovedSlotEntriesAsync`, over `BPlusLeafGrain.MergeIntoStateAsync`. | Yes: `FoldRangeDeleteRewriteIntegrationTests.A_key_written_again_after_a_range_delete_inside_a_fold_survives_the_fold`. |
 | `GiveUp` | A fold backs out before its freeze, and seals the slot on the survivor, which keeps its copies | `TreeShardConsolidationGrain.SealLeftoversOnSurvivorAsync`, before the donor's record of the fold is cleared. | Yes: `CancelledFoldLeftoverIntegrationTests.A_key_deleted_after_a_fold_was_cancelled_stays_deleted` and `CancelledFoldLeftoverIntegrationTests.A_key_deleted_after_a_fold_backed_out_of_its_start_stays_deleted`. |
 | `Freeze(m)` | The source refuses the slot to every call by key | `ShardRootGrain.SealMovedSlotsAndEnterRejectAsync`. | Yes: `TreeShardConsolidationGrainTests.Swap_freezes_the_donor_before_the_routing_map_flips`. |
@@ -110,10 +113,10 @@ Each is a mutation that fails, and so is one repair that must not be built:
 | Spec property | Code-level property it abstracts | Detector |
 |---------------|----------------------------------|----------|
 | `NoOldValue` | An older value of a key never comes back. | Yes: `RangeDeleteDuringMigrationIntegrationTests.A_live_row_carried_across_again_never_returns_to_an_owner_that_deleted_and_compacted_it` and `RangeDeleteDuringMigrationIntegrationTests.A_live_row_carried_across_again_never_returns_to_a_survivor_that_deleted_and_compacted_it`. |
-| `ScanShowsNoOldValue` | A scan never shows an older value of a key, nor one that was deleted, but for a batch's during a fold (#7069). | Yes: `CancelledFoldLeftoverIntegrationTests.A_key_deleted_while_a_fold_is_running_stays_deleted` and `CancelledFoldLeftoverIntegrationTests.A_key_deleted_after_a_fold_was_cancelled_stays_deleted`. |
+| `ScanShowsNoOldValue` | A scan never shows an older value of a key, nor one that was deleted, but for one that a batch is just deleting during a fold. | Yes: `FoldRangeDeleteRewriteIntegrationTests.A_scan_inside_a_fold_does_not_show_a_key_deleted_after_a_batch_prepared_it`, `CancelledFoldLeftoverIntegrationTests.A_key_deleted_while_a_fold_is_running_stays_deleted` and `CancelledFoldLeftoverIntegrationTests.A_key_deleted_after_a_fold_was_cancelled_stays_deleted`. |
 | `SlotStaysMoved` | A slot that has moved never goes back to a shard that has given it away. | Yes: `RepeatedSwapIntegrationTests.Repeated_swap_leaves_the_slots_and_the_rows_where_they_are_by_now`. |
 | `WriteKept` | An acknowledged write is there, unless the range delete may have come after it. | Yes: `RepeatedSwapIntegrationTests.Repeated_swap_leaves_the_slots_and_the_rows_where_they_are_by_now`, `FoldRangeDeleteRewriteIntegrationTests.A_key_written_again_after_a_range_delete_inside_a_fold_survives_the_fold` and `MigrationTargetReactivationIntegrationTests.Acknowledged_keys_survive_a_reactivation_of_their_new_owner_before_the_flip`. |
-| `DeletedKeyGone` | Once a range delete is acknowledged, a key written before it is gone for good, by key and from every scan, but for a scan during a fold (#7069). | Yes: `CancelledFoldLeftoverIntegrationTests.A_range_delete_that_walks_the_survivor_before_the_fold_copies_a_key_hides_it_from_scans`, `RangeDeleteDuringMigrationIntegrationTests.A_delete_between_a_splits_last_drain_and_the_flip_leaves_no_key_alive_once_acknowledged` and `RangeDeleteDuringMigrationIntegrationTests.A_delete_that_walks_a_folds_survivor_before_its_last_drain_and_the_donor_after_it_leaves_no_key_alive`. |
+| `DeletedKeyGone` | Once a range delete is acknowledged, a key written before it is gone for good, by key and from every scan, but for one that a batch is just deleting during a fold. | Yes: `CancelledFoldLeftoverIntegrationTests.A_range_delete_that_walks_the_survivor_before_the_fold_copies_a_key_hides_it_from_scans`, `RangeDeleteDuringMigrationIntegrationTests.A_delete_between_a_splits_last_drain_and_the_flip_leaves_no_key_alive_once_acknowledged` and `RangeDeleteDuringMigrationIntegrationTests.A_delete_that_walks_a_folds_survivor_before_its_last_drain_and_the_donor_after_it_leaves_no_key_alive`. |
 | `CountedOnce` | A key that nobody else touched is counted once, wherever the delete found it. The count may be wrong for a key whose slot moves meanwhile (#6984). | Yes: `RangeDeleteStaleMapIntegrationTests.A_stale_router_reports_the_same_count_as_one_with_a_current_map` and `RangeDeleteDuringMigrationIntegrationTests.A_delete_after_a_split_counts_only_the_keys_that_were_live`. |
 | `DeleteSettles` | A range delete ends, however the slot moves. | Yes: `LatticeGrainTests.DeleteRangeAsync_waits_for_a_frozen_slot_to_move_and_then_walks_its_new_owner`. |
 
@@ -180,12 +183,11 @@ Each is a mutation that fails, and so is one repair that must not be built:
   (`LatticeOptions.TombstoneGracePeriod`).
   Production symbols: `LatticeOptions.TombstoneGracePeriod`.
 
-- **What a scan shows during a fold.** A scan reads both shards. The survivor can show the value of a
-  batch although the donor holds a newer delete: it has refused that one over its own tombstone, or
-  the fold has passed on the open prepare and not yet copied the delete. It can also still show a key
-  that a batch has deleted on the donor and not yet there. All of it ends with the repair at the
-  latest. The model found it, a known issue (#7069), and leaves scans out at such moments
-  (`UnderABatch`).
+- **What a scan shows during a fold.** A scan reads both shards. The survivor can still show a key
+  that a batch has deleted on the donor and not yet there. That ends when the batch's commit arrives there, or
+  with the fold's next copy if the survivor's leaf has lost the prepare. The model leaves scans out at such
+  moments (`UnderABatch`). A survivor on a build that predates the repair of #7069 also refuses a newer
+  delete over its own, and can then show the value of a batch until the fold's repair.
   Production symbols: `ShardRootGrain.ForwardLocalDeleteToShadowIfNeededAsync`.
 - **One leaf per shard, one page per walk.** A walk of a shard is one step. In production
   it takes one call for each page of leaves, and rows can move between leaves meanwhile.
