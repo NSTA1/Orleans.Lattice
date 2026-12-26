@@ -27,10 +27,22 @@ and `CopyReplacesTheOwnPrepare` (#7006), `ChangeDoesNotNameTheDelete` (#7021),
 `NamedKeyNeedsARow` (#7055). An earlier version of this model
 had no snapshot, and so did not show `DeletedChangeIsReadAgain`, which a rig found.
 
-Two variants came with that rule. In `Elsewhere`, plain values and range deletes also come from another
+Three variants came with that rule. In `Elsewhere`, plain values and range deletes also come from another
 shard or region, with the stamp they had there. In `LateEnds`, reads show a batch before its end arrives
 at the leaf, and a delete that begins in between has to remove its value
-(`DeleteDoesNotAskHowABatchEnded`, #7136).
+(`DeleteDoesNotAskHowABatchEnded`, #7136). In `OldRecord`, the log begins with a range delete of v10.6.0.
+
+A leaf can meet three kinds of range delete records, also side by side in one log:
+
+| Record | Written by | How it is read |
+|--------|------------|----------------|
+| With a list of keys | Range deletes with a predicate, in every version, and all since #7057 | As the single deletes of these keys. |
+| Without a list, without a scope (`DeleteScope`) | v10.6.0 | It deletes every row in the range that has an older stamp, and says nothing else. |
+| Without a list, with a scope | Only builds between #7006 and #7057, none of them released | Like one of v10.6.0. The scope is ignored. |
+
+`OldRecord` checks the mixture: what this build adds after an old record is right after every opening.
+What stays wrong until the log has been trimmed past an old record is a value that arrives after it with
+an older stamp, and a batch that the delete overlapped (#7057, #7006).
 
 ## Variable mapping
 
@@ -111,9 +123,9 @@ at the leaf, and a delete that begins in between has to remove its value
   `BPlusLeafGrainTests.A_change_with_an_old_stamp_that_lands_after_the_delete_counts`. Copied counters are
   the subject of `ShardOwnershipCounter`.
   Production symbols: `BPlusLeafGrain.DeleteUnder`.
-- **Range delete records without a list.** v10.6.0 writes them, and an opening still applies them to every
-  row in the range by its stamp. What it makes of them is not modelled, and the known faults stay for them
-  (#7057).
+- **Range delete records without a list.** `OldRecord` has one, at the beginning of the log, after one
+  write. It has no batches and nothing from elsewhere: there the known faults stay (see the table above).
+  How v10.6.0's own leaf came to its rows is not modelled.
   Production symbols: `BPlusLeafGrain.ApplyDeleteRange`.
 - **Several records for one range delete.** A long list is spread over records with the same stamp. The
   model has one. The delete is answered after the last, and one that stops between them is repeated.

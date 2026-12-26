@@ -8,7 +8,7 @@
     "invariants": 4,
     "properties": 0,
     "actions": 18,
-    "mutations": 32,
+    "mutations": 33,
     "behaviourRows": 20,
     "distinctStates": 1
   },
@@ -23,6 +23,9 @@
       "distinctStates": 1
     },
     "LateEnds": {
+      "distinctStates": 1
+    },
+    "OldRecord": {
       "distinctStates": 1
     },
     "OldSnapshot": {

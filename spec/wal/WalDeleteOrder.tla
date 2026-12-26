@@ -28,7 +28,9 @@ EXTENDS Integers, FiniteSets, Sequences
 \* One counter key and one plain key; up to four calls, each of any kind. A range delete covers
 \* both keys, a single delete the counter. A row is named by the calls whose effect it shows. From
 \* elsewhere, another shard or another region, a plain value can come, and a range delete with the keys
-\* it found there. Both bring their stamp along. See DeleteOrderRefinement.md.
+\* it found there. Both bring their stamp along. A log can begin with a range delete that v10.6.0 wrote:
+\* its record names nothing, and an opening applies it to every row in the range by its stamp. See
+\* DeleteOrderRefinement.md.
 CONSTANTS
     MaxCalls,       \* calls the clients make
     MaxReopens,     \* how often the leaf stops and opens again
@@ -39,14 +41,15 @@ CONSTANTS
     OldSnapshots,   \* TRUE: a snapshot does not say which deletes lie under its rows
     RouterStamps,   \* TRUE: a delete brings a stamp along that was given before it arrived
     Elsewhere,      \* TRUE: values and range deletes can also come from elsewhere
-    LateEnds        \* TRUE: a batch is decided, and reads show it, before its end arrives at the leaf
+    LateEnds,       \* TRUE: a batch is decided, and reads show it, before its end arrives at the leaf
+    OldRecord       \* TRUE: the log begins with a write and a range delete of v10.6.0
 
 Calls == 1..MaxCalls
 Keys == {"count", "plain"}
-Kinds == {"change", "put", "range", "delete", "batch", "sent", "listed"}
+Kinds == {"change", "put", "range", "delete", "batch", "sent", "listed", "old"}
 Deletes == {"range", "delete"}
-IsRange(k) == k \in {"range", "listed"}
-Covered(k) == IF k = "range" THEN Keys ELSE {"count"}
+IsRange(k) == k \in {"range", "listed", "old"}
+Covered(k) == IF k \in {"range", "old"} THEN Keys ELSE {"count"}
 
 \* Stamps. The leaf's clock gives multiples of 8; a stamp that is brought along lies between two
 \* of them, 8x+4 from the router and 8x+2 from elsewhere; and a sum that has to lie just above a row
@@ -176,7 +179,13 @@ SettledBefore(s, d, k) ==
                        /\ k \in call[d].covers
                        /\ ~(k = "count" /\ b \in call[d].open)
                        /\ b \notin s.copies}
+
+\* A record of v10.6.0 deletes every row in the range that is older, and nothing else is known of it.
+ReplayOld(s, d) ==
+    [s EXCEPT !.row = [k \in Keys |->
+                          IF s.row[k].ts # 0 THEN Merge(s.row[k], Tomb(call[d].ts)) ELSE s.row[k]]]
 ReplayDelete(s, d) ==
+    IF call[d].kind = "old" THEN ReplayOld(s, d) ELSE
     LET gone(k) == SettledBefore(s, d, k)
     IN  [s EXCEPT !.row = [k \in Keys |->
                               IF k \in call[d].covers THEN Merge(s.row[k], Tomb(call[d].ts)) ELSE s.row[k]],
@@ -248,7 +257,7 @@ Orders == {f \in [Answered -> 1..Cardinality(Answered)] :
               /\ \A i, j \in Answered : f[i] = f[j] => i = j
               /\ \A i, j \in Answered : <<i, j>> \in ended => f[i] < f[j]}
 Adds(k) == {i \in Answered : call[i].kind \in {"batch", IF k = "count" THEN "change" ELSE "put"}}
-Removes(k) == {i \in Answered : call[i].kind \in Deletes /\ k \in Covered(call[i].kind)}
+Removes(k) == {i \in Answered : call[i].kind \in Deletes \cup {"old"} /\ k \in Covered(call[i].kind)}
 Result(k, f) ==
     LET left == {i \in Adds(k) : \A d \in Removes(k) : f[d] < f[i]}
     IN  IF k = "count" THEN left ELSE {i \in left : \A j \in left : f[j] <= f[i]}
@@ -256,21 +265,34 @@ SomeOrderExplains ==
     (Quiet /\ ~RouterStamps /\ ~OldSnapshots /\ ~Elsewhere) =>
         \A k \in Keys : \E f \in Orders : Result(k, f) = row[k].shows
 
+\* What v10.6.0 has left: a change or a plain write, and a range delete, in either order in the log. If
+\* the write stands behind the delete there, the two overlapped.
+OldCalls(kind) ==
+    [i \in Calls |-> CASE i = 1 -> [NoCall EXCEPT !.kind = kind, !.phase = "done", !.ts = 8]
+                       [] i = 2 -> [NoCall EXCEPT !.kind = "old", !.phase = "done", !.ts = 16]
+                       [] OTHER -> NoCall]
+
 Init ==
-    /\ n = 0
-    /\ call = [i \in Calls |-> NoCall]
-    /\ clock = 0
-    /\ row = [k \in Keys |-> Empty]
-    /\ recent = {}
-    /\ under = 0
-    /\ below = 0
-    /\ unsure = 0
-    /\ wal = <<>>
     /\ commits = <<>>
-    /\ ended = {}
-    /\ reopens = 0
     /\ snap = [row |-> [k \in Keys |-> Empty], below |-> 0, unsure |-> 0,
                keyed |-> 0, ranged |-> 0, settled |-> 0]
+    /\ IF OldRecord
+       THEN /\ n = 2
+            /\ clock = 16
+            /\ \E kind \in {"change", "put"} : call = OldCalls(kind)
+            /\ \/ wal = <<1, 2>> /\ ended = {<<1, 2>>}
+               \/ wal = <<2, 1>> /\ ended = {}
+       ELSE /\ n = 0
+            /\ clock = 0
+            /\ call = [i \in Calls |-> NoCall]
+            /\ wal = <<>>
+            /\ ended = {}
+    /\ row = Opened.row
+    /\ recent = Opened.recent
+    /\ under = Opened.under
+    /\ below = Opened.below
+    /\ unsure = Opened.unsure
+    /\ reopens = 0
     /\ snapshots = 0
     /\ rereads = 0
 
