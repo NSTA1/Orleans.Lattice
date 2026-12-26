@@ -466,7 +466,7 @@ standing mutation. The refinement notes record which are fixed.
 | #7036 | A deleted amount of a counter came back when a leaf that a shard split or merge had moved it to read its log again. Two ways in were found by the counter module, a copy between two visits of one range delete and a copy that a newer one overtakes; the others by tests, before the module (fixed) | `DeleteUnderTheRowIsForgotten`, `OtherShardsChangeIsJoined`, `OldCopyIsReadAsNew`, `CopyBetweenTwoVisitsCounts`, `OvertakenCopyIsJoined` |
 | #7061 | A deleted amount came back when an old copy arrived late, after the counter had been increased on its new shard (found by the counter module; fixed) | `ArrivedCopyIsNotChecked` |
 | #7065 | A key came back after a range delete: a batch of another cluster, passed on during a split, counted as the new shard's own write and refused the delete's tombstone (found by reading; fixed) | `PassedOnBatchCountsAsOwn` |
-| #7067 | A late tombstone passed on across two overlapping splits removes a write that came after the range delete with a lower stamp (known, not fixed) | none; the model leaves the order out |
+| #7067 | A late tombstone passed on across two overlapping splits removed a write that came after the range delete with a lower stamp (fixed before any release) | `TombstonePassedOnOverAnOwnRow`, `LateTombstoneReplacesARowGivenAway` |
 | #7069 | A key deleted during a merge came back for good if a batch on it committed after the merge: the survivor had refused the delete over the range delete's own tombstone, and the repair gave back only values (found by the range-delete module; fixed). Until the repair a scan can still show it (known, not fixed) | `NewerDeleteIsNotGivenBack` |
 | #7071 | After a merge's map change a key showed an older value than the one acknowledged last, until the merge copied once more: a batch had put its value over the survivor's tombstone before the repair looked for it (found by the range-delete module; fixed) | `BatchHidesTheTombstone` |
 | #7038 | A deleted amount came back when a copy of it was still being logged (found by the counter module in the first fix of #7038; fixed) | `LateCopyIsJoined` |
@@ -572,7 +572,7 @@ TLC's own state counts.
 | `ShardOwnershipCutover` | 3 | 1 | 14 | 15 | 16 | 2,088 |
 | `ShardOwnershipFold` | 8 | 3 | 18 | 31 | 27 | 403,217 |
 | `ShardOwnershipReuse` | 4 | 0 | 6 | 9 | 8 | 151 |
-| `ShardOwnershipRangeDelete` | 6 | 1 | 22 | 33 | 27 | 1,348,031 |
+| `ShardOwnershipRangeDelete` | 6 | 1 | 22 | 35 | 27 | 1 |
 | `ShardOwnershipCounter` | 7 | 1 | 21 | 42 | 27 | 116,183 |
 | `ShardOwnershipAdmission` | 6 | 2 | 26 | 38 | 32 | 2,000,815 |
 | `FoldComparison` | 4 | 1 | 14 | 29 | 17 | 19,264 |

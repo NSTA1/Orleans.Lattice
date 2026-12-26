@@ -5519,7 +5519,7 @@ internal sealed partial class BPlusLeafGrain(
             else if (isCrossShardMigration
                 && Cache.TryGetRow(key, out existing)
                 && !existing.IsMigrated
-                && !IsKeyMovedAway(key))
+                && (!IsKeyMovedAway(key) || LatticeFinaliseDrainContext.IsActive))
             {
                 // A row in a slot this leaf still holds sealed is not a
                 // post-split foreground commit: the shard has refused every
@@ -5527,6 +5527,9 @@ internal sealed partial class BPlusLeafGrain(
                 // predates the split. When a fold returns the slot here, the
                 // donor's copy descends from it and must win by last-writer-
                 // wins, or every write since the split reverts (issue #5130).
+                // Not in a finalise drain: a fold has returned the slot before it,
+                // so here this shard has given the slot away since it wrote the
+                // row, and the drain's row is the older one (issue #7067).
                 continue;
             }
             else

@@ -1,0 +1,13 @@
+# Pairs with WriteKept. The receiver then holds the tombstone, and passes it on like one it has taken.
+MODULE: LateTombstoneReplacesARowGivenAway
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: reproduces production before #7067 was fixed: in a slot it has given away, the receiver goes by the stamps
+PERTURBS: Finish
+BOUNDS: MaxStamp = 5, Batches = 0
+
+--- FIND
+ImportLate(s, r) == IF row[s].at # 0 /\ ~row[s].copy /\ s \notin foreign THEN row[s] ELSE Import(s, r)
+--- REPLACE
+ImportLate(s, r) == Import(s, r)
+--- END

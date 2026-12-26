@@ -6,9 +6,7 @@ SUMMARY: the receiver passes a live row on as well as a tombstone
 PERTURBS: Finish
 
 --- FIND
-row[1].at # 0 /\ ~row[1].live
-
+row[1].at # 0 /\ ~row[1].live /\ taken
 --- REPLACE
-row[1].at # 0
-
+row[1].at # 0 /\ taken
 --- END

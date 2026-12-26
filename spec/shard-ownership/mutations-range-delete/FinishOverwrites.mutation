@@ -6,7 +6,7 @@ SUMMARY: the finish overwrites what the new owner holds
 PERTURBS: Finish
 
 --- FIND
-CASE s = m + 1 -> Import(s, row[m])
+    /\ LET now == ImportLate(m + 1, row[m])
 --- REPLACE
-CASE s = m + 1 -> row[m]
+    /\ LET now == row[m]
 --- END

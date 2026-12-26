@@ -75,4 +75,26 @@ public partial class BPlusLeafGrainTests
         Assert.That(grain.EntriesForTest["k"].Value, Is.EqualTo(new byte[] { 1 }),
             "The import is last-writer-wins, not an overwrite.");
     }
+
+    /// <summary>
+    /// A split's finish runs after the shard map has changed. The row in a slot this shard has given away
+    /// since is then newer than anything the split's source sends, whatever the stamps say (issue #7067).
+    /// </summary>
+    [Test]
+    public async Task MergeMany_in_a_finalise_drain_leaves_the_shards_own_row_in_a_sealed_slot([Values] bool tombstone)
+    {
+        var grain = CreateGrain();
+        await grain.SetAsync("k", [1]);
+        var newer = HybridLogicalClock.Tick(grain.EntriesForTest["k"].Timestamp);
+        await grain.MarkSlotsMovedAwayAsync([ShardMap.GetVirtualSlot("k", SealedImportVirtualShardCount)], SealedImportVirtualShardCount);
+
+        using (LatticeFinaliseDrainContext.BeginScope())
+        {
+            await grain.MergeManyAsync(
+                new Dictionary<string, LwwValue<byte[]>> { ["k"] = tombstone ? LwwValue<byte[]>.Tombstone(newer) : LwwValue<byte[]>.Create([2], newer) },
+                isCrossShardMigration: true);
+        }
+
+        Assert.That(grain.EntriesForTest["k"].Value, Is.EqualTo(new byte[] { 1 }));
+    }
 }
