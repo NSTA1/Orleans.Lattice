@@ -71,4 +71,11 @@ public readonly record struct RangeDeleteResult
     /// <see langword="null"/> when it met none or the leaf runs an older build (#6963).
     /// </summary>
     [Id(4)] internal BPlusTree.SealedSlotDeletes? SealedSlots { get; init; }
+
+    /// <summary>
+    /// The keys whose CRDT row is newer than the delete and can still hold what was in it before the delete
+    /// began, or <see langword="null"/> when there are none or the leaf runs an older build (#7033). The leaf
+    /// has left them alone. The router deletes each with a call of its own.
+    /// </summary>
+    [Id(5)] internal IReadOnlyList<string>? NewerCrdtKeys { get; init; }
 }

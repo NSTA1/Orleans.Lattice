@@ -3,7 +3,6 @@ MODULE: OlderRowGoesBesideANewerChange
 TARGET: OpeningAgrees
 CLASS: Invariant
 SUMMARY: a delete removes the older row of a counter while a newer change of it is being logged
-PERTURBS: BeginDelete
 BOUNDS: RouterStamps = TRUE, MaxSnapshots = 0, MaxRereads = 0
 
 --- FIND

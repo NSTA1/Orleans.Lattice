@@ -1,5 +1,5 @@
 # Pairs with DeletedAmountIsGone.
-MODULE: ReportIsDropped
+MODULE: CounterIsForgottenOnTheWay
 TARGET: DeletedAmountIsGone
 CLASS: Invariant
 SUMMARY: the router takes the counter off its list and does not delete it

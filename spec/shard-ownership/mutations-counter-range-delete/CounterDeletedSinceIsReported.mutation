@@ -6,7 +6,7 @@ SUMMARY: a counter that began anew after the delete is reported and deleted agai
 PERTURBS: Visit
 
 --- FIND
-r.ts > stamp /\ r.on < stamp
+r.ts > stamp /\ r.all < stamp
 --- REPLACE
 r.ts > stamp
 --- END

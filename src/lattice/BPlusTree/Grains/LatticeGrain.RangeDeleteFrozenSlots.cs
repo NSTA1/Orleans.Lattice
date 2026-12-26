@@ -9,11 +9,11 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// </summary>
 internal sealed partial class LatticeGrain
 {
-    /// <summary>One shard's walk: what it deleted, and the frozen slots its pages met.</summary>
-    private readonly record struct ShardRangeDeleteWalk(int Deleted, List<SealedSlotDeletes>? Frozen);
+    /// <summary>One shard's walk: what it deleted, the frozen slots its pages met, and the newer counters deleted after them (#7033).</summary>
+    private readonly record struct ShardRangeDeleteWalk(int Deleted, List<SealedSlotDeletes>? Frozen, int NewerDeleted);
 
     /// <summary>Every shard's walks of one pass together.</summary>
-    private readonly record struct RangeDeleteWalks(int Deleted, List<FrozenSlotReport>? Frozen);
+    private readonly record struct RangeDeleteWalks(int Deleted, List<FrozenSlotReport>? Frozen, int NewerDeleted);
 
     /// <summary>The frozen slots <paramref name="Shard"/> reported for one page.</summary>
     private readonly record struct FrozenSlotReport(int Shard, SealedSlotDeletes Slots);

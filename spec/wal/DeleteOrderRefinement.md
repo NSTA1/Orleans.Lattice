@@ -70,6 +70,10 @@ an older stamp, and a batch that the delete overlapped (#7057, #7006).
 | `BeginBatch` | A batch's prepare gets its stamp. | `BPlusLeafGrain.BeginLoggingPrepare`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left`. |
 | `BeginDelete(kind, t)` | A delete applies the batches whose end is on its way, gets its stamp and names what it found. One that finds nothing ends. | `BPlusLeafGrain.ApplyDecidedBatchesAsync`, then `BPlusLeafGrain.DeleteRangeCoreAsync` with `BPlusLeafGrain.ScopeOfRangeDelete`, or `BPlusLeafGrain.CommitDeleteAsync` with `BPlusLeafGrain.ScopeOfDelete`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left`, `BPlusLeafGrainTests.A_row_that_was_deleted_or_expired_before_a_range_delete_is_the_same_after_an_opening` and `BPlusLeafGrainTests.A_delete_removes_what_a_batch_had_committed_before_its_end_arrived`. |
 | `FromElsewhere(kind, t)` | A plain value, or a range delete with the keys it found, comes from another shard or region with its stamp. The leaf may have no row for it. | `BPlusLeafGrain.MergeManyAsync`. | Yes: `BPlusLeafGrainTests.What_arrives_after_a_range_delete_with_an_older_stamp_is_there_after_an_opening_too`. |
+| `Pin` | The router stamps a range delete, and sends it. | `LatticeGrain.IssueRangeDeleteStampAsync`. | Yes: `CounterBesideARangeDeleteIntegrationTests.An_increase_beside_a_range_delete_is_counted_without_what_was_deleted`. |
+| `Arrive(i)` | It arrives. A counter that is newer, or has a newer change that is being logged, stays, and is reported if it can hold what was there before. | `BPlusLeafGrain.DeleteRangeCoreAsync`, with `BPlusLeafGrain.OutlivesWithOlderAmounts` and `BPlusLeafGrain.IsNewerChangeBeingLogged`. | Yes: `BPlusLeafGrainTests.A_range_delete_reports_a_counter_that_was_increased_ahead_of_it`, `BPlusLeafGrainTests.A_range_delete_reports_a_counter_with_an_increase_that_is_being_logged` and `BPlusLeafGrainTests.A_range_delete_says_nothing_of_a_counter_that_began_anew_after_it`. |
+| `Follow(i)` | The router deletes the reported counter with a delete of its own. | `LatticeGrain.DeleteNewerCrdtKeysAsync`. | Yes: `LatticeGrainTests.DeleteRangeAsync_deletes_each_reported_counter_with_a_stamp_of_its_own`. |
+| `GiveUp(i)` | The caller has a timeout, and the router deletes no reported counter any more. | `LatticeGrain.RangeDeleteDeadline`. | Yes: `LatticeGrainTests.DeleteRangeAsync_deletes_no_reported_counter_for_a_caller_who_has_given_up`. |
 | `StoreRecord(i)` | The call's record is stored. | The append to the WAL shard. | Yes: `BPlusLeafGrainTests.Two_changes_count_in_either_order_in_the_log`. |
 | `LandChange(i)` | The change is added to what the row holds now, or is deleted if a newer delete has come between. | `BPlusLeafGrain.TakeWhatLandedMeanwhile` and `BPlusLeafGrain.IsDeletedWhileLogged`. | Yes: `BPlusLeafGrainTests.Two_changes_that_are_logged_at_the_same_time_both_count` and `BPlusLeafGrainTests.A_write_beside_a_delete_is_before_it_or_after_it`. |
 | `LandPut(i)` | The write reaches its row, unless that is newer. | `BPlusLeafGrain.StoreAdmittedEntry`. | Yes: `BPlusLeafGrainTests.A_write_beside_a_delete_is_before_it_or_after_it`, `BPlusLeafGrainTests.A_write_after_a_range_delete_stays` and `BPlusLeafGrainTests.A_write_with_a_stamp_from_before_a_range_delete_reads_the_same_after_an_opening`. |
@@ -100,12 +104,13 @@ an older stamp, and a batch that the delete overlapped (#7057, #7006).
 
 ## Deliberate abstraction gaps
 
-- **A delete that brings an older stamp along.** A range delete gets its stamp at the router. A
-  counter changed between that and the delete's arrival keeps the deleted amount, which is a known
-  issue (#7033). The variant `RouterStamp` has such deletes and checks only that an opening agrees.
-  It leaves out a delete that is older than a change being logged: there the leaf and an opening
-  can differ, which this model has found and which belongs to the same issue.
-  Production symbols: `BPlusLeafGrain.IsOutlivedByCrdtRow`.
+- **A delete that brings an older stamp along.** A range delete gets its stamp at the router, and a counter can be
+  changed before it arrives (#7033). The variant `OnTheWay` has one such delete, and the delete that follows it. The
+  variant `RouterStamp` has several with any older stamp, as they come from another region or with an idempotency
+  key, and checks only that an opening agrees: nobody follows those, and the old amount stays. How a counter
+  moves to another shard meanwhile is the subject of
+  [`CounterRangeDelete`](../shard-ownership/RefinementCounterRangeDelete.md).
+  Production symbols: `BPlusLeafGrain.OutlivesWithOlderAmounts`.
 - **One partition, read to its end.** Production reads several partitions and can be interrupted;
   [`DeferredReplayWork`](DeferredReplayWorkRefinement.md) has that. In the partition it reads last it
   applies range deletes where they stand, which is the easier order. It also applies a commit before

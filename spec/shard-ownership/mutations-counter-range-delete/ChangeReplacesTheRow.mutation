@@ -6,7 +6,7 @@ SUMMARY: an increase replaces what the counter held
 PERTURBS: Change
 
 --- FIND
-has |-> @.has \cup {n + 1}]]
+has |-> @.has \cup {n + 1},
 --- REPLACE
-has |-> {n + 1}]]
+has |-> {n + 1}, \* MUTATION
 --- END

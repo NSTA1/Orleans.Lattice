@@ -1,0 +1,12 @@
+# Pairs with TakesEffectOnce.
+MODULE: NothingIsTrustedAfterAnOpening
+TARGET: TakesEffectOnce
+CLASS: Invariant
+SUMMARY: after an opening the leaf reports every newer counter
+PERTURBS: Open
+
+--- FIND
+!.all = row[p].on]
+--- REPLACE
+!.all = 0] \* MUTATION
+--- END

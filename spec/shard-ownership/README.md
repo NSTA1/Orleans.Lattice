@@ -40,7 +40,9 @@ checks that an offline snapshot copies an atomic batch whole or not at all, whil
 ends and a leaf divides or is loaded again (see
 [`RefinementOfflineSnapshot.md`](RefinementOfflineSnapshot.md)). A twelfth,
 `ShardOwnershipCounterBase`, is the ninth with one more thing that travels with a counter: the newest
-delete under it (see [`RefinementCounterBase.md`](RefinementCounterBase.md)).
+delete under it (see [`RefinementCounterBase.md`](RefinementCounterBase.md)). A thirteenth, `CounterRangeDelete`,
+checks a counter that is increased while a range delete is on its way to it, and moves meanwhile (see
+[`RefinementCounterRangeDelete.md`](RefinementCounterRangeDelete.md)).
 
 ## Files
 
@@ -115,6 +117,12 @@ delete under it (see [`RefinementCounterBase.md`](RefinementCounterBase.md)).
 | [`FoldComparison.manifest.json`](FoldComparison.manifest.json) | Its manifest. |
 | [`mutations-fold-comparison/`](mutations-fold-comparison/) | Its mutation catalogue. |
 | [`RefinementFoldComparison.md`](RefinementFoldComparison.md) | Its refinement note. |
+| [`CounterRangeDelete.tla`](CounterRangeDelete.tla) | A counter, increased beside a range delete and moved to another shard: what a leaf reports, and who deletes it. |
+| [`CounterRangeDelete.cfg`](CounterRangeDelete.cfg) | Its TLC model: a split or a resize. |
+| [`CounterRangeDelete.Merge.cfg`](CounterRangeDelete.Merge.cfg) | A merge of two shards, whose range deletes visit both. |
+| [`CounterRangeDelete.manifest.json`](CounterRangeDelete.manifest.json) | Its manifest. |
+| [`mutations-counter-range-delete/`](mutations-counter-range-delete/) | Its mutation catalogue. |
+| [`RefinementCounterRangeDelete.md`](RefinementCounterRangeDelete.md) | Its refinement note. |
 | [`OfflineSnapshot.tla`](OfflineSnapshot.tla) | An offline snapshot of two shards beside an atomic batch: what it asks after the lock, and how it reads leaves that divide or are loaded again meanwhile. |
 | [`OfflineSnapshot.cfg`](OfflineSnapshot.cfg) | Its TLC model. |
 | [`OfflineSnapshot.manifest.json`](OfflineSnapshot.manifest.json) | Its manifest. |
@@ -497,6 +505,7 @@ standing mutation. The refinement notes record which are fixed.
 | #7108 | An offline snapshot copied the old row of a key whose leaf had divided while a batch on it was open, beside the batch's other new values: the prepare stays on the old leaf, and the copy did not look for it (found in a review, shown by a test). The module came after the fix and found a gap in it: a key that was deleted after the prepare could come back, if the delete moved between two calls to the old leaf (then shown by a test; fixed) | `PreparesAreNotRead`, `OnlyTheBoundIsCompared`, `OutdatedPrepareIsForgotten` |
 | #7111 | An offline snapshot copied each shard by the outcome a batch had at that moment, so one that committed in between was in half of the copy (found in a review, shown by a test). The module came after the fix and found a gap in it: the lock did not wait for batch writes that a shard had let in, so the snapshot could miss a batch (then shown by a test; fixed) | `EachShardAsksForItself`, `AnswerWithoutWaiting`, `LockDoesNotWaitForPrepares` |
 | #7053 | A range delete is undone by a copy that is joined shortly before the delete arrives (found by the counter module; fixed, except for copies of v10.6.0) | `RangeDeleteUnderAJoinedCopy`, `JoinTakesANewTime` |
+| #7033 | A counter that was increased while a range delete was on its way kept the deleted amount (found by reading; fixed, except for range deletes with a predicate, an idempotency key or a leaf that opens in the middle of a merge) | `NobodyIsToldOfTheCounter`, `CounterIsForgottenOnTheWay`, `CopyStandsOnADeleteItMissed` |
 | #7064 | A counter that another cluster had deleted came back in a tree that declares its kind of value, because a copy did not say what had been deleted under it (found by a leaf test; fixed) | `CopyKeepsItsBaseBack` |
 | #7078 | A deleted amount came back when a leaf opened after the deleted row had been cleaned up (found by reading; fixed) | `RemovalLeavesALiveRow`, `OthersRemovalDoesNotCount`, `RemovalForgetsItsStamp` |
 | #6981 | During a fold, or after one that was given up, a scan showed a deleted key, because the delete had not reached the survivor's copy (found by the range-delete module; fixed) | `DeleteNotMirrored`, `RangeDeleteNotMirrored`, `RepeatedWalkNotMirrored`, `GivenUpCopiesStayOpen` |
@@ -558,6 +567,8 @@ java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config ShardOwnershipCounte
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config FoldComparison.cfg FoldComparison.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config FoldComparison.Gap.cfg FoldComparison.tla
 java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config OfflineSnapshot.cfg OfflineSnapshot.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config CounterRangeDelete.cfg CounterRangeDelete.tla
+java -cp /path/to/tla2tools.jar tlc2.TLC -workers 2 -config CounterRangeDelete.Merge.cfg CounterRangeDelete.tla
 ```
 
 `-lncheck final` defers the liveness check to the end of the search, which is
@@ -608,3 +619,4 @@ TLC's own state counts.
 | `ShardOwnershipAdmission` | 6 | 2 | 26 | 38 | 32 | 2,000,815 |
 | `FoldComparison` | 4 | 1 | 14 | 29 | 17 | 19,264 |
 | `OfflineSnapshot` | 5 | 1 | 30 | 34 | 34 | 814,752 |
+| `CounterRangeDelete` | 5 | 0 | 12 | 20 | 15 | 8,879 |

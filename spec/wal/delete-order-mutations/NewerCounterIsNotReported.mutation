@@ -7,7 +7,7 @@ PERTURBS: Arrive
 BOUNDS: OnTheWay = TRUE, MaxSnapshots = 0, MaxRereads = 0
 
 --- FIND
-           newer == (Live(row["count"]) /\ row["count"].ts >= t /\ below < t) \/ NewerIsLogged(t)
+           newer == Live(row["count"]) /\ ((row["count"].ts >= t /\ below < t) \/ NewerIsLogged(t))
 --- REPLACE
            newer == FALSE \* MUTATION
 --- END

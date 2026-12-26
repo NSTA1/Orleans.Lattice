@@ -2415,6 +2415,8 @@ internal sealed partial class BPlusLeafGrain(
             (stamp, stampOriginal, stampCarried) = MintPreparedStamp(key);
         else
             stamp = AdvanceClockOrOverride();
+        if (!isPrepared && IsNewerChangeBeingLogged(key, stamp))
+            return new LeafDeleteResult { Split = recovered };
         using var beingLogged = isPrepared ? BeginLoggingPrepare(key) : null;
         using var deleteBeingLogged = isPrepared ? null : BeginLoggingDelete(key, endExclusive: null);
         var deletesCrdt = deleteBeingLogged is not null && IsCrdtRow(key);
@@ -2600,6 +2602,7 @@ internal sealed partial class BPlusLeafGrain(
         // removed from hydrated blocks earlier in this activation (#2841).
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
         List<string>? keysToDelete = null;
+        List<string>? newerCrdtKeys = null;
 
         // Keys past the range do not end the walk while a division that began inside
         // it is moving rows, lowest first: the moved ones are on the new sibling,
@@ -2634,6 +2637,13 @@ internal sealed partial class BPlusLeafGrain(
                 if (predicate is { } pred && !LatticePredicateEvaluator.Matches(lww.Value, pred, predicateFastPath))
                     continue;
                 var outlives = pinnedStamp is { } pinned && lww.Timestamp > pinned;
+                if (pinnedStamp is { } sent && (outlives || _changesBeingLogged is { Count: > 0 }) && OutlivesWithOlderAmounts(key, lww, sent))
+                {
+                    outlives = true;
+                    if (!isSealed)
+                        (newerCrdtKeys ??= []).Add(key);
+                }
+
                 if (isSealed)
                 {
                     var slot = ShardMap.GetVirtualSlot(key, sealedCount);
@@ -2654,7 +2664,7 @@ internal sealed partial class BPlusLeafGrain(
             // another region. A write that comes after it is still above it.
             if (pinnedStamp is { } passed && passed > state.State.Clock)
                 state.State.Clock = passed;
-            return new RangeDeleteResult { Deleted = 0, PastRange = pastRange, SealedSlots = SealedSlotDeletes.From(sealedCount, sealedSlots) };
+            return new RangeDeleteResult { Deleted = 0, PastRange = pastRange, SealedSlots = SealedSlotDeletes.From(sealedCount, sealedSlots), NewerCrdtKeys = newerCrdtKeys };
         }
 
         // step 0 (build) - HLC tick (or override), build tombstone, build
@@ -2776,6 +2786,7 @@ internal sealed partial class BPlusLeafGrain(
             PastRange = pastRange,
             MatchedKeys = predicate is null ? null : keysToDelete,
             Split = relocatedSplit,
+            NewerCrdtKeys = newerCrdtKeys,
         };
     }
 
@@ -4764,6 +4775,8 @@ internal sealed partial class BPlusLeafGrain(
             StoreHandedOver(key, incoming with { IsMigrated = true }, notes.KindOf(key), notes.DeleteUnder(key), notes.KnowsDeletesUnder(key, incoming.Timestamp));
             if (notes.CopyUnder(key) is { } copy && copy != default)
                 NoteCopyUnder(key, copy);
+            if (notes.StandOnlyOn?.TryGetValue(key, out var older) == true)
+                NoteWhatACopyStandsOn(key, older);
             if (notes.DeletesUnknownUpTo is null && SplitTransferScope.IsTransfer && !IsCrdtTree && !incoming.IsTombstone)
                 (_rowsWithoutNotes ??= new(StringComparer.Ordinal))[key] = incoming.Timestamp;
         }
@@ -5754,6 +5767,8 @@ internal sealed partial class BPlusLeafGrain(
                     }
 
                     NoteWhatTheCopySaid(key, isTold);
+                    if (isTold)
+                        NoteWhatACopyStandsOn(key, notes.DeleteUnder(key) ?? default);
                 }
             }
         }

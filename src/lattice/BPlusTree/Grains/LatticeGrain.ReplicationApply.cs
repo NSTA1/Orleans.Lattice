@@ -399,7 +399,7 @@ internal sealed partial class LatticeGrain
             {
                 var shard = grainFactory.GetGrain<IShardRootGrain>($"{routing.PhysicalTreeId}/{shards[i]}");
                 tasks[i] = DrainShardRangeDeleteAsync(
-                    shard, startInclusive, endExclusive, predicate: null, ticket: null, CancellationToken.None);
+                    shard, startInclusive, endExclusive, predicate: null, ticket: null, newerKeys: null, CancellationToken.None);
             }
 
             try

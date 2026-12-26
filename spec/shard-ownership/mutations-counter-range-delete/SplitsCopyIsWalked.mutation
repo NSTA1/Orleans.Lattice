@@ -1,0 +1,14 @@
+# Pairs with OnlyAMergeHasMarks.
+MODULE: SplitsCopyIsWalked
+TARGET: OnlyAMergeHasMarks
+CLASS: Invariant
+SUMMARY: a range delete visits the new shard of a split before that serves the key
+PERTURBS: Visit
+
+--- FIND
+    /\ p = serving \/ CopyIsWalked
+
+--- REPLACE
+    \* MUTATION
+
+--- END

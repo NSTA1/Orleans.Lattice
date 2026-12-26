@@ -3011,6 +3011,7 @@ internal sealed partial class BPlusLeafGrain
                     anyFreshStamp = true;
                 }
 
+                using var changeBeingLogged = joins ? BeginLoggingChange(kvp.Key, keyStamp) : default;
                 WalRecord? backstopEntry = null;
                 long backstopOffset = -1;
                 // A division may have taken this key while an earlier one was being logged.

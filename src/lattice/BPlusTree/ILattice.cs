@@ -514,13 +514,15 @@ public interface ILattice : IGrainWithStringKey
     /// While a shard split or merge is moving keys, the number can be wrong for the keys it moves:
     /// some may be counted twice or not at all.
     /// <para>
-    /// A value written at the same time as the delete either stays or is deleted with the range.
+    /// A value written at the same time as the delete either stays or is deleted with the range. A counter or other
+    /// CRDT value that is changed meanwhile is deleted with the change, or holds only what came later. A delete under
+    /// an idempotency key leaves such a value alone, with what was in it before.
     /// </para>
     /// </summary>
     /// <exception cref="TimeoutException">
     /// The tree's shards were still being split or merged after the delete's budget for that
-    /// ran out, or the call timed out. Part of the range may have been deleted. Repeating the
-    /// call is safe.
+    /// ran out, or the call timed out. Part of the range may have been deleted, and a delete that is
+    /// on its way can still take effect. Repeating the call is safe.
     /// </exception>
     Task<int> DeleteRangeAsync(string startInclusive, string endExclusive, CancellationToken cancellationToken = default);
 

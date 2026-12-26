@@ -177,7 +177,7 @@ whole log.
   `SnapshotProjectionFolder.ApplyTombstoneReap`, `LatticeOptions.TombstoneGracePeriod`.
 - **A range delete on its way.** It takes its stamp first and reaches a shard later. What is
   written there in between has a newer stamp and is not removed. For an increase that is
-  #7033. For a copy that is joined it is #7053: the joined row gets a new stamp in
+  #7033, which [`CounterRangeDelete`](RefinementCounterRangeDelete.md) has. For a copy that is joined it is #7053: the joined row gets a new stamp in
   `BPlusLeafGrain.TryJoinMigratedCrdtRow`, so old amounts outlive the delete. The model lets
   neither happen while a range delete is on its way to that shard. `RangeDeleteUnderAJoinedCopy`
   shows #7053.

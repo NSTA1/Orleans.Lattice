@@ -4,6 +4,7 @@ TARGET: LaterChangesStay
 CLASS: Invariant
 SUMMARY: the copy deletes its newer row itself
 PERTURBS: Visit
+BOUNDS: CopyIsWalked = TRUE
 
 --- FIND
        IN  /\ row' = IF r.has # {} /\ r.ts < stamp THEN [row EXCEPT ![p] = Tomb(stamp)] ELSE row

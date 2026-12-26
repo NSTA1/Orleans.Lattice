@@ -6,7 +6,8 @@ SUMMARY: two rows are joined without a look at the deletes under them
 PERTURBS: Copy
 
 --- FIND
-{c \in a.has \cup b.has : ts[c] > on}
+row' = [row EXCEPT !["copy"] = Joined(@, row["owner"])]
 --- REPLACE
-a.has \cup b.has
+row' = [row EXCEPT !["copy"] = \* MUTATION
+                                [Joined(@, row["owner"]) EXCEPT !.has = @ \cup row["copy"].has]]
 --- END

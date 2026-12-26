@@ -1,5 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using NSubstitute;
+using Orleans.Configuration;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
@@ -35,14 +37,21 @@ public partial class LatticeGrainTests
 
         /// <summary>The page a shard answers a walk with; one deleted key when it is absent.</summary>
         public Dictionary<int, ShardRangeDeletePage> Pages { get; } = [];
+
+        /// <summary>How a shard answers the delete of one key. Nobody asks for one unless a page reports a counter.</summary>
+        public Func<int, string, Task<bool>> DeleteKey { get; set; } = static (_, key) => throw new AssertionException($"{key} is deleted by itself");
     }
 
-    private static PassRig CreatePassRig(Func<int, int[]> owners)
+    private static PassRig CreatePassRig(Func<int, int[]> owners, TimeSpan? responseTimeout = null)
     {
         var gate = Substitute.For<IWalAppendFenceGate>();
         gate.IsOpen.Returns(true);
         var (grain, factory) = CreateGrain(
-            PassTree, activationServices: new ServiceCollection().AddSingleton(gate).BuildServiceProvider());
+            PassTree,
+            activationServices: new ServiceCollection()
+                .AddSingleton(gate)
+                .AddSingleton(Options.Create(new SiloMessagingOptions { ResponseTimeout = responseTimeout ?? TimeSpan.FromSeconds(30) }))
+                .BuildServiceProvider());
         var rig = new PassRig { Grain = grain, Owners = owners };
 
         factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).GetShardMapAsync(PassTree).Returns(_ =>
@@ -67,12 +76,13 @@ public partial class LatticeGrainTests
             var shard = Substitute.For<IShardRootGrain>();
             shard.GetRangeClockBoundedAsync("b", "d").Returns(_ =>
                 new ShardRangeClockPage { MaxClock = rig.Clocks.GetValueOrDefault(index) });
-            shard.DeleteRangeBoundedStampedAsync("b", "d", null, Arg.Any<RangeDeleteFenceTicket>()).Returns(_ =>
+            shard.DeleteRangeBoundedStampedAsync("b", "d", Arg.Any<LatticePredicateNode?>(), Arg.Any<RangeDeleteFenceTicket>()).Returns(_ =>
             {
                 rig.Steps.Add("walk " + index);
                 rig.Stamps.Add(LatticeHlcOverrideContext.Current!.Value);
                 return rig.Pages.TryGetValue(index, out var page) ? page : new ShardRangeDeletePage { Deleted = 1 };
             });
+            shard.DeleteAsync(Arg.Any<string>()).Returns(call => rig.DeleteKey(index, call.ArgAt<string>(0)));
             factory.GetGrain<IShardRootGrain>($"{PassTree}/{index}", Arg.Any<string>()).Returns(shard);
         }
 
