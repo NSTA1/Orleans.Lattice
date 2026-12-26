@@ -48,7 +48,7 @@ internal static class ReplicationReseedResponder
             if (status.SourceClusterId is null && autoBootstrap)
             {
                 logger.LogWarning(
-                    "Tree '{TreeName}': sender '{Source}' lost records to a WAL trim before shipping them and withholds saga "
+                    "Tree '{TreeName}': sender '{Source}' cannot send this receiver all of its log and withholds saga "
                     + "records until this receiver re-seeds past export epoch {Epoch}; starting a bootstrap.",
                     treeName, sourceClusterId, reseedAfterEpoch);
             }

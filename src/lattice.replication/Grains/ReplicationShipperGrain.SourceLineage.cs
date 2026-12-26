@@ -128,6 +128,19 @@ internal sealed partial class ReplicationShipperGrain
     /// </summary>
     private async Task ForceSourceLineageGapAsync(int partitions)
     {
+        var epoch = await ShipOnlyWhatComesNextAsync(partitions);
+        Logger.LogWarning(
+            "{Context}: the source tree's lineage changed to {Lineage}; records the bound log held at the change are not "
+            + "shipped, and the peer must be re-seeded from a snapshot export after epoch {Epoch}.",
+            LogContext, state.State.BoundSourceLineage, epoch);
+    }
+
+    /// <summary>
+    /// Nothing the bound log holds now is shipped any more, and the peer has to take a snapshot from an export
+    /// after the returned epoch, which contains it.
+    /// </summary>
+    private async Task<long> ShipOnlyWhatComesNextAsync(int partitions)
+    {
         var next = await ReadNextSequencesAsync(partitions);
         var boundary = state.State.SourceLineageBoundary;
         boundary.Clear();
@@ -136,26 +149,19 @@ internal sealed partial class ReplicationShipperGrain
             boundary[p] = next[p];
         }
 
-        long epoch;
         if (!ReseedRequired)
         {
-            epoch = await TakePeerOffLogAsync();
+            return await TakePeerOffLogAsync();
         }
-        else
+
+        var epoch = await _grainFactory.GetGrain<IReplicationExportEpochGrain>(_treeName).GetAsync();
+        if (state.State.ReseedRequiredEpoch is { } marker && epoch > marker)
         {
-            epoch = await _grainFactory.GetGrain<IReplicationExportEpochGrain>(_treeName).GetAsync();
-            if (state.State.ReseedRequiredEpoch is { } marker && epoch > marker)
-            {
-                state.State.ReseedRequiredEpoch = epoch;
-            }
-
-            await state.WriteStateAsync();
+            state.State.ReseedRequiredEpoch = epoch;
         }
 
-        Logger.LogWarning(
-            "{Context}: the source tree's lineage changed to {Lineage}; records the bound log held at the change are not "
-            + "shipped, and the peer must be re-seeded from a snapshot export after epoch {Epoch}.",
-            LogContext, state.State.BoundSourceLineage, epoch);
+        await state.WriteStateAsync();
+        return epoch;
     }
 
     /// <summary>Whether <paramref name="sequence"/> of <paramref name="partition"/> is below the binding's lineage boundary.</summary>
