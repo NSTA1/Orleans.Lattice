@@ -35,7 +35,7 @@ public sealed class BulkAppendDuringShardMoveIntegrationTests
         {
             var entries = Enumerable.Range(chunk * 50, 50).Select(i => new KeyValuePair<string, byte[]>($"k{i:D5}", value)).ToList();
             if (write == Write.BulkAppend)
-                await tree.BulkAppendChunkAsync($"chunk-{chunk}", entries);
+                await AppendAsync(tree, $"chunk-{chunk}", entries);
             else
                 await tree.SetManyAsync(entries);
             chunk++;
@@ -90,6 +90,23 @@ public sealed class BulkAppendDuringShardMoveIntegrationTests
             Assert.That(scanned, Is.EqualTo(expected), "the scan");
             Assert.That(count, Is.EqualTo(expected.Count), "the count");
         });
+    }
+
+    /// <summary>Repeats an append that is refused because a divided leaf is not linked yet, as its message asks.</summary>
+    private static async Task AppendAsync(ILattice tree, string operationId, List<KeyValuePair<string, byte[]>> entries)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                await tree.BulkAppendChunkAsync(operationId, entries);
+                return;
+            }
+            catch (InvalidOperationException) when (attempt < 10)
+            {
+                await Task.Delay(200);
+            }
+        }
     }
 
     private sealed class ByteLimit : ISiloConfigurator

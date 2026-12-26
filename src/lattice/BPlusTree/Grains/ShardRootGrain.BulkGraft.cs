@@ -137,6 +137,7 @@ internal sealed partial class ShardRootGrain
         var moved = graft with { ExistingRightmostLeafId = next };
         if (state.State.PendingBulkGraft?.OperationId == graft.OperationId)
         {
+            NoteStructuralRoutingChange(); // #5876
             state.State.PendingBulkGraft = moved;
             await WriteShardStateAsync();
         }
@@ -287,6 +288,7 @@ internal sealed partial class ShardRootGrain
         }
         catch
         {
+            NoteStructuralRoutingChange(); // #5876
             state.State.PendingBulkGraft = graft;
             throw;
         }

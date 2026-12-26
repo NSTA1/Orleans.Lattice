@@ -230,7 +230,7 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
         Assert.That(h.State.State.LastCompletedBulkOperationId, Is.EqualTo("op"));
     }
 
-    /// <summary>Writes interleave, so a second one can still be completing a graft whose append has long ended.</summary>
+    /// <summary>Batch writes interleave, so one can still be completing a graft whose append has long ended.</summary>
     [Test]
     public async Task A_slow_second_completion_does_not_remove_the_stored_graft_of_a_later_append()
     {

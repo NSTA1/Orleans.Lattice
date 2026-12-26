@@ -1273,7 +1273,6 @@ internal sealed partial class ShardRootGrain
         }
 
         phase = AwaitDiagnostics.MarkPhaseMilliseconds("bulk.append.ms.seed", phase);
-        NoteStructuralRoutingChange(); // #5876
         var graft = new PendingBulkGraft
         {
             OperationId = operationId,
@@ -1281,6 +1280,7 @@ internal sealed partial class ShardRootGrain
             NewLeaves = graftEntries,
             RootWasLeaf = state.State.RootIsLeaf,
         };
+        NoteStructuralRoutingChange(); // #5876
         state.State.PendingBulkGraft = graft;
         await WriteShardStateAsync();
 
@@ -1793,7 +1793,7 @@ internal sealed partial class ShardRootGrain
         // is left for the run's fence (epic #5605, member 3).
         await FinishBulkSwitchAsync(graft.OperationId, newLeafIds, relocated: readFrontier is not null, closeNow: false, readFrontier, applyHint: false);
 
-        // Writes interleave, and one can have completed this graft too while this call was slower. The stored graft is
+        // Batch writes interleave, and one can have completed this graft too while this call was slower. The stored graft is
         // then a later append's, or none.
         if (state.State.PendingBulkGraft?.OperationId == graft.OperationId)
         {
