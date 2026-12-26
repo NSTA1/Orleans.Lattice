@@ -427,12 +427,11 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
         // node and corrupt the level invariant.
         var mid = h.AddInternal(childrenAreLeaves: true);
         var root = h.AddInternal(childrenAreLeaves: false, child: mid);
-        h.Internal(root).GetRightmostChildWithMetadataAsync().Returns(Task.FromResult((mid, false)));
         h.State.State.RootNodeId = root;
 
         await h.Grain.BulkAppendAsync("op-1", Pairs(1));
 
-        await h.Internal(root).Received().GetRightmostChildWithMetadataAsync();
+        await h.Internal(root).Received().GetRoutingTableAsync();
         await h.Internal(root).DidNotReceive().AreChildrenLeavesAsync();
         await h.Internal(mid).Received().AcceptSplitAsync(Arg.Any<string>(), Arg.Any<GrainId>());
         await h.Internal(root).DidNotReceive().AcceptSplitAsync(Arg.Any<string>(), Arg.Any<GrainId>());

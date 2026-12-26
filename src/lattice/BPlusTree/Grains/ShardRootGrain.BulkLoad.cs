@@ -1280,6 +1280,7 @@ internal sealed partial class ShardRootGrain
             NewLeaves = graftEntries,
             RootWasLeaf = state.State.RootIsLeaf,
         };
+        _linkedGraft = null;
         NoteStructuralRoutingChange(); // #5876
         state.State.PendingBulkGraft = graft;
         await WriteShardStateAsync();
@@ -1681,115 +1682,7 @@ internal sealed partial class ShardRootGrain
             await ApplyBulkBirthHintAsync(graft.OperationId, newLeafIds, readFrontier);
         }
 
-        // Hoisted out of the per-entry loop: a single Stack<GrainId> is reused
-        // across every entry in graft.NewLeaves via Clear() (which preserves
-        // the backing array). This eliminates ~152 B of per-entry transient
-        // allocation (24 B Stack header + ~128 B GrainId[4] backing on first
-        // Push) on the steady-state non-RootIsLeaf branch. The Stack is
-        // unused on the RootIsLeaf early-continue branch.
-        var path = new Stack<GrainId>();
-
-        foreach (var entry in graft.NewLeaves)
-        {
-            if (state.State.RootIsLeaf)
-            {
-                // Rare branch: only the very first entry of the very first
-                // graft on a flat-tree shard hits this; PromoteRootAsync
-                // persists the SplitResult via state.PendingPromotion, so
-                // the allocation is required here.
-                var splitResult = new SplitResult
-                {
-                    PromotedKey = entry.SeparatorKey,
-                    NewSiblingId = entry.LeafId,
-                    ChildIsLeaf = true,
-                };
-                await PromoteRootAsync(splitResult);
-                continue;
-            }
-
-            path.Clear();
-            var currentId = state.State.RootNodeId!.Value;
-
-            while (true)
-            {
-                var node = grainFactory.GetGrain<IBPlusInternalGrain>(currentId);
-                path.Push(currentId);
-
-                // One call per level: the rightmost child and the leaf-level flag
-                // come back together instead of as two round trips.
-                var (rightmostChild, childrenAreLeaves) = await node.GetRightmostChildWithMetadataAsync();
-                if (childrenAreLeaves)
-                    break;
-
-                currentId = rightmostChild;
-            }
-
-            // Track the pending promoted (key, child) as locals instead of
-            // boxing them in a SplitResult instance. The vast majority of
-            // entries trigger a leaf split that the parent internal absorbs
-            // without re-splitting, so pendingHasValue flips false on the
-            // first null return from AcceptSplitAsync. The class allocation
-            // is only paid in the very rare case where the root itself
-            // needs to split (caught by the `if (pendingHasValue)` tail).
-            //
-            // pendingChildIsLeaf tracks the node-type of pendingChild as it
-            // bubbles up: it starts as `true` (the graft-supplied leaf id)
-            // and flips to `false` as soon as an internal-parent's
-            // AcceptSplitAsync returns a non-null bubble (whose NewSiblingId
-            // is the freshly-split internal sibling). This value is stamped
-            // into the final PromoteRootAsync's SplitResult so the
-            // CompletePromotionAsync seam can dispatch SeedChildParentAsync
-            // through IBPlusLeafGrain or IBPlusInternalGrain without
-            // re-reading the (potentially raced) RootIsLeaf flag.
-            var pendingKey = entry.SeparatorKey;
-            var pendingChild = entry.LeafId;
-            var pendingChildIsLeaf = true;
-            var pendingHasValue = true;
-            var levelsAccepted = 0;
-            while (pendingHasValue && path.Count > 0)
-            {
-                var parentId = path.Pop();
-                var parent = grainFactory.GetGrain<IBPlusInternalGrain>(parentId);
-                var bubble = await parent.AcceptSplitAsync(pendingKey, pendingChild);
-                InvalidateRoutingTable(parentId);
-                levelsAccepted++;
-                if (bubble is null)
-                {
-                    pendingHasValue = false;
-                }
-                else if (bubble.Additional is not null || bubble.Forwarded)
-                {
-                    // More than one division at this level (a parent that
-                    // completed an interrupted split on accepting): link every
-                    // one by descent rather than carrying only the first up
-                    // this path and dropping the rest (issue #3523).
-                    await LinkSplitAsync(bubble, levelsAccepted);
-                    pendingHasValue = false;
-                }
-                else
-                {
-                    pendingKey = bubble.PromotedKey;
-                    pendingChild = bubble.NewSiblingId;
-                    pendingChildIsLeaf = bubble.ChildIsLeaf;
-                }
-            }
-
-            if (pendingHasValue)
-            {
-                // Every level on the path divided, so the division is of the
-                // root: a sibling levelsAccepted internal levels tall, which the
-                // link wraps under a new root (or, were the root deeper by now,
-                // links at the parent a descent finds).
-                await LinkSplitAsync(
-                    new SplitResult
-                    {
-                        PromotedKey = pendingKey,
-                        NewSiblingId = pendingChild,
-                        ChildIsLeaf = pendingChildIsLeaf,
-                    },
-                    levelsAccepted);
-            }
-        }
+        await LinkGraftedLeavesAsync(graft);
 
         // The appended leaves are routable, and already read from the birth hint when the
         // relocation above moved every row they own whose records predate it; the switch

@@ -273,6 +273,104 @@ internal sealed partial class ShardRootGrain
     private InvalidOperationException CreateHeldGraftRefusal(PendingBulkGraft graft) => new(
         $"Shard {MyShardIndex} of tree '{TreeId}' could not complete an interrupted division of leaf {graft.ExistingRightmostLeafId}, so bulk append '{graft.OperationId}' is not attached yet. The next operation on the shard retries it.");
 
+    /// <summary>The operation whose graft this activation has linked completely.</summary>
+    private string? _linkedGraft;
+
+    /// <summary>
+    /// Links the leaves of <paramref name="graft"/> to their parents, each at the one that covers its keys. That need
+    /// not be the last one: a batch write beside the append can link halves of later leaves first, and it completes the
+    /// graft too, as does the next call when the append broke off. The parents can have divided since (issue #7125).
+    /// </summary>
+    /// <remarks>
+    /// Nothing else links under the gate, so a parent serves until it divides or a leaf lies beyond its range: a usual
+    /// append goes down the tree once. A leaf that is linked already is handed to its parent again, which gives it its
+    /// parent pointer if the pass before stopped in between.
+    /// </remarks>
+    private async Task LinkGraftedLeavesAsync(PendingBulkGraft graft)
+    {
+        using var routingMutation = EnterRoutingMutation();
+        await _splitLinkGate.WaitAsync().ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext);
+        try
+        {
+            // Another call has linked them, or has completed the append, while this one waited.
+            if (_linkedGraft == graft.OperationId || state.State.PendingBulkGraft?.OperationId != graft.OperationId)
+            {
+                return;
+            }
+
+            GraftParent? parent = null;
+            foreach (var entry in graft.NewLeaves)
+            {
+                if (RootIsLeafTyped)
+                {
+                    await LinkSplitLockedAsync(
+                        new SplitResult { PromotedKey = entry.SeparatorKey, NewSiblingId = entry.LeafId, ChildIsLeaf = true }, 0);
+                    continue;
+                }
+
+                if (parent is not { } known || known.FirstChild == entry.LeafId
+                    || (known.HighKeyExclusive is { } high && string.CompareOrdinal(entry.SeparatorKey, high) >= 0))
+                {
+                    parent = known = await FindGraftParentAsync(entry.SeparatorKey);
+                }
+
+                // A parent keeps its first leaf without a key, so it would not recognise it and would enter it twice.
+                if (known.LeadsToFirstChild && known.FirstChild == entry.LeafId)
+                {
+                    continue;
+                }
+
+                var divided = await ResolveInternalGrain(known.Id).AcceptSplitAsync(entry.SeparatorKey, entry.LeafId);
+                InvalidateRoutingTable(known.Id);
+                if (divided is not null)
+                {
+                    await LinkSplitLockedAsync(divided, 1);
+                    parent = null;
+                }
+            }
+
+            _linkedGraft = graft.OperationId;
+        }
+        finally
+        {
+            _inFlightChildLinks.Clear();
+            _splitLinkGate.Release();
+        }
+    }
+
+    /// <summary>
+    /// A parent of leaves: its first leaf, the key from which on another parent takes over, and whether the key it was
+    /// looked up for leads to its first leaf.
+    /// </summary>
+    private readonly record struct GraftParent(GrainId Id, GrainId FirstChild, string? HighKeyExclusive, bool LeadsToFirstChild);
+
+    /// <summary>The parent whose range covers <paramref name="key"/>, read from the parents themselves.</summary>
+    private async Task<GraftParent> FindGraftParentAsync(string key)
+    {
+        string? high = null;
+        var current = state.State.RootNodeId!.Value;
+        for (var level = 0; level < MaxTreeDescentLevels; level++)
+        {
+            var table = await ResolveInternalGrain(current).GetRoutingTableAsync();
+            var next = Array.FindIndex(table.SeparatorKeys, 1, separator => string.CompareOrdinal(key, separator) < 0);
+            var child = table.ChildIds[next < 0 ? ^1 : next - 1];
+            high = LowerBound(high, table.HighKeyExclusive);
+            if (table.ChildrenAreLeaves && IsLeafGrainId(child))
+            {
+                return new GraftParent(current, table.ChildIds[0], high, child == table.ChildIds[0]);
+            }
+
+            high = LowerBound(high, next < 0 ? null : table.SeparatorKeys[next]);
+            current = child;
+        }
+
+        throw new InvalidOperationException(
+            $"Shard {MyShardIndex} of tree '{TreeId}' found no parent for key '{key}' within {MaxTreeDescentLevels} levels; the tree may be damaged.");
+
+        static string? LowerBound(string? one, string? other) =>
+            one is null || (other is not null && string.CompareOrdinal(other, one) < 0) ? other : one;
+    }
+
     private async Task GiveUpBulkGraftAsync(PendingBulkGraft graft)
     {
         if (state.State.PendingBulkGraft?.OperationId != graft.OperationId)

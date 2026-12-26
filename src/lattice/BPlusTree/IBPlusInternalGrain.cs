@@ -82,7 +82,8 @@ internal interface IBPlusInternalGrain : IGrainWithGuidKey
     /// </summary>
     /// <remarks>
     /// Marked <see cref="Orleans.Concurrency.AlwaysInterleaveAttribute"/> per U9p step
-    /// 8c-c-iv-c2-vi. Single synchronous tuple read.
+    /// 8c-c-iv-c2-vi. Single synchronous tuple read. Nothing here calls it any more (issue #7125);
+    /// a shard root on 10.6.0 does, so it stays.
     /// </remarks>
     [AlwaysInterleave]
     Task<(GrainId ChildId, bool ChildrenAreLeaves)> GetRightmostChildWithMetadataAsync();
