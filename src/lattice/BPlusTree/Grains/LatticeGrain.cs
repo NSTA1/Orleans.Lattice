@@ -4232,20 +4232,7 @@ internal sealed partial class LatticeGrain(
         if (keyFilter is not null)
             return await CountUnderFilterAsync(null, null, keyFilter, cancellationToken);
 
-        try
-        {
-            return await CountAsyncCore(cancellationToken);
-        }
-        catch (StaleTreeRoutingException) when (TryInvalidateStaleAlias())
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return await CountAsyncCore(cancellationToken);
-        }
-        catch (InvalidOperationException ex) when (TryInvalidateStaleAlias(ex))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return await CountAsyncCore(cancellationToken);
-        }
+        return await CountAcrossSwitchAsync(() => CountAsyncCore(cancellationToken), cancellationToken);
     }
 
     public async Task<int> CountAsync(string? startInclusive, string? endExclusive, CancellationToken cancellationToken = default)
@@ -4261,20 +4248,7 @@ internal sealed partial class LatticeGrain(
         if (keyFilter is not null)
             return await CountUnderFilterAsync(startInclusive, endExclusive, keyFilter, cancellationToken);
 
-        try
-        {
-            return await RangedCountAsyncCore(startInclusive, endExclusive, cancellationToken);
-        }
-        catch (StaleTreeRoutingException) when (TryInvalidateStaleAlias())
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return await RangedCountAsyncCore(startInclusive, endExclusive, cancellationToken);
-        }
-        catch (InvalidOperationException ex) when (TryInvalidateStaleAlias(ex))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return await RangedCountAsyncCore(startInclusive, endExclusive, cancellationToken);
-        }
+        return await CountAcrossSwitchAsync(() => RangedCountAsyncCore(startInclusive, endExclusive, cancellationToken), cancellationToken);
     }
 
     /// <summary>
@@ -4816,20 +4790,7 @@ internal sealed partial class LatticeGrain(
         // authorized caller is refused rather than shown real (or zero-padded)
         // counts, so no structural information leaks across the authz boundary.
         await EnforceUniformRangeReadAsync(null, null, cancellationToken);
-        try
-        {
-            return await CountPerShardAsyncCore(cancellationToken);
-        }
-        catch (StaleTreeRoutingException) when (TryInvalidateStaleAlias())
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return await CountPerShardAsyncCore(cancellationToken);
-        }
-        catch (InvalidOperationException ex) when (TryInvalidateStaleAlias(ex))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            return await CountPerShardAsyncCore(cancellationToken);
-        }
+        return await CountAcrossSwitchAsync(() => CountPerShardAsyncCore(cancellationToken), cancellationToken);
     }
 
     private async Task<IReadOnlyList<int>> CountPerShardAsyncCore(CancellationToken cancellationToken)

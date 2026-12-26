@@ -94,7 +94,7 @@ public sealed class ResizeFenceRefusedCallIntegrationTests
     {
         var (tree, treeId, _) = await CreateAsync();
         await CloseAllButOneShardAsync(tree, treeId);
-        FenceHold.CountScans(treeId);
+        FenceHold.CountCalls(treeId, "GetSorted");
 
         var scan = Task.Run(async () =>
         {
@@ -106,13 +106,41 @@ public sealed class ResizeFenceRefusedCallIntegrationTests
         var clock = Stopwatch.StartNew();
         await Task.WhenAny(scan, Task.Delay(TimeSpan.FromSeconds(3)));
         Assert.That(scan.IsCompleted, Is.False, "the closed shards have to hold the scan");
-        var calls = FenceHold.Scans;
+        var calls = FenceHold.Calls;
 
         TestContext.Out.WriteLine($"{calls} calls in {clock.Elapsed.TotalSeconds:F1} s");
         Assert.That(calls, Is.LessThanOrEqualTo((9 + (int)Math.Ceiling(clock.Elapsed.TotalSeconds)) * Shards));
 
         FenceHold.Release();
         Assert.That(await scan.WaitAsync(TimeSpan.FromSeconds(60)), Is.EqualTo(40));
+    }
+
+    public enum Count { Tree, Range, PerShard }
+
+    /// <summary>A count failed with an internal exception after its second refusal (issue #7024).</summary>
+    [Test]
+    public async Task A_count_that_starts_on_a_half_closed_copy_waits_for_the_new_one([Values] Count count)
+    {
+        var (tree, treeId, _) = await CreateAsync();
+        await CloseAllButOneShardAsync(tree, treeId);
+        FenceHold.CountCalls(treeId, "Count");
+
+        var counting = Task.Run(async () => count switch
+        {
+            Count.Tree => await tree.CountAsync(),
+            Count.Range => await tree.CountAsync("filler-010", "filler-030"),
+            _ => (await tree.CountPerShardAsync()).Sum(),
+        });
+        var clock = Stopwatch.StartNew();
+        await Task.WhenAny(counting, Task.Delay(TimeSpan.FromSeconds(3)));
+        Assert.That(counting.IsCompleted, Is.False, $"the closed shards have to hold the count: {counting.Exception?.InnerException?.Message}");
+        var calls = FenceHold.Calls;
+
+        TestContext.Out.WriteLine($"{calls} calls in {clock.Elapsed.TotalSeconds:F1} s");
+        Assert.That(calls, Is.LessThanOrEqualTo((9 + (int)Math.Ceiling(clock.Elapsed.TotalSeconds)) * Shards));
+
+        FenceHold.Release();
+        Assert.That(await counting.WaitAsync(TimeSpan.FromSeconds(60)), Is.EqualTo(count == Count.Range ? 20 : 40));
     }
 
     private async Task<(ILattice Tree, string TreeId, ILatticeRegistry Registry)> CreateAsync()
@@ -168,7 +196,8 @@ public sealed class ResizeFenceRefusedCallIntegrationTests
         private static TaskCompletionSource _released = NewSource();
         private static string? _shard;
         private static string? _counted;
-        private static int _scans;
+        private static string _countedMethods = "";
+        private static int _calls;
 
         private static TaskCompletionSource NewSource() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
@@ -181,19 +210,20 @@ public sealed class ResizeFenceRefusedCallIntegrationTests
             Volatile.Write(ref _shard, shard);
         }
 
-        internal static int Scans => Volatile.Read(ref _scans);
+        internal static int Calls => Volatile.Read(ref _calls);
 
-        internal static void CountScans(string treeId)
+        internal static void CountCalls(string treeId, string methods)
         {
-            Volatile.Write(ref _scans, 0);
+            Volatile.Write(ref _calls, 0);
+            Volatile.Write(ref _countedMethods, methods);
             Volatile.Write(ref _counted, treeId);
         }
 
         internal static void OnCall(string? method, string? shard)
         {
-            if (Volatile.Read(ref _counted) is { } treeId && method?.StartsWith("GetSorted", StringComparison.Ordinal) == true
+            if (Volatile.Read(ref _counted) is { } treeId && method?.StartsWith(Volatile.Read(ref _countedMethods), StringComparison.Ordinal) == true
                 && shard?.StartsWith($"{treeId}/", StringComparison.Ordinal) == true)
-                Interlocked.Increment(ref _scans);
+                Interlocked.Increment(ref _calls);
         }
 
         internal static void Release()

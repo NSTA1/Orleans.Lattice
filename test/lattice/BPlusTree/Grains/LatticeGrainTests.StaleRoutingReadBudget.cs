@@ -125,4 +125,32 @@ public partial class LatticeGrainTests
 
         AssertBoundedAndPaced(started.Elapsed, CallsTo(shard, nameof(IShardRootGrain.GetManyAsync)));
     }
+
+    /// <summary>
+    /// A count waits as long as a point read, with longer pauses, because each attempt counts every
+    /// shard that still answers. It then ends in an exception a caller can catch (issue #7024).
+    /// </summary>
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task CountAsync_gives_up_with_a_timeout_that_names_the_refusal_and_paces_its_attempts(bool wholeCopyRefuses)
+    {
+        const string treeId = "stale-forever-count";
+        var (grain, shard) = CreatePermanentlyStaleGrain(treeId);
+        Exception Refusal() => wholeCopyRefuses
+            ? new StaleTreeRoutingException { LogicalTreeId = treeId, StalePhysicalTreeId = treeId }
+            : Stale();
+        shard.CountBoundedAsync(Arg.Any<string?>(), Arg.Any<string?>()).Returns<Task<ShardCountPage>>(_ => throw Refusal());
+        shard.CountForSlotsBoundedAsync(Arg.Any<int[]>(), Arg.Any<int>(), Arg.Any<string?>(), Arg.Any<string?>())
+            .Returns<Task<ShardCountPage>>(_ => throw Refusal());
+
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        Assert.That(
+            async () => await grain.CountAsync(),
+            Throws.InstanceOf<TimeoutException>().With.InnerException.InstanceOf(Refusal().GetType()));
+        started.Stop();
+
+        AssertBoundedAndPaced(
+            started.Elapsed,
+            CallsTo(shard, nameof(IShardRootGrain.CountBoundedAsync)) + CallsTo(shard, nameof(IShardRootGrain.CountForSlotsBoundedAsync)));
+    }
 }
