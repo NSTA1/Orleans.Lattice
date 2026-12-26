@@ -10,11 +10,11 @@
     "actions": 22,
     "mutations": 37,
     "behaviourRows": 28,
-    "distinctStates": 1
+    "distinctStates": 1329150
   },
   "variants": {
     "Batch": {
-      "distinctStates": 1
+      "distinctStates": 8038242
     }
   }
 }
