@@ -1,3 +1,17 @@
+# Refreshed after epic #6938 (2026-12-26) from its final ci.yml run 51860283389
+# (head a96c70241) and the group run before it, 51815400958 (head 0a9b5d7eb),
+# with two nightly runs beside them. Only rows that were off by more than a tenth
+# and half a minute changed: 26 formal-tlc* rows, explained in the lattice section
+# below; lattice.backup / chaos, whose only complete item is in 51860283389; and
+# lattice.tenancy, the median of its items in that run and the epic's seven green
+# runs before it (51514280039 to 51815400958). All other rows keep the
+# provenance that follows.
+#
+# Before moving a row because one leg was slow, compare the same TLC cases in
+# another run. The leg of formal-tlc-shard-ownership-range-delete took 89 minutes
+# in 51860283389 where 67 were expected, but its runner needed 1.34 times the
+# average time for the same cases. Its price was right and is unchanged.
+#
 # Rows raised for epic #6938 (2026-12-25), whose tests and models had outgrown
 # them; one leg planned at 65 minutes took more than 150. A raised row that is
 # not a formal-tlc* row is the median of its passing items in the last five green
@@ -108,19 +122,33 @@
 # inputs, not runtime guarantees, and they decide only how work is
 # distributed, never what runs.
 #
-# formal-tlc, formal-tlc-shard-ownership and the nine shards listed after it are
-# the exception (epic #6938). Pull-request runs check only the modules without a
-# receipt, so no single run measured these shards in full, and a narrowed run's
-# time must never be pasted here: the planner scales the full price itself. Each
-# is the sum of its cases' median times, from the epic's runs named in the header
-# for changed modules and from the nightly coverage.yml runs 50465820674,
-# 50607181183, 50751482595, 51031422315 and 51565001581 for the others, divided by
-# 3.92, the parallelism measured on three complete items. The nine shards' cases
-# were timed while most bases still ran apart from their mutations, so those
-# prices are upper bounds. The same nightly runs confirm the other formal-tlc* rows
-# within the noise named above.
-lattice	formal-tlc	deterministic	11.70
-lattice	formal-tlc-materialised-views	deterministic	3.70
+# Two later refreshes replace some of those means.
+#
+# (1) Epic #6938 (2026-12-25): formal-tlc-shard-ownership, its range-delete and
+# counter-variants shards, formal-tlc-deferred-replay and formal-tlc-leaf-division.
+# Each is the sum of its cases' median times, from the epic's runs for changed
+# modules and from the nightly coverage.yml runs 50465820674, 50607181183,
+# 50751482595, 51031422315 and 51565001581 for the others, divided by 3.92, the
+# parallelism measured on three complete items. The complete items of run
+# 51860283389 confirm these five to within a tenth.
+#
+# (2) After the epic (2026-12-26), 26 rows. A pull-request run leaves out the
+# modules that have a receipt, and a narrowed run's time must never be pasted
+# here: the planner scales the full price itself. So only complete items count,
+# those that ran every case of their shard on unchanged models: from ci.yml runs
+# 51860283389 and 51815400958, and from the nightly runs 51031422315 and
+# 51565001581 for shards whose modules all had receipts. Runners differ by up to
+# 1.9x on identical cases, so each item's time is divided by its leg's speed: the
+# median ratio of the leg's TLC cases over 20 seconds to the same cases' median in
+# the four runs. The price is the mean of the results, which then agree between
+# runs to within a tenth, except formal-tlc-atomic-variants-6 (11%) and
+# formal-tlc-wal-live-advance-core-lazy-variants (15%). Five rows, all of shards
+# the epic added, have one complete item only.
+# formal-tlc is the exception, since no run had all of its cases: it is the
+# narrowed item of 51860283389, treated the same way (10.95), plus the case times
+# of the 86 cases left out (17.13 minutes in the nightly runs) divided by 3.92.
+lattice	formal-tlc	deterministic	15.32
+lattice	formal-tlc-materialised-views	deterministic	2.52
 lattice	formal-tlc-view-fence	deterministic	0.20
 lattice	formal-tlc-view-horizon	deterministic	0.59
 lattice	formal-tlc-view-aggregation	deterministic	0.49
@@ -134,9 +162,9 @@ lattice	formal-tlc-schema-view	deterministic	1.77
 lattice	formal-tlc-security	deterministic	3.40
 lattice	formal-tlc-tree-lifecycle	deterministic	0.55
 lattice	formal-tlc-anti-entropy	deterministic	2.48
-lattice	formal-tlc-anti-entropy-2	deterministic	4.61
-lattice	formal-tlc-anti-entropy-3	deterministic	2.62
-lattice	formal-tlc-tenant-isolation-variants	deterministic	14.10
+lattice	formal-tlc-anti-entropy-2	deterministic	3.35
+lattice	formal-tlc-anti-entropy-3	deterministic	2.07
+lattice	formal-tlc-tenant-isolation-variants	deterministic	4.71
 lattice	formal-tlc-aliasing	deterministic	0.48
 lattice	formal-tlc-split-gate	deterministic	1.34
 lattice	formal-tlc-bplus-cascade	deterministic	0.58
@@ -146,44 +174,44 @@ lattice	formal-tlc-scheduling-workload-b	deterministic	33.07
 lattice	formal-tlc-scheduling-shipping	deterministic	3.99
 lattice	formal-tlc-scheduling-shipping-variants	deterministic	14.47
 lattice	formal-tlc-shard-ownership	deterministic	9.40
-lattice	formal-tlc-shard-ownership-admission	deterministic	17.60
+lattice	formal-tlc-shard-ownership-admission	deterministic	14.74
 lattice	formal-tlc-shard-ownership-range-delete	deterministic	21.50
-lattice	formal-tlc-shard-ownership-counter	deterministic	13.30
+lattice	formal-tlc-shard-ownership-counter	deterministic	10.40
 lattice	formal-tlc-shard-ownership-counter-variants	deterministic	20.60
 lattice	formal-tlc-deferred-replay	deterministic	14.30
 lattice	formal-tlc-leaf-division	deterministic	11.90
-lattice	formal-tlc-wal-leaf-position	deterministic	19.50
-lattice	formal-tlc-wal-delete-order	deterministic	21.50
-lattice	formal-tlc-wal-two-phase-commit	deterministic	12.60
-lattice	formal-tlc-convergence	deterministic	5.24
+lattice	formal-tlc-wal-leaf-position	deterministic	7.36
+lattice	formal-tlc-wal-delete-order	deterministic	15.28
+lattice	formal-tlc-wal-two-phase-commit	deterministic	8.26
+lattice	formal-tlc-convergence	deterministic	4.21
 lattice	formal-tlc-replication-wal	deterministic	5.91
-lattice	formal-tlc-wal-durability	deterministic	16.27
+lattice	formal-tlc-wal-durability	deterministic	18.98
 lattice	formal-tlc-wal-durability-cross-silo	deterministic	2.51
 lattice	formal-tlc-wal-append-epoch	deterministic	0.52
 lattice	formal-tlc-wal-handoff-fence	deterministic	3.21
 lattice	formal-tlc-wal-routing-floor	deterministic	0.31
-lattice	formal-tlc-wal-bulk-switch	deterministic	1.00
-lattice	formal-tlc-wal-live-advance-core	deterministic	40.65
-lattice	formal-tlc-wal-live-advance-core-eager-variants	deterministic	17.30
-lattice	formal-tlc-wal-live-advance-core-lazy-variants	deterministic	17.18
+lattice	formal-tlc-wal-bulk-switch	deterministic	2.46
+lattice	formal-tlc-wal-live-advance-core	deterministic	30.56
+lattice	formal-tlc-wal-live-advance-core-eager-variants	deterministic	14.97
+lattice	formal-tlc-wal-live-advance-core-lazy-variants	deterministic	14.99
 lattice	formal-tlc-wal-live-advance-core-free	deterministic	17.02
 lattice	formal-tlc-wal-live-advance-core-free-snapshot	deterministic	15.50
-lattice	formal-tlc-wal-live-advance-core-free-link	deterministic	15.81
+lattice	formal-tlc-wal-live-advance-core-free-link	deterministic	17.52
 lattice	formal-tlc-wal-live-advance-core-free-read-position	deterministic	22.28
-lattice	formal-tlc-wal-live-advance-core-free-variants	deterministic	28.53
+lattice	formal-tlc-wal-live-advance-core-free-variants	deterministic	24.61
 lattice	formal-tlc-wal-live-advance-core-free-split-variants	deterministic	27.17
 lattice	formal-tlc-wal-live-advance-composite	deterministic	0.82
-lattice	formal-tlc-rebootstrap	deterministic	20.55
-lattice	formal-tlc-atomic	deterministic	12.60
+lattice	formal-tlc-rebootstrap	deterministic	16.89
+lattice	formal-tlc-atomic	deterministic	10.05
 lattice	formal-tlc-atomic-variants-1	deterministic	7.29
-lattice	formal-tlc-atomic-variants-2	deterministic	7.97
-lattice	formal-tlc-atomic-variants-3	deterministic	7.55
-lattice	formal-tlc-atomic-variants-4	deterministic	7.21
-lattice	formal-tlc-atomic-variants-5	deterministic	7.66
-lattice	formal-tlc-atomic-variants-6	deterministic	7.64
+lattice	formal-tlc-atomic-variants-2	deterministic	5.97
+lattice	formal-tlc-atomic-variants-3	deterministic	5.17
+lattice	formal-tlc-atomic-variants-4	deterministic	5.95
+lattice	formal-tlc-atomic-variants-5	deterministic	6.25
+lattice	formal-tlc-atomic-variants-6	deterministic	5.19
 lattice	formal-tlc-backup	deterministic	3.14
 lattice	formal-tlc-backup-retention	deterministic	13.02
-lattice	formal-tlc-schema	deterministic	10.05
+lattice	formal-tlc-schema	deterministic	8.90
 lattice	formal-tlc-smoke	deterministic	0.25
 # lattice/rest (deterministic) uses complete passing item TRX from green run
 # 40648174016 (head c04710f914ed1628af05916aaf5f5272caa6d102); elapsed TRX
@@ -245,7 +273,7 @@ lattice.replication	cross	all	7.96
 lattice.replication	reaped-bootstrap	all	15.54
 lattice.replication	materialised	all	6.48
 lattice.replication	rest	all	14.07
-lattice.backup	chaos	all	2.4
+lattice.backup	chaos	all	4.04
 lattice.backup	lattice	all	14.11
 lattice.backup	rest	all	12.48
 lattice.storage.azuretable	-	all	2.37
@@ -255,7 +283,7 @@ lattice.api.state.grpc	-	all	1.64
 lattice.auth	-	all	3.06
 lattice.vector	-	all	0.62
 lattice.integration	-	all	0.67
-lattice.tenancy	-	all	2.04
+lattice.tenancy	-	all	2.65
 lattice.api.backup.grpc	-	all	0.48
 lattice.explorer	-	all	5.56
 lattice.grainindex	-	all	0.52
