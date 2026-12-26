@@ -311,12 +311,15 @@ public class LatticeOptions
     /// admitted before the heads did not drain, or another turn holds the split
     /// gate) or that the shard root loses is re-requested by the leaf after a
     /// short back-off, and a leaf that activates with a division it had not
-    /// finished or linked requests it too, so the division completes with no
-    /// further write.
+    /// finished or linked, or over capacity, requests it too, so the division completes
+    /// with no further write. A merge of more rows than a leaf holds - an online copy, a
+    /// shard split - divides its leaf once, and the shard root divides the halves further
+    /// afterwards (#6997).
     /// </para>
     /// <para>
     /// Set to <see langword="false"/> to divide inside the triggering write
-    /// always, as before. A leaf that cannot schedule a turn of its own (no grain
+    /// always, as before. A large merge then makes every division its rows need within the
+    /// call, which takes longer. A leaf that cannot schedule a turn of its own (no grain
     /// runtime), or whose shard root predates this option during a rolling
     /// upgrade, always divides inline.
     /// </para>

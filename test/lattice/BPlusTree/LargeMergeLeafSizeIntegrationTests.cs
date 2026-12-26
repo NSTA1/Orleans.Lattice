@@ -6,7 +6,8 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// <summary>
 /// Issue #6997: rows that arrive in one large merge are spread over leaves of the configured size.
 /// A merge divides its leaf once, so an online copy or the drain of a dividing shard used to leave
-/// leaves of several times the limit until somebody wrote to them. Nothing here writes afterwards.
+/// leaves of several times the limit until somebody wrote to them. Nothing here writes afterwards:
+/// the leaves divide on by themselves, a little later.
 /// </summary>
 [TestFixture]
 [Category("Integration")]
@@ -60,6 +61,15 @@ public class LargeMergeLeafSizeIntegrationTests
         return sizes;
     }
 
+    private async Task AssertLeavesReachAsync(int limit, string physicalTreeId, int firstShard = 0)
+    {
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        List<int> sizes;
+        while ((sizes = await LeafSizesAsync(physicalTreeId, firstShard)).Max() > limit && waited.Elapsed < TimeSpan.FromMinutes(2))
+            await Task.Delay(500);
+        Assert.That(sizes, Is.Not.Empty.And.All.LessThanOrEqualTo(limit));
+    }
+
     private static async Task AssertHoldsEveryKeyAsync(ILattice tree)
     {
         Assert.That(await tree.CountAsync(), Is.EqualTo(Keys));
@@ -80,7 +90,7 @@ public class LargeMergeLeafSizeIntegrationTests
 
         var copy = await Registry.ResolveAsync(treeId);
         Assert.That(copy, Is.Not.EqualTo(treeId), "precondition");
-        Assert.That(await LeafSizesAsync(copy), Is.All.LessThanOrEqualTo(LeafKeys));
+        await AssertLeavesReachAsync(LeafKeys, copy);
         await AssertHoldsEveryKeyAsync(tree);
     }
 
@@ -95,7 +105,7 @@ public class LargeMergeLeafSizeIntegrationTests
         await snapshot.SnapshotAsync(copy, SnapshotMode.Online, maxLeafKeys: LeafKeys, maxInternalChildren: 16);
         await snapshot.RunSnapshotPassAsync();
 
-        Assert.That(await LeafSizesAsync(copy), Is.All.LessThanOrEqualTo(LeafKeys));
+        await AssertLeavesReachAsync(LeafKeys, copy);
         await AssertHoldsEveryKeyAsync(_cluster.GrainFactory.GetGrain<ILattice>(copy));
     }
 
@@ -111,7 +121,7 @@ public class LargeMergeLeafSizeIntegrationTests
         await split.RunSplitPassAsync();
         Assert.That(await split.IsIdleAsync(), Is.True, "precondition: the shard has divided");
 
-        Assert.That(await LeafSizesAsync(treeId, firstShard: FourShardClusterFixture.TestShardCount), Is.Not.Empty.And.All.LessThanOrEqualTo(FourShardClusterFixture.SmallMaxLeafKeys));
+        await AssertLeavesReachAsync(FourShardClusterFixture.SmallMaxLeafKeys, treeId, firstShard: FourShardClusterFixture.TestShardCount);
         await AssertHoldsEveryKeyAsync(tree);
     }
 }

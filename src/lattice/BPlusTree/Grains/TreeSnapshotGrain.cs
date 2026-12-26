@@ -1510,9 +1510,9 @@ internal sealed partial class TreeSnapshotGrain(
     /// <summary>
     /// Merges <paramref name="entries"/> into <paramref name="destination"/>. Both halves of a dividing
     /// leaf can hold a key, the old one the newer row. The destination gets each by itself, so it takes
-    /// the newer one, or joins them. It divides its leaves within the call (issue #6997), so a call
-    /// carries at most <see cref="MaxRowsPerCopyMerge"/> rows: a pass can read many more, and small
-    /// leaves would then mean hundreds of divisions before the call answers.
+    /// the newer one, or joins them. A call carries at most <see cref="MaxRowsPerCopyMerge"/> rows: a
+    /// pass can read many more, and the leaf they go to holds them all until it has divided often
+    /// enough (issue #6997).
     /// </summary>
     private static async Task MergeCopiedRowsAsync(IShardRootGrain destination, List<LwwEntry> entries)
     {

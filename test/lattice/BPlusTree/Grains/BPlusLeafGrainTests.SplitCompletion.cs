@@ -784,4 +784,23 @@ public partial class BPlusLeafGrainTests
             Assert.That(division.PromotedKey, Is.EqualTo("m"));
         });
     }
+
+    /// <summary>
+    /// Issue #6997: a leaf that opens over its limit, which a large merge can leave behind, asks its shard
+    /// root to divide it. No write is needed.
+    /// </summary>
+    [TestCase(4, true, true)]
+    [TestCase(3, true, false)]
+    [TestCase(4, false, false)]
+    public async Task A_leaf_that_opens_over_its_limit_asks_for_its_division(int rows, bool asyncSplits, bool asks)
+    {
+        var leaf = new DeferredWorkLeaf { MaxLeafKeys = 3, AsyncSplits = asyncSplits, Timers = [] };
+        leaf.Wal[1].GrowTo(rows, o => BuildCommittedSet(DeferredWorkKey(1, (int)o), [1], hlcPhysical: 100));
+
+        await leaf.ActivateAsync();
+        foreach (var timer in leaf.Timers.Where(t => t.Options.DueTime == TimeSpan.Zero).ToArray())
+            await timer.Turn(CancellationToken.None);
+
+        await leaf.ShardRoot.Received(asks ? 1 : 0).RequestLeafDivisionAsync(leaf.Id, requestedByWrite: false);
+    }
 }

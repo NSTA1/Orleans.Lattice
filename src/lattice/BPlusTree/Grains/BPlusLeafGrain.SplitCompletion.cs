@@ -242,6 +242,19 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// Has a leaf that opened over its limit divide (issue #6997). A large merge leaves such leaves, and
+    /// the shard root that divides them afterwards may have ended before it came to this one.
+    /// </summary>
+    private void RequestDivisionIfOverLimit()
+    {
+        if (_divisionWatchdog is null && _options is { AsyncLeafSplitCompletion: true } options
+            && IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
+        {
+            TryArmDivisionWatchdog(TimeSpan.Zero);
+        }
+    }
+
+    /// <summary>
     /// A batch write has failed. Arms the watchdog if a division completed meanwhile and is not
     /// linked: its report travels in a write's result and is lost with it, and a repeated batch
     /// write does not make it again (issue #7072). Not for any other division: the shard root

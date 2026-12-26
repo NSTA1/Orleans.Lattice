@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Logging;
+using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.BPlusTree.Grains;
 
@@ -49,8 +50,9 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// run, and parks until the turn is over. It never parks between a completed
 /// division and its link, and a run that has just been counted always divides once
 /// before it looks, or back-to-back serial turns could park it for ever.</description></item>
-/// <item><description><b>Cap.</b> At most <see cref="MaxLeafDivisionRuns"/> runs exist,
-/// counted or parked. Above that a request is declined: a write divides inline, and
+/// <item><description><b>Cap.</b> At most <see cref="MaxLeafDivisionRuns"/> runs that a leaf
+/// asked for exist, counted or parked, and one for the leaves a large merge left over
+/// their limit (<see cref="DivideFurtherAfterMergeAsync"/>). Above that a request is declined: a write divides inline, and
 /// a leaf's own re-request backs off and tries again.</description></item>
 /// <item><description><b>Backpressure</b>, on the leaf: a write that finds its leaf
 /// at twice its capacity divides inline whether or not a request is outstanding, so
@@ -58,7 +60,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// </list>
 /// <para>
 /// So a serial turn waits for at most one division and its link per counted run,
-/// and for at most <see cref="MaxLeafDivisionRuns"/> runs.
+/// and for at most one run more than <see cref="MaxLeafDivisionRuns"/>.
 /// </para>
 /// <para>
 /// A division that cannot complete here - the leaf declined to start it, the call
@@ -122,12 +124,16 @@ internal sealed partial class ShardRootGrain
             return Task.FromResult(true);
         }
 
-        if (_leafDivisions.Count >= MaxLeafDivisionRuns)
+        if (_leafDivisions.Count - (_dividesLeavesOverLimit ? 1 : 0) >= MaxLeafDivisionRuns)
         {
             return Task.FromResult(false);
         }
 
         _leafDivisions[leafId] = false;
+
+        // The leaf itself asks, perhaps because it opened over its limit: then its new halves are too.
+        if (!requestedByWrite)
+            _leavesOverLimit.Add(leafId);
 
         // Runs synchronously until its first real await, so with no serial turn
         // active the division is counted before this call returns, and therefore
@@ -223,12 +229,121 @@ internal sealed partial class ShardRootGrain
         finally
         {
             _leafDivisions.Remove(leafId);
+            _leavesOverLimit.Remove(leafId);
             if (counted)
             {
                 EndCountedLeafDivision();
             }
         }
     }
+
+    // Issue #6997. A merge divides its leaf once, inside the call. An online copy or a shard
+    // division sends far more rows at once than a small leaf holds, so both halves stayed over the
+    // limit until somebody wrote to them. The rest of the divisions follow here, one at a time and
+    // out of the call: a drain that made them itself took many times as long, and a call of a
+    // thousand rows could need hundreds of them.
+
+    /// <summary>The leaves <see cref="_leavesOverLimit"/> names, in the order they divide.</summary>
+    private readonly Queue<GrainId> _leavesToDivide = new();
+
+    /// <summary>
+    /// The leaves a merge may have left over their limit, until each has divided to within it. The
+    /// new half of any division of one joins them.
+    /// </summary>
+    private readonly HashSet<GrainId> _leavesOverLimit = [];
+
+    private bool _dividesLeavesOverLimit;
+
+    /// <summary>Leaves still waiting to divide after a merge. Exposed for unit tests.</summary>
+    internal int LeavesOverLimit => _leavesOverLimit.Count;
+
+    /// <summary>
+    /// Has the leaves that took <paramref name="entries"/> divide until each is within its limit, if
+    /// there are more of them than a leaf holds. Fewer leave no half over the limit. With
+    /// <see cref="LatticeOptions.AsyncLeafSplitCompletion"/> off the call has divided them already.
+    /// </summary>
+    private async ValueTask DivideFurtherAfterMergeAsync(GrainId leafId, Dictionary<string, LwwValue<byte[]>> entries, SplitResult? split)
+    {
+        var options = await GetOptionsAsync();
+        if (!options.AsyncLeafSplitCompletion || !HoldsMoreThanALeaf(entries, options))
+            return;
+
+        DivideFurther(leafId);
+
+        // Part of the rows may have gone on to other leaves, which divided as well.
+        if (split?.Donor is { } donor)
+            DivideFurther(donor);
+        foreach (var more in split?.Additional ?? [])
+        {
+            if (more.Donor is { } other)
+                DivideFurther(other);
+        }
+    }
+
+    private static bool HoldsMoreThanALeaf(Dictionary<string, LwwValue<byte[]>> rows, ResolvedLatticeOptions options)
+    {
+        if (rows.Count > options.MaxLeafKeys)
+            return true;
+        if (options.MaxLeafBytes <= 0)
+            return false;
+
+        var bytes = 0L;
+        foreach (var (key, row) in rows)
+            bytes += LeafEntryCache.EntryBytes(key, row.Value);
+        return bytes > options.MaxLeafBytes;
+    }
+
+    private void DivideNewHalfOfLeafOverLimit(SplitResult split)
+    {
+        if (split is { ChildIsLeaf: true, Donor: { } donor } && _leavesOverLimit.Contains(donor))
+            DivideFurther(split.NewSiblingId);
+    }
+
+    private void DivideFurther(GrainId leafId)
+    {
+        if (!_leavesOverLimit.Add(leafId))
+        {
+            // It waits its turn, or its run looks again before it ends.
+            if (_leafDivisions.ContainsKey(leafId))
+                _leafDivisions[leafId] = true;
+            return;
+        }
+
+        _leavesToDivide.Enqueue(leafId);
+        if (!_dividesLeavesOverLimit)
+        {
+            _dividesLeavesOverLimit = true;
+            _ = DivideLeavesOverLimitAsync();
+        }
+    }
+
+    /// <summary>
+    /// One run after the other, beside the <see cref="MaxLeafDivisionRuns"/> that leaves request, so a
+    /// serial turn waits for one division more at most. A leaf that does not get within its limit here,
+    /// because its division fails or this activation ends, asks again when it next opens.
+    /// </summary>
+    private async Task DivideLeavesOverLimitAsync()
+    {
+        try
+        {
+            while (!_deactivationRequested && _leavesToDivide.TryDequeue(out var leafId))
+            {
+                while (_leafDivisions.ContainsKey(leafId))
+                    await Task.Delay(LeafDivisionRunPoll);
+
+                _leafDivisions[leafId] = false;
+                await RunLeafDivisionAsync(leafId);
+            }
+        }
+        finally
+        {
+            _leavesToDivide.Clear();
+            _leavesOverLimit.Clear();
+            _dividesLeavesOverLimit = false;
+        }
+    }
+
+    private static readonly TimeSpan LeafDivisionRunPoll = TimeSpan.FromMilliseconds(50);
 
     /// <summary>Stops counting one run, waking a serial turn or deactivation that waited for the last.</summary>
     private void EndCountedLeafDivision()

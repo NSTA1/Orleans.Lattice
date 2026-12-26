@@ -901,6 +901,9 @@ internal sealed partial class ShardRootGrain
                 $"Shard root {TreeId}/{ShardIndex}: a split marker could not be closed by a deferred fence; the division re-surfaces.");
         }
 
+        foreach (var link in work)
+            DivideNewHalfOfLeafOverLimit(link.Split);
+
         return null;
     }
 

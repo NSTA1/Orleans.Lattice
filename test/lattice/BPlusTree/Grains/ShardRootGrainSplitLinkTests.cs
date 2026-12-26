@@ -106,16 +106,16 @@ public sealed partial class ShardRootGrainSplitLinkTests
     }
 
     /// <summary>A one-level tree: the root is the parent of two leaves.</summary>
-    private static Harness CreateOneLevelHarness()
+    private static Harness CreateOneLevelHarness(LatticeOptions? options = null)
     {
-        var h = CreateEmptyHarness();
+        var h = CreateEmptyHarness(options: options);
         h.AddLeaf(LeftLeafId);
         h.AddLeaf(RightLeafId);
         h.AddInternal(RootId, Table(true, (null, LeftLeafId), ("m", RightLeafId)));
         return h;
     }
 
-    private static Harness CreateEmptyHarness(IServiceProvider? activationServices = null)
+    private static Harness CreateEmptyHarness(IServiceProvider? activationServices = null, LatticeOptions? options = null)
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("shard", ShardKey));
@@ -147,7 +147,7 @@ public sealed partial class ShardRootGrainSplitLinkTests
             context,
             state,
             factory,
-            TestOptionsResolver.Create(baseOptions: new LatticeOptions(), factory: factory),
+            TestOptionsResolver.Create(baseOptions: options ?? new LatticeOptions(), factory: factory),
             NullLogger<ShardRootGrain>.Instance,
             TestMutationObservers.NoObservers());
 
