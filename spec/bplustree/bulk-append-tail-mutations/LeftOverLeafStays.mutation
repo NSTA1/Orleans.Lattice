@@ -1,0 +1,14 @@
+# Pairs with NothingIsLeftOver. The rule before #7121.
+MODULE: LeftOverLeafStays
+TARGET: NothingIsLeftOver
+CLASS: Temporal
+SUMMARY: the new leaf of an append that nobody makes again stays outside the tree
+PERTURBS: ClearLeftOver
+
+--- FIND
+    /\ start[Added] # 0
+    /\ Added \notin InChain
+--- REPLACE
+    /\ FALSE
+    /\ Added \notin InChain
+--- END

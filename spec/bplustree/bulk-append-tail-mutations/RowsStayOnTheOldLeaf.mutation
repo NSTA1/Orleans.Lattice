@@ -8,8 +8,8 @@ PERTURBS: Deliver
 --- FIND
     /\ rows' = Given(tail[c])
     /\ Goes(c, "enter")
-    /\ UNCHANGED <<opened, start, end, next,
+    /\ UNCHANGED <<opened, health, start, end, next,
 --- REPLACE
     /\ Goes(c, "enter")
-    /\ UNCHANGED <<opened, start, end, next, rows,
+    /\ UNCHANGED <<opened, health, start, end, next, rows,
 --- END

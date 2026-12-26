@@ -1,0 +1,17 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: RebuiltLeafCountsAsWhole
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the append is acknowledged without writing its entries again, although its new leaf was rebuilt
+PERTURBS: Enter
+
+--- FIND
+IF health = "rebuilt" THEN "merge" ELSE "done")
+--- REPLACE
+"done")
+--- END
+--- FIND
+IF c = Append /\ health = "whole" THEN acked
+--- REPLACE
+IF c = Append THEN acked
+--- END

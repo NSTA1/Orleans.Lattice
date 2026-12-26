@@ -1,0 +1,13 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: LeftOverLeafIsInTheTree
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the shard root clears the new leaf without looking whether it is in the tree
+PERTURBS: ClearLeftOver
+
+--- FIND
+    /\ start[Added] # 0
+    /\ Added \notin InChain
+--- REPLACE
+    /\ start[Added] # 0
+--- END

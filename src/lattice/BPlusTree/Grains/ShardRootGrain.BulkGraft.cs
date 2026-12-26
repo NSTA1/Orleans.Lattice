@@ -135,8 +135,10 @@ internal sealed partial class ShardRootGrain
         }
 
         var moved = graft with { ExistingRightmostLeafId = next };
-        if (state.State.PendingBulkGraft?.OperationId == graft.OperationId)
+        if (state.State.PendingBulkGraft is { } stored && stored.OperationId == graft.OperationId)
         {
+            // What a rebuild has noted since this call read the graft stays (issue #7122).
+            moved = moved with { EntriesMayBeMissing = stored.EntriesMayBeMissing };
             NoteStructuralRoutingChange(); // #5876
             state.State.PendingBulkGraft = moved;
             await WriteShardStateAsync();
@@ -255,7 +257,7 @@ internal sealed partial class ShardRootGrain
         {
             logger.LogWarning(
                 ex,
-                "Shard {ShardIndex} of tree '{TreeId}' rebuilds its leaf projections although bulk append '{OperationId}' could not be completed. The append stays stored, its new leaves are not rebuilt, and the next call completes it.",
+                "Shard {ShardIndex} of tree '{TreeId}' rebuilds its leaf projections although bulk append '{OperationId}' could not be completed. The append stays stored, of its new leaves only those that do not open are rebuilt, and the next call completes it.",
                 MyShardIndex, TreeId, state.State.PendingBulkGraft?.OperationId);
         }
 
@@ -404,9 +406,20 @@ internal sealed partial class ShardRootGrain
     /// They are recorded as owed a clear in the write that completes the append, never earlier. Their
     /// ids are derived from the operation, so until then a retry can still find and count on them.
     /// </remarks>
-    private async Task AppendByMergingAsync(PendingBulkGraft graft, List<KeyValuePair<string, byte[]>> sortedEntries)
+    /// <param name="graft">The graft.</param>
+    /// <param name="sortedEntries">The append's entries.</param>
+    /// <param name="clearLeaves"><see langword="false"/> when the leaves are in the tree and only their entries may be missing.</param>
+    private async Task AppendByMergingAsync(PendingBulkGraft graft, List<KeyValuePair<string, byte[]>> sortedEntries, bool clearLeaves = true)
     {
         await ResolveBelowEdgeAsync(sortedEntries, sortedEntries.Count, HybridLogicalClock.Zero, mirrored: null);
+        if (!clearLeaves)
+        {
+            state.State.LastCompletedBulkOperationId = graft.OperationId;
+            await WriteShardStateAsync();
+            await MirrorBulkAppendAsync(mirrored: null, sortedEntries);
+            return;
+        }
+
         if (HasHandOffStorage())
         {
             // The fence that closes the switch would write a marker row for each of the leaves.

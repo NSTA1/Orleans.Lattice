@@ -6,8 +6,8 @@ SUMMARY: the shard root links the new leaf once more after the leaf has done so
 PERTURBS: Enter
 
 --- FIND
-    /\ UNCHANGED <<opened, chain, owing, open, made, sep, crashes>>
+    /\ UNCHANGED <<opened, health, chain, owing, open, made, sep, crashes>>
 --- REPLACE
     /\ next' = [next EXCEPT ![tail[c]] = Added]
-    /\ UNCHANGED <<opened, start, end, rows, owing, open, made, sep, crashes>>
+    /\ UNCHANGED <<opened, health, start, end, rows, owing, open, made, sep, crashes>>
 --- END

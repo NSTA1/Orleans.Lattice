@@ -271,11 +271,18 @@ would call them absent. What to do:
    the next call completes the append.
 2. If the leaf cannot open because its log was trimmed too far, run
    [`RebuildLeafProjectionAsync`](projection-rebuild.md) on the shard. It is the one call that
-   goes through meanwhile, and it does not touch the append's new leaves.
+   goes through meanwhile.
+
+The same holds if one of the append's new leaves cannot open, for example because its snapshot is
+damaged (issue #7122). The rebuild opens it. Then repeat the append with the same operation id or
+chunk index: it writes its entries again, in case the leaf's log was no longer complete.
 
 **Repeat a failed `BulkAppendChunkAsync` with the same operation id.** An append that breaks off
-and is never repeated leaves its new leaves in storage. So can one that another call to the shard
-gives up. They are not part of the tree, but they can hold its log back (issue #7121).
+has made new leaves that are not part of the tree yet, and they can hold its log back. So can one
+that another call to the shard gives up. If the append is not repeated, the shard clears them after
+about ten minutes, and a purge of the tree clears them at once (issue #7121). A repeat after that
+is still safe. A shard that nobody calls any more keeps them until the next write to it, or the purge;
+no report lists them. A silo on v10.6.0 never clears them.
 
 A bulk entry is stamped with the wall-clock time of the append, like any write.
 So for a key both the chunk and an earlier write hold, **the later-stamped

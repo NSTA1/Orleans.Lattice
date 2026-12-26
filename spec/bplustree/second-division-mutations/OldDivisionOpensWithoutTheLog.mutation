@@ -6,7 +6,7 @@ SUMMARY: the leaf that finds the division of an older activation opens from its 
 PERTURBS: OldBegins
 
 --- FIND
-[k \in Keys |-> Opened(k, TRUE)]]
+[k \in Keys |-> Opened(k, TRUE, TRUE)]]
 --- REPLACE
 [k \in Keys |-> snap[k]]] \* MUTATION
 --- END

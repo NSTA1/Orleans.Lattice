@@ -1,0 +1,17 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: LeftOverLeafIsStillNamed
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the shard root clears the new leaf of a stored graft, which another call then attaches
+PERTURBS: ClearLeftOver
+
+--- FIND
+    /\ AppendIsAway
+    /\ At(Beside, "idle")
+    /\ graft = None
+
+--- REPLACE
+    /\ AppendIsAway
+    /\ At(Beside, "idle")
+
+--- END

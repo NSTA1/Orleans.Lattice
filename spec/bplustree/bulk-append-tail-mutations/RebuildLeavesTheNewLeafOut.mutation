@@ -1,0 +1,16 @@
+# Pairs with AppendEnds. The rule before #7122.
+MODULE: RebuildLeavesTheNewLeafOut
+TARGET: AppendEnds
+CLASS: Temporal
+SUMMARY: a rebuild does not open the new leaf of a stored graft
+PERTURBS: Rebuild
+
+--- FIND
+    /\ health = "broken"
+    /\ graft # None
+
+--- REPLACE
+    /\ health = "broken"
+    /\ FALSE
+
+--- END

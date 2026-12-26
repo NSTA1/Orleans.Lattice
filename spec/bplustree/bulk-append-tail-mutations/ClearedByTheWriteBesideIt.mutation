@@ -20,7 +20,7 @@ THEN \/ GoOn(tail[c]) /\ UNCHANGED <<step, tail, graft>>
     /\ At(Beside, "earlier")
     /\ Goes(Beside, "idle")
     /\ graft' = graft
-    /\ UNCHANGED <<opened, chain, parent, owing, open, made, tail, sep, acked, crashes>>
+    /\ UNCHANGED <<opened, health, chain, parent, owing, open, made, tail, sep, acked, crashes>>
 --- REPLACE
     /\ step[Beside] \in {"earlier", "giveup"}
     /\ Goes(Beside, "idle")
@@ -31,5 +31,5 @@ THEN \/ GoOn(tail[c]) /\ UNCHANGED <<step, tail, graft>>
             /\ start' = [start EXCEPT ![Added] = 0]
             /\ end' = [end EXCEPT ![Added] = End]
             /\ next' = [next EXCEPT ![Added] = None]
-    /\ UNCHANGED <<opened, parent, owing, open, made, tail, sep, acked, crashes>>
+    /\ UNCHANGED <<opened, health, parent, owing, open, made, tail, sep, acked, crashes>>
 --- END

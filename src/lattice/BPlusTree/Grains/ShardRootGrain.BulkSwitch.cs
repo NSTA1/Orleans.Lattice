@@ -150,7 +150,7 @@ internal sealed partial class ShardRootGrain
                     }
 
                     changed |= m.BulkBirthHints.Remove(op);
-                    changed |= m.BulkLeafCounts.Remove(op);
+                    changed |= _attachedBulkAppends.Contains(op) && m.BulkLeafCounts.Remove(op);
                     changed |= m.BulkNarrowedLeaves.Remove(op);
                 }
             }
@@ -160,9 +160,11 @@ internal sealed partial class ShardRootGrain
                 changed |= m.BulkBirthHints.TryAdd(operationId, hint);
             }
 
-            if (bornLeaves > 0)
+            // An attempt that broke off can have made another number of leaves.
+            if (bornLeaves > m.BulkLeafCounts.GetValueOrDefault(operationId))
             {
-                changed |= m.BulkLeafCounts.TryAdd(operationId, bornLeaves);
+                m.BulkLeafCounts[operationId] = bornLeaves;
+                changed = true;
             }
 
             if (narrowedLeaf != Guid.Empty)
@@ -175,10 +177,14 @@ internal sealed partial class ShardRootGrain
         });
 
         RecordBulkSwitchMarkers(opened ? 1 : 0, closed);
+        closing?.ForEach(op => _attachedBulkAppends.Remove(op));
 
         // A stored array is never mutated once stored (review C2), so none is cloned.
         var durable = updated.BulkBirthHints.TryGetValue(operationId, out var d) ? d : null;
         _bulkRunActive = true;
+
+        // An operation that breaks off never gets to the arming at its end (issue #7121).
+        ArmBulkIdleClose();
         return durable;
     }
 
@@ -289,7 +295,7 @@ internal sealed partial class ShardRootGrain
                 }
 
                 changed |= m.BulkBirthHints.Remove(op);
-                changed |= m.BulkLeafCounts.Remove(op);
+                changed |= _attachedBulkAppends.Contains(op) && m.BulkLeafCounts.Remove(op);
                 changed |= m.BulkNarrowedLeaves.Remove(op);
             }
 
@@ -297,6 +303,7 @@ internal sealed partial class ShardRootGrain
         });
 
         RecordBulkSwitchMarkers(0, closed);
+        closing.ForEach(op => _attachedBulkAppends.Remove(op));
     }
 
     /// <summary>
@@ -380,11 +387,13 @@ internal sealed partial class ShardRootGrain
     /// the activation (review N2 of #5702); until one succeeds the switches close at the
     /// shard's next fence or bulk load, which costs arming liveness, not safety.
     /// </summary>
-    private void ArmBulkIdleClose()
+    /// <param name="dueTime">When it fires, if not after <see cref="BulkSwitchIdleClose"/>; the next chunk brings that back.</param>
+    private void ArmBulkIdleClose(TimeSpan? dueTime = null)
     {
+        var due = dueTime ?? BulkSwitchIdleClose;
         if (_bulkIdleCloseTimer is { } timer)
         {
-            timer.Change(BulkSwitchIdleClose, Timeout.InfiniteTimeSpan);
+            timer.Change(due, Timeout.InfiniteTimeSpan);
             return;
         }
 
@@ -392,7 +401,7 @@ internal sealed partial class ShardRootGrain
         {
             _bulkIdleCloseTimer = this.RegisterGrainTimer(
                 OnBulkIdleCloseAsync,
-                new GrainTimerCreationOptions(dueTime: BulkSwitchIdleClose, period: Timeout.InfiniteTimeSpan));
+                new GrainTimerCreationOptions(dueTime: due, period: Timeout.InfiniteTimeSpan));
         }
         catch (Exception ex)
         {
@@ -433,7 +442,8 @@ internal sealed partial class ShardRootGrain
     /// </summary>
     private void ArmBulkIdleCloseIfSwitchOpen(ShardHandOffState marker)
     {
-        if (marker.Open.Count > 0 && CountCompletedBulkSwitches(marker, currentOperationId: null) > 0)
+        if (marker.BulkLeafCounts.Count > 0
+            || (marker.Open.Count > 0 && CountCompletedBulkSwitches(marker, currentOperationId: null) > 0))
         {
             ArmBulkIdleClose();
         }
@@ -444,6 +454,7 @@ internal sealed partial class ShardRootGrain
         try
         {
             await CloseBulkSwitchesAsync(drainBatchWrites: true);
+            await ClearLeavesOfAbandonedAppendsAsync();
         }
         catch (Exception ex)
         {
