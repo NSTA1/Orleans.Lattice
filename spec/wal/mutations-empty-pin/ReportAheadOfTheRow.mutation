@@ -1,0 +1,12 @@
+# Pairs with AcknowledgedIsKept. This is v10.6.0 (#7059).
+MODULE: ReportAheadOfTheRow
+TARGET: AcknowledgedIsKept
+CLASS: Invariant
+SUMMARY: an empty report names a clock that the stored row does not have, and a leaf that opens again writes at or below it
+PERTURBS: Report
+
+--- FIND
+Min(BelowWritesInFlight, rowClock')
+--- REPLACE
+BelowWritesInFlight
+--- END

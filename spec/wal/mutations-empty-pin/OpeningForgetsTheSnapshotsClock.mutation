@@ -1,0 +1,12 @@
+# Pairs with ClockCoversRows. This is v10.6.0 (#7060).
+MODULE: OpeningForgetsTheSnapshotsClock
+TARGET: ClockCoversRows
+CLASS: Invariant
+SUMMARY: an opening takes the rows of a snapshot that is ahead of the stored row, and keeps the row's older clock
+PERTURBS: Open
+
+--- FIND
+Max(Newest(kept.rows), Newest(ReadsOn))
+--- REPLACE
+Newest(ReadsOn)
+--- END

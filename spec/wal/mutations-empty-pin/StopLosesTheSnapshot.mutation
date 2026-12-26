@@ -6,8 +6,8 @@ SUMMARY: a hard stop loses the stored snapshot
 PERTURBS: Stop
 
 --- FIND
-    /\ UNCHANGED <<clock, log, trimmed, pin, kept>>
+    /\ UNCHANGED <<rowClock, log, trimmed, pin, kept>>
 --- REPLACE
     /\ kept' = Empty
-    /\ UNCHANGED <<clock, log, trimmed, pin>>
+    /\ UNCHANGED <<rowClock, log, trimmed, pin>>
 --- END

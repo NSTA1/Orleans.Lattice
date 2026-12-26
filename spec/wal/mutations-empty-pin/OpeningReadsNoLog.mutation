@@ -6,7 +6,7 @@ SUMMARY: an opening takes the snapshot and does not read the log
 PERTURBS: Open
 
 --- FIND
-rows' = kept.rows \cup {log[i] : i \in (Max(trimmed, kept.upTo) + 1)..Len(log)}
+rows' = kept.rows \cup ReadsOn
 --- REPLACE
 rows' = kept.rows
 --- END
