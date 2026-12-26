@@ -4955,8 +4955,9 @@ public static class LatticeMetrics
     /// <see cref="TagOutcome"/> = <c>commits_in_flight</c> on
     /// <see cref="LeafSplitAttempts"/>: the division was declined because commits the
     /// leaf admitted before capturing the sibling's read position had still not applied
-    /// after the drain deadline (issue #5706), or because the undecided atomic-write
-    /// data it would move does not fit the leaf's state row (issue #6972). Nothing was
+    /// after the drain deadline (issue #5706), because the undecided atomic-write
+    /// data it would move does not fit the leaf's state row (issue #6972), or because the
+    /// leaf has to read a part of the log first (issue #7042). Nothing was
     /// persisted; a later write retries the division, and in the second case the leaf
     /// asks for it again itself once those atomic writes are decided.
     /// </summary>

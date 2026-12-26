@@ -86,7 +86,7 @@ public partial class BPlusLeafGrainTests
 
     private static async Task<DeferredWorkLeaf> ActivateOneRowShortOfDividingAsync(TimeSpan? waitBudget = null)
     {
-        var leaf = new DeferredWorkLeaf { MaxLeafBytes = 2400, WritesLog = true, WaitBudget = waitBudget ?? LatticeOptions.DefaultLeafReplayBarrierWaitBudget };
+        var leaf = new DeferredWorkLeaf { MaxLeafBytes = 2400, WritesLog = true, LogHasBegun = true, WaitBudget = waitBudget ?? LatticeOptions.DefaultLeafReplayBarrierWaitBudget };
         await leaf.ActivateAsync();
         for (var i = 0; i < 4; i++)
             Assert.That(await leaf.Grain.SetAsync(DeferredWorkKey(0, i), RebuildDivisionValue), Is.Null, "precondition");

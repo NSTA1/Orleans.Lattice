@@ -70,7 +70,7 @@ and its mutations as the record each module took its own from.
 | `WalDeleteOrder` | 4 | 0 | 16 | 30 | 18 | 221,468 |
 | `WalCarriedPrepares` | 5 | 0 | 12 | 19 | 15 | 2,724,664 |
 | `WalBirthPosition` | 7 | 0 | 20 | 40 | 25 | 6,029,680 |
-| `WalDivisionPosition` | 3 | 2 | 10 | 19 | 13 | 1 |
+| `WalDivisionPosition` | 3 | 2 | 10 | 19 | 13 | 1,097,664 |
 | `WalEmptyPin` | 4 | 0 | 11 | 15 | 13 | 18,599,402 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 8 | 1 | 23 | 32 | 30 | 4,624,752 |

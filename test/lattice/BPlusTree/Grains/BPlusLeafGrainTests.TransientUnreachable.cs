@@ -154,6 +154,9 @@ public partial class BPlusLeafGrainTests
                 await g.TryAdvanceLiveCheckpointAsync();
                 demoted = g.AppendFenceForTesting!.IsSuspicionDemoted;
                 r.Reachable = true;
+
+                // Its gate view is closed, so nothing but its position tells what it has read.
+                await g.SetCheckpointOffsetHintsAsync([0]);
             });
 
         Assert.That(state.State.UnlinkedSplitSiblingId, Is.Not.Null, "precondition: the donor split");

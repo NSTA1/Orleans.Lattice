@@ -98,6 +98,16 @@ public partial class BPlusLeafGrainTests
         /// <summary>The leaf has no row yet: a division bears it.</summary>
         internal bool Unborn { init => _row = value ? new() : _row; }
 
+        /// <summary>Each partition holds a record that is nothing to this leaf, so that it has read them when it is open.</summary>
+        internal bool LogHasBegun
+        {
+            init
+            {
+                foreach (var wal in value ? Wal : [])
+                    wal.GrowTo(1, _ => BuildTerminal(Guid.NewGuid(), committed: false));
+            }
+        }
+
         /// <summary>The leaf's store holds no row yet, so only a call that creates the leaf may write one.</summary>
         internal bool HasNoRow { get; set; }
 

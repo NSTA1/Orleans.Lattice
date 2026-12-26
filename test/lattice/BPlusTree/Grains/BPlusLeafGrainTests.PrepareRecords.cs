@@ -170,7 +170,7 @@ public partial class BPlusLeafGrainTests
     /// <summary>A leaf that prepares its lowest and its highest key and then divides between them.</summary>
     private static async Task<(DeferredWorkLeaf Leaf, Guid Saga, string Moved)> DivideOverPreparesAsync()
     {
-        var leaf = new DeferredWorkLeaf { WritesLog = true, MaxLeafBytes = 1024 };
+        var leaf = new DeferredWorkLeaf { WritesLog = true, LogHasBegun = true, MaxLeafBytes = 1024 };
         await leaf.ActivateAsync();
         var saga = Guid.NewGuid();
         await PrepareAsync(leaf.Grain, saga, "a", "z");
@@ -188,7 +188,7 @@ public partial class BPlusLeafGrainTests
     [TestCase(true)]
     public async Task Division_waits_for_a_prepare_whose_append_has_not_replied(bool batch)
     {
-        var leaf = new DeferredWorkLeaf { WritesLog = true, MaxLeafBytes = 1024 };
+        var leaf = new DeferredWorkLeaf { WritesLog = true, LogHasBegun = true, MaxLeafBytes = 1024 };
         await leaf.ActivateAsync();
         for (var i = 0; i < 3; i++)
             await leaf.Grain.SetAsync($"m{i}", new byte[256]);
@@ -226,7 +226,7 @@ public partial class BPlusLeafGrainTests
     [TestCase(true, 2048, 1)]
     public async Task Leaf_divides_only_once_the_prepares_it_would_record_fit_its_row(bool sagaEnds, int prepares, int valueBytes)
     {
-        var leaf = new DeferredWorkLeaf { WritesLog = true, MaxLeafBytes = 1024 };
+        var leaf = new DeferredWorkLeaf { WritesLog = true, LogHasBegun = true, MaxLeafBytes = 1024 };
         await leaf.ActivateAsync();
         var saga = Guid.NewGuid();
         await PrepareAsync(leaf.Grain, saga, new byte[valueBytes], [.. Enumerable.Range(0, prepares).Select(i => $"z{i:D4}")]);
@@ -313,7 +313,7 @@ public partial class BPlusLeafGrainTests
     /// </summary>
     private static async Task<DeferredWorkLeaf> LeafWhoseDivisionWaitsForPreparesAsync(params (Guid Saga, string Key)[] prepares)
     {
-        var leaf = new DeferredWorkLeaf { WritesLog = true, MaxLeafKeys = 3, Timers = [] };
+        var leaf = new DeferredWorkLeaf { WritesLog = true, LogHasBegun = true, MaxLeafKeys = 3, Timers = [] };
         await leaf.ActivateAsync();
         foreach (var (saga, key) in prepares)
             await PrepareAsync(leaf.Grain, saga, new byte[BPlusLeafGrain.MaxRecordedPrepareBytesToDivide], key);

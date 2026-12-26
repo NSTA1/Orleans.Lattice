@@ -257,6 +257,9 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Whether a capture left this leaf over its byte limit because it could not divide yet.</summary>
     private bool _divisionPutOff;
 
+    /// <summary>Whether the last division was put off until this leaf has read a part of the log (issue #7042).</summary>
+    private bool _divisionAwaitsRead;
+
     private bool IsReadingToOpen => _replayBarrierArmed && !_replayBarrierSatisfied && !_openingHasRead;
 
     /// <summary>
@@ -1175,6 +1178,13 @@ internal sealed partial class BPlusLeafGrain
             return null;
         }
 
+        // The read this division waits for has not run yet, so it need not look at the log again.
+        if (_divisionAwaitsRead && _interleavedTimerDrive is not null)
+        {
+            RecordSplitAttempt(LatticeMetrics.LeafSplitCommitsInFlight);
+            return null;
+        }
+
         // Snapshot the WAL head per partition before the split's
         // intent is persisted. Under multi-partition replay every
         // partition has its own offset space, so the sibling's per-
@@ -1227,9 +1237,24 @@ internal sealed partial class BPlusLeafGrain
             // advance is a no-op.
             readFrom = ProvenReadPositions(HeadsAsCheckpoints(walHeadsAtSplit));
             walHeadsAtSplit = CapAtOwnReadFrontier(HeadsAsCheckpoints(walHeadsAtSplit));
-            if (cut is not null && cutView is not null)
+            var view = cutView is null ? null : await cutView;
+            if (cut is not null)
             {
-                UpliftSplitHintsFromCut(walHeadsAtSplit, cut, cutReader, await cutView, readFrom);
+                UpliftSplitHintsFromCut(walHeadsAtSplit, cut, cutReader, view, readFrom);
+            }
+
+            // Issue #7042. In a partition without a position the head would be passed on over
+            // records this leaf has not read, and over a range delete it holds back the new leaf
+            // would never hear of it. So the leaf reads the log first, and the next write divides
+            // it. The read runs at once: the leaf grows until then. It ends at the last record the cut
+            // names, unless a hand-off is open: the drive would then wait for that to close.
+            _divisionAwaitsRead = HasUnappliedRangeDelete() || LacksReadPosition(walHeadsAtSplit, heads);
+            if (_divisionAwaitsRead)
+            {
+                _appendFence?.DisarmSplitWindow();
+                RecordSplitAttempt(LatticeMetrics.LeafSplitCommitsInFlight);
+                await DispatchTimerDriveAsync(heads.Length, OwedReadArm, cutFirst: IsCutUsable(view, in cutReader, out _));
+                return null;
             }
         }
 
@@ -1364,7 +1389,8 @@ internal sealed partial class BPlusLeafGrain
     /// and the stale highs of the closes <paramref name="reader"/> carried, the shared
     /// watermark, and every close head on the leaf's and the shard's markers. Nothing is
     /// raised while a hand-off is open on the leaf, or when the view shows a donor close
-    /// the cut's reader did not carry.
+    /// the cut's reader did not carry, nor where a write of this leaf failed and may be in the
+    /// log: the cut leaves the leaf's own records out, and this one is not in its rows (#7075).
     /// </summary>
     private void UpliftSplitHintsFromCut(long[] hints, WalSplitCut[] cut, WalAppendStamp reader, LiveAdvanceHandOff? view, long[]? readFrom = null)
     {
@@ -1377,6 +1403,12 @@ internal sealed partial class BPlusLeafGrain
         var high = state.State.HighKeyExclusive;
         for (var p = 0; p < hints.Length; p++)
         {
+            if (_appendFence?.MayHoldUnappliedAppend(p) == true)
+            {
+                NoteReportedBoundCatchUp(p, hints.Length, cut[p].Head - 1);
+                continue;
+            }
+
             // W2: every cap is read from this cut and this view, in this turn; a catch-up
             // that passed an earlier value of one is never remembered as passing it now.
             var raised = CutAdvanceTarget(p, hints.Length, GetCurrentCheckpointForPartition(p), in cut[p], handOff, low, high, out _);
@@ -1431,7 +1463,9 @@ internal sealed partial class BPlusLeafGrain
     /// <see cref="HeadsAsCheckpoints"/> - with each lowered to this leaf's projection
     /// checkpoint for that partition (issue #5752). Both are inclusive checkpoints - a
     /// leaf replays every record above its own - so a record at the checkpoint plus one,
-    /// the first this leaf has not applied, is replayed by a leaf that starts there.
+    /// the first this leaf has not applied, is replayed by a leaf that starts there. A partition
+    /// in which this leaf knows no position gets -1: unless its cut proves that the leaf holds
+    /// everything there, the leaf reads it before it divides (issue #7042).
     /// </summary>
     private long[] CapAtOwnReadFrontier(long[] heads)
     {
@@ -1439,21 +1473,29 @@ internal sealed partial class BPlusLeafGrain
         for (var p = 0; p < capped.Length; p++)
         {
             // The frontier is in memory - the projection checkpoint, pending or
-            // persisted - so it includes this activation's replay to its barrier. A
-            // leaf that has scanned nothing on a partition (it activated on an empty
-            // partition and has not replayed since, or was born from such a donor)
-            // has no frontier there; capping at -1 would make the sibling replay the
-            // whole log and seed its birth pin on the sentinel, which blocks the
-            // tree's WAL trim (#3094). There the sibling keeps the head, as in
-            // 10.2.0: the residue of #5752 is a record of the moved range another
-            // author appended after such a leaf activated, which the live advance
-            // closes once it keeps frontiers current. A leaf born by a division knows
-            // where to start before it has read anything (issue #7042).
-            var frontier = ReadFrontierOrBirthHint(p, capped.Length);
-            capped[p] = frontier < 0 ? heads[p] : Math.Min(heads[p], frontier);
+            // persisted - so it includes this activation's replay to its barrier. A leaf
+            // born by a division knows where to start before it has read anything.
+            capped[p] = Math.Min(heads[p], ReadFrontierOrBirthHint(p, capped.Length));
         }
 
         return capped;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="positions"/> names none in a partition whose log has records: the
+    /// partition was empty when this leaf opened or was born, and holds something since that the
+    /// leaf may not have. A new leaf that was told so would read the log from its start, and its
+    /// pin would keep the log from being trimmed (#3094).
+    /// </summary>
+    private static bool LacksReadPosition(long[] positions, long[] heads)
+    {
+        for (var p = 0; p < positions.Length; p++)
+        {
+            if (positions[p] < 0 && heads[p] > 0)
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>

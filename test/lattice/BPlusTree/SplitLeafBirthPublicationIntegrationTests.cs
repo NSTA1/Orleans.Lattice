@@ -37,7 +37,7 @@ public sealed class SplitLeafBirthPublicationIntegrationTests
     {
         var treeId = $"birth-publication-{Guid.NewGuid():N}";
         await _cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
-            .RegisterAsync(treeId, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = 4 });
+            .RegisterAsync(treeId, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = 4, WalPartitions = 1 });
         var tree = _cluster.Client.GetGrain<ILattice>(treeId);
         var keys = new List<string>();
         var seedCount = hasSuccessor ? 5 : 4;
@@ -64,6 +64,7 @@ public sealed class SplitLeafBirthPublicationIntegrationTests
             }
         }
 
+        await shard.ReopenLeavesAsync(_cluster.GrainFactory);
         BirthHold.Arm(treeId);
         keys.Add("!trigger");
         // Dispatch to the actual donor, leaving the non-reentrant ILattice
@@ -111,7 +112,7 @@ public sealed class SplitLeafBirthPublicationIntegrationTests
     {
         var treeId = $"birth-recovery-{Guid.NewGuid():N}";
         await _cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
-            .RegisterAsync(treeId, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = 4 });
+            .RegisterAsync(treeId, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = 4, WalPartitions = 1 });
         var tree = _cluster.Client.GetGrain<ILattice>(treeId);
         for (var i = 0; i < 4; i++)
             await tree.SetAsync($"k{i}", [1]);
@@ -119,6 +120,7 @@ public sealed class SplitLeafBirthPublicationIntegrationTests
         var donorId = (await shard.GetLeftmostLeafIdAsync())!.Value;
         var donor = _cluster.Client.GetGrain<IBPlusLeafGrain>(donorId);
 
+        await shard.ReopenLeavesAsync(_cluster.GrainFactory);
         BirthHold.Arm(treeId, failAfterBirth: afterBirth, fail: true);
         var write = donor.SetAsync("k4", [1]);
         GrainId siblingId;

@@ -68,7 +68,7 @@ public partial class BPlusLeafGrainTests
         }
         var (grain, state, _, _) = CreateGrainWithMaterialiser(
             wal.Coordinator,
-            persistedCheckpoint: -1,
+            seedState: static state => SeedFrontier(state, 0),
             maxLeafKeys: 4,
             configureGrainFactory: ConfigureFactory);
         await ActivateAsync(grain);

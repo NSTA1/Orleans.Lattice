@@ -2158,13 +2158,18 @@ starts from, which is a no-op wherever it has a frontier
 contiguous: every record at or below it has been applied. A partition on which the old
 leaf has scanned nothing (it activated on an empty partition and has not replayed
 since, or was born from such a leaf) has no frontier, reported as -1. There an appended
-leaf applies no hint, as in 10.2.0. A split sibling and its donor instead take one below
-the head, as in 10.2.0: a sibling with no read position would replay the whole log and
-seed its birth pin on the sentinel that blocks the tree's WAL trim. That is the
-residue: a split on a partition its donor has never scanned can still skip another
-author's record, appended to the range after the donor activated, and a later cap at
-either leaf's frontier inherits it. The live advance closes it once it keeps frontiers
-current.
+leaf applies no hint, as in 10.2.0. A split sibling with no read position would replay
+the whole log and seed its birth pin on the sentinel that blocks the tree's WAL trim.
+So a split gives it one below the head only with a proof that the donor holds everything
+there: the partition's cut reports no record of another author that the donor has not
+read, and none of the donor's own writes failed with an unknown outcome
+([#7042](https://github.com/NSTA1/Orleans.Lattice/issues/7042),
+[#7075](https://github.com/NSTA1/Orleans.Lattice/issues/7075)). In a new tree that takes
+ordinary writes the proof is there. Without it the division is declined, the donor reads
+the log at once, and its next write divides it; from then on it has a frontier. A donor
+that holds a range delete back, because it is still reading the log, is declined the same
+way. While a cluster still runs a silo of an earlier build there is no such proof, and a
+donor without a frontier reads its log once before it divides.
 
 A donor that no longer advances to the heads may reactivate onto a snapshot captured
 before it split, which still holds the rows the split moved to its sibling. Replay

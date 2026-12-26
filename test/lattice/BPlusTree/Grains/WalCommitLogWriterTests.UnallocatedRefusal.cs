@@ -52,6 +52,14 @@ public partial class WalCommitLogWriterTests
         }
 
         public void OnRefusedUnallocated() => Interlocked.Increment(ref _refused);
+
+        /// <summary>The partitions that may hold a record the leaf does not apply.</summary>
+        public HashSet<int> Unapplied { get; } = [];
+
+        public void NoteUnappliedAppend(int partition)
+        {
+            lock (Unapplied) Unapplied.Add(partition);
+        }
     }
 
     private static WalCommitLogWriter CreateFencedWriter(Func<int, IWalShardGrain> shardFor, int walPartitions = 1)
@@ -159,6 +167,42 @@ public partial class WalCommitLogWriterTests
         Assert.ThrowsAsync<WalStampBelowFloorException>(() =>
             writer.AppendManyAsync([RefusalRecord("a"), RefusalRecord("b")], fence, WalRoutingStamp.None, CancellationToken.None));
         Assert.That(fence.RefusedUnallocated, Is.Zero);
+    }
+
+    /// <summary>
+    /// Issue #7075. The leaf applies nothing of a batch that failed, also not the part that one partition has stored.
+    /// </summary>
+    [TestCase("stored", "lost", new[] { 0, 1 })]
+    [TestCase("stored", "refused", new[] { 0 })]
+    [TestCase("refused", "refused", new int[0])]
+    [TestCase("stored", "stored", new int[0])]
+    public async Task Partitions_that_may_hold_a_record_of_a_failed_batch_are_reported(string first, string second, int[] unapplied)
+    {
+        var (p0, p1) = KeysOnTwoPartitions();
+        var shards = new[] { first, second }.Select(static outcome =>
+        {
+            var shard = Substitute.For<IWalShardGrain>();
+            var append = shard.AppendBatchStampedAsync(Arg.Any<IReadOnlyList<WalRecord>>(), Arg.Any<WalAppendStamp>(), Arg.Any<CancellationToken>());
+            if (outcome == "lost")
+                append.ThrowsAsync(new IOException("the answer was lost"));
+            else
+                append.Returns(outcome == "stored"
+                    ? new WalStampedBatchResult([7], 1, -1, WalAppendFenceOutcome.Admitted)
+                    : new WalStampedBatchResult([], 0, -1, WalAppendFenceOutcome.StaleGeneration));
+            shard.ClaimRoutingGenerationAsync(Arg.Any<WalRoutingInitiator>(), Arg.Any<long>(), Arg.Any<CancellationToken>())
+                .Returns(Task.FromResult(WalAppendFenceClaimResult.Refuse(2)));
+            return shard;
+        }).ToArray();
+        var fence = new CountingFence();
+        var append = CreateFencedWriter(p => shards[p], walPartitions: 2)
+            .AppendManyAsync([RefusalRecord(p0), RefusalRecord(p1)], fence, WalRoutingStamp.ForShardRoot(0, 1), CancellationToken.None);
+
+        if (first == second && first == "stored")
+            await append;
+        else
+            await Assert.ThatAsync(() => append, Throws.Exception);
+
+        Assert.That(fence.Unapplied, Is.EquivalentTo(unapplied));
     }
 
     [Test]

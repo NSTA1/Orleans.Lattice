@@ -173,14 +173,15 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task Record_of_another_author_that_the_donor_never_read_is_still_found_by_the_born_leaf()
     {
-        // The donor opened on an empty log and has read none of it, so its head proves nothing.
+        // The donor opened on an empty log and has read none of it, so its head proves nothing. It reads the log
+        // when a division is due, and divides with the write after that.
         var pair = new DividingPair();
         await pair.WriteAsync(donorHasRead: false);
         var partition = WalPartitionHash.Compute("m055", DeferredWorkPartitions);
         pair.Donor.Wal[partition].GrowTo(
             pair.Donor.Wal[partition].NewestOffset + 1, _ => BuildCommittedSet("m055", DeferredWorkValue("foreign"), hlcPhysical: 100));
         await pair.DivideAsync();
-        Assert.That(pair.Born.Row.BirthReadPositions, Has.All.EqualTo(-1L));
+        Assert.That(pair.BirthPins, Has.All.GreaterThanOrEqualTo(0L), "the born leaf need not read the log from its start (#3094)");
 
         await pair.ReopenBornAsync();
 
@@ -295,6 +296,41 @@ public partial class BPlusLeafGrainTests
             leaf.Crash();
             await leaf.ActivateAsync();
         }
+    }
+
+    /// <summary>
+    /// Issue #7042. An open leaf reads on in the log, has read another author's range delete, and holds it back until it
+    /// has read every partition. A write takes it over its limit then. The new leaf would start above the delete.
+    /// </summary>
+    [Test]
+    public async Task Leaf_that_holds_a_range_delete_back_divides_only_after_it_has_applied_it()
+    {
+        var pair = new DividingPair();
+        await pair.WriteAsync();
+        pair.Donor.Wal[0].GrowTo(pair.Donor.Wal[0].NewestOffset + 1, _ => BuildDeleteRange("m05", "m06", hlcPhysical: long.MaxValue / 2, treeId: MaterialiserTreeId));
+        pair.Donor.Wal[1].GrowTo(pair.Donor.Wal[1].NewestOffset + 1, _ => BuildCommittedSet(DeferredWorkKey(1), DeferredWorkValue("other"), hlcPhysical: 100));
+        var (reached, go) = (new TaskCompletionSource(), new TaskCompletionSource());
+        pair.Donor.Wal[1].OnRead = () =>
+        {
+            reached.TrySetResult();
+            return go.Task;
+        };
+        var drive = pair.Donor.Grain.DriveStarvedCheckpointAsync();
+        await reached.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        Assert.That(pair.Donor.State.State.UnresolvedReplayWork?.Any(e => e.Mutation.Kind == MutationKind.DeleteRange), Is.True, "precondition: it holds the delete back");
+
+        for (var i = 0; i < 6; i++)
+            await pair.Donor.Grain.SetAsync($"b{i}", new byte[1024]);
+        var dividedMeanwhile = pair.Births.Count;
+        go.SetResult();
+        await drive;
+        await pair.DivideAsync();
+
+        Assert.That(dividedMeanwhile, Is.Zero, "it waits");
+        Assert.That(string.CompareOrdinal(pair.Born.Row.LowKeyInclusive, "m05"), Is.LessThanOrEqualTo(0), "precondition: the key moved");
+        await pair.ReopenBornAsync();
+        Assert.That(await pair.Born.Grain.GetAsync("m05"), Is.Null, "the key stays deleted");
+        Assert.That(await pair.Born.Grain.GetAsync("m06"), Is.EqualTo(DeferredWorkValue("v14")));
     }
 
     [Test]

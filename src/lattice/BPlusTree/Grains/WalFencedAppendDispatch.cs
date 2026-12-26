@@ -161,6 +161,7 @@ internal static class WalFencedAppendDispatch
         catch (Exception ex) when (!IsUnallocatedRefusal(ex, 1))
         {
             fence.NoteFailedAppend(in entry);
+            fence.NoteUnappliedAppend(partition);
             throw;
         }
         finally
@@ -290,6 +291,7 @@ internal static class WalFencedAppendDispatch
                 fence.NoteFailedAppend(in failed);
             }
 
+            fence.NoteUnappliedAppend(partition);
             throw;
         }
         finally

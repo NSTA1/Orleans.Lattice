@@ -1018,9 +1018,10 @@ internal sealed class WalCommitLogWriter(
     /// <summary>
     /// As <see cref="NoteUnallocatedRefusal"/>, for a batch fanned out across partitions:
     /// the call allocated nothing only when every partition's slice failed with a
-    /// definite refusal. Every task has completed when <c>Task.WhenAll</c> throws. Used as
-    /// an exception filter, so it always returns <see langword="false"/> and lets the
-    /// failure propagate unchanged.
+    /// definite refusal. Otherwise the parts that were stored are in the log, and the leaf
+    /// applies none of them (issue #7075). Every task has completed when <c>Task.WhenAll</c>
+    /// throws. Used as an exception filter, so it always returns <see langword="false"/> and
+    /// lets the failure propagate unchanged.
     /// </summary>
     private static bool NoteUnallocatedBatchRefusal(
         ILeafAppendFence fence,
@@ -1028,18 +1029,19 @@ internal sealed class WalCommitLogWriter(
         Dictionary<string, WalPartitionBatch> partitions)
     {
         var t = 0;
+        var allocated = false;
         foreach (var batch in partitions.Values)
         {
             var task = tasks[t++];
-            if (!task.IsFaulted
+            allocated |= !task.IsFaulted
                 || task.Exception!.InnerExceptions.Count != 1
-                || !WalFencedAppendDispatch.IsUnallocatedRefusal(task.Exception.InnerExceptions[0], batch.Records.Count))
-            {
-                return false;
-            }
+                || !WalFencedAppendDispatch.IsUnallocatedRefusal(task.Exception.InnerExceptions[0], batch.Records.Count);
+            if (task.IsCompletedSuccessfully)
+                fence.NoteUnappliedAppend(batch.Partition);
         }
 
-        fence.OnRefusedUnallocated();
+        if (!allocated)
+            fence.OnRefusedUnallocated();
         return false;
     }
 

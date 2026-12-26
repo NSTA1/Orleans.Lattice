@@ -547,6 +547,33 @@ internal sealed class LeafAppendEpochFence : ILeafAppendFence
         }
     }
 
+    /// <summary>
+    /// The partitions of <see cref="NoteUnappliedAppend"/>. Never cleared: such a record can
+    /// still land later. Reading the log brings the leaf its value.
+    /// </summary>
+    private HashSet<int>? _unappliedAppends;
+
+    /// <inheritdoc />
+    public void NoteUnappliedAppend(int partition)
+    {
+        lock (_sync)
+        {
+            (_unappliedAppends ??= []).Add(partition);
+        }
+    }
+
+    /// <summary>
+    /// Whether the log may hold a record of this activation at <paramref name="partition"/>
+    /// that the leaf has not applied, so that a position there may only follow what it reads.
+    /// </summary>
+    internal bool MayHoldUnappliedAppend(int partition)
+    {
+        lock (_sync)
+        {
+            return _unappliedAppends?.Contains(partition) == true;
+        }
+    }
+
     private bool IsMovedLocked(in WalRecord entry)
     {
         var key = entry.Key;

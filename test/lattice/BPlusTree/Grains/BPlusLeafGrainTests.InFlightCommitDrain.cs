@@ -52,7 +52,8 @@ public partial class BPlusLeafGrainTests
     public async Task A_division_waits_for_a_write_admitted_before_it_reads_the_wal_heads()
     {
         var commitLog = new FakeCommitLogWriter();
-        var (grain, _, siblingMock) = BuildDrainSplitFixture(commitLog, walHead: 42L);
+        var (grain, state, siblingMock) = BuildDrainSplitFixture(commitLog, walHead: 42L);
+        SeedDonorFrontier(state, 30);
         await grain.SetAsync("a", Encoding.UTF8.GetBytes("1"));
         await grain.SetAsync("b", Encoding.UTF8.GetBytes("2"));
 

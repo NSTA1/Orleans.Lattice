@@ -60,6 +60,16 @@ internal interface ILeafAppendFence
     }
 
     /// <summary>
+    /// The log may hold a record of the activation at <paramref name="partition"/> that the
+    /// activation will not apply, because its append failed without a definite refusal, or
+    /// another partition's part of the same batch did (issue #7075). Called off the grain
+    /// turn, so an implementation must be thread-safe.
+    /// </summary>
+    void NoteUnappliedAppend(int partition)
+    {
+    }
+
+    /// <summary>
     /// The activation appended unstamped at <paramref name="partition"/>, up to
     /// <paramref name="highestOffset"/>; it reports its own unstamped appends to
     /// itself, as if the shard had (<c>ReadPositionHonestNoSelfReport</c>).

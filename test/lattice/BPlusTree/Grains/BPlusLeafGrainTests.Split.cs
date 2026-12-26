@@ -503,10 +503,12 @@ public partial class BPlusLeafGrainTests
         return (grain, state, siblingMock, coordinator);
     }
 
-    private static void SeedDonorFrontier(FakePersistentState<LeafNodeState> state, long frontier)
+    private static void SeedDonorFrontier(FakePersistentState<LeafNodeState> state, long frontier) => SeedFrontier(state.State, frontier);
+
+    private static void SeedFrontier(LeafNodeState state, long frontier)
     {
-        state.State.ProjectionCheckpointOffset = frontier;
-        state.State.ProjectionCheckpointOffsetAssigned = true;
+        state.ProjectionCheckpointOffset = frontier;
+        state.ProjectionCheckpointOffsetAssigned = true;
     }
 
     [Test]
@@ -528,23 +530,6 @@ public partial class BPlusLeafGrainTests
         Assert.That(state.State.ProjectionCheckpointOffset, Is.EqualTo(30L));
     }
 
-    [Test]
-    public async Task Split_advances_a_donor_with_no_frontier_to_one_below_the_wal_head()
-    {
-        // A donor that has scanned nothing on a partition has no frontier there; it
-        // advances to one below the head, as in 10.2.0 (a head is exclusive and a
-        // checkpoint inclusive, issue #5760). This is the documented residue of #5756.
-        var (grain, state, _, _) = BuildSplitFixture(walHead: 42L);
-
-        await grain.SetAsync("a", Encoding.UTF8.GetBytes("1"));
-        await grain.SetAsync("b", Encoding.UTF8.GetBytes("2"));
-        await grain.SetAsync("c", Encoding.UTF8.GetBytes("3"));
-        var result = await grain.SetAsync("d", Encoding.UTF8.GetBytes("4"));
-
-        Assert.That(result, Is.Not.Null, "split should have occurred");
-        Assert.That(state.State.ProjectionCheckpointOffset, Is.EqualTo(41L),
-            "a checkpoint at the head would skip the record first allocated there");
-    }
 
     [Test]
     public async Task Split_caps_the_sibling_hint_at_the_donors_replay_frontier()
@@ -566,23 +551,26 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
-    public async Task Split_keeps_the_sibling_hint_one_below_the_head_when_the_donor_has_no_frontier()
+    public async Task Split_waits_for_the_donor_to_read_a_log_it_has_no_frontier_in()
     {
-        // A donor that has scanned nothing on a partition has no frontier there.
-        // Capping at -1 would make the sibling replay the whole log and seed its birth
-        // pin on the sentinel, blocking the tree's WAL trim (#3094), so the sibling
-        // keeps one below the head, as in 10.2.0 (the #5752 residue tracked in #5756).
-        var (grain, _, siblingMock, _) = BuildSplitFixture(walHead: 42L);
+        // Issue #7042. The donor opened on an empty partition, and nothing proves that it holds
+        // every record below the head. Capping at -1 would make the sibling replay the whole
+        // log and block the tree's WAL trim (#3094), so the donor reads the log first.
+        var (grain, state, siblingMock, _) = BuildSplitFixture(walHead: 42L);
 
         await grain.SetAsync("a", Encoding.UTF8.GetBytes("1"));
         await grain.SetAsync("b", Encoding.UTF8.GetBytes("2"));
         await grain.SetAsync("c", Encoding.UTF8.GetBytes("3"));
         var result = await grain.SetAsync("d", Encoding.UTF8.GetBytes("4"));
 
-        Assert.That(result, Is.Not.Null, "split should have occurred");
+        Assert.That(result, Is.Null, "it does not divide yet");
+        await siblingMock.DidNotReceive().InitializeSiblingAsync(Arg.Any<SiblingInitialization>());
+        SeedDonorFrontier(state, 41);
+        Assert.That(await grain.SetAsync("e", Encoding.UTF8.GetBytes("5")), Is.Not.Null, "once it has read the log, the next write divides it");
         await siblingMock.Received(1).SetCheckpointOffsetHintsAsync(
             Arg.Is<long[]>(heads => heads.Length == 1 && heads[0] == 41L));
     }
+
 
     [Test]
     public async Task A_checkpoint_hint_of_zero_is_stamped_as_applied_through_offset_zero()

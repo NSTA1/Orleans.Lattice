@@ -36,7 +36,8 @@ internal sealed class BulkSeedAppendFence : ILeafAppendFence
     /// <param name="routing">The shard root's routing captured after its switch opened, or an unset or forced-unstamped stamp for an unstamped seed.</param>
     /// <param name="owner">
     /// The leaf activation's own fence, told of a seed append refused without allocating
-    /// anything so the leaf releases the append it counted (#5708); otherwise untouched.
+    /// anything so the leaf releases the append it counted (#5708), and of one that may be in
+    /// the log although it failed (#7075); otherwise untouched.
     /// </param>
     public BulkSeedAppendFence(Guid leafId, WalRoutingStamp routing, ILeafAppendFence? owner)
     {
@@ -92,4 +93,7 @@ internal sealed class BulkSeedAppendFence : ILeafAppendFence
 
     /// <inheritdoc />
     public void OnRefusedUnallocated() => _owner?.OnRefusedUnallocated();
+
+    /// <inheritdoc />
+    public void NoteUnappliedAppend(int partition) => _owner?.NoteUnappliedAppend(partition);
 }

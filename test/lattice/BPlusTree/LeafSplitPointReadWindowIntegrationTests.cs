@@ -281,7 +281,9 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
     {
         var treeName = TreeName(purpose, window, division, asyncCompletion, batchTrigger);
         var registry = _cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
-        await registry.RegisterAsync(treeName, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = MaxLeafKeys });
+        // One log partition: right after another division a leaf reads the log first in a partition it knows no
+        // position of (issue #7042), and the triggering write would then not be the one that divides it.
+        await registry.RegisterAsync(treeName, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = MaxLeafKeys, WalPartitions = 1 });
         var lattice = _cluster.Client.GetGrain<ILattice>(treeName);
         var shard = _cluster.Client.GetGrain<IShardRootGrain>($"{treeName}/0");
 

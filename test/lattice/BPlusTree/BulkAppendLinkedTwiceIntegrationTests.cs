@@ -91,6 +91,7 @@ public sealed class BulkAppendLinkedTwiceIntegrationTests
         var (tree, shard, keys, entries) = await CreateAsync();
         var present = entries.Take(3 + 4 * 7).ToList();
         await shard.BulkAppendAsync("append", present).WaitAsync(Limit);
+        await shard.ReopenLeavesAsync(_cluster.GrainFactory);
 
         // Eight leaves, the most the parent holds. The fourth divides, so its new half is the fifth of nine.
         var parentDivided = LastLink.FailWritesAfterAParentDivides();

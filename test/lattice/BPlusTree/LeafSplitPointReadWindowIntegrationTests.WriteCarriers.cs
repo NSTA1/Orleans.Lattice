@@ -117,6 +117,7 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
             "split-old-leaf", SplitReadWindow.Transfer, Division.Later, asyncCompletion: false, batchTrigger: true,
             async (lattice, shard, index) =>
             {
+                await shard.ReopenLeavesAsync(_cluster.GrainFactory);
                 TopologyHold.Arm(nameof(IShardRootGrain.SealMovedSlotsAndEnterRejectAsync));
                 var coordinator = _cluster.Client.GetGrain<ITreeShardSplitGrain>(shard.GetPrimaryKeyString());
                 await coordinator.SplitAsync(0);
