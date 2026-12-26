@@ -38,6 +38,10 @@ linearization point used locally, so a remote reader concurrent with
 replication of a `SetManyAtomicAsync` observes either zero or all of
 the saga's keys - never a partial view (see Consistency for details).
 
+> **Limit:** this does not hold across the pages of a scan or of a cursor that
+> is not a snapshot cursor. If a batch commits while one runs, it can be shown in
+> part; see [Scans beside an atomic batch](consistency.md#scans-beside-an-atomic-batch).
+
 Given a batch `[(k0, v0), (k1, v1), ..., (kN-1, vN-1)]`, a successful
 `SetManyAtomicAsync` call guarantees:
 
@@ -144,7 +148,8 @@ the **same saga terminal** as the upserts.
 
 This is the primitive behind atomic re-key retraction: when a logical row moves
 from key `A` to key `B`, the upsert at `B` and the delete at `A` flip together,
-so a reader never sees both keys at once or neither. The materialised-view
+so a read of both keys (`GetManyAsync`) never sees both at once or neither. A
+scan that runs meanwhile can (see the limit above). The materialised-view
 maintainer uses it to flush a completed atomic batch's upserts and retraction
 deletes inside one mixed op (see [Materialised views](materialised-views.md)).
 
@@ -947,10 +952,12 @@ fallback traffic.
 
 The streaming `KeysAsync` / `EntriesAsync` scans instead pin the one
 snapshot they capture at scan start for every page, and are not re-run
-under a fresh one. A streaming scan whose starting snapshot cannot be
-fetched keeps going until a page reaches a prepared key, which then
-throws at once; every page already yielded held no prepared key, so
-what the caller received is consistent. A `CountAsync` narrowed by an
+under a fresh one. That is not enough for one view of a batch: its values
+replace the old ones once it has committed, so a later page can show them
+although the scan does not know the batch (see
+[Scans beside an atomic batch](consistency.md#scans-beside-an-atomic-batch)). A streaming scan whose starting snapshot
+cannot be fetched keeps going until a page reaches a prepared key, which then
+throws at once. A `CountAsync` narrowed by an
 access-gate key filter is computed by enumerating the keys, so it
 behaves like these scans rather than like the multi-key reads above.
 Previously each of these
@@ -1030,7 +1037,9 @@ exists to prevent.
   `ScanEntriesAsync` and point-in-time durable cursors opened with
   `pointInTime: true`) take the same tree-wide registry snapshot once and
   reuse it across every page, so the per-page registry cost is zero
-  after the initial capture. Point-in-time durable cursors additionally
+  after the initial capture. This does not make them show a batch whole or
+  not at all; see [Scans beside an atomic batch](consistency.md#scans-beside-an-atomic-batch).
+  Point-in-time durable cursors additionally
   pin the captured decision set on the registry so a saga that
   completes mid-enumeration still has its verdict resolvable for the
   cursor's lifetime; see [Durable Cursors - Point-in-time cursors](durable-cursors.md#point-in-time-cursors).

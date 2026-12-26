@@ -308,7 +308,7 @@ model.
 
 | Method | Signature | Description |
 |--------|-----------|-------------|
-| `OpenKeyCursorAsync` | `Task<string> OpenKeyCursorAsync(string? startInclusive = null, string? endExclusive = null, bool reverse = false, bool pointInTime = false)` | Opens a key-enumeration cursor and returns a server-assigned opaque cursor ID. `null` bounds are unbounded; `reverse=true` walks descending. `pointInTime=true` freezes the saga-decision view at open time so every page sees the same in-flight-saga view (see [Point-in-time cursors](#point-in-time-cursors)). |
+| `OpenKeyCursorAsync` | `Task<string> OpenKeyCursorAsync(string? startInclusive = null, string? endExclusive = null, bool reverse = false, bool pointInTime = false)` | Opens a key-enumeration cursor and returns a server-assigned opaque cursor ID. `null` bounds are unbounded; `reverse=true` walks descending. `pointInTime=true` keeps the saga decisions of the open for every page; it is not one view of the tree (see [Point-in-time cursors](#point-in-time-cursors)). |
 | `OpenKeyCursorWherePredicateAsync` | `Task<string> OpenKeyCursorWherePredicateAsync(LatticePredicateNode predicate, string? startInclusive = null, string? endExclusive = null, bool reverse = false, bool pointInTime = false)` | Hidden raw-IR overload. Persists `predicate` on the cursor spec so every page yields only keys whose value matches server-side; composes with point-in-time mode. Prefer the typed predicate cursor extensions unless you already own a `LatticePredicateNode`. |
 | `OpenEntryCursorAsync` | `Task<string> OpenEntryCursorAsync(string? startInclusive = null, string? endExclusive = null, bool reverse = false, bool pointInTime = false)` | Opens an entry-enumeration cursor (key + value pairs). Same bounds, direction, and point-in-time semantics as `OpenKeyCursorAsync`. |
 | `OpenEntryCursorWherePredicateAsync` | `Task<string> OpenEntryCursorWherePredicateAsync(LatticePredicateNode predicate, string? startInclusive = null, string? endExclusive = null, bool reverse = false, bool pointInTime = false)` | Hidden raw-IR overload. Persists `predicate` on the cursor spec so every page yields only entries whose value matches server-side. |
@@ -372,9 +372,10 @@ while (true)
   saga that commits between two pages may have its keys split across
   the pre-commit and post-commit pages.
 - In **point-in-time mode** (`pointInTime: true`), every page reads
-  against the saga-decision view captured when the cursor was opened. A saga
-  that commits between two pages is observed identically on every
-  page - either every key the saga touched is visible, or none.
+  with the saga decisions captured when the cursor was opened. A saga that
+  commits between two pages can still be shown in part, because its values
+  replace the old ones once it has committed. Use a snapshot cursor to see a
+  saga whole or not at all.
 
 #### Idle TTL and self-cleanup
 
@@ -448,19 +449,17 @@ Console.WriteLine($"Deleted {total} keys.");
 
 `OpenKeyCursorAsync` and `OpenEntryCursorAsync` accept a
 `pointInTime` flag. When set, every page issued by the cursor reads
-against the saga-decision view captured at open time, so a
-`SetManyAtomicAsync` batch that commits between two pages is
-observed identically on every page (either all of its keys, or none).
-The all-or-nothing guarantee that single-call reads
-(`GetManyAsync`, `CountAsync`, `CountPerShardAsync`) already provide
-is extended to a multi-page enumeration.
+with the saga decisions captured at open time. They hide a
+`SetManyAtomicAsync` batch that commits later only until its values are
+ordinary rows, which is usually a moment after the commit. A later page
+then shows them, so a batch that commits between two pages can be shown in
+part.
 
-Streaming `ScanKeysAsync` / `ScanEntriesAsync` enumerations (no
-cursor) provide the same all-or-nothing view automatically - no opt-in
-required - but only for each uninterrupted underlying enumeration: a
-transparent reconnect or stall resume reopens the scan under a freshly
-captured saga-decision view, so the guarantee does not span it. A
-point-in-time cursor holds its one view across every page.
+The same holds for `ScanKeysAsync` / `ScanEntriesAsync`. For a batch
+whole or not at all, use a call that reads all its keys at once
+(`GetManyAsync`, `CountAsync`, `CountPerShardAsync`) or a
+[snapshot cursor](snapshot-cursors.md). See
+[Scans beside an atomic batch](consistency.md#scans-beside-an-atomic-batch).
 
 `DeleteRange` cursors cannot be opened in point-in-time mode (range
 deletes are mutations, not snapshot reads).

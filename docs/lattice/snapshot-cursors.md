@@ -23,7 +23,8 @@ visibility semantics differ.
 |---|---|
 | Long-running export, audit, or report that must reflect a single instant | Snapshot (`OpenSnapshot*CursorAsync`) |
 | Pagination where the latest writes should appear on later pages | Live (`OpenKeyCursorAsync` / `OpenEntryCursorAsync`) |
-| Stable saga-decision view across pages, but mid-page foreground writes are fine | Point-in-time live (`pointInTime: true`) - see [api.md](api.md#point-in-time-cursors) |
+| An atomic batch whole or not at all across pages | Snapshot |
+| The same saga decisions on every page, where a batch that commits meanwhile may be shown in part | Point-in-time live (`pointInTime: true`) - see [api.md](api.md#point-in-time-cursors) |
 | Strict isolation against every concurrent write *and* every concurrent saga | Snapshot |
 
 ## How the snapshot is captured

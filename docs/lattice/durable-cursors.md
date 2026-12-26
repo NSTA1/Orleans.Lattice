@@ -179,14 +179,17 @@ range query.
 
 ## Point-in-time cursors
 
-A durable key or entry cursor opened with `pointInTime: true` extends the
-tree-wide atomic-visibility guarantee that already covers single-call reads
-(`GetManyAsync`, `CountAsync`, `CountPerShardAsync`) to a multi-page
-enumeration. The cursor freezes the per-tree saga-decision view at open time
-and every subsequent page reads against that frozen view - a
-`SetManyAtomicAsync` saga that commits between two pages is observed
-identically on every page (either all of its keys, or none), never as a torn
-pre/post split.
+A durable key or entry cursor opened with `pointInTime: true` keeps the
+tree's saga decisions of the moment it was opened, and every page reads with
+them.
+
+This does not give one view of a batch. The kept decisions hide the values of a
+`SetManyAtomicAsync` saga that commits later only until the leaf has made them
+ordinary rows, which is usually a moment after the commit. If the saga commits
+between two pages, the later page shows its new value although an earlier page
+has shown an old one. To see a batch whole or not at all across pages, open a
+[snapshot cursor](snapshot-cursors.md) instead. See
+[Scans beside an atomic batch](consistency.md#scans-beside-an-atomic-batch).
 
 ```csharp verify
 var cursorId = await tree.OpenEntryCursorAsync(
@@ -201,9 +204,9 @@ try
         var page = await tree.NextEntriesAsync(cursorId, pageSize: 500);
         foreach (var (k, v) in page.Entries)
         {
-            // Every page sees the same in-flight-saga view captured at
-            // OpenEntryCursorAsync time. Sagas that commit between pages
-            // are atomically visible across the cursor.
+            // Every page reads with the saga decisions captured at
+            // OpenEntryCursorAsync time. A saga that commits between two
+            // pages can still be shown in part.
         }
         if (!page.HasMore) break;
     }
@@ -424,12 +427,12 @@ stateless scans, plus the per-step overhead per cursor.
 | Caller retry code needed | Required for robustness under splits | None needed | None needed |
 | Per-page overhead | Zero | ~2-10 ms (checkpoint + reminder slide) | ~2-10 ms (adds one registry refresh RPC) |
 | Ordering under splits | Per-call reconciliation (see [Shard Splitting](shard-splitting.md)) | Per-step reconciliation | Per-step reconciliation |
-| Atomic visibility | Scan-lifetime tree-wide | Per-step tree-wide; *not* preserved across pages | **Cursor-lifetime tree-wide** - identical saga view on every page |
+| Atomic visibility | Per key; a saga can be shown in part | Per key; a saga can be shown in part | Per key; a saga can be shown in part - use a [snapshot cursor](snapshot-cursors.md) |
 | Max scan duration | Bounded by `MaxScanRetries` | Unbounded - each step has its own budget | Unbounded while it pages - each step slides the registry pin; see [Caps and failure modes](#caps-and-failure-modes) for what ends an idle one |
 | Idle cleanup | No state to clean up | Automatic via idle-TTL reminder | Idle-TTL reminder + registry-pin TTL |
 | Cursor ID transferable across processes | No | Yes | Yes |
 | Available for range delete | No | Yes via `OpenDeleteRangeCursorAsync` | No - range deletes are mutations, not snapshot reads |
-| Best for | Interactive queries, short scans | Long exports, ETL, background sweeps | Long exports that must observe a single saga-decision view across every page |
+| Best for | Interactive queries, short scans | Long exports, ETL, background sweeps | Long exports that resolve open sagas alike on every page; for a batch whole or not at all use a snapshot cursor |
 
 ## See also
 

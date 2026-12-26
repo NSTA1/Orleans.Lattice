@@ -85,11 +85,35 @@ result.
 
 | Operation | Guarantee | Notes |
 |-----------|-----------|-------|
-| `ScanKeysAsync` | **Strongly consistent, strictly ordered, atomic-visible across each uninterrupted enumeration** | Keys are yielded in lexicographic order with no duplicates and no gaps, even when shard splits or rebalances run concurrently. A concurrent `SetManyAtomicAsync` is observed identically across every page: either all of its keys appear or none. Bounded by `LatticeOptions.MaxScanRetries` (default 3); throws `InvalidOperationException` if the retry budget is exhausted. Transparently recovers from server-side enumeration aborts up to the wrapper's `maxAttempts` parameter (default 8 consecutive aborts, replenished whenever the walk yields a key), and from stalled page fills on a smaller budget (see [Retry exhaustion](#retry-exhaustion)), but each such reopen captures a fresh saga-decision view, so a saga that commits between the fault and the reopen can appear pre-commit for keys yielded before the reopen and post-commit for keys after it. |
-| `ScanEntriesAsync` | **Strongly consistent, strictly ordered, atomic-visible across each uninterrupted enumeration** | Same key ordering and atomic-visibility guarantees as `ScanKeysAsync`. Values reflect the authoritative state at the moment each key is yielded. |
-| Durable cursor steps - **live mode** (`NextKeysAsync`, `NextEntriesAsync`, `DeleteRangeStepAsync`) | **Per-step strongly consistent (key and entry steps also atomic-visible), cross-step snapshot** | Each key or entry step is a strongly consistent scan, atomic-visible tree-wide *within* that step. A `DeleteRangeStepAsync` step deletes through `DeleteRangeAsync` and so carries its per-key-only visibility. Across steps, a key updated between two pages is observed at its newest value when it is next visited, but once yielded by a cursor it is never re-yielded. A saga that commits between page *i* and page *i+1* may have its keys split across the two pages - use point-in-time mode (below) for cross-step atomicity. See [Durable Cursors](durable-cursors.md). |
-| Durable cursor steps - **point-in-time mode** (opened with `pointInTime: true`) | **Strongly consistent, strictly ordered, atomic-visible for the cursor's lifetime** | Every page reads against the saga-decision view captured when the cursor was opened. A `SetManyAtomicAsync` that commits between two pages is observed identically on every page (either all of its keys, or none). A stalled cursor whose pin lifetime is exceeded surfaces `LatticeCursorSnapshotExpiredException` on its next call and must be reopened. Not available for `DeleteRangeStepAsync`. See [Durable Cursors - Point-in-time cursors](durable-cursors.md#point-in-time-cursors). |
+| `ScanKeysAsync` | **Strongly consistent for each key, strictly ordered; not one view of the tree** | Keys are yielded in lexicographic order with no duplicates and no gaps, even when shard splits or rebalances run concurrently. A `SetManyAtomicAsync` that commits while the scan runs can be shown in part (see [Scans beside an atomic batch](#scans-beside-an-atomic-batch)). Bounded by `LatticeOptions.MaxScanRetries` (default 3); throws `InvalidOperationException` if the retry budget is exhausted. Transparently recovers from server-side enumeration aborts up to the wrapper's `maxAttempts` parameter (default 8 consecutive aborts, replenished whenever the walk yields a key), and from stalled page fills on a smaller budget (see [Retry exhaustion](#retry-exhaustion)). |
+| `ScanEntriesAsync` | **Strongly consistent for each key, strictly ordered; not one view of the tree** | Same key ordering as `ScanKeysAsync`, and the same limit beside an atomic batch. Values reflect the authoritative state at the moment each key is yielded. |
+| Durable cursor steps - **live mode** (`NextKeysAsync`, `NextEntriesAsync`, `DeleteRangeStepAsync`) | **Per-step strongly consistent for each key** | Each key or entry step is a scan, with the same limit beside an atomic batch. A `DeleteRangeStepAsync` step deletes through `DeleteRangeAsync` and so carries its per-key-only visibility. Across steps, a key updated between two pages is observed at its newest value when it is next visited, but once yielded by a cursor it is never re-yielded. A saga that commits between page *i* and page *i+1* may have its keys split across the two pages - use a snapshot cursor (below) if a batch must be seen whole or not at all. See [Durable Cursors](durable-cursors.md). |
+| Durable cursor steps - **point-in-time mode** (opened with `pointInTime: true`) | **Strongly consistent for each key, strictly ordered; not one view of the tree** | Every page reads with the saga decisions captured when the cursor was opened. They hide a batch only until its values are ordinary rows, so a `SetManyAtomicAsync` that commits between two pages can be shown in part (see [Scans beside an atomic batch](#scans-beside-an-atomic-batch)). Use a snapshot cursor if that matters. A stalled cursor whose pin lifetime is exceeded surfaces `LatticeCursorSnapshotExpiredException` on its next call and must be reopened. Not available for `DeleteRangeStepAsync`. See [Durable Cursors - Point-in-time cursors](durable-cursors.md#point-in-time-cursors). |
 | Snapshot cursor steps - **zero-observable-writes mode** (`OpenSnapshotKeyCursorAsync`, `OpenSnapshotEntryCursorAsync`) | **Snapshot-isolated, strictly ordered, atomic-visible for the cursor's lifetime** | Every page reflects the tree state captured at open time. No write committed after open - foreground `SetAsync` / `DeleteAsync`, saga `SetManyAtomicAsync`, `DeleteRangeAsync`, or replication apply - is ever visible to the cursor on any page. The captured `LatticeSnapshotCoordinate` is deterministic across silo failover. Open-time capture cost (the materialised per-shard baseline row count) is bounded by `LatticeOptions.MaxSnapshotReplayEntries`; exceeding the budget throws `LatticeSnapshotReplayBudgetExceededException`, from the open or the next page. The capture runs in the background on the cursor grain, so the open itself is bounded; pages read before the capture completes are empty with `HasMore = true`. Pages are served from a per-cursor frozen baseline captured at open - held in memory, and persisted durably before the first page that reports more results - so a later WAL GC that trims the committed prefix cannot empty or partial-fill the snapshot. Across an adaptive shard split the snapshot pins the `ShardMap` at open and resolves each key's owning shard by virtual slot under that pinned map, so every key is surfaced exactly once at its last-writer-wins value as of the pinned point in time - a donor shard's retained orphan copies of moved keys are not re-surfaced, and post-split writes shadow-forwarded through the donor are still observed. A `SetManyAtomicAsync` batch is never split across the snapshot: the open holds a saga decision gate on the tree while it captures each shard (writes are never blocked; only a saga decision reached during the capture waits for it), and every saga prepare still pending at a shard's captured head is resolved against the decisions recorded at the gate, so a batch is on the same side of the snapshot on every shard it touched. A cross-tree atomic write not yet finalized on the tree at the gate reads pre-saga; cross-tree consistency across several trees is provided by a cross-tree-consistent backup set. See [Snapshot Cursors](snapshot-cursors.md). |
+
+### Scans beside an atomic batch
+
+A scan reads its rows page by page, and the pages of different shards at
+different moments. A `SetManyAtomicAsync` that commits in between can be shown in
+part: the keys on pages read before carry their old values, the keys on pages
+read after carry the new ones. This is so for `ScanKeysAsync`,
+`ScanEntriesAsync`, `KeysAsync`, `EntriesAsync` and durable cursors, also in
+point-in-time mode, in this version and in 10.6.0
+([#7120](https://github.com/NSTA1/Orleans.Lattice/issues/7120)).
+
+The reason is that a leaf keeps one value for each key. While a batch is open,
+its values lie beside the old ones and the recorded decision hides them. Once
+the batch has committed, they replace the old ones, and no later page can read
+the old value.
+
+Each key is still shown with a value that was committed. To see a batch whole or
+not at all, use one of these:
+
+| You need | Use |
+|----------|-----|
+| Known keys | `GetManyAsync` |
+| The number of keys | `CountAsync`, `CountPerShardAsync` |
+| All keys or entries of a range | `OpenSnapshotKeyCursorAsync`, `OpenSnapshotEntryCursorAsync` |
 
 ### Scans take a key's value from the shard that owns it
 
@@ -148,14 +172,13 @@ activation other than the one holding the enumerator) up to the wrapper's
 `maxAttempts` parameter (default 8) consecutive reopens with no key or entry
 yielded in between, and at most 1024 reopens (or `maxAttempts`, if larger)
 over the whole scan. On reconnect the stream resumes with no
-duplicates, no gaps, and ordering preserved, under a freshly captured
-saga-decision view.
+duplicates, no gaps, and ordering preserved.
 
 They also resume a scan whose shard page fill stalled past its hard ceiling
 (`ScanPageStalledException`), on a separate, smaller budget: at most
 `min(maxAttempts, 2)` consecutive stalls with no key or entry yielded in
 between, and at most 64 stall resumes over the whole scan. A stall resume
-reopens the scan the same way, under a freshly captured saga-decision view.
+reopens the scan the same way.
 Once either budget is spent the `ScanPageStalledException` is rethrown, so a
 scan that could not finish never ends as if it had.
 
@@ -206,25 +229,28 @@ such check, and an online one can then lack writes
 ## Atomic visibility
 
 `SetManyAtomicAsync` delivers **strict atomic visibility tree-wide and
-across clusters**: no reader, on any silo, in any cluster, ever
-observes a partial view of an in-flight saga. Concretely, once
+across clusters**: no read of a single key, no multi-key read and no
+snapshot cursor, on any silo, in any cluster, ever observes a partial
+view of a saga. Scans and the other cursors read page by page and can
+show a part of a saga that commits while they run (see
+[Scans beside an atomic batch](#scans-beside-an-atomic-batch)).
+Concretely, once
 `SetManyAtomicAsync` returns without throwing, every key in the batch
 holds its target value across every silo in the local cluster with no
-intermediate partial-visibility window observable to any reader. As
+intermediate partial-visibility window observable to these reads. As
 the saga's writes propagate to each peer cluster, the same
 all-or-nothing window holds on every remote tree.
 
-Atomic visibility is observed by every read path that does not stream
-across multiple grain calls:
+The read paths differ:
 
 | Read path | Atomic visibility |
 |-----------|-------------------|
 | `GetAsync`, `ExistsAsync`, `GetWithVersionAsync`, `GetOrSetAsync`, `SetIfVersionAsync` | Per-key linearizable; an in-flight saga's writes stay invisible until the saga commits, at which point all of its keys flip atomically. Until then a read sees each key's pre-saga value, and `GetOrSetAsync` and `SetIfVersionAsync` decide on that value too. When the transaction registry reports a saga's outcome as indeterminate (for example a decision that aged out of `TxDecisionRetention`), `GetAsync`, `ExistsAsync` and `GetWithVersionAsync` read the key as absent rather than at either value; when the registry cannot be reached they throw the retryable `LatticeTransactionOutcomeUnavailableException`. `GetOrSetAsync` and `SetIfVersionAsync` throw it in both cases, because taking the key for absent could replace a stored value. |
 | `GetManyAsync`, `CountAsync`, `CountPerShardAsync` | Tree-wide for the call. |
-| `ScanKeysAsync`, `ScanEntriesAsync` | Tree-wide for each uninterrupted underlying enumeration; a transparent reconnect after an enumeration abort, or a resume after a stalled page fill, resumes under a freshly captured saga-decision view. |
-| Durable key/entry cursor (point-in-time mode) | Tree-wide for the lifetime of the cursor. |
-| Snapshot key/entry cursor (zero-observable-writes mode) | Tree-wide for the lifetime of the cursor. Stricter than point-in-time mode: hides every concurrent write, not only sagas. |
-| Durable key/entry cursor (live mode) | Tree-wide *within* each step; not preserved across steps. A delete-range cursor step deletes with the per-key-only visibility of a one-shot `DeleteRangeAsync` (next row). |
+| `ScanKeysAsync`, `ScanEntriesAsync` | Per key only; a saga that commits while the scan runs can be shown in part. |
+| Durable key/entry cursor (point-in-time mode) | Per key only; a saga that commits after the cursor was opened can be shown in part. |
+| Snapshot key/entry cursor (zero-observable-writes mode) | Tree-wide for the lifetime of the cursor. Hides every concurrent write, not only sagas. |
+| Durable key/entry cursor (live mode) | Per key only, like a scan. A delete-range cursor step deletes with the per-key-only visibility of a one-shot `DeleteRangeAsync` (next row). |
 | `DeleteRangeAsync` (one-shot) | Per-key only; a concurrent saga may be observed as committed for some keys and pending for others. Use `SetManyAtomicAsync` to layer atomic deletion semantics on top. |
 
 These guarantees hold across silo restarts. A restart can park a saga

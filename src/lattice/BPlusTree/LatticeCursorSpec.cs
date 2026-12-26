@@ -44,8 +44,10 @@ public readonly record struct LatticeCursorSpec
     /// every page is served against the registry snapshot captured at
     /// open time, and the registry pins the snapshot's saga decisions
     /// against tombstone-prune eviction for the cursor's lifetime.
-    /// Repeated <c>Next*Async</c> calls observe a stable, linearizable
-    /// view of the tree even as concurrent atomic writes commit.
+    /// This is not one view of the tree: an atomic write that commits
+    /// while the cursor is open can be shown in part, because its values
+    /// become ordinary rows. Use <see cref="ZeroObservableWrites"/> to see it
+    /// whole or not at all.
     /// <para>
     /// A point-in-time cursor whose pin TTL elapses (because the
     /// caller stalled past <see cref="LatticeOptions.MaxCursorSnapshotPinTtl"/>)
