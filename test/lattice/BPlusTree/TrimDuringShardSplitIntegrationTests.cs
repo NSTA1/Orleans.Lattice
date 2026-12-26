@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Hosting;
@@ -79,15 +80,12 @@ public sealed class TrimDuringShardSplitIntegrationTests
             await split.RunSplitPassAsync();
         });
 
-        // The new shard's first leaf has bound itself and has no position yet.
-        List<KeyValuePair<string, long>> storedMeanwhile = [];
+        // The new shard's first leaf has bound itself and has no position yet. It may get one soon after,
+        // so this looks at the pins as they are stored, not at those that are stored now.
         await TestPoll.UntilAsync(
-            async () =>
-            {
-                storedMeanwhile = (await PinsAsync(treeId)).Where(p => !known.ContainsKey(p.Key)).ToList();
-                return storedMeanwhile.Any(static p => p.Value < 0);
-            },
-            "a leaf without a position to be born during the pass (precondition)", Limit, TimeSpan.Zero);
+            () => PinsAsBorn.Of(treeId).Any(c => !known.ContainsKey(c)),
+            "a leaf without a position to be born during the pass (precondition)", Limit);
+        var storedMeanwhile = PinsAsBorn.Of(treeId).Where(c => !known.ContainsKey(c)).ToList();
 
         // A leaf may store a position before the pass asks, and the pass may then trim up to
         // it. Positions only rise, so those at the moment of the trim are the ones to compare.
@@ -95,7 +93,7 @@ public sealed class TrimDuringShardSplitIntegrationTests
         s_log.BeforeTrim = async (partition, through) =>
         {
             var now = await PinsAsync(treeId);
-            foreach (var consumer in storedMeanwhile.Select(p => p.Key).Where(c => Partition(c) == partition))
+            foreach (var consumer in storedMeanwhile.Where(c => Partition(c) == partition))
             {
                 // A pin that is gone from the list has been released and holds nothing.
                 if (now.TryGetValue(consumer, out var position) && position < through)
@@ -107,13 +105,14 @@ public sealed class TrimDuringShardSplitIntegrationTests
         s_log.Release();
         var report = await pass.WaitAsync(Limit);
         s_log.BeforeTrim = null;
-        TestContext.Out.WriteLine($"trimmed {report.EntriesTrimmed}; new pins: {string.Join(", ", storedMeanwhile.Select(p => $"{Partition(p.Key)}@{p.Value}"))}");
+        TestContext.Out.WriteLine($"trimmed {report.EntriesTrimmed}; new pins in partitions {string.Join(", ", storedMeanwhile.Select(Partition))}");
 
         Assert.That(passed, Is.Empty);
         await splitting.WaitAsync(Limit);
         Assert.That(await split.IsIdleAsync(), Is.True, "precondition: the shard is split");
         await UntilTrimmableAsync(treeId);
-        Assert.That(report.EntriesTrimmed + (await gc.RunOnceAsync(treeId)).EntriesTrimmed, Is.GreaterThan(0), "a later pass gets through");
+        await TestPoll.UntilAsync(
+            async () => report.EntriesTrimmed + (await gc.RunOnceAsync(treeId)).EntriesTrimmed > 0, "a later pass to get through", Limit);
         await ReopenAsync(tree);
         if (withBatch)
         {
@@ -205,6 +204,30 @@ public sealed class TrimDuringShardSplitIntegrationTests
                 o.WalGcInterval = TimeSpan.Zero;
             });
             siloBuilder.UseInMemoryReminderService();
+            siloBuilder.AddIncomingGrainCallFilter<PinsAsBorn>();
+        }
+    }
+
+    /// <summary>Every pin that was stored for a leaf that had no position yet.</summary>
+    private sealed class PinsAsBorn : IIncomingGrainCallFilter
+    {
+        private static readonly ConcurrentDictionary<string, bool> Born = new();
+
+        internal static IEnumerable<string> Of(string treeId) => Born.Keys.Where(c => c.Contains(treeId, StringComparison.Ordinal));
+
+        public async Task Invoke(IIncomingGrainCallContext context)
+        {
+            await context.Invoke();
+            if (context.InterfaceMethod.DeclaringType != typeof(IWalMaterialiserPinGrain) || context.Request.GetArgumentCount() == 0
+                || context.Request.GetArgument(0) is not IReadOnlyList<MaterialiserPinReport> reports)
+            {
+                return;
+            }
+
+            foreach (var report in reports.Where(static r => r.CheckpointOffset < 0 && r.Frontier <= HybridLogicalClock.Zero))
+            {
+                Born[report.ConsumerId] = true;
+            }
         }
     }
 
