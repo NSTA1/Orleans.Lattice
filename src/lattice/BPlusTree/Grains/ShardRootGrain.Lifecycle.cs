@@ -487,6 +487,10 @@ internal sealed partial class ShardRootGrain
     /// </summary>
     private async Task ReleaseRetiredStorageAsync()
     {
+        // Batch writes hold no serial turn back. One that was let in before the shard stopped taking the
+        // slots still reads its rows back to pass them on (issue #7126). No new one gets in, so this ends.
+        await DrainBatchWritesAdmittedBeforeAsync();
+
         using var structuralRouting = EnterStructuralRouting(); // #5876
         // A routing mutation for the whole walk: an interleaved optimistic read
         // that overlaps it fails its epoch check and retries serially, queueing
