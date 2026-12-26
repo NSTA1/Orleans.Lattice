@@ -70,7 +70,7 @@ public sealed class CopyBesideADecidedCounterChangeIntegrationTests
         await tree.GCounter(Key).IncrementAsync("before", 8);
         var staged = await tree.GCounter(Key).StageIncrementAsync("batch", 2);
 
-        var prepared = Hold.Arm(nameof(ITxRegistryGrain.MarkCommittedAsync));
+        var prepared = Hold.Arm(nameof(IAtomicWriteGrain.PrepareForCoordinatorAsync));
         var ended = Hold.Arm(nameof(IShardRootGrain.AppendTxTerminalAsync));
         var batch = _cluster.GrainFactory.BeginAtomicWrite($"add-{id}").ForTree(id).Set(staged).CommitAsync();
         await (await Task.WhenAny(prepared.Task, batch)).WaitAsync(Limit);
@@ -101,7 +101,7 @@ public sealed class CopyBesideADecidedCounterChangeIntegrationTests
             Assert.That(string.CompareOrdinal((await first.GetKeyRangeAndNextSiblingAsync()).KeyRange.HighKeyExclusive, Key), Is.LessThanOrEqualTo(0), "precondition: the row has gone");
         }
 
-        Hold.Release(nameof(ITxRegistryGrain.MarkCommittedAsync));
+        Hold.Release(nameof(IAtomicWriteGrain.PrepareForCoordinatorAsync));
         await (await Task.WhenAny(ended.Task, batch)).WaitAsync(Limit);
         if (beside == "two batches")
             Assert.That(async () => Hold.WaitingFor(nameof(IShardRootGrain.AppendTxTerminalAsync)), Is.EqualTo(2).After(30_000, 50), "precondition: both are decided");
@@ -134,7 +134,11 @@ public sealed class CopyBesideADecidedCounterChangeIntegrationTests
 
     private async Task<int> PreparesAsync(string id) => (await Leaf((await FirstLeafAsync(id))!.Value).GetPendingMutationsForSlotsAsync([0], 1)).Count;
 
-    /// <summary>Holds the calls of one method that an atomic write makes, until it is released.</summary>
+    /// <summary>
+    /// Holds a batch until it is released: at the call that brings its end to a shard, or once it has staged its changes.
+    /// The second is held at the coordinator, which decides as soon as it hears of it. From then on a leaf can settle the
+    /// batch by itself, whether or not the registry has been told.
+    /// </summary>
     private sealed class Hold : IOutgoingGrainCallFilter
     {
         private static readonly ConcurrentDictionary<string, (TaskCompletionSource Reached, TaskCompletionSource Released)> Armed = new();
@@ -164,15 +168,20 @@ public sealed class CopyBesideADecidedCounterChangeIntegrationTests
 
         public async Task Invoke(IOutgoingGrainCallContext context)
         {
+            var holdsAnswer = context.MethodName == nameof(IAtomicWriteGrain.PrepareForCoordinatorAsync);
+            if (holdsAnswer)
+                await context.Invoke();
+
             if (Armed.TryGetValue(context.MethodName, out var hold)
-                && context.SourceId?.Type.ToString()?.Contains("atomicwrite", StringComparison.OrdinalIgnoreCase) == true)
+                && (holdsAnswer || context.SourceId?.Type.ToString()?.Contains("atomicwrite", StringComparison.OrdinalIgnoreCase) == true))
             {
                 Waiting.AddOrUpdate(context.MethodName, 1, static (_, n) => n + 1);
                 hold.Reached.TrySetResult();
                 await hold.Released.Task;
             }
 
-            await context.Invoke();
+            if (!holdsAnswer)
+                await context.Invoke();
         }
     }
 
