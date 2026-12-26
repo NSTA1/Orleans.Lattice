@@ -20,9 +20,9 @@ public sealed class PreparedBucketSweepOriginalStampTests
 {
     private static readonly HybridLogicalClock P = new() { WallClockTicks = 638_000_000_000_000_000, Counter = 2 };
 
-    private sealed record Run(bool Called, bool CarriedStamp, HybridLogicalClock Stamp, Dictionary<string, bool>? Deletes);
+    private sealed record Run(bool Called, bool CarriedStamp, HybridLogicalClock Stamp, Dictionary<string, bool>? Deletes, string? Origin);
 
-    private static async Task<Run> SweepCommittedSnapshotAsync(bool carryOriginalStamps, bool stampIsOriginal, bool isDelete = false)
+    private static async Task<Run> SweepCommittedSnapshotAsync(bool carryOriginalStamps, bool stampIsOriginal, bool isDelete = false, string? origin = null, bool isChange = false)
     {
         var tx = Guid.NewGuid();
         var leafId = GrainId.Create("leaf", "sweep-source");
@@ -39,6 +39,9 @@ public sealed class PreparedBucketSweepOriginalStampTests
                 IsTombstone = isDelete,
                 Timestamp = P,
                 StampIsOriginal = stampIsOriginal,
+                OriginClusterId = origin,
+                Mode = isChange ? LatticeMergeMode.PnCounter : LatticeMergeMode.LwwRegister,
+                Delta = isChange ? [1] : null,
             },
         });
         leaf.GetNextSiblingAsync().Returns((GrainId?)null);
@@ -54,6 +57,7 @@ public sealed class PreparedBucketSweepOriginalStampTests
         var carried = false;
         HybridLogicalClock stamp = default;
         Dictionary<string, bool>? deletes = null;
+        string? sentAs = null;
         var target = Substitute.For<IShardRootGrain>();
         target.AppendTxTerminalAsync(tx, true, Arg.Any<IReadOnlyDictionary<string, byte[]>?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>())
             .Returns(_ =>
@@ -61,6 +65,7 @@ public sealed class PreparedBucketSweepOriginalStampTests
                 called = true;
                 carried = LatticeOriginalPrepareStampContext.TryGetStamp("k", out stamp);
                 deletes = LatticeTerminalDeleteContext.Current;
+                sentAs = LatticeOriginContext.Current;
                 return Task.FromResult<WalRecord?>(null);
             });
 
@@ -68,7 +73,7 @@ public sealed class PreparedBucketSweepOriginalStampTests
             factory, "tree", leafId, target, [0], 1, new PreparedBucketSweepProgress(), carryOriginalStamps);
 
         Assert.That(LatticeOriginalPrepareStampContext.HasStamps, Is.False, "the carrier must not leak past the call");
-        return new Run(called, carried, stamp, deletes);
+        return new Run(called, carried, stamp, deletes, sentAs);
     }
 
     [Test]
@@ -97,6 +102,23 @@ public sealed class PreparedBucketSweepOriginalStampTests
 
         Assert.That(run.Called, Is.True);
         Assert.That(run.CarriedStamp, Is.False);
+    }
+
+    /// <summary>
+    /// Issue #7066: the batch of another cluster has its source's stamp on every shard, so the value that a sweep
+    /// takes over has it too. A counter's change has none.
+    /// </summary>
+    [Test]
+    public async Task What_another_clusters_batch_prepared_carries_its_sources_stamp_and_origin(
+        [Values("value", "delete", "change")] string kind)
+    {
+        var run = await SweepCommittedSnapshotAsync(
+            carryOriginalStamps: true, stampIsOriginal: false, isDelete: kind == "delete", origin: "elsewhere", isChange: kind == "change");
+
+        Assert.That(run.Called, Is.True);
+        Assert.That(run.CarriedStamp, Is.EqualTo(kind != "change"));
+        Assert.That(run.Stamp, Is.EqualTo(kind == "change" ? default : P));
+        Assert.That(run.Origin, Is.EqualTo("elsewhere"));
     }
 
     /// <summary>Issue #6990: the terminal's values cannot carry a delete.</summary>

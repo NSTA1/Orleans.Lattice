@@ -145,6 +145,8 @@ internal static class PreparedBucketSweep
                     Dictionary<string, byte[]>? committedValues = null;
                     if (!snapshot.IsTombstone && snapshot.Value is not null)
                         committedValues = new Dictionary<string, byte[]>(1) { [snapshot.Key] = snapshot.Value };
+                    using (LatticeOriginContext.With(snapshot.OriginClusterId))
+                    using (LatticeVectorClockContext.With(snapshot.VectorClock))
                     using (LatticeOriginalPrepareStampContext.With(
                         carryOriginalStamps ? OriginalStamps([snapshot]) : null))
                     using (LatticeTerminalDeleteContext.With(Deletes([snapshot])))
@@ -270,6 +272,7 @@ internal static class PreparedBucketSweep
                             committedValues[snap.Key] = snap.Value;
                     }
                 }
+                using (LatticeOriginContext.With(perTxSnapshots[txid][0].OriginClusterId))
                 using (LatticeOriginalPrepareStampContext.With(
                     committed && carryOriginalStamps ? OriginalStamps(perTxSnapshots[txid]) : null))
                 using (LatticeTerminalDeleteContext.With(committed ? Deletes(perTxSnapshots[txid]) : null))
@@ -319,19 +322,25 @@ internal static class PreparedBucketSweep
     /// The original stamp of each marked snapshot of a value or a delete, keyed by key, or
     /// <see langword="null"/> when none is marked. An unmarked snapshot's stamp
     /// may be a forwarding destination's own clock rather than the prepare's,
-    /// so it is never carried (issue #4522).
+    /// so it is never carried (issue #4522). The prepare of another cluster's batch is
+    /// never marked, but it has the stamp of its source on every shard. Without it the
+    /// target would store the value as a write of its own, over which nothing wins that
+    /// the source shard deletes or writes later (issue #7066).
     /// </summary>
     private static Dictionary<string, HybridLogicalClock>? OriginalStamps(IEnumerable<PendingMutationSnapshot> snapshots)
     {
         Dictionary<string, HybridLogicalClock>? stamps = null;
         foreach (var snapshot in snapshots)
         {
-            if (snapshot.StampIsOriginal && (snapshot.IsTombstone || snapshot.Value is not null))
+            if ((snapshot.StampIsOriginal || HasStampOfItsSource(snapshot)) && (snapshot.IsTombstone || snapshot.Value is not null))
                 (stamps ??= new Dictionary<string, HybridLogicalClock>(StringComparer.Ordinal))[snapshot.Key] = snapshot.Timestamp;
         }
 
         return stamps;
     }
+
+    private static bool HasStampOfItsSource(in PendingMutationSnapshot snapshot) =>
+        !string.IsNullOrEmpty(snapshot.OriginClusterId) && IsLastWriterWins(snapshot);
 
     /// <summary>
     /// The saga's decision as the sweep acts on it: the reported status, or,

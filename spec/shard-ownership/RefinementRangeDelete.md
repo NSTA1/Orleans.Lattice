@@ -37,7 +37,9 @@ Each is a mutation that fails, and so is one repair that must not be built:
   one that was given up, and a scan still showed the survivor's copy.
 - `PassedOnBatchCountsAsOwn` (#7065): a batch from another cluster has the same stamp on every
   shard. The new shard took a prepare that the source had passed on for its own write, and so
-  refused the tombstone of a range delete. The key came back once the map moved.
+  refused the tombstone of a range delete. The key came back once the map moved. #7066 was the
+  same with a batch that was committed just before the split began: the split takes its values
+  over itself, and sent them without the stamp.
 - `BatchHidesTheTombstone` (#7071) and `NewerDeleteIsNotGivenBack` (#7069): the repair of #6976 looked
   only at the survivor's own tombstones and gave back only values. If a batch had put its value over
   the tombstone first, a newer acknowledged write was hidden from the map change until the fold's
@@ -95,7 +97,7 @@ Each is a mutation that fails, and so is one repair that must not be built:
 | `ReadsTheDelete(s)` | A leaf, opening or running, reads another shard's record of the range delete. It removes only a row it knows from other shards alone, and what it leaves is still a copy if that was one | `BPlusLeafGrain.ApplyDeleteRange` with `BPlusLeafGrain.IsOutOfReach`, for a record whose `LatticeMutation.ShardIndex` names another shard. **Over-approximation:** the model reads the record whenever that shard has been walked, also if the delete logged nothing for this key. | Yes: `RangeDeleteOfAnotherShardIntegrationTests.A_write_acknowledged_after_a_range_delete_stays`, `BPlusLeafGrainTests.What_this_shard_acknowledged_stays_under_a_range_delete_that_another_shard_logged`, `BPlusLeafGrainTests.A_copy_that_is_read_after_another_shards_delete_is_there` and `SplitRangeDeleteRewriteIntegrationTests.A_key_written_again_after_a_range_delete_inside_a_split_survives_an_opening_of_the_new_leaf`. |
 | `Write(v, sent, at)` | A client writes or deletes the key at its owner, and the row goes to the new shard as well while a migration copies. The stamp is the next one, or just below the range delete's if the leaf has seen nothing as new | `ShardRootGrain.SetAsync` and `ShardRootGrain.DeleteAsync`, refused for a frozen slot by `ShardRootGrain.ThrowIfRejectedForKey`, and mirrored by `ShardRootGrain.ForwardLocalWriteToShadowIfNeededAsync` and `ShardRootGrain.ForwardLocalDeleteToShadowIfNeededAsync`. | Yes: `CancelledFoldLeftoverIntegrationTests.A_key_deleted_while_a_fold_is_running_stays_deleted`, `ShardRootGrainSplitShadowForwardTests.DeleteAsync_outside_prepared_context_forwards_the_tombstone_with_its_own_stamp_and_origin` and `RangeDeleteStaleMapIntegrationTests.A_later_pass_keeps_a_write_made_after_the_delete_took_effect`. |
 | `Prepare(v)` | A batch of another cluster, with a value or a delete, is prepared at the owner with the source's stamp, and passed on to the new shard while a migration copies | `BPlusLeafGrain.MintPreparedStamp` with `BPlusLeafGrain.IsReplicatedPreparePassedOn`. | Yes: `BPlusLeafGrainTests.What_the_old_shard_deletes_or_writes_after_a_batch_it_passed_on_counts_here` and `BPlusLeafGrainTests.What_was_routed_to_this_shard_stays_under_the_old_shards_delete`. |
-| `Settle(s)` | The batch commits, and each shard with the prepare stores the value at that stamp unless its row is newer | `BPlusLeafGrain.ApplyTxTerminalAsync`. | Yes: `BPlusLeafGrainTests.A_batch_that_was_passed_on_and_the_old_shards_rows_are_ordered_by_their_stamps`. |
+| `Settle(s)` | The batch commits, and each shard with the prepare stores the value at that stamp unless its row is newer | `BPlusLeafGrain.ApplyTxTerminalAsync`, and `PreparedBucketSweep.RunAsync` for a batch that was committed before the migration began. | Yes: `BPlusLeafGrainTests.A_batch_that_was_passed_on_and_the_old_shards_rows_are_ordered_by_their_stamps` and `BatchEndCarriesStampsIntegrationTests.What_the_old_shard_does_after_a_replicated_batch_wins_over_the_value_a_split_carried_over`. |
 | `Compact` | A tombstone past its grace period is removed, on a shard that is not receiving | `TombstoneCompactionGrain`, held off by `MigrationCompactionHold.TakeAsync`. | Yes: `RangeDeleteDuringMigrationIntegrationTests.A_live_row_carried_across_again_never_returns_to_an_owner_that_deleted_and_compacted_it` and `TombstoneCompactionGrainTests.A_shard_that_receives_a_migration_is_skipped_until_its_source_migrates_elsewhere_or_not_at_all`. |
 | `DeleteStarts` | The delete takes its one stamp above every row in its range | `LatticeGrain.IssueRangeDeleteStampAsync`. The map may be out of date by the first walk, because the slot can move in between. | Yes: `RangeDeleteStaleMapIntegrationTests.A_stale_router_deletes_an_older_row_dated_ahead_on_the_shard_it_did_not_know`. |
 | `Walk(s, sent)` | One shard deletes what it holds, and reports a frozen slot apart. A fold's donor then sends its tombstones to the survivor, and the walk is repeated if that fails | `BPlusLeafGrain.DeleteRangeCoreAsync`, and `ShardRootGrain.MirrorRangeDeleteToFoldSurvivorAsync`. | Yes: `CancelledFoldLeftoverIntegrationTests.A_range_delete_that_walks_the_survivor_before_the_fold_copies_a_key_hides_it_from_scans`, `RangeDeleteStaleMapIntegrationTests.A_delete_through_a_router_that_missed_a_split_reaches_the_moved_keys` and `RangeDeleteDuringMigrationIntegrationTests.A_delete_after_a_split_counts_only_the_keys_that_were_live`. |
@@ -161,10 +163,10 @@ Each is a mutation that fails, and so is one repair that must not be built:
   delete removes can stay. The model's leaf never forgets.
   Production symbols: `LeafSnapshotBlob.RowsOfOtherShards`.
 - **Atomic writes.** The model has one batch, from another cluster, which keeps its stamp on every
-  shard. A batch whose shards store it at stamps of their own is not modelled. There the order
-  above stays broken in one case, a known issue (#7066): an online resize has switched the tree
-  while the batch was open, so its end arrives without the stamps of the prepares
-  (`BPlusLeafGrain.MintPreparedStamp`). Nor is the tombstone modelled that a committed atomic write
+  shard. So do the plain values of a batch of this cluster (`BPlusLeafGrain.MintPreparedStamp`),
+  whether the prepare, the batch's end or a migration's sweep brings them to a shard. That is read
+  from the code, for every sender, and a test looks at each value that is sent (#7066). A counter's change
+  has no stamp of its own, and is not modelled. Nor is the tombstone modelled that a committed atomic write
   leaves on the survivor of a fold, which is not repaired
   (`TreeShardConsolidationGrain.ForgetRowsOfACommittedSagaAsync`). #7052 was found with a
   batch whose prepares had stamps below a range delete that only another shard had logged. The rule
