@@ -98,8 +98,8 @@ different moments. A `SetManyAtomicAsync` that commits in between can be shown i
 part: the keys on pages read before carry their old values, the keys on pages
 read after carry the new ones. This is so for `ScanKeysAsync`,
 `ScanEntriesAsync`, `KeysAsync`, `EntriesAsync` and durable cursors, also in
-point-in-time mode, in this version and in 10.6.0
-([#7120](https://github.com/NSTA1/Orleans.Lattice/issues/7120)).
+point-in-time mode. It is by design: a snapshot cursor is there for reads that
+need a batch whole.
 
 The reason is that a leaf keeps one value for each key. While a batch is open,
 its values lie beside the old ones and the recorded decision hides them. Once
