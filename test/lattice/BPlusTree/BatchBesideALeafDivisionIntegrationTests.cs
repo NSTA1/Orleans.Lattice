@@ -27,6 +27,18 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
     /// <summary>What is asked for the key.</summary>
     public enum Ask
     {
+        /// <summary>A read of the key.</summary>
+        Read,
+
+        /// <summary>A read of the key together with another key of the batch.</summary>
+        ReadBoth,
+
+        /// <summary>A read of the key with its version.</summary>
+        ReadVersion,
+
+        /// <summary>Whether the key exists.</summary>
+        Exists,
+
         /// <summary>A write that asks for the key to be absent, and returns the value otherwise.</summary>
         GetOrSet,
 
@@ -52,6 +64,64 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
 
     [TearDown]
     public void TearDown() => HeldCall.LetAllGo();
+
+    /// <summary>
+    /// The batch creates the key, so no row of it moves. Once the batch has committed, the new leaf must not
+    /// take the key for absent, although the value has not come yet.
+    /// </summary>
+    [Test]
+    public Task Key_that_a_batch_creates_is_not_absent_on_the_new_leaf_once_the_batch_committed([Values] Ask ask) =>
+        AskNewLeafAfterCommitAsync(ask, existed: false);
+
+    /// <summary>The same for a key that had a value: once the batch has committed, nobody may get the old one.</summary>
+    [Test]
+    public Task Key_that_a_batch_changes_has_its_new_value_on_the_new_leaf_once_the_batch_committed([Values] Ask ask) =>
+        AskNewLeafAfterCommitAsync(ask, existed: true);
+
+    private async Task AskNewLeafAfterCommitAsync(Ask ask, bool existed)
+    {
+        using var origin = LatticeAccessGateContext.EnterSystemOrigin();
+        var (tree, _, batch, end) = await CommitOnADividedLeafAsync(existed);
+
+        // An answer may take until the value has come.
+        var asked = AskAsync(tree, ask);
+        await Task.WhenAny(asked, Task.Delay(TimeSpan.FromSeconds(2)));
+        end.LetGo();
+        await batch.WaitAsync(Limit);
+        var answer = await asked.WaitAsync(Limit);
+        var stored = Text(await tree.GetAsync(Key));
+
+        TestContext.Out.WriteLine($"{ask}: answered {answer}, value at the end {stored}");
+        Assert.That((answer, stored), Is.EqualTo((ask switch
+        {
+            Ask.ReadBoth => "new, new",
+            Ask.Exists => "True",
+            Ask.SetIfAbsent => "False",
+            _ => "new",
+        }, "new")));
+    }
+
+    /// <summary>Commits a batch whose key a division has taken to a new leaf, and holds the delivery of its values.</summary>
+    private async Task<(ILattice Tree, IShardRootGrain Shard, Task Batch, HeldCall End)> CommitOnADividedLeafAsync(bool existed)
+    {
+        var (tree, shard) = await CreateTreeAsync();
+        if (existed)
+            await tree.SetAsync(Key, Bytes("old"));
+        var commit = HeldCall.OfRegistry(nameof(ITxRegistryGrain.MarkCommittedAsync));
+        var batch = tree.SetManyAtomicAsync([new("a", Bytes("new")), new(Key, Bytes("new"))]);
+        await commit.Reached.WaitAsync(Limit);
+
+        var oldLeaf = await LeafOfAsync(shard);
+        await tree.SetManyAsync(Rows("cdefgh")).WaitAsync(Limit);
+        await TestPoll.UntilAsync(async () => await LeafOfAsync(shard) != oldLeaf, "the division to take the key", timeout: Limit);
+        Assert.That(Text(await tree.GetAsync(Key)), Is.EqualTo(existed ? "old" : "absent"), "precondition: nothing to see before the commit");
+
+        var end = HeldCall.Of(typeof(IShardRootGrain), nameof(IShardRootGrain.AppendTxTerminalAsync));
+        commit.LetGo();
+        await end.Reached.WaitAsync(Limit);
+        Assert.That(Text(await tree.GetAsync("a")), Is.EqualTo("new"), "precondition: the batch's other key shows the commit");
+        return (tree, shard, batch, end);
+    }
 
     /// <summary>
     /// The leaf divides while a conditional write waits for the registry, and the row moves. The write must
@@ -93,6 +163,15 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
     {
         switch (ask)
         {
+            case Ask.Read:
+                return Text(await tree.GetAsync(Key));
+            case Ask.ReadBoth:
+                var both = await tree.GetManyAsync(["a", Key]);
+                return $"{Text(both.GetValueOrDefault("a"))}, {Text(both.GetValueOrDefault(Key))}";
+            case Ask.ReadVersion:
+                return Text((await tree.GetWithVersionAsync(Key)).Value);
+            case Ask.Exists:
+                return (await tree.ExistsAsync(Key)).ToString();
             case Ask.GetOrSet:
                 return Text(await tree.GetOrSetAsync(Key, Bytes("other")));
             default:

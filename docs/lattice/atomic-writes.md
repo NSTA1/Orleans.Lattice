@@ -814,6 +814,14 @@ answer, or none, the key stays hidden
 (issues [#7114](https://github.com/NSTA1/Orleans.Lattice/issues/7114) and
 [#7118](https://github.com/NSTA1/Orleans.Lattice/issues/7118)).
 
+A key that a shard split or a leaf split moved while a saga had it prepared
+is guarded at its new place, even if it has no row there yet, until the
+saga's outcome is known there. Once the saga has committed, a read that
+reaches the key there is refused until the value has arrived,
+and the library asks again. So it returns the committed value a little later,
+and never one part of the saga without the other
+(issue [#7117](https://github.com/NSTA1/Orleans.Lattice/issues/7117)).
+
 Snapshots carry the masked row explicitly rather than dropping it, so
 absence from a snapshot means only "no decision recorded". That
 matters most for the cross-cluster bootstrap export built from that

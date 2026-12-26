@@ -40,7 +40,10 @@ internal sealed partial class BPlusLeafGrain
 
             if (!Cache.TryGetRow(key, out var row))
             {
-                NoteMovedRawRead(key, result.Count, ref moved);
+                if (TryResolveMovedReadTarget(key, out _))
+                    NoteMovedRawRead(key, result.Count, ref moved);
+                else
+                    await ThrowIfCommittedValueIsMissingAsync(key, found: false, row);
                 result.Add(null);
                 continue;
             }

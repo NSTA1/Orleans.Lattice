@@ -788,7 +788,11 @@ internal sealed partial class BPlusLeafGrain(
         // DIAG: single-key returning null.
         DiagSink.Write($"[DIAG read1-null] gid={context.GrainId} key={key}");
 #endif
-        return found ? null : await GetMovedAsync(key);
+        if (!found && TryResolveMovedReadTarget(key, out _))
+            return await GetMovedAsync(key);
+
+        await ThrowIfCommittedValueIsMissingAsync(key, found, lww);
+        return null;
     }
 
     /// <summary>
@@ -870,7 +874,11 @@ internal sealed partial class BPlusLeafGrain(
         {
             // Shadowed migrated values need the serial read's registry check.
             if (lww.IsMigrated && TryGetShadowedSagas(key, out _))
+            {
                 canStamp = false;
+                await ThrowIfCommittedValueIsMissingAsync(key, found, lww);
+            }
+
             return new VersionedValue
             {
                 Value = lww.Value,
@@ -885,6 +893,12 @@ internal sealed partial class BPlusLeafGrain(
         if (!found && await GetMovedWithVersionAsync(key) is { } moved)
         {
             return moved;
+        }
+
+        if (TryGetShadowedSagas(key, out _))
+        {
+            canStamp = false;
+            await ThrowIfCommittedValueIsMissingAsync(key, found, lww);
         }
 
         return new VersionedValue
@@ -948,9 +962,12 @@ internal sealed partial class BPlusLeafGrain(
         }
 
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
-        return Cache.TryGetRow(key, out var lww)
-            ? !lww.IsTombstone && !lww.IsExpired(nowTicks)
-            : await ExistsMovedAsync(key);
+        var found = Cache.TryGetRow(key, out var lww);
+        if (!found && TryResolveMovedReadTarget(key, out _))
+            return await ExistsMovedAsync(key);
+
+        await ThrowIfCommittedValueIsMissingAsync(key, found, lww);
+        return found && !lww.IsTombstone && !lww.IsExpired(nowTicks);
     }
 
     private async Task<bool> ExistsWithPendingAsync(string key, Guid txid, LwwValue<byte[]> pendingValue)
@@ -1141,11 +1158,19 @@ internal sealed partial class BPlusLeafGrain(
                         moved[movedTo] = movedKeys = [];
                     movedKeys.Add(key);
                 }
+                else
+                {
+                    await ThrowIfCommittedValueIsMissingAsync(key, found: false, lww);
+                }
 
                 continue;
             }
 
-            if (!lww.IsTombstone && !lww.IsExpired(nowTicks))
+            if (lww.IsTombstone || lww.IsExpired(nowTicks))
+            {
+                await ThrowIfCommittedValueIsMissingAsync(key, found: true, lww);
+            }
+            else
             {
                 // Migration-window shadow guard. See GetAsync for the
                 // full rationale: when the surfacing entry is a

@@ -66,11 +66,11 @@ internal sealed partial class BPlusLeafGrain
         return new(IsPastRange(key), held, batch, prepared.Timestamp, found, row.Timestamp);
     }
 
-    /// <summary>Reads the row unless a batch holds a prepare of the key here, or marks a row that moved here.</summary>
+    /// <summary>Reads the row unless a batch holds a prepare of the key here, or marks a key that moved here.</summary>
     private bool TryReadUntouchedByBatch(string key, out LwwValue<byte[]>? seen)
     {
         var found = Cache.TryGetRow(key, out var row);
-        if (IsKeyPending(key) || (found && row.IsMigrated && TryGetShadowedSagas(key, out _)))
+        if (IsKeyPending(key) || (!(found && !row.IsMigrated) && TryGetShadowedSagas(key, out _)))
         {
             seen = null;
             return false;
@@ -87,7 +87,7 @@ internal sealed partial class BPlusLeafGrain
         {
             if (TryGetShadowedSagas(key, out var sagas) && !await IsShadowedReadSafeAsync(key, row.Timestamp, sagas))
                 throw new StaleShardRoutingException(-1, -1, -1);
-            return Live(row);
+            return at.Found ? Live(row) : null;
         }
 
         (txid, prepared, var selected) = await SelectPendingForKeyAsync(key, txid, prepared);

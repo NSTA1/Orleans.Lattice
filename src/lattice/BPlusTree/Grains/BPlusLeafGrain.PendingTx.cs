@@ -2276,18 +2276,27 @@ internal sealed partial class BPlusLeafGrain
 
     private List<string> GetPendingKeysCore()
     {
-        if (_pendingTx is null || _pendingTx.Count == 0)
+        if (_pendingTx is not { Count: > 0 } && _shadowedSagas is not { Count: > 0 })
             return new List<string>();
 
         // De-duplicate keys across pending tx buckets - two independent
         // sagas could (rarely) prepare the same key. Set is then
         // materialised into a List for the wire shape.
         var unique = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var bucket in _pendingTx.Values)
+        foreach (var bucket in _pendingTx?.Values ?? Enumerable.Empty<Dictionary<string, LwwValue<byte[]>>>())
         {
             foreach (var key in bucket.Keys)
                 unique.Add(key);
         }
+
+        // A marker counts unless the key was written here since. A cache does not know of one for a key
+        // without a row.
+        foreach (var key in _shadowedSagas?.Keys ?? Enumerable.Empty<string>())
+        {
+            if (!Cache.TryGetRow(key, out var row) || row.IsMigrated)
+                unique.Add(key);
+        }
+
         return new List<string>(unique);
     }
 
@@ -3178,6 +3187,9 @@ internal sealed partial class BPlusLeafGrain
                 RecordShadowMarkerStamp(key, transactionId, prepareStamp);
             }
         }
+
+        // A leaf cache answers for a key without a row itself unless it knows of the marker.
+        BumpLocalRevision();
     }
 
     /// <summary>
@@ -3352,6 +3364,22 @@ internal sealed partial class BPlusLeafGrain
                 ClearSagaShadow(txid);
         }
         return true;
+    }
+
+    /// <summary>
+    /// Refuses a read of a key that a marker names if a batch has committed a value for it that has not come
+    /// here yet. Also for a key without a row: a batch may create it (issue #7117). A row written here is
+    /// newer than what moved, so no marker holds it back.
+    /// </summary>
+    private ValueTask ThrowIfCommittedValueIsMissingAsync(string key, bool found, in LwwValue<byte[]> row) =>
+        (found && !row.IsMigrated) || !TryGetShadowedSagas(key, out var sagas)
+            ? ValueTask.CompletedTask
+            : new(ThrowUnlessShadowedReadIsSafeAsync(key, row.Timestamp, sagas));
+
+    private async Task ThrowUnlessShadowedReadIsSafeAsync(string key, HybridLogicalClock rowStamp, HashSet<Guid> sagas)
+    {
+        if (!await IsShadowedReadSafeAsync(key, rowStamp, sagas))
+            throw new StaleShardRoutingException(-1, -1, -1);
     }
 
     /// <summary>

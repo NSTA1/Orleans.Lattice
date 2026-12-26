@@ -1714,6 +1714,8 @@ internal sealed partial class BPlusLeafGrain
         var batchBoundaries = Cache.GetTransferBatchBoundariesWithoutHydrating(
             splitKey, transferOptions.LeafHydrationResidentBytes);
 
+        // What the sibling has a marker for, so that no key is marked twice.
+        HashSet<(Guid Batch, string Key)>? marked = null;
         var batchStart = splitKey;
         for (var boundary = 0; boundary <= batchBoundaries.Count; boundary++)
         {
@@ -1753,6 +1755,7 @@ internal sealed partial class BPlusLeafGrain
                 // becomes visible on the sibling.
                 using (AwaitDiagnostics.Begin("leaf.split.transfer-shadow", context.GrainId, splitDiag))
                 {
+                    NoteUnmarkedPrepares(splitKey, transferEnd, ref marked, batch.Keys);
                     await TransferShadowMarkersToSiblingAsync(newLeaf, batch.Keys);
                 }
 
@@ -1835,6 +1838,18 @@ internal sealed partial class BPlusLeafGrain
             foreach (var (key, lww) in Cache.EnumerateRange(splitKey, transferEnd))
             {
                 (stragglers ??= new Dictionary<string, LwwValue<byte[]>>())[key] = lww;
+            }
+
+            // A key an open batch creates has no row that would bring its marker along (issue #7117),
+            // and a batch can have prepared a key after its row had left.
+            if (NoteUnmarkedPrepares(splitKey, transferEnd, ref marked) is { } unmarked)
+            {
+                using (AwaitDiagnostics.Begin("leaf.split.transfer-shadow", context.GrainId, splitDiag))
+                {
+                    await TransferShadowMarkersToSiblingAsync(newLeaf, unmarked);
+                }
+
+                continue;
             }
 
             if (stragglers is null)
@@ -2002,6 +2017,41 @@ internal sealed partial class BPlusLeafGrain
                 && current.Timestamp == sent.Timestamp)
             {
                 RemoveEntry(key);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The keys in [<paramref name="from"/>, <paramref name="to"/>) that a batch holds or marks here and
+    /// that are not in <paramref name="marked"/> yet, or <see langword="null"/>. Adds them to it.
+    /// </summary>
+    private HashSet<string>? NoteUnmarkedPrepares(
+        string from, string? to, ref HashSet<(Guid Batch, string Key)>? marked, IReadOnlyCollection<string>? only = null)
+    {
+        if (_pendingTx is not { Count: > 0 } && _shadowedSagas is not { Count: > 0 })
+            return null;
+
+        HashSet<string>? unmarked = null;
+        foreach (var (batch, bucket) in _pendingTx ?? [])
+        {
+            foreach (var key in bucket.Keys)
+                Note(batch, key, ref marked);
+        }
+
+        foreach (var (key, batches) in _shadowedSagas ?? [])
+        {
+            foreach (var batch in batches)
+                Note(batch, key, ref marked);
+        }
+
+        return unmarked;
+
+        void Note(Guid batch, string key, ref HashSet<(Guid Batch, string Key)>? known)
+        {
+            if (string.CompareOrdinal(key, from) >= 0 && (to is null || string.CompareOrdinal(key, to) < 0)
+                && only?.Contains(key) != false && (known ??= []).Add((batch, key)))
+            {
+                (unmarked ??= new(StringComparer.Ordinal)).Add(key);
             }
         }
     }
