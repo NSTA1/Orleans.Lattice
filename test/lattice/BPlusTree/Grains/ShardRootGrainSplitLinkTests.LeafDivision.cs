@@ -224,6 +224,39 @@ public sealed partial class ShardRootGrainSplitLinkTests
         Assert.That(donor.Calls, Is.Zero, "nothing is left for afterwards");
     });
 
+    /// <summary>
+    /// A leaf whose own run is still going when a large merge reaches it: the merge's divisions wait for
+    /// that run, take no slot meanwhile, and then divide what the merge brought.
+    /// </summary>
+    [Test]
+    public Task Divisions_after_a_merge_wait_for_the_leafs_own_run_and_take_no_slot_meanwhile() => OnActivationSchedulerAsync(async () =>
+    {
+        var h = CreateOneLevelHarness();
+        var leaf = new DividingLeaf(h, LeftLeafId);
+        var half = new DividingLeaf(h, GrainId.Create("leaf", "sibling-g"));
+        h.Leaf(LeftLeafId).MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>()).Returns(Task.FromResult<SplitResult?>(null));
+        var others = Enumerable.Range(1, ShardRootGrain.MaxLeafDivisionRuns).Select(i => new DividingLeaf(h, GrainId.Create("leaf", $"busy-{i}"))).ToArray();
+        var rows = Enumerable.Range(0, 1_024).ToDictionary(i => $"a{i:D4}", i => LwwValue<byte[]>.Create([1], new HybridLogicalClock { WallClockTicks = i + 1 }));
+
+        Assert.That(await RequestFromBatchWriteAsync(h.Grain, LeftLeafId), Is.True);
+        await UntilAsync(() => leaf.Calls == 1, "the leaf's own run");
+        await h.Grain.MergeManyAsync(rows, isCrossShardMigration: true);
+        await SettleAsync();
+        foreach (var other in others[..^1])
+            Assert.That(await RequestFromBatchWriteAsync(h.Grain, other.Id), Is.True);
+        Assert.That(await RequestFromBatchWriteAsync(h.Grain, others[^1].Id), Is.False, "the runs leaves asked for stay within their cap");
+
+        // Its own run ends without a division, and the run for the merge follows.
+        leaf.Answer(null);
+        await UntilAsync(() => leaf.Calls == 2, "the run for the merge");
+        leaf.Answer("g");
+        await UntilAsync(() => leaf.Calls == 3, "the leaf to be asked again");
+        leaf.Answer(null);
+        await UntilAsync(() => half.Calls == 1, "its new half to divide");
+        half.Answer(null);
+        await UntilAsync(() => h.Grain.LeavesOverLimit == 0, "both to be within the limit");
+    });
+
     /// <summary>A leaf that opened over its limit asks by itself; its new half is over the limit too.</summary>
     [Test]
     public Task The_new_half_of_a_leaf_that_asked_for_its_division_divides_too() => OnActivationSchedulerAsync(async () =>

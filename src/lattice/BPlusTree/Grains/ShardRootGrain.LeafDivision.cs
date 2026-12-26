@@ -124,7 +124,7 @@ internal sealed partial class ShardRootGrain
             return Task.FromResult(true);
         }
 
-        if (_leafDivisions.Count - (_dividesLeavesOverLimit ? 1 : 0) >= MaxLeafDivisionRuns)
+        if (_leafDivisions.Count - (_dividesLeafOverLimit ? 1 : 0) >= MaxLeafDivisionRuns)
         {
             return Task.FromResult(false);
         }
@@ -254,6 +254,9 @@ internal sealed partial class ShardRootGrain
 
     private bool _dividesLeavesOverLimit;
 
+    /// <summary>Whether one of the runs in <see cref="_leafDivisions"/> is for a leaf from <see cref="_leavesToDivide"/>.</summary>
+    private bool _dividesLeafOverLimit;
+
     /// <summary>Leaves still waiting to divide after a merge. Exposed for unit tests.</summary>
     internal int LeavesOverLimit => _leavesOverLimit.Count;
 
@@ -331,14 +334,25 @@ internal sealed partial class ShardRootGrain
                 while (_leafDivisions.ContainsKey(leafId))
                     await Task.Delay(LeafDivisionRunPoll);
 
+                // Again: the run it waited for took the leaf out.
+                _leavesOverLimit.Add(leafId);
                 _leafDivisions[leafId] = false;
-                await RunLeafDivisionAsync(leafId);
+                _dividesLeafOverLimit = true;
+                try
+                {
+                    await RunLeafDivisionAsync(leafId);
+                }
+                finally
+                {
+                    _dividesLeafOverLimit = false;
+                }
             }
         }
         finally
         {
+            // Not the leaves whose own runs are still going.
+            _leavesOverLimit.ExceptWith(_leavesToDivide);
             _leavesToDivide.Clear();
-            _leavesOverLimit.Clear();
             _dividesLeavesOverLimit = false;
         }
     }
