@@ -238,19 +238,21 @@ is shared and replay looks at the key and never at who appended the record.
   modelled. For one key a scan does at a leaf what a read does. The gap on reads, scans and topology
   operations in the `SplitLink` note says how they stay right beside a division. What the model says
   about a marked key holds for a scan or a count only within limits. The new leaf refuses the page while
-  a committed value is missing, and the caller asks for it again. A caller on an older build is not
+  a committed value is missing, and so does the old one while it still holds such a value of a key it has
+  given away. The caller asks for the page again (`BPlusLeafGrain.SnapshotForRangeReadAsync`). A caller on an older build is not
   refused (`LatticeMissingValueContext`), and gets the page without the value. And one scan
   waits ten seconds in all, as long as a leaf refuses scans for one batch: after that they answer as
   v10.6.0 did (`BPlusLeafGrain.ScansGiveUpOn`). Reads of one key have no such limit. Pinned by
   `BatchBesideALeafDivisionIntegrationTests.Scan_or_count_of_an_older_caller_is_not_refused_while_a_committed_value_is_on_its_way` and
   `BatchBesideALeafDivisionIntegrationTests.Scans_and_counts_answer_when_the_end_of_a_committed_batch_never_comes`.
-  Production symbols: `LatticeMissingValueContext`, `BPlusLeafGrain.ScansGiveUpOn`.
+  Production symbols: `LatticeMissingValueContext`, `BPlusLeafGrain.ScansGiveUpOn`, `BPlusLeafGrain.SnapshotForRangeReadAsync`.
 - **A batch that deletes a key without a row.** Production does not mark such a key at the new leaf, because it is
   absent whether or not the batch commits, unless another batch holds the key as well
-  (`BPlusLeafGrain.DeletesOfAbsentKeys`). The model has one batch, and that one writes a value, so it does
+  (`BPlusLeafGrain.DeletesOfAbsentKeys`, `BPlusLeafGrain.CollectShadowMarkers`). The model has one batch, and that one writes a value, so it does
   not judge either. Pinned by
-  `BatchBesideALeafDivisionIntegrationTests.Key_that_never_existed_is_absent_at_once_when_a_batch_deletes_it`.
-  Production symbols: `BPlusLeafGrain.DeletesOfAbsentKeys`.
+  `BatchBesideALeafDivisionIntegrationTests.Key_that_never_existed_is_absent_at_once_when_a_batch_deletes_it` and
+  `BatchBesideALeafDivisionIntegrationTests.Key_that_one_batch_creates_and_a_later_one_deletes_is_absent_once_the_later_one_committed`.
+  Production symbols: `BPlusLeafGrain.DeletesOfAbsentKeys`, `BPlusLeafGrain.CollectShadowMarkers`.
 - **Keys in an unfinished transaction.** The model has one batch, which writes the key as a value
   and not as a delete. A key that several batches have prepared, and a key that is moving to another
   shard, keep the checks they have outside a division. The `AtomicCommit` and `ShardOwnership`
