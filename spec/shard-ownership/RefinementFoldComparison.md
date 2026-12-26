@@ -99,7 +99,7 @@ Each rule of the repair has a reason of its own:
 - **The other copies.** The copy of a shard split, of a resize and of a snapshot collects rows in the same way, and follows the
   same rule: what is collected is sent before a key comes a second time. An offline resize loads the newer row and merges
   the other one afterwards. No model has these copies beside a dividing leaf (#7104). Pinned by
-  `TreeShardSplitGrainTests.Drain_sends_both_rows_when_two_leaves_hold_the_key` and
+  `TreeShardSplitGrainBoundedDrainTests.Drain_sends_both_rows_when_two_leaves_hold_the_key` and
   `TreeSnapshotGrainTests.Copy_keeps_the_newer_row_when_both_halves_of_a_dividing_leaf_hold_the_key`.
   Production symbols: `TreeShardSplitGrain`, `TreeSnapshotGrain`.
 - **A row is given back in one step.** Production reads the donor's leaves again for that, and collects the rows as the copy
