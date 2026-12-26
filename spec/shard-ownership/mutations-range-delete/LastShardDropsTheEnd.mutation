@@ -1,0 +1,13 @@
+# Pairs with WriteKept. No range delete is needed: the key had been deleted before the batch.
+MODULE: LastShardDropsTheEnd
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: the last shard that a batch's end reaches answers for a value that it has not stored
+PERTURBS: EndPassedOn
+BOUNDS: MaxStamp = 5, Batches = 2
+
+--- FIND
+           takes == goesOn /\ (batch.at > row[s + 1].at \/ known)
+--- REPLACE
+           takes == goesOn /\ (batch.at > row[s + 1].at \/ known) /\ s + 1 \in Migrations /\ phase[s + 1] # "none" \* MUTATION
+--- END

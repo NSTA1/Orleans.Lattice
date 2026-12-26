@@ -445,7 +445,8 @@ EndStored(s, at) ==
 \* with the same stamp, as a copy, and answers in turn. There the stamps decide, also over a row that the
 \* shard wrote itself: the batch is not answered yet, so it may count as before or after that write, but on
 \* every shard alike. And a row that the shard knows only from another shard's records becomes its own.
-\* After the last one the batch is answered. It is the newest write if its value is still there.
+\* After the last one the batch is answered. It is the newest write then, unless a newer one is there or the
+\* range delete has removed the value, also if that tombstone has been compacted since.
 EndPassedOn(s) ==
     /\ batch.open[s] # "none"
     /\ Arriving
@@ -453,7 +454,9 @@ EndPassedOn(s) ==
            value == [at |-> batch.at, live |-> TRUE, copy |-> TRUE]
            known == s + 1 \in foreign /\ (~row[s + 1].live \/ row[s + 1].at = batch.at)
            takes == goesOn /\ (batch.at > row[s + 1].at \/ known)
-           newest == latest.at < batch.at /\ row[IF Serving THEN owner ELSE s].at = batch.at
+           there == row[IF Serving THEN owner ELSE s].at
+           gone == there > batch.at \/ (there = 0 /\ del # "idle" /\ batch.at < stamp)
+           newest == latest.at < batch.at /\ ~gone
        IN  /\ row' = IF takes THEN [row EXCEPT ![s + 1] = value] ELSE row
            /\ said' = IF takes THEN [said EXCEPT ![s + 1] = value] ELSE said
            /\ foreign' = IF takes THEN foreign \ {s + 1} ELSE foreign
