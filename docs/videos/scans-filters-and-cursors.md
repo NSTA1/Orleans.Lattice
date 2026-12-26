@@ -63,7 +63,7 @@ Keep that identifier in your own durable state. A cursor can resume after a silo
 
 Ask for each page until HasMore is false, then close the cursor.
 
-To see an atomic batch whole or not at all across pages, open a snapshot cursor. A live cursor can reflect changes between pages.
+For a stable saga-decision view across pages, open a point-in-time cursor. A live cursor can reflect changes between pages.
 
 ### Where next
 
