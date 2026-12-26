@@ -218,6 +218,43 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
     }
 
     /// <summary>
+    /// The key was written again after the batch had prepared it, and that newer row has moved. While the
+    /// old leaf is still asked, the committed prepare there must not hide it.
+    /// </summary>
+    [Test]
+    public async Task Newer_value_that_moved_is_not_hidden_by_an_older_committed_prepare_on_the_old_leaf()
+    {
+        using var origin = LatticeAccessGateContext.EnterSystemOrigin();
+        var (tree, shard) = await CreateTreeAsync();
+        await tree.SetAsync(Key, Bytes("old"));
+        var commit = HeldCall.OfRegistry(nameof(ITxRegistryGrain.MarkCommittedAsync));
+        var batch = tree.SetManyAtomicAsync([new(Key, Bytes("new"))]);
+        await commit.Reached.WaitAsync(Limit);
+        await tree.SetAsync(Key, Bytes("newest"));
+
+        var oldLeaf = await LeafOfAsync(shard);
+        // The rows have left the old leaf, and it still answers for them.
+        var moved = HeldCall.Of(typeof(IBPlusLeafGrain), nameof(IBPlusLeafGrain.SetCheckpointOffsetHintsAsync), call => call.SourceId == oldLeaf);
+        var division = tree.SetManyAsync(Rows("cdefgh"));
+        await moved.Reached.WaitAsync(Limit);
+
+        var end = HeldCall.Of(typeof(IShardRootGrain), nameof(IShardRootGrain.AppendTxTerminalAsync));
+        commit.LetGo();
+        await end.Reached.WaitAsync(Limit);
+        var one = Text(await tree.GetAsync(Key).WaitAsync(Limit));
+        var many = Text((await tree.GetManyAsync([Key]).WaitAsync(Limit)).GetValueOrDefault(Key));
+        var scanned = (await AskAsync(tree, Ask.EntryScan).WaitAsync(Limit)).Split(", ")[1];
+        end.LetGo();
+        moved.LetGo();
+        await batch.WaitAsync(Limit);
+        await division.WaitAsync(Limit);
+        var stored = Text(await tree.GetAsync(Key));
+
+        TestContext.Out.WriteLine($"one key: {one}; many keys: {many}; scan: {scanned}; value at the end: {stored}");
+        Assert.That((one, many, scanned, stored), Is.EqualTo(("newest", "newest", "newest", "newest")));
+    }
+
+    /// <summary>
     /// The leaf divides while a conditional write waits for the registry, and the row moves. The write must
     /// then be decided where the row went.
     /// </summary>

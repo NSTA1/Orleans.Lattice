@@ -1699,6 +1699,7 @@ internal sealed partial class BPlusLeafGrain
             }
             await ResolveRecordedAbortsAsync(filtered);
             SelectContestedPrepares(pendingKeys, contested, filtered);
+            await DropPreparesOlderThanMovedRowsAsync(pendingKeys, filtered);
             return (filtered, pendingKeys);
         }
 
@@ -1747,6 +1748,7 @@ internal sealed partial class BPlusLeafGrain
 
         await ResolveRecordedAbortsAsync(outcomes);
         SelectContestedPrepares(pendingKeys, contested, outcomes);
+        await DropPreparesOlderThanMovedRowsAsync(pendingKeys, outcomes);
         return (outcomes, pendingKeys);
     }
 
@@ -1918,8 +1920,10 @@ internal sealed partial class BPlusLeafGrain
         {
             // A lone bucket the committed row supersedes cannot decide the key
             // (see DropSupersededSinglePrepares); InFlight resolves to the row.
-            return IsPrepareSupersededByRow(key, newestTxid, newestValue)
-                ? (newestTxid, newestValue, TxStatus.InFlight)
+            if (IsPrepareSupersededByRow(key, newestTxid, newestValue))
+                return (newestTxid, newestValue, TxStatus.InFlight);
+            return MayHaveNewerRowElsewhere(key, newestTxid)
+                ? await UnlessOlderThanMovedRowAsync(key, newestTxid, newestValue, await ResolvePendingStatusAsync(newestTxid, key))
                 : (newestTxid, newestValue, null);
         }
 
@@ -1930,10 +1934,72 @@ internal sealed partial class BPlusLeafGrain
         }
 
         var chosen = SelectDecidingCandidate(key, candidates, new TxDecisionView(statuses));
-        return chosen < 0
-            ? (newestTxid, newestValue, TxStatus.InFlight)
-            : (candidates[chosen].txid, candidates[chosen].value, statuses[candidates[chosen].txid]);
+        if (chosen < 0)
+            return (newestTxid, newestValue, TxStatus.InFlight);
+
+        var (deciding, decidingValue) = candidates[chosen];
+        return MayHaveNewerRowElsewhere(key, deciding)
+            ? await UnlessOlderThanMovedRowAsync(key, deciding, decidingValue, statuses[deciding])
+            : (deciding, decidingValue, statuses[deciding]);
     }
+
+    /// <summary>
+    /// Whether a division took the row of a key whose prepare is still here. The row can be newer than the
+    /// prepare, and then it decides the key, as it would here. Told only for a prepare with its own stamp:
+    /// the end of any other stamps the value anew.
+    /// </summary>
+    private bool MayHaveNewerRowElsewhere(string key, Guid txid) =>
+        !Cache.TryGetRow(key, out _)
+        && IsPrepareStampOriginal(txid, key)
+        && !(_pendingTxDeltas?.TryGetValue(txid, out var deltas) == true && deltas.ContainsKey(key))
+        && TryResolveMovedReadTarget(key, out _);
+
+    private static bool HidesOrReplacesRow(TxStatus status) => status is TxStatus.Committed or TxStatus.Indeterminate;
+
+    /// <summary>The prepare as given, but as undecided if the moved row is newer, so that the read goes to that row.</summary>
+    private async ValueTask<(Guid txid, LwwValue<byte[]> value, TxStatus? status)> UnlessOlderThanMovedRowAsync(
+        string key, Guid txid, LwwValue<byte[]> prepared, TxStatus status)
+    {
+        if (HidesOrReplacesRow(status)
+            && TryResolveMovedReadTarget(key, out var target)
+            && await grainFactory.GetGrain<IBPlusLeafGrain>(target).GetRawEntryAsync(key) is { } row
+            && row.Timestamp.CompareTo(prepared.Timestamp) >= 0)
+        {
+            return (txid, prepared, TxStatus.InFlight);
+        }
+
+        return (txid, prepared, status);
+    }
+
+    /// <summary>The same for a read of several keys: leaves such keys to the rows that moved.</summary>
+    private async ValueTask DropPreparesOlderThanMovedRowsAsync(
+        Dictionary<string, (Guid txid, LwwValue<byte[]> value)> pendingKeys, Dictionary<Guid, TxStatus> outcomes)
+    {
+        Dictionary<GrainId, List<string>>? moved = null;
+        foreach (var (key, pending) in pendingKeys)
+        {
+            if (HidesOrReplacesRow(new TxDecisionView(outcomes).Resolve(pending.txid))
+                && MayHaveNewerRowElsewhere(key, pending.txid)
+                && TryResolveMovedReadTarget(key, out var target))
+            {
+                moved ??= [];
+                if (!moved.TryGetValue(target, out var keys))
+                    moved[target] = keys = [];
+                keys.Add(key);
+            }
+        }
+
+        foreach (var (target, keys) in moved ?? [])
+        {
+            var rows = await grainFactory.GetGrain<IBPlusLeafGrain>(target).GetRawEntriesAsync(keys);
+            for (var i = 0; i < keys.Count; i++)
+            {
+                if (rows[i] is { } row && row.Timestamp.CompareTo(pendingKeys[keys[i]].value.Timestamp) >= 0)
+                    pendingKeys.Remove(keys[i]);
+            }
+        }
+    }
+
     /// <summary>
     /// Sentinel outcome map returned by <see cref="SnapshotPendingForReadAsync"/>
     /// under a <see cref="LatticeRegistrySnapshotContext.IsUnavailable"/>
