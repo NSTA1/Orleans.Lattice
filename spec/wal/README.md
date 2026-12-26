@@ -22,7 +22,7 @@ cores in the product assembly, and a Coyote model that executes those cores.
 | [`WalDeleteOrder.tla`](WalDeleteOrder.tla) | Counter changes, plain writes, single and range deletes and a batch that overlap on one leaf (#7006, #7021, #7022, #7027, #7036), which is stopped at any moment and opens from its log. See [below](#waldeleteorder). |
 | [`WalCarriedPrepares.tla`](WalCarriedPrepares.tla) | Batches whose prepares bring their stamp from another leaf, shard or cluster, and range deletes over their keys (#7006, #7043): what a leaf records of them, so that an opening from its log neither brings a deleted value back nor loses a later one. See [below](#walcarriedprepares). |
 | [`WalBirthPosition.tla`](WalBirthPosition.tla) | When a leaf may open, and where it reads the log from (#7003, #7009): its birth position, where the log ended when its shard was born, half-saved snapshots, trims up to its pin, past it and while it reads, lost snapshots, operator rebuilds, and silos of an older build. See [below](#walbirthposition). |
-| [`WalDivisionPosition.tla`](WalDivisionPosition.tla) | From where in the log the two halves of a divided leaf read on: a leaf that divides while it opens, and a new leaf that divides before it has set its position (#7042, #5752). See [below](#waldivisionposition). |
+| [`WalDivisionPosition.tla`](WalDivisionPosition.tla) | From where in the log the two halves of a divided leaf read on: a leaf names the end of the log only with a proof that it holds everything, also of its own failed writes (#7042, #7075, #5752). See [below](#waldivisionposition). |
 | [`WalEmptyPin.tla`](WalEmptyPin.tla) | What the trim may take where a leaf holds nothing durable (#7051): the clock in the leaf's empty pin, writes with a new or an old stamp that are under way when it reports, snapshot saves that fail, and hard stops. See [below](#walemptypin). |
 | [`WalRoutingFloor.tla`](WalRoutingFloor.tla) | The routing floor of the fenced live checkpoint advance (epic #5605): a tree's purge and re-creation keeping every write the purged incarnation admitted below the close the re-created incarnation's first initialisation records, and every live shard root's routing generation above its own floor - the per-initiator floors in the row and at the WAL, the claim where a floor is checked, the seam retry that never re-stamps (#5705), and the re-seed catch-up after a purge that finished on 10.2.0 (#5716). The third module promoted from the design draft. See [below](#walroutingfloor). |
 | [`WalBulkSwitch.tla`](WalBulkSwitch.tla) | The bulk switch of the fenced live checkpoint advance: a bulk append's leaf born from the old rightmost leaf's range - the birth hint stored with the switch's open token, the heads each chunk reads and the fence that folds its completed switches, the drain before the narrow, and the relocation of the rows the range held (copy, deliver, drop) - against a crash of the shard root, a drain past its deadline and a foreign record of the range the old leaf replays, with the hint capped at its read frontier. See [below](#walbulkswitch). |
@@ -70,7 +70,7 @@ and its mutations as the record each module took its own from.
 | `WalDeleteOrder` | 4 | 0 | 16 | 30 | 18 | 221,468 |
 | `WalCarriedPrepares` | 5 | 0 | 12 | 19 | 15 | 2,724,664 |
 | `WalBirthPosition` | 7 | 0 | 20 | 40 | 25 | 6,029,680 |
-| `WalDivisionPosition` | 3 | 1 | 7 | 15 | 9 | 275,345 |
+| `WalDivisionPosition` | 3 | 2 | 10 | 19 | 13 | 1 |
 | `WalEmptyPin` | 3 | 0 | 11 | 12 | 12 | 8,371,479 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 8 | 1 | 23 | 32 | 30 | 4,624,752 |
@@ -824,7 +824,7 @@ java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalBirthPosition.cfg WalBirth
 
 A leaf that divides hands its new leaf the upper rows, tells it from where to read the log, and raises its own
 position to the same value. `WalBirthPosition` takes that position as true. `WalDivisionPosition` checks that it
-is, for a leaf that is still opening and for a new leaf that has not set its own position yet.
+is: whatever the leaf has not read, was never answered about, or holds back.
 
 | Property | Kind | Meaning |
 |----------|------|---------|
@@ -832,20 +832,20 @@ is, for a leaf that is still opening and for a new leaf that has not set its own
 | `NewHalfSkipsNothing` | Invariant | The owner of a key that has moved holds each of its records, or has still to read it. |
 | `OldHalfSkipsNothing` | Invariant | The same for a key that the dividing leaf keeps. |
 | `EveryRecordArrives` | Liveness | Leaves that read on hold every record in the end. |
+| `ALeafCanDivideInTheEnd` | Liveness | Nothing keeps a leaf from dividing for good. |
 
 ### Defects on this path
 
 | Issue | Defect | Mutations |
 |-------|--------|-----------|
-| #7042 | A leaf over its byte limit divided at a snapshot in the middle of its opening. In the partitions it had not read yet both halves took the end of the log for their position, and records were read by neither (found by a search, shown by a forced test; the model came with the fix). **Fixed**: a leaf divides only after its opening has read every partition. | `DividesWhileItOpens`, `DividesWhileItOpensAndKeepsLess` |
-| #7042 | A new leaf divided before it had a position in every partition, and named the end of the log there. **Fixed**: it counts the position it was told at its birth. | `OnlyItsOwnReadingCounts` |
-| #7042 | A leaf that is open but knows no position, because the partition was empty when it read it, still names the end of the log. A record that another author has logged there since is then skipped (cause shown by a leaf test, the whole order by this module). **Known, not fixed.** | `LogIsEmptyAtTheOpening`, `LogIsEmptyAtTheOpeningOldHalf` |
+| #7042 | A leaf that knew no position in a partition named the end of the log there, for itself and for its new leaf, and records were read by neither. It happened to a leaf that divided while it opened (found by a search, shown by a forced test), to a new leaf that divided before it had set its positions, and to a leaf whose partition had been empty (shown by a test with two leaves). **Fixed**: a leaf that cannot prove that it holds everything names what it has read, and reads first if that is nothing. | `NoPositionNamesTheEnd`, `NoPositionNamesTheEndForItself` |
+| #7042 | A leaf divided while it held a range delete back, and its new leaf never heard of the delete. **Fixed**: it waits until the delete is applied. | `DividesOverAHeldDelete` |
+| #7075 | The leaf's own write was in the log although its answer was lost. A division moved the position of both halves over it, and the value never appeared. **Fixed**: a leaf with such a write does not name the end of the log. | `FailedWriteIsNotCounted` |
 
 ### What it covers, and what it does not
 
-It covers three leaves, each the new half of the one before, and two partitions of four offsets. It does NOT
-cover trims, a new leaf that opens again, what a new leaf answers before it has read on (#7096), or range deletes
-that a leaf holds back while it reads.
+It covers three leaves, each the new half of the one before, two partitions, and two writes. It does NOT
+cover trims, a new leaf that opens again, or what a new leaf answers before it has read on (#7096).
 
 ```powershell
 java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalDivisionPosition.cfg WalDivisionPosition.tla

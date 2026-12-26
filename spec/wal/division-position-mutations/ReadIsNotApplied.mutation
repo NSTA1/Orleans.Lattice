@@ -6,8 +6,7 @@ SUMMARY: a record is read and not applied
 PERTURBS: ReadOn
 
 --- FIND
-    /\ rows' = [rows EXCEPT ![l] = @ \cup Kept(l, p, reads[l][p] + 1)]
-    /\ UNCHANGED <<log, owner, unread, told>>
+\/ rows' = [rows EXCEPT ![l] = @ \cup kept] /\ UNCHANGED held
 --- REPLACE
-    /\ UNCHANGED <<log, owner, unread, told, rows>>
+\/ UNCHANGED <<rows, held>>
 --- END

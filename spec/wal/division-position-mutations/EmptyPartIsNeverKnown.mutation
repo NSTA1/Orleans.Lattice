@@ -1,0 +1,11 @@
+# Pairs with ALeafCanDivideInTheEnd.
+MODULE: EmptyPartIsNeverKnown
+TARGET: ALeafCanDivideInTheEnd
+CLASS: Temporal
+SUMMARY: a leaf with a failed write waits to have read a part of the log that is empty
+
+--- FIND
+HoldsAll(l, p) == head[p] = 0 \/ (l
+--- REPLACE
+HoldsAll(l, p) == FALSE \/ (l
+--- END

@@ -1,0 +1,17 @@
+# Pairs with NewHalfSkipsNothing. The rule before #7042.
+MODULE: NoPositionNamesTheEnd
+TARGET: NewHalfSkipsNothing
+CLASS: Invariant
+SUMMARY: a leaf that knows no position in a part of the log names its end: while it opens, or if the part was empty before
+
+--- FIND
+Tells(l, p) == IF HoldsAll(l, p) THEN head[p] - 1 ELSE Known(l, p)
+--- REPLACE
+Tells(l, p) == IF HoldsAll(l, p) \/ Known(l, p) < 0 THEN head[p] - 1 ELSE Known(l, p)
+--- END
+
+--- FIND
+CanTell(l, p) == HoldsAll(l, p) \/ Known(l, p) >= 0
+--- REPLACE
+CanTell(l, p) == TRUE
+--- END

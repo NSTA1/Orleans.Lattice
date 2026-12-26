@@ -1,0 +1,15 @@
+# Pairs with OldHalfSkipsNothing.
+MODULE: HeldDeleteIsDropped
+TARGET: OldHalfSkipsNothing
+CLASS: Invariant
+SUMMARY: a range delete that was held back is forgotten
+PERTURBS: ApplyHeld
+
+--- FIND
+    /\ rows' = [rows EXCEPT ![l] = @ \cup held[l]]
+    /\ held' = [held EXCEPT ![l] = {}]
+    /\ UNCHANGED <<log, owner, unread, reads, told, unsure>>
+--- REPLACE
+    /\ held' = [held EXCEPT ![l] = {}]
+    /\ UNCHANGED <<log, owner, unread, reads, told, rows, unsure>>
+--- END

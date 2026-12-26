@@ -1,0 +1,17 @@
+# Pairs with OldHalfSkipsNothing. The rule before #7042.
+MODULE: NoPositionNamesTheEndForItself
+TARGET: OldHalfSkipsNothing
+CLASS: Invariant
+SUMMARY: the same, for a key that the leaf keeps
+
+--- FIND
+Tells(l, p) == IF HoldsAll(l, p) THEN head[p] - 1 ELSE Known(l, p)
+--- REPLACE
+Tells(l, p) == IF HoldsAll(l, p) \/ Known(l, p) < 0 THEN head[p] - 1 ELSE Known(l, p)
+--- END
+
+--- FIND
+CanTell(l, p) == HoldsAll(l, p) \/ Known(l, p) >= 0
+--- REPLACE
+CanTell(l, p) == TRUE
+--- END

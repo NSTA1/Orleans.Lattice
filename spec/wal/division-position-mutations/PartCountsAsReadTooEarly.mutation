@@ -2,12 +2,15 @@
 MODULE: PartCountsAsReadTooEarly
 TARGET: NewHalfSkipsNothing
 CLASS: Invariant
-SUMMARY: the opening counts a part as read before it has read it
+SUMMARY: the opening counts a part as read to its end, although it has not read it
 PERTURBS: PartIsRead
 
 --- FIND
     /\ reads[1][p] = head[p] - 1
-
+    /\ unread' = unread \ {p}
+    /\ UNCHANGED <<log, owner, reads, told, rows, held, unsure>>
 --- REPLACE
-
+    /\ reads' = [reads EXCEPT ![1][p] = head[p] - 1]
+    /\ unread' = unread \ {p}
+    /\ UNCHANGED <<log, owner, told, rows, held, unsure>>
 --- END

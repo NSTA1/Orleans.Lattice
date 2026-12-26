@@ -1,0 +1,13 @@
+# Pairs with OldHalfSkipsNothing. The rule before #7075.
+MODULE: FailedWriteIsNotCounted
+TARGET: OldHalfSkipsNothing
+CLASS: Invariant
+SUMMARY: a leaf whose write failed counts as holding everything
+PERTURBS: WriteLosesItsAnswer
+
+--- FIND
+    /\ unsure' = unsure \cup {OwnerOf(g)}
+    /\ UNCHANGED <<owner, unread, reads, told, rows, held>>
+--- REPLACE
+    /\ UNCHANGED <<owner, unread, reads, told, rows, held, unsure>>
+--- END

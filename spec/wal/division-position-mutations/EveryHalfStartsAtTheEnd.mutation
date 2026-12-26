@@ -5,7 +5,13 @@ CLASS: Invariant
 SUMMARY: every new half starts at the end of the log
 
 --- FIND
-Tells(l, p) == IF Known(l, p) < 0 THEN head[p] - 1 ELSE Min(head[p] - 1, Known(l, p))
+Tells(l, p) == IF HoldsAll(l, p) THEN head[p] - 1 ELSE Known(l, p)
 --- REPLACE
 Tells(l, p) == head[p] - 1
+--- END
+
+--- FIND
+CanTell(l, p) == HoldsAll(l, p) \/ Known(l, p) >= 0
+--- REPLACE
+CanTell(l, p) == TRUE
 --- END

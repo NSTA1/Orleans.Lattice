@@ -13,7 +13,9 @@ PERTURBS: Write
 --- END
 
 --- FIND
-        /\ UNCHANGED <<owner, unread, told>>
+               reads' = [reads EXCEPT ![l][p] = IF follows THEN head[p] ELSE @]
+        /\ UNCHANGED <<owner, unread, told, held, unsure>>
 --- REPLACE
-        /\ UNCHANGED <<owner, unread, told, rows>>
+               reads' = [reads EXCEPT ![l][p] = IF follows THEN head[p] ELSE @]
+        /\ UNCHANGED <<owner, unread, told, rows, held, unsure>>
 --- END
