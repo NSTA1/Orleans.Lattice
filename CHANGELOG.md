@@ -44,6 +44,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Core - A leaf with many atomic batches to catch up on no longer stays closed.** If every opening was cut short, for example by a slow log, a leaf with over about 1,000 batches could start at the same place each time. A warning now names the leaf when the limit costs it progress. ([#7030](https://github.com/NSTA1/Orleans.Lattice/issues/7030)) (`Orleans.Lattice`)
 - **Core - A resize leaves no leaf above the new size.** After an online resize, an online snapshot or a shard split, leaves could hold several times `MaxLeafKeys` until somebody wrote to them. The copy now divides them itself, so it takes longer: about twice as long in a test on in-memory storage. ([#6997](https://github.com/NSTA1/Orleans.Lattice/issues/6997)) (`Orleans.Lattice`)
 - **Core - After a resize, leaves no longer flood the old copy with questions.** Every leaf asked all shards of the old copy until its purge, and the calls piled up where a shard was slow. Now a few calls serve all leaves. A purge can release waiting shard merges a few seconds later. ([#7083](https://github.com/NSTA1/Orleans.Lattice/issues/7083)) (`Orleans.Lattice`)
 - **Core - A late log record no longer ends the process.** If Orleans logged its first connection warning after the silo's services were closed, Lattice's log filter threw an unhandled `ObjectDisposedException`. Other silos in that process went down too. ([#7056](https://github.com/NSTA1/Orleans.Lattice/issues/7056)) (`Orleans.Lattice`)

@@ -5698,6 +5698,7 @@ internal sealed partial class BPlusLeafGrain
         catch (Exception interruption) when (IsBankableReplayInterruption(interruption))
         {
             _warmCacheReplayFailed = true;
+            LogReplayStoppedAtLimit();
             // Bank whatever this replay absorbed before it was cut short. This
             // is the ONLY reachable banking point on this path: Orleans does not
             // run OnDeactivateAsync when OnActivateAsync throws, and a cancelled
@@ -5890,6 +5891,7 @@ internal sealed partial class BPlusLeafGrain
         var partitionCount = Math.Max(1, resolvedOptions.WalPartitions);
         var detector = context.ActivationServices?.GetService<ILatticeFallOffLogDetector>();
         var projection = (ILeafProjection)this;
+        _refusedReplayWork = null;
 
         // Resolve the leaf's current slot-ownership view once for the whole
         // replay. After an adaptive split a post-split write routed to the
@@ -8538,6 +8540,10 @@ internal sealed partial class BPlusLeafGrain
     /// WAL length rather than this leaf's own pending work, so it is not a
     /// comparable backlog. See the comment on the sentinel test below.
     /// </para>
+    /// <para>
+    /// A leaf whose row can hold no more replay work gives the slot to the partition of its
+    /// batches' outcomes instead: see <see cref="MoveOutcomesLastWhenReplayWorkIsFull"/>.
+    /// </para>
     /// </summary>
     private async Task<List<(int Partition, long? ProbedHead, WalSplitCut Cut)>> BuildPassOneSweepOrderAsync(
         string treeId,
@@ -8750,6 +8756,8 @@ internal sealed partial class BPlusLeafGrain
             return byBacklog != 0 ? byBacklog : a.CompareTo(b);
         });
 
+        MoveOutcomesLastWhenReplayWorkIsFull(indices, partition =>
+            !probed[partition] || cuts[partition].Head - 1 > (checkpointOverride ?? GetPersistedCheckpointForPartition(partition)));
         foreach (var p in indices)
             order.Add((p, probed[p] ? cuts[p].Head : null, cuts[p]));
     }
@@ -9489,6 +9497,7 @@ internal sealed partial class BPlusLeafGrain
                                 windowStartCheckpoint: checkpoint))
                         {
                             deferredOffsets.Add(partition, entry.Offset);
+                            _refusedReplayWork ??= (partition, entry.Offset);
 
                             // Issue #2756. The fall-back above is the only clamp
                             // that can fire on a tree running no sagas, and it
