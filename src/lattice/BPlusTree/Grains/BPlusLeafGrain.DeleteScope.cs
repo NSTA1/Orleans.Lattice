@@ -176,7 +176,11 @@ internal sealed partial class BPlusLeafGrain
         MergeIntoProjection(key, tombstone);
         NoteBatchSettledKey(batch, key);
         if (_pendingTxDeltas?.TryGetValue(batch, out var deltas) == true && deltas.Remove(key))
+        {
             SettleReplayWorkOfPrepare(batch, key);
+            // The batch's end may still bring the change once more.
+            RecordTerminalWitness(batch, key);
+        }
     }
 
     /// <summary>

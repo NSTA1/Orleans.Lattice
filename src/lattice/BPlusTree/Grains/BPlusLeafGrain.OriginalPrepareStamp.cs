@@ -405,14 +405,16 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// The stamp a bucketed prepare is reported at: its own stamp when it is a marked
-    /// last-writer-wins prepare, otherwise <see langword="null"/>.
+    /// last-writer-wins prepare, otherwise <see langword="null"/>. A CRDT change in a tree that declares no kind
+    /// (issue #7094) counts as one too: a leaf of v10.6.0 takes what its end brings for a plain value, and
+    /// must not store that over a newer one. This build adds the change and does not look at the stamp.
     /// </summary>
     private HybridLogicalClock? ReportedPrepareStamp(
         Guid transactionId,
         string key,
         LwwValue<byte[]> prepared,
         Dictionary<string, (byte[] Delta, LatticeMergeMode Mode)>? deltaBucket) =>
-        IsMarkedLwwPrepare(transactionId, key, deltaBucket) ? prepared.Timestamp : null;
+        IsMarkedLwwPrepare(transactionId, key, IsCrdtTree ? deltaBucket : null) ? prepared.Timestamp : null;
 
     /// <summary>
     /// The subset of <paramref name="stamps"/> for <paramref name="keys"/>, or

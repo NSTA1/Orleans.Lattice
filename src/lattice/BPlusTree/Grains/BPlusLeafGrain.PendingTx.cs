@@ -2544,11 +2544,12 @@ internal sealed partial class BPlusLeafGrain
     /// The leaf that has a key now settles it like any other delivery, so a repeat changes nothing.
     /// It gets the stamp that is in the log already: a later write there must be above it.
     /// </summary>
-    private async Task PassOnStrandedTerminalAsync(Guid transactionId, Dictionary<string, LwwValue<byte[]>> stranded)
+    private async Task PassOnStrandedTerminalAsync(Guid transactionId, Dictionary<string, LwwValue<byte[]>> stranded, DeliveredChanges changes)
     {
         var deletes = stranded.Where(static row => row.Value.IsTombstone).ToDictionary(static row => row.Key, static _ => false);
         using (LatticeOriginalPrepareStampContext.With(stranded.ToDictionary(static row => row.Key, static row => row.Value.Timestamp)))
         using (LatticeTerminalDeleteContext.With(deletes.Count > 0 ? deletes : null))
+        using (changes.For(stranded.Keys))
         {
             await ApplyTxTerminalAsync(transactionId, committed: true,
                 stranded.Where(static row => !row.Value.IsTombstone).ToDictionary(static row => row.Key, static row => row.Value.Value!));
@@ -2567,6 +2568,9 @@ internal sealed partial class BPlusLeafGrain
             return;
         if (committed)
             await AwaitDeletesUnderCommitAsync(transactionId, committedValues);
+        var changes = committed ? DeliveredChanges.OfThisCall() : default;
+        if (BringsChangeItHasNotStaged(transactionId, committedValues, changes))
+            await EnsureTerminalWitnessHydratedAsync();
 
 #if LATTICE_DIAG
         // DIAG terminal-leaf-apply: fires at the very entry of the
@@ -2645,7 +2649,8 @@ internal sealed partial class BPlusLeafGrain
         {
             foreach (var kvp in committedValues ?? EmptyCommittedValues)
             {
-                if (IsSettledHere(transactionId, kvp.Key, bucket, strandedPrepared, alreadyBackstoppedKeys, alreadyFlipped))
+                if (IsSettledHere(transactionId, kvp.Key, bucket, strandedPrepared, alreadyBackstoppedKeys, alreadyFlipped)
+                    || (carriedDeletes?.ContainsKey(kvp.Key) != true && IsChangeSettledHere(transactionId, kvp.Key, changes)))
                     continue;
                 (missingKeys ??= []).Add(kvp);
                 // A saga of an older build does not say that it deletes the key; the prepare does.
@@ -2677,6 +2682,8 @@ internal sealed partial class BPlusLeafGrain
                 if (missingDeletes?.Contains(key) == true)
                     continue;
                 var prepared = bucket![key];
+                if (HasChange(transactionId, key) && IsChangeSettledHere(transactionId, key, changes))
+                    continue;
                 (missingKeys ??= []).Add(new KeyValuePair<string, byte[]>(key, prepared.IsTombstone ? [] : prepared.Value!));
                 if (prepared.IsTombstone)
                     (missingDeletes ??= new HashSet<string>(StringComparer.Ordinal)).Add(key);
@@ -2689,6 +2696,7 @@ internal sealed partial class BPlusLeafGrain
         // last-writer-wins at that stamp, so a write acknowledged after the
         // prepare survives; a key without one keeps the pre-#4522 fresh stamp.
         // Captured before the drain below discards the bucket's classification.
+        changes = changes.With(StagedHere(transactionId, strandedPrepared));
         var missingStamps = CollectBackstopOriginalStamps(transactionId, missingKeys, bucket, strandedPrepared, out var missingMigrated);
 
         // Hot-path short-circuit: a duplicate terminal delivery with
@@ -2765,6 +2773,7 @@ internal sealed partial class BPlusLeafGrain
                 using (LatticeOriginalPrepareStampContext.With(SelectStamps(
                     missingStamps, targetDeletes is null ? subset.Keys : subset.Keys.Concat(targetDeletes.Keys))))
                 using (LatticeTerminalDeleteContext.With(targetDeletes))
+                using (changes.For(subset.Keys))
                 {
                     var terminalTarget = grainFactory.GetGrain<IBPlusLeafGrain>(target);
                     forwards[f++] = WalFenceSeamRetry.RunAsync(
@@ -2782,7 +2791,8 @@ internal sealed partial class BPlusLeafGrain
             // here yet, and the leaves above ignore a repeat, so the delivery starts again.
             if (hadPending && !alreadyFlipped && HasNewlyStrandedPrepare(transactionId, strandedPrepared, committedValues))
             {
-                await ApplyTxTerminalAsync(transactionId, committed, committedValues);
+                using (changes.For(changes.Keys))
+                    await ApplyTxTerminalAsync(transactionId, committed, committedValues);
                 return;
             }
         }
@@ -2944,19 +2954,17 @@ internal sealed partial class BPlusLeafGrain
             // Pre-advance baseClock past any existing entry for the
             // missing keys before Ticking so the backstop strictly
             // dominates the migrated pre-saga value.
-            // Issue #4611: on a tree whose merge mode resolves to a CRDT, a
-            // backstop value is a full CRDT state computed from a stage-time
-            // snapshot, so it is joined into the row rather than installed
-            // last-writer-wins, which would discard every contribution the row
-            // gained after that snapshot. The drain folds the delta under the
-            // same condition. Every such key is stamped above its row below.
-            var backstopMode = ResolveMergeMode();
-            var joinCrdtState = backstopMode != LatticeMergeMode.LwwRegister;
+            // Issue #4611: a backstop value that a CRDT change made is a full
+            // state computed from a stage-time snapshot. Installed last-writer-wins
+            // it would discard every contribution the row gained after that
+            // snapshot, so the change alone is added, as the drain does (issue
+            // #7141). A saga of an older build brings only the state, which is
+            // joined. Every such key is stamped above its row below.
             using var writing = BeginWrite();
             var baseClock = state.State.Clock;
             foreach (var kvp in missingKeys)
             {
-                if ((!joinCrdtState || missingDeletes?.Contains(kvp.Key) == true)
+                if ((missingDeletes?.Contains(kvp.Key) == true || KindDelivered(kvp.Key, changes) == LatticeMergeMode.LwwRegister)
                     && missingStamps is not null && missingStamps.ContainsKey(kvp.Key))
                     continue;
                 if (Cache.TryGetRow(kvp.Key, out var preExisting)
@@ -2986,7 +2994,11 @@ internal sealed partial class BPlusLeafGrain
                 var keyStamp = stamp;
                 var migrated = false;
                 var isDelete = missingDeletes?.Contains(kvp.Key) == true;
-                var joins = joinCrdtState && !isDelete;
+                var backstopMode = isDelete ? LatticeMergeMode.LwwRegister : KindDelivered(kvp.Key, changes);
+                var joins = backstopMode != LatticeMergeMode.LwwRegister;
+                // Only a later write can have put such a value there.
+                if (joins && IsOverAnotherValue(kvp.Key, backstopMode))
+                    continue;
                 var installed = isDelete ? null : kvp.Value;
                 LwwValue<byte[]> joinedWith = default;
                 HybridLogicalClock? buildsOnDelete = null;
@@ -2994,10 +3006,11 @@ internal sealed partial class BPlusLeafGrain
                 {
                     Cache.TryGetRow(kvp.Key, out joinedWith);
                     buildsOnDelete = DeleteUnder(kvp.Key, joinedWith, keyStamp);
-                    // A join cannot overwrite a later write, so no original stamp
+                    // Neither the change nor a join can overwrite a later write, so no original stamp
                     // applies; it is stored at the fresh stamp, which strictly
                     // dominates the row it already contains (StoreEntry is LWW).
-                    installed = JoinCrdtStateIntoRow(kvp.Key, backstopMode, kvp.Value);
+                    installed = WithDelivered(kvp.Key, backstopMode, kvp.Value, changes);
+                    migrated = IsStillACopy(joinedWith);
                     anyFreshStamp = true;
                 }
                 else if (missingStamps is not null && missingStamps.TryGetValue(kvp.Key, out var originalStamp))
@@ -3078,7 +3091,7 @@ internal sealed partial class BPlusLeafGrain
                 if (joins && Cache.TryGetRow(kvp.Key, out var row) && !row.IsTombstone && row.Timestamp != joinedWith.Timestamp
                     && DeleteBeingLoggedOver(kvp.Key) is null)
                 {
-                    installed = JoinCrdtStateIntoRow(kvp.Key, backstopMode, kvp.Value);
+                    installed = WithDelivered(kvp.Key, backstopMode, kvp.Value, changes);
                     keyStamp = stamp = Orleans.Lattice.HybridLogicalClock.Tick(row.Timestamp > stamp ? row.Timestamp : stamp);
                 }
 
@@ -3167,7 +3180,8 @@ internal sealed partial class BPlusLeafGrain
                 // backstop without one needs the witness (issue #4545). A leaf that
                 // passes a key on may have sent its own stamp, so those get it too.
                 if (missingStamps is null || !missingStamps.ContainsKey(kvp.Key) || WalForwardChain.Current is not null
-                    || HasUnstampedMarker(transactionId, kvp.Key))
+                    || HasUnstampedMarker(transactionId, kvp.Key)
+                    || (missingDeletes?.Contains(kvp.Key) != true && KindDelivered(kvp.Key, changes) != LatticeMergeMode.LwwRegister))
                     RecordTerminalWitness(transactionId, kvp.Key);
             }
         }
@@ -3200,7 +3214,7 @@ internal sealed partial class BPlusLeafGrain
         await PublishDigestUpwardInlineAsync();
 
         if (passedOn is not null)
-            await PassOnStrandedTerminalAsync(transactionId, passedOn);
+            await PassOnStrandedTerminalAsync(transactionId, passedOn, changes);
     }
 
     /// <summary>

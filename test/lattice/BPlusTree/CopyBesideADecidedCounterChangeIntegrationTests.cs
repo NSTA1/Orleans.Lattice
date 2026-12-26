@@ -48,16 +48,10 @@ public sealed class CopyBesideADecidedCounterChangeIntegrationTests
     [TearDown]
     public void TearDown() => Hold.ReleaseAll();
 
-    /// <summary>
-    /// Not here: an online copy of a counter that was deleted. It gets the batch's end as well, which brings the value
-    /// along that the change was staged with, and the deleted amount with it. The end can do the same in the tree, if
-    /// the leaf has read it in its log before it arrives.
-    /// </summary>
     private static IEnumerable<object[]> Cases() =>
         from meanwhile in new[] { "nothing", "increased", "deleted", "deleted, increased" }
         from mode in Enum.GetValues<SnapshotMode>()
         from beside in new[] { "one batch", "two batches", "the leaf divides" }
-        where mode == SnapshotMode.Offline || !meanwhile.StartsWith("deleted")
         select new object[] { meanwhile, mode, beside };
 
     [TestCaseSource(nameof(Cases))]
@@ -125,8 +119,7 @@ public sealed class CopyBesideADecidedCounterChangeIntegrationTests
         Hold.ReleaseAll();
         await Task.WhenAll(batch, second).WaitAsync(Limit);
 
-        if (!meanwhile.StartsWith("deleted"))
-            Assert.That(await tree.GCounter(Key).ValueAsync(), Is.EqualTo(expected), "the tree");
+        Assert.That(await tree.GCounter(Key).ValueAsync(), Is.EqualTo(expected), "the tree");
         Assert.That(await _cluster.GrainFactory.GetGrain<ILattice>($"{id}-copy").GCounter(Key).ValueAsync(), Is.EqualTo(expected), "the copy");
     }
 

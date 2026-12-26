@@ -2603,6 +2603,24 @@ internal sealed partial class AtomicWriteGrain(
         return deletes;
     }
 
+    /// <summary>The CRDT changes that made <paramref name="committedValues"/> (issue #7141), or <see langword="null"/> when there are none.</summary>
+    private Dictionary<string, (byte[] Delta, LatticeMergeMode Kind)>? CarriedChanges(bool committed, IReadOnlyDictionary<string, byte[]>? committedValues)
+    {
+        if (!committed || committedValues is null || state.State.EntryDeltas is not { } deltas)
+            return null;
+
+        Dictionary<string, (byte[] Delta, LatticeMergeMode Kind)>? changes = null;
+        var entries = state.State.Entries;
+        for (var i = 0; i < entries.Count && i < deltas.Count; i++)
+        {
+            var key = entries[i].Key;
+            if (deltas[i] is { } delta && committedValues.ContainsKey(key))
+                (changes ??= new(StringComparer.Ordinal))[key] = (delta, state.State.ChangeKinds?.GetValueOrDefault(key) ?? LatticeMergeMode.LwwRegister);
+        }
+
+        return changes;
+    }
+
     /// <summary>
     /// Marks one shard with retry. Encapsulates the stale-routing recovery so the
     /// <see cref="BroadcastTerminalsAsync(bool)"/> fan-out body stays
@@ -2702,6 +2720,7 @@ internal sealed partial class AtomicWriteGrain(
                 using var stampScope = LatticeOriginalPrepareStampContext.With(
                     CarriedOriginalStamps(physicalTreeId, committed, committedValues));
                 using var deleteScope = LatticeTerminalDeleteContext.With(CarriedDeletes(committed, committedValues));
+                using var changeScope = LatticeTerminalChangeContext.With(CarriedChanges(committed, committedValues));
                 if (deliveries is not null && committedValues is { Count: > 0 })
                     return await SendValuesAsync(shard, physicalTreeId, shardIndex, transactionId, committedValues, deliveries);
                 return await shard.AppendTxTerminalAsync(

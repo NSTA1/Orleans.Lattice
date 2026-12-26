@@ -768,6 +768,7 @@ internal sealed partial class ShardRootGrain
         // Each leaf is told of its own deletes only (issue #6990).
         var deletes = committed ? LatticeTerminalDeleteContext.Current : null;
         Dictionary<GrainId, Dictionary<string, bool>>? leafDeletes = null;
+        var changes = committed ? LatticeTerminalChangeContext.Current : null;
 
         if (trackedAffected is { Count: > 0 })
         {
@@ -862,6 +863,10 @@ internal sealed partial class ShardRootGrain
             using var deleteScope = deletes is null
                 ? null
                 : LatticeTerminalDeleteContext.With(leafDeletes?.GetValueOrDefault(kvp.Key));
+            using var changeScope = changes is null
+                ? null
+                : LatticeTerminalChangeContext.With(subset?.Keys.Where(changes.ContainsKey)
+                    .ToDictionary(static key => key, key => (changes[key], LatticeTerminalChangeContext.KindOf(key)), StringComparer.Ordinal));
             pending[idx++] = TimedApplyTxTerminalAsync(leaf, transactionId, committed, subset);
         }
         await Task.WhenAll(pending);

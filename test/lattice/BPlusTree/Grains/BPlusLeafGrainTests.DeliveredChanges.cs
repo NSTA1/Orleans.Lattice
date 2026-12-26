@@ -1,0 +1,160 @@
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+/// <summary>
+/// The end of an atomic batch brings a counter's change to a leaf that has not staged it, or has settled it already
+/// (issue #7141). It also brings the value from when the change was staged, with amounts that were deleted since.
+/// </summary>
+public partial class BPlusLeafGrainTests
+{
+    /// <summary>The batch's end as its coordinator sends it to a shard whose leaf may lack the prepare.</summary>
+    private static async Task EndAsync(DeletedBatchLeaf it, Guid batch, (byte[] Value, byte[] Delta) staged, bool saysChange = true, HybridLogicalClock? stamp = null)
+    {
+        it.LogCommit(batch);
+        using var stamps = LatticeOriginalPrepareStampContext.With(stamp is { } at ? new() { [it.Key] = at } : null);
+        using var changes = LatticeTerminalChangeContext.With(
+            saysChange ? new() { [it.Key] = (staged.Delta, it.Leaf.MergeMode is null ? LatticeMergeMode.GCounter : LatticeMergeMode.LwwRegister) } : null);
+        await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = staged.Value });
+    }
+
+    [Test]
+    public async Task What_was_deleted_stays_deleted_when_a_batchs_end_brings_the_counter(
+        [Values("no prepare", "no prepare, deleted", "no prepare, ended, deleted", "no prepare, ended, deleted, increased",
+            "settled before a delete", "settled before a delete, increased", "ended, deleted", "ended, deleted, increased")] string story,
+        [Values] bool undeclared, [Values] bool range, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range, 1, 1) { Undeclared = undeclared };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        var batch = Guid.NewGuid();
+        var staged = await StageAsync(it, 2);
+        if (!story.StartsWith("no prepare"))
+            await PrepareAsync(it, batch, staged);
+
+        if (story.Contains("ended"))
+            await EndAsync(it, batch, staged);
+        else if (story.StartsWith("settled"))
+            it.LogCommit(batch);
+        if (story.Contains("delete"))
+            await it.DeleteAsync();
+        if (story.EndsWith("increased"))
+            await it.WriteAsync(it.Key, 4);
+        await EndAsync(it, batch, staged);
+
+        int? expected = story switch
+        {
+            "no prepare" => 10,
+            "no prepare, deleted" => 2,
+            _ when story.EndsWith("increased") => 4,
+            _ => null,
+        };
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+
+        await it.PadAsync();
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected), how);
+        if (how == "online snapshot")
+            return;
+        await EndAsync(it, batch, staged);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the end once more");
+    }
+
+    [Test]
+    public async Task The_end_of_a_batch_that_says_no_change_keeps_what_was_written_since([Values] bool deleted)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 1, 1);
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        var staged = await StageAsync(it, 2);
+        await it.WriteAsync(it.Key, 4);
+        var batch = Guid.NewGuid();
+        await EndAsync(it, batch, staged, saysChange: false);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(14));
+        if (!deleted)
+            return;
+
+        await it.DeleteAsync();
+        await EndAsync(it, batch, staged, saysChange: false);
+        Assert.That(await it.ReadAsync(it.Key), Is.Null, "a coordinator of v10.6.0 sends the end twice");
+    }
+
+    [Test]
+    public async Task A_change_that_comes_with_its_stamp_is_added_once([Values] bool undeclared, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 1, 1) { Undeclared = undeclared };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        var staged = await StageAsync(it, 2);
+        var stamp = await it.Leaf.Grain.GetClockAsync();
+        await it.WriteAsync(it.Key, 4);
+        var batch = Guid.NewGuid();
+        await EndAsync(it, batch, staged, stamp: stamp);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(14), "the row is newer than the stamp, and the change is not in it");
+
+        await it.DeleteAsync();
+        await it.PadAsync();
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.Null, how);
+        if (how == "online snapshot")
+            return;
+        await EndAsync(it, batch, staged, stamp: stamp);
+        Assert.That(await it.ReadAsync(it.Key), Is.Null, "the end once more");
+    }
+
+    [Test]
+    public async Task The_saga_is_told_the_stamp_of_a_change_that_a_silo_of_v10_6_0_takes_for_a_plain_value([Values] bool undeclared)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 1, 1) { Undeclared = undeclared };
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        await PrepareAsync(it, batch, await StageAsync(it, 2));
+        var prepared = (await it.Leaf.Grain.GetPendingMutationsForSlotsAsync([0], 1)).Single();
+        Assert.That((await it.Leaf.Grain.GetOriginalPrepareStampsAsync(batch))![it.Key], Is.EqualTo(undeclared ? prepared.Timestamp : null));
+    }
+
+    [Test]
+    public async Task A_plain_value_stays_when_a_batchs_end_brings_a_counters_change()
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 1, 1) { Undeclared = true };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        var staged = await StageAsync(it, 2);
+        await it.Leaf.Grain.SetAsync(it.Key, "plain"u8.ToArray());
+        await EndAsync(it, Guid.NewGuid(), staged);
+        Assert.That(await it.Leaf.Grain.GetAsync(it.Key), Is.EqualTo("plain"u8.ToArray()));
+    }
+
+    /// <summary>A shard is being split. The new one has the batch's change before the old one, which still owns the key, deletes the counter.</summary>
+    [Test]
+    public async Task A_counter_deleted_in_the_shard_that_owns_it_is_deleted_in_the_new_one(
+        [Values] bool staged, [Values] bool copied, [Values] bool undeclared, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var (from, to) = (CounterLeaf(LatticeMergeMode.GCounter, undeclared), CounterLeaf(LatticeMergeMode.GCounter, undeclared));
+        await from.OpenAsync();
+        await to.OpenAsync();
+        await from.WriteAsync(from.Key, 8);
+        if (copied)
+            await SendAsync(from, to);
+        var batch = Guid.NewGuid();
+        var change = await StageAsync(from, 2);
+        await PrepareAsync(from, batch, change);
+        if (staged)
+        {
+            var prepare = (await from.Leaf.Grain.GetPendingMutationsForSlotsAsync([ShardMap.GetVirtualSlot(from.Key, 64)], 64)).Single();
+            using (LatticeOriginalPrepareStampContext.With(new() { [to.Key] = prepare.Timestamp }))
+            using (LatticeDeltaContext.With(change.Delta))
+            using (LatticeStagedKindContext.With(to.Key, LatticeMergeMode.GCounter))
+                await PrepareAsync(to.Leaf.Grain, batch, change.Value, to.Key);
+        }
+
+        await EndAsync(from, batch, change);
+        await EndAsync(to, batch, change);
+        await from.DeleteAsync();
+        await SendAsync(from, to);
+
+        Assert.That(await to.ReadAsync(to.Key), Is.Null);
+        await to.PadAsync();
+        Assert.That(await ReadAfterAsync(to, how, to.Key), Is.Null, how);
+    }
+}

@@ -227,6 +227,12 @@ public static class LatticeEventConstants
     internal const string AtomicBatchKindMapRequestContextKey = "ol.batch.kind";
 
     /// <summary>
+    /// Beside a committed batch's values: the CRDT changes they were made with, by key (issue #7141). Set through
+    /// <see cref="LatticeTerminalChangeContext"/>, and stripped from external clients.
+    /// </summary>
+    internal const string TerminalChangesRequestContextKey = "ol.term.changes";
+
+    /// <summary>
     /// Orleans <c>RequestContext</c> key used to carry an optional
     /// per-saga set of keys that the in-flight atomic-write batch applies as
     /// <b>tombstone (delete)</b> writes rather than value (set) writes,

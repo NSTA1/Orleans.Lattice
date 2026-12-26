@@ -5659,6 +5659,9 @@ internal sealed partial class BPlusLeafGrain(
                     JoinedAs = joinedAs,
                     BuildsOnDelete = buildsOnDelete,
                     KnowsDeletes = isTold,
+                    // A batch's change is in the counter that the copied delete removes. An opening reads the batch's end after it.
+                    DeleteScope = joinCrdt && toStore.IsTombstone && under is { IsTombstone: false } && under.Timestamp != default && IsCrdtRow(key)
+                        ? ScopeOfDelete(key, toStore.Timestamp) : null,
                 };
             }
         }

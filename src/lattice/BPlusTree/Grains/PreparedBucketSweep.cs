@@ -150,6 +150,7 @@ internal static class PreparedBucketSweep
                     using (LatticeOriginalPrepareStampContext.With(
                         carryOriginalStamps ? OriginalStamps([snapshot]) : null))
                     using (LatticeTerminalDeleteContext.With(Deletes([snapshot])))
+                    using (LatticeTerminalChangeContext.With(Changes([snapshot])))
                     {
                         await target.AppendTxTerminalAsync(snapshot.TransactionId, committed: true, committedValues);
                     }
@@ -276,6 +277,7 @@ internal static class PreparedBucketSweep
                 using (LatticeOriginalPrepareStampContext.With(
                     committed && carryOriginalStamps ? OriginalStamps(perTxSnapshots[txid]) : null))
                 using (LatticeTerminalDeleteContext.With(committed ? Deletes(perTxSnapshots[txid]) : null))
+                using (LatticeTerminalChangeContext.With(committed ? Changes(perTxSnapshots[txid]) : null))
                 {
                     await target.AppendTxTerminalAsync(txid, committed, committedValues);
                 }
@@ -316,6 +318,19 @@ internal static class PreparedBucketSweep
         }
 
         return deletes;
+    }
+
+    /// <summary>The CRDT changes among <paramref name="snapshots"/>, for the same terminal (issue #7141), or <see langword="null"/>.</summary>
+    private static Dictionary<string, (byte[] Delta, LatticeMergeMode Kind)>? Changes(IEnumerable<PendingMutationSnapshot> snapshots)
+    {
+        Dictionary<string, (byte[] Delta, LatticeMergeMode Kind)>? changes = null;
+        foreach (var snapshot in snapshots)
+        {
+            if (snapshot is { IsTombstone: false, Delta: { } delta } && snapshot.Mode != LatticeMergeMode.LwwRegister)
+                (changes ??= new(StringComparer.Ordinal))[snapshot.Key] = (delta, snapshot.Mode);
+        }
+
+        return changes;
     }
 
     /// <summary>

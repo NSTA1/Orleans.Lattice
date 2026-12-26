@@ -1695,14 +1695,16 @@ through the atomic (prepared) path, not only the eventual accessor path.
 A key whose committed value reaches a leaf as a cross-migration backstop
 (a leaf split moved the key away between the prepare and the terminal, or
 the saga's coordinator re-delivers committed values to a leaf that holds no
-prepared bucket for it) has no delta to fold there. On a tree whose merge
-mode resolves to a CRDT, that leaf **joins** the staged merged state into
-the key's current state through the primitive's state merge and stores the
-result at a stamp above the row, durably, so a mutation acknowledged on the
-key after the stage-time snapshot survives the terminal. The join keeps
-exactly what the delta fold keeps: both are pointwise per replica (or per
-dot), so concurrent writes from different replicas accumulate (issue
-[#4611](https://github.com/NSTA1/Orleans.Lattice/issues/4611)).
+prepared bucket for it) brings the staged delta along. The leaf folds it as
+well and stores the result at a stamp above the row, durably. It does so once
+for each batch: if it has settled the batch before, from its log or ahead of a
+delete, it ignores the change, so what was deleted since stays deleted (issue
+[#7141](https://github.com/NSTA1/Orleans.Lattice/issues/7141)). A coordinator
+of v10.6.0 sends the merged state without the delta. On a tree whose merge
+mode resolves to a CRDT, the leaf then **joins** that state into the key's
+current state. This keeps what was written since the change was staged (issue
+[#4611](https://github.com/NSTA1/Orleans.Lattice/issues/4611)), but it can
+bring back what was deleted in that time.
 
 Value-only sagas - a plain `Set(key, bytes)` slice with no staged CRDT
 delta - stay on the last-writer-wins prepared path unchanged: the highest
