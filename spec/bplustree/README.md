@@ -22,7 +22,7 @@ refinement note mapping each construct to production and to detector tests.
 | [`RebuildDivision.tla`](RebuildDivision.tla) | An operator's projection rebuild beside a division of the same leaf: the lock both take, the activation the rebuild has emptied, a drive that puts rows back, and lost silos. |
 | [`DivisionTransfer.tla`](DivisionTransfer.tla) | A counter that a division hands over: the whole row, logged once more with its old stamp, after the last increases a new leaf may have read already, beside deletes and an increase that is stored late. |
 | [`ResumedDivision.tla`](ResumedDivision.tla) | A leaf division that stops while its rows are still moving and goes on later, beside writes, deletes, create-only writes and compaction: when the new leaf may divide itself, what is behind it then, and where a late row goes. |
-| [`BulkAppendTail.tla`](BulkAppendTail.tla) | A bulk append whose last leaf divides at any moment: the walk to the real last leaf, the fill, the leaf's refusal, a graft that moves on to the new half or is given up, a write that completes the same graft beside the append, an append that breaks off and is made again, a division that stops before its end and goes on later, and a leaf that opens again with rows it had handed over. |
+| [`BulkAppendTail.tla`](BulkAppendTail.tla) | A bulk append whose last leaf divides at any moment: the walk to the real last leaf, the fill, the leaf's refusal, a graft that moves on to the new half or is given up, a write that completes the same graft beside the append, an append that breaks off and is made again, a division that stops before its end and goes on later, a leaf that opens again with rows it had handed over, an append that is never made again, and a new leaf that cannot open. |
 
 ## Counts
 
@@ -36,11 +36,11 @@ refinement note mapping each construct to production and to detector tests.
 | `SplitGateCycles` | 7 | 1 | 39 | 38 | 46 | 229031 |
 | `DivisionReads` | 5 | 1 | 36 | 53 | 40 | 3426871 |
 | `DivisionTurns` | 6 | 5 | 31 | 37 | 41 | 84450 |
-| `SecondDivision` | 7 | 1 | 15 | 26 | 21 | 90190 |
+| `SecondDivision` | 7 | 1 | 15 | 27 | 21 | 107,370 |
 | `RebuildDivision` | 3 | 2 | 15 | 15 | 18 | 58369 |
 | `DivisionTransfer` | 5 | 0 | 9 | 21 | 12 | 32487 |
 | `ResumedDivision` | 8 | 1 | 11 | 20 | 18 | 3696 |
-| `BulkAppendTail` | 6 | 1 | 24 | 34 | 29 | 997067 |
+| `BulkAppendTail` | 6 | 2 | 29 | 43 | 35 | 4,786,238 |
 
 `Actions` counts the disjuncts of `Next`, including the non-behavioural `Stutter`.
 `Behaviour rows` counts the action rows of the refinement note, excluding
@@ -203,6 +203,9 @@ for the module's cfg.
 | #7076, #7090 | A bulk append took the old half of a divided leaf for the shard's last leaf. It stored keys there, where no read looks, and attached its leaves behind it, so that the new half dropped out of the chain (found by tests; the model came with the fix). Fixed: the append follows the chain, goes past a leaf only once its division has ended, and a leaf that has divided refuses the new leaves and names its half. | `AttachesBehindTheOldHalf`, `FillIgnoresTheRange`, `OpenDivisionIsNotNamed`, `GraftPassesAnOpenDivision` |
 | #7090 | The leaf that a bulk append had gone behind got rows back that it had handed over, when it opened again, and was counted with them (found by a search with a running cluster; the model came with the fix). Fixed: it drops them before its first count or scan, unless an append is unfinished. | `OpenedLeafKeepsItsOldRows`, `DropsRowsOfAnUnfinishedAppend` |
 | #7095 | If a bulk append broke off before it had attached its new leaves, one of them could divide, and the parent took its half although the leaf was not in the tree (found by the model; that production got there is by reading). Fixed: a leaf without a parent divides only once the tree leads to it. | `DividesBeforeItIsAttached` |
+| #7048 | A leaf divided while a bulk append still had to take a row from it. When it opened again it removed every row from its split key up, that one too (found by this model). Fixed: it asks the shard root first, and keeps the rows while an append is unfinished. | `OpeningForgetsABulkAppend` |
+| #7121 | The new leaves of a bulk append that broke off and was never made again stayed outside the tree and held the log back (found by reading; the model came with the fix). Fixed: the shard root clears those the tree does not lead to. | `LeftOverLeafStays`, `LeftOverLeafIsInTheTree`, `LeftOverLeafIsStillNamed` |
+| #7122 | A new leaf of a stored bulk append could not open, and a rebuild left it out. If it had to take a row, no call to the shard succeeded any more (found by reading; the model came with the fix). Fixed: the rebuild opens it, and the append writes its entries again. | `RebuildLeavesTheNewLeafOut`, `RebuiltLeafCountsAsWhole` |
 | #7090 | A write that completed the graft of an earlier append and came to its end late removed the graft of a later one from the store. If the shard root stopped then, rows were left where no read looks (found by reading while the model got its second caller). Fixed: it removes only its own. | `RemovesTheGraftOfALaterAppend` |
 
 ## What the assurance covers, and what it does not

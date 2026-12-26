@@ -4680,7 +4680,7 @@ internal sealed partial class BPlusLeafGrain
             }
         }
 
-        DropRowsTransferredByACompletedSplit();
+        await DropRowsTransferredByACompletedSplitAsync();
 
         // Advance the persisted checkpoint per partition to match the
         // snapshot EXACTLY - including resetting a partition to -1 when the
@@ -4805,18 +4805,23 @@ internal sealed partial class BPlusLeafGrain
     /// declared span, so they would sit out of span, counted on two leaves. Only rows
     /// at or above the completed split's key are dropped, and only while the leaf no
     /// longer declares that key - the sibling holds every one of them, because the
-    /// split completes only after it has transferred them. Rows a bulk append's narrow
-    /// stranded below that key are kept for the graft to relocate. The steady state -
+    /// split completes only after it has transferred them. The steady state -
     /// no completed split, or no row at or above its key - costs one check and
     /// hydrates nothing.
+    /// <para>
+    /// An unfinished bulk append can still have to hand over some of these rows, and only the shard root knows of it
+    /// (issue #7048). While it does, or does not answer, all of them stay: <see cref="DropRowsAboveRangeAsync"/>
+    /// removes them later, before the leaf is counted or scanned.
+    /// </para>
     /// </summary>
-    private void DropRowsTransferredByACompletedSplit()
+    private async Task DropRowsTransferredByACompletedSplitAsync()
     {
         if (state.State.SplitKey is not { } splitKey
             || HasInterruptedSplit
             || state.State.HighKeyExclusive is not { } high
             || string.CompareOrdinal(high, splitKey) > 0
-            || !Cache.HasKeyAtOrAboveWithoutHydrating(splitKey))
+            || !Cache.HasKeyAtOrAboveWithoutHydrating(splitKey)
+            || await MayOweRowsToABulkAppendAsync())
         {
             return;
         }

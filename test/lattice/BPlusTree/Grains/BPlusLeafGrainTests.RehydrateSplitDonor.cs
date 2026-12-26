@@ -1,4 +1,5 @@
 using NSubstitute;
+using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
@@ -17,9 +18,9 @@ public partial class BPlusLeafGrainTests
     private static LeafSnapshotRow SnapshotRow(string key) =>
         new(key, new LwwValue<byte[]> { Value = [1], Timestamp = new HybridLogicalClock { WallClockTicks = 100 } });
 
-    private static async Task<BPlusLeafGrain> RehydrateDonorAsync(Action<LeafNodeState> seed)
+    private static async Task<BPlusLeafGrain> RehydrateDonorAsync(Action<LeafNodeState> seed, IShardRootGrain? shardRoot = null)
     {
-        var (grain, state, _, snapshotStub) = CreateResidualLeaf(walPartitions: 1);
+        var (grain, state, _, snapshotStub) = CreateResidualLeaf(walPartitions: 1, shardRoot: shardRoot);
         seed(state.State);
         var blob = new LeafSnapshotBlob
         {
@@ -47,6 +48,30 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(grain.EntriesForTest.Keys, Is.EquivalentTo(new[] { "a", "c" }),
             "the rows at or above the completed split's key are the sibling's");
+    }
+
+    /// <summary>
+    /// Issue #7048: the leaf divided after an unfinished bulk append had taken the upper part of its range. It may still
+    /// hold the only copy of a row there, and only the shard root knows.
+    /// </summary>
+    [Test]
+    public async Task Rehydrating_a_completed_split_donor_keeps_the_rows_an_unfinished_bulk_append_may_need([Values] bool answers)
+    {
+        var shardRoot = Substitute.For<IShardRootGrain>();
+        shardRoot.GetSamplingStatusAsync().Returns(_ => answers
+            ? Task.FromResult(new ShardSamplingStatus { HasPendingBulkOperation = true })
+            : Task.FromException<ShardSamplingStatus>(new TimeoutException("no answer")));
+
+        var grain = await RehydrateDonorAsync(
+            s =>
+            {
+                s.SplitState = SplitState.SplitComplete;
+                s.SplitKey = "m";
+                s.HighKeyExclusive = "m";
+            },
+            shardRoot);
+
+        Assert.That(grain.EntriesForTest.Keys, Is.EquivalentTo(new[] { "a", "c", "m", "z" }));
     }
 
     [Test]

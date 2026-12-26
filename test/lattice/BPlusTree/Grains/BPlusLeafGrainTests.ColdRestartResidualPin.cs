@@ -50,7 +50,7 @@ public partial class BPlusLeafGrainTests
         FakePersistentState<LeafNodeState> State,
         Func<IReadOnlyList<MaterialiserPinReport>?> LastFlush,
         ILeafSnapshotStorageGrain SnapshotStub)
-        CreateResidualLeaf(int walPartitions, long coordinatorTail = 0, int reclassifyEveryN = 0, ICommitLogWriter? commitLog = null)
+        CreateResidualLeaf(int walPartitions, long coordinatorTail = 0, int reclassifyEveryN = 0, ICommitLogWriter? commitLog = null, IShardRootGrain? shardRoot = null)
     {
         IReadOnlyList<MaterialiserPinReport>? captured = null;
         var reporter = Substitute.For<ILeafCursorReporter>();
@@ -73,6 +73,8 @@ public partial class BPlusLeafGrainTests
         var grainFactory = Substitute.For<IGrainFactory>();
         grainFactory.GetGrain<ILeafSnapshotStorageGrain>(Arg.Any<Guid>()).Returns(snapshotStub);
         grainFactory.GetGrain<ILeafReplayCoordinatorGrain>(Arg.Any<string>()).Returns(coord);
+        if (shardRoot is not null)
+            grainFactory.GetGrain<IShardRootGrain>(Arg.Any<string>()).Returns(shardRoot);
 
         var sc = new ServiceCollection();
         sc.AddSingleton(reporter);

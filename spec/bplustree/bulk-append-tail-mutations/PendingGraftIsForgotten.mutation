@@ -8,10 +8,10 @@ PERTURBS: Begin
 --- FIND
 THEN Goes(Append, "look") /\ Takes(Append, graft)
        ELSE Goes(Append, "walk") /\ Takes(Append, LastByTheParent)
-    /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, graft, acked, crashes>>
+    /\ UNCHANGED <<opened, health, chain, parent, owing, open, made, sep, graft, acked, crashes>>
 --- REPLACE
 THEN Goes(Append, "walk") /\ Takes(Append, LastByTheParent)
        ELSE Goes(Append, "walk") /\ Takes(Append, LastByTheParent)
     /\ graft' = None
-    /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, acked, crashes>>
+    /\ UNCHANGED <<opened, health, chain, parent, owing, open, made, sep, acked, crashes>>
 --- END

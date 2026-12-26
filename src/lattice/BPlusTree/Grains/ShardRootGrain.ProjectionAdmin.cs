@@ -111,6 +111,8 @@ internal sealed partial class ShardRootGrain
             {
                 // Chain complete: no resume position, because there is nothing
                 // left to resume.
+                if (pending is not null)
+                    rebuilt += await RebuildNewLeavesThatCannotOpenAsync(pending, cancellationToken);
                 return new ShardProjectionRebuildPage { LeavesRebuilt = rebuilt };
             }
 

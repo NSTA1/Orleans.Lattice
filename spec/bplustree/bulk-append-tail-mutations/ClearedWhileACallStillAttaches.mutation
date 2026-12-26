@@ -1,0 +1,17 @@
+# Pairs with ChainIsInOrder.
+MODULE: ClearedWhileACallStillAttaches
+TARGET: ChainIsInOrder
+CLASS: Invariant
+SUMMARY: the shard root clears the new leaf while a slow call still completes the graft that was given up, and the append made again lays the leaf out anew
+PERTURBS: ClearLeftOver
+
+--- FIND
+    /\ AppendIsAway
+    /\ At(Beside, "idle")
+    /\ graft = None
+
+--- REPLACE
+    /\ AppendIsAway
+    /\ graft = None
+
+--- END

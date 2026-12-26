@@ -87,7 +87,9 @@ internal sealed class ShardHandOffState : ILatticeBinaryPersistedState, Orleans.
     /// <summary>
     /// How many leaves each bulk append still open on the marker created, by operation id
     /// (#6166): their keys are derived from the operation, so the fence that closes the
-    /// switch records its heads on each leaf's own marker. Removed with the switch's hint.
+    /// switch records its heads on each leaf's own marker. Removed with the switch's hint once
+    /// the leaves are known to be in the tree. Those of an append that broke off stay, until the shard root has cleared
+    /// the leaves nobody attached (issue #7121).
     /// </summary>
     [Id(9)]
     public Dictionary<string, int> BulkLeafCounts { get; set; } = new(StringComparer.Ordinal);

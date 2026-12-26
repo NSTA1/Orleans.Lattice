@@ -1,0 +1,12 @@
+# Pairs with NoRowIsLost. The rule before #7048.
+MODULE: OpeningForgetsABulkAppend
+TARGET: NoRowIsLost
+CLASS: Invariant
+SUMMARY: a leaf that opens after a division drops a row that a bulk append still has to hand over
+PERTURBS: Crash
+
+--- FIND
+    /\ \E keeps \in {owed, TRUE} :
+--- REPLACE
+    /\ \E keeps \in {FALSE, TRUE} :
+--- END

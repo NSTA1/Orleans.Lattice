@@ -1,0 +1,14 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: FailedCallIsAcknowledged
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: a call that fails at the new leaf is acknowledged
+PERTURBS: FailsAtTheNewLeaf
+
+--- FIND
+    /\ Goes(c, "idle") /\ Takes(c, Old)
+    /\ acked' = acked
+--- REPLACE
+    /\ Goes(c, "idle") /\ Takes(c, Old)
+    /\ acked' = acked \cup Brought
+--- END

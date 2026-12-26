@@ -107,6 +107,23 @@ internal sealed partial class BPlusLeafGrain
         return true;
     }
 
+    /// <summary>Whether the shard root has an unfinished bulk append, or does not say. Never throws.</summary>
+    private async Task<bool> MayOweRowsToABulkAppendAsync()
+    {
+        if (state.State.TreeId is null)
+            return false;
+
+        try
+        {
+            return (await DivisionShardRoot().GetSamplingStatusAsync().WaitAsync(RowOwnerAnswerLimit)).HasPendingBulkOperation;
+        }
+        catch (Exception ex)
+        {
+            LogRowsAboveRange(LogLevel.Debug, ex, "opens with rows that a division has moved: its shard root did not say whether a bulk append still needs one", issue: 7048);
+            return true;
+        }
+    }
+
     private void PauseLookingForRowsAboveRange() =>
         _lookForRowsAboveRangeFrom = Environment.TickCount64 + (long)RowOwnerSilencePause.TotalMilliseconds;
 

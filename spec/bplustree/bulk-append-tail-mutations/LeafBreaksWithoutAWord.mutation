@@ -1,0 +1,14 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: LeafBreaksWithoutAWord
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the new leaf loses its rows and opens all the same
+PERTURBS: NewLeafBreaks
+
+--- FIND
+    /\ health' = "broken"
+    /\ rows' = rows
+--- REPLACE
+    /\ health' = "whole"
+    /\ rows' = [rows EXCEPT ![Added] = {}]
+--- END

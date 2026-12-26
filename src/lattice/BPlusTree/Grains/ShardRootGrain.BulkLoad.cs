@@ -1018,9 +1018,10 @@ internal sealed partial class ShardRootGrain
             var attached = await CompleteBulkGraftAsync(pending);
             if (pending.OperationId == operationId)
             {
-                if (!attached)
+                // Attached and still not complete: a rebuild has opened one of its leaves, which may lack entries (issue #7122).
+                if (!attached || state.State.LastCompletedBulkOperationId != operationId)
                 {
-                    await AppendByMergingAsync(pending, sortedEntries);
+                    await AppendByMergingAsync(pending, sortedEntries, clearLeaves: !attached);
                     return;
                 }
 
@@ -1654,6 +1655,19 @@ internal sealed partial class ShardRootGrain
     /// </summary>
     private async Task<bool> CompleteBulkGraftAsync(PendingBulkGraft graft)
     {
+        _graftCompletions++;
+        try
+        {
+            return await CompleteBulkGraftCoreAsync(graft);
+        }
+        finally
+        {
+            _graftCompletions--;
+        }
+    }
+
+    private async Task<bool> CompleteBulkGraftCoreAsync(PendingBulkGraft graft)
+    {
         ThrowIfGraftIsHeld(graft);
         using var structuralRouting = EnterStructuralRouting(); // #5876
 
@@ -1691,14 +1705,16 @@ internal sealed partial class ShardRootGrain
 
         // Batch writes interleave, and one can have completed this graft too while this call was slower. The stored graft is
         // then a later append's, or none.
-        if (state.State.PendingBulkGraft?.OperationId == graft.OperationId)
+        if (state.State.PendingBulkGraft is { } stored && stored.OperationId == graft.OperationId)
         {
             NoteStructuralRoutingChange(); // #5876
             state.State.PendingBulkGraft = null;
-            state.State.LastCompletedBulkOperationId = graft.OperationId;
+            if (!stored.EntriesMayBeMissing)
+                state.State.LastCompletedBulkOperationId = graft.OperationId;
             await WriteShardStateAsync();
         }
 
+        await NoteAttachedBulkAppendAsync(graft.OperationId);
         return true;
     }
 

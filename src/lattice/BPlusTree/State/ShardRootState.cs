@@ -535,6 +535,13 @@ internal sealed record PendingBulkGraft
 
     /// <summary>Whether the root was a leaf when the graft started.</summary>
     [Id(3)] public required bool RootWasLeaf { get; init; }
+
+    /// <summary>
+    /// Whether a projection rebuild had to open one of the new leaves, which may lack entries since (issue #7122). The
+    /// operation is then not recorded as complete with its graft: made again, it writes every entry once more. A shard
+    /// root on 10.6.0 does not know it and records the operation as before.
+    /// </summary>
+    [Id(4)] public bool EntriesMayBeMissing { get; init; }
 }
 
 /// <summary>
