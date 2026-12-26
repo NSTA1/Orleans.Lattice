@@ -4,6 +4,7 @@ TARGET: OpeningAgrees
 CLASS: Invariant
 SUMMARY: the leaf forgets a delete while an older write is still being logged
 PERTURBS: Forget
+BOUNDS: MaxCalls = 4, MaxSnapshots = 0, MaxRereads = 0
 
 --- FIND
     /\ \A i \in Calls : InFlight(i) => \A d \in recent : call[i].ts > d.ts

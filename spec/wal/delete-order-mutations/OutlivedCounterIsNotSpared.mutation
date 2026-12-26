@@ -2,11 +2,11 @@
 MODULE: OutlivedCounterIsNotSpared
 TARGET: OpeningAgrees
 CLASS: Invariant
-SUMMARY: a delete whose stamp is older than the counter does not say that it left it alone
+SUMMARY: a delete whose stamp is older than the counter names it all the same
 BOUNDS: Batches = TRUE, RouterStamps = TRUE, MaxSnapshots = 0, MaxRereads = 0
 
 --- FIND
-                                        !.covers = Covered(kind) \ (outlived \cup spared),
+    /\ LET found == {k \in Covered(kind) : Live(row[k]) /\ row[k].ts < t}
 --- REPLACE
-                                        !.covers = Covered(kind) \ spared, \* MUTATION
+    /\ LET found == {k \in Covered(kind) : Live(row[k])} \* MUTATION
 --- END

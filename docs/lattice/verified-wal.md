@@ -234,7 +234,7 @@ TLA+ specification in [`spec/wal/`](../../spec/wal/README.md):
   not read everything, one of its own writes failed, or it holds a range delete back (#7042, #7075): no
   record is skipped;
 - `WalDeleteOrder.tla`, writes, deletes and a batch that overlap on one leaf (#7006, #7021, #7022,
-  #7027, #7036): what a key shows is the result of some order of the calls, and the leaf shows the
+  #7027, #7036, #7046, #7057): what a key shows is the result of some order of the calls, and the leaf shows the
   same when it opens again, also from a snapshot that claims less than its rows hold, and when it
   reads its log again while it runs;
 - `WalCarriedPrepares.tla`, batches whose prepares bring their stamp from another leaf, shard or

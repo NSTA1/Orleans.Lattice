@@ -1,0 +1,13 @@
+# Pairs with SomeOrderExplains. What v10.6.0 had deleted is there again after the upgrade.
+MODULE: OldRecordIsSkipped
+TARGET: SomeOrderExplains
+CLASS: Invariant
+SUMMARY: an opening leaves out a range delete whose record names no keys
+BOUNDS: OldRecord = TRUE, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+    [s EXCEPT !.row = [k \in Keys |->
+                          IF s.row[k].ts # 0 THEN Merge(s.row[k], Tomb(call[d].ts)) ELSE s.row[k]]]
+--- REPLACE
+    s \* MUTATION
+--- END

@@ -1,0 +1,13 @@
+# Pairs with OpeningAgrees. An older value that came later is gone after an opening.
+MODULE: RecordNamesTheWholeRange
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: reproduces production before #7057 was fixed: the record of a range delete stands for every key in the range
+PERTURBS: BeginDelete
+BOUNDS: Elsewhere = TRUE, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+                                        !.covers = found, !.targets = found, !.open = Undecided])
+--- REPLACE
+                                        !.covers = Covered(kind), !.targets = found, !.open = Undecided]) \* MUTATION
+--- END

@@ -1,0 +1,15 @@
+# Pairs with SomeOrderExplains. The value of a batch that reads had shown before the delete began outlives it.
+MODULE: DeleteDoesNotAskHowABatchEnded
+TARGET: SomeOrderExplains
+CLASS: Invariant
+SUMMARY: a delete takes a batch for undecided until its end has arrived
+PERTURBS: BeginDelete
+BOUNDS: Batches = TRUE, LateEnds = TRUE, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+    /\ ~OnItsWay
+
+--- REPLACE
+    \* MUTATION
+
+--- END
