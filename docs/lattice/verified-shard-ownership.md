@@ -79,7 +79,7 @@ reader is most likely to over-read are these.
   the rules that keep every other call right do not cover it.
   `ShardOwnershipRangeDelete` checks one beside two moves of a slot, together with
   what clients write after it and with tombstone compaction (#6962, #6963, #6974,
-  #6976, #6978, #6981, all fixed). One of the writes can be an atomic batch that another cluster
+  #6976, #6978, #6981, #7067, all fixed). One of the writes can be an atomic batch that another cluster
   sent (#7065, fixed). It assumes that clocks agree; [consistency](consistency.md)
   names the one case where that matters.
 - **An atomic batch beside a fold onto a sealed slot has a module of its own.**

@@ -182,6 +182,41 @@ public sealed class RangeDeleteDuringMigrationIntegrationTests
         Assert.That(await AliveAsync(tree, keys), Is.Empty, "the tombstones stopped at a shard that no longer owns the keys");
     }
 
+    /// <summary>
+    /// A range delete reaches a shard after its split's last drain and fails before it gets further. The keys are
+    /// written again on their new owner, whose clock is behind, and that shard is split in turn. The first split
+    /// then carries its tombstones across: they are older than the acknowledged writes, whatever their stamps say.
+    /// </summary>
+    [Test]
+    public async Task A_tombstone_carried_across_late_leaves_a_key_alone_that_its_new_owner_wrote_and_handed_on([Values] bool handedOn)
+    {
+        var (tree, id, keys) = await CreateAsync();
+        var written = Array.Empty<string>();
+        MigrationFlipHook.Arm(
+            id,
+            beforeFlip: async () =>
+            {
+                using var ahead = LatticeHlcOverrideContext.With(new HybridLogicalClock { WallClockTicks = DateTime.UtcNow.AddMinutes(1).Ticks });
+                await Shard(id, 0).DeleteRangeBoundedAsync(Low, High).WaitAsync(Limit);
+            },
+            afterFlip: async () =>
+            {
+                var map = await MapAsync(id);
+                await tree.GetRoutingAsync(forceRefresh: true);
+                written = [.. keys.Where(key => map.Resolve(key) == 1)];
+                foreach (var key in written)
+                    await tree.SetAsync(key, "again"u8.ToArray());
+                if (handedOn)
+                    await SplitAsync(id, 1);
+            });
+
+        await SplitAsync(id, 0);
+
+        Assert.That(written, Is.Not.Empty, "precondition: the split moved keys");
+        await tree.GetRoutingAsync(forceRefresh: true);
+        Assert.That(await AliveAsync(tree, written), Is.EquivalentTo(written));
+    }
+
     [Test]
     public async Task A_delete_survives_compaction_reaping_its_tombstones_before_they_are_carried_across()
     {

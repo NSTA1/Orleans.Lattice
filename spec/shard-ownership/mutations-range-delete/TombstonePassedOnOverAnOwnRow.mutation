@@ -1,0 +1,13 @@
+# Pairs with WriteKept. Shard 3 has that row as a copy, and a copy loses to the higher stamp.
+MODULE: TombstonePassedOnOverAnOwnRow
+TARGET: WriteKept
+CLASS: Invariant
+SUMMARY: reproduces production before #7067 was fixed: the receiver passes on a tombstone that its own row outlives
+PERTURBS: Finish
+BOUNDS: MaxStamp = 5, Batches = 0
+
+--- FIND
+row[1].at # 0 /\ ~row[1].live /\ taken
+--- REPLACE
+row[1].at # 0 /\ ~row[1].live
+--- END

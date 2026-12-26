@@ -8,13 +8,13 @@
     "invariants": 6,
     "properties": 1,
     "actions": 22,
-    "mutations": 33,
+    "mutations": 35,
     "behaviourRows": 27,
-    "distinctStates": 1348031
+    "distinctStates": 1
   },
   "variants": {
     "Batch": {
-      "distinctStates": 8144273
+      "distinctStates": 1
     }
   }
 }

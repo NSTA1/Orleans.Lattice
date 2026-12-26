@@ -10,7 +10,7 @@ has finished. Beside that run one range delete, client writes and deletes of the
 tombstone compaction. A range delete is unlike every other call here. No shard refuses it,
 so a map that is out of date is never corrected for it, and it writes on shards that do not
 own the key. Nor does a scan ask who owns a key: it merges the rows of every shard in the map
-by stamp, and in a fold that includes the survivor. Eleven faults came from that, all fixed.
+by stamp, and in a fold that includes the survivor. Twelve faults came from that, all fixed.
 Each is a mutation that fails, and so is one repair that must not be built:
 
 - `MapNotCheckedAfterTheWalk` (#6962): a slot moved during the walk, and the delete was
@@ -47,6 +47,11 @@ Each is a mutation that fails, and so is one repair that must not be built:
   survivor may have taken a write by then, with a stamp below the donor's tombstone.
 - `LiveRowPassedOn` is the variant of #6963's fix that must not be built: the receiver
   passes on tombstones and never a live row.
+- `TombstonePassedOnOverAnOwnRow` and `LateTombstoneReplacesARowGivenAway` (#7067) came with #6963's
+  fix. Two splits of one slot overlap, and a range delete reaches only the first source. The key is
+  written again on the shard between, by a silo whose clock is behind, and handed on. The finish of the
+  first split then brought the delete's tombstone, and it won on the third shard, where the write is a
+  copy. The shard between now keeps its own row and passes on only a tombstone it has taken.
 
 ## Variable mapping
 
@@ -81,7 +86,7 @@ Each is a mutation that fails, and so is one repair that must not be built:
 | `Repair` | A fold gives the survivor back what was written after the range delete tombstoned its copy, also where a batch's commit has replaced that tombstone since (#7071), and what was deleted after it by key (#7069), and nothing once the map has moved | `TreeShardConsolidationGrain.RestoreRowsWrittenAfterARangeDeleteAsync`, `TreeShardConsolidationGrain.HasMapChangedAsync`. | Yes: `TreeShardConsolidationGrainTests.Swap_gives_the_survivor_back_only_rows_newer_than_its_own_tombstones`, `TreeShardConsolidationGrainTests.Swap_imports_again_only_rows_newer_than_a_copy_the_survivor_holds`, `TreeShardConsolidationGrainTests.Swap_gives_the_survivor_back_a_delete_newer_than_its_own_tombstone_or_copy`, `TreeShardConsolidationGrainTests.Swap_that_is_repeated_after_the_map_change_gives_nothing_back`, `FoldRangeDeleteRewriteIntegrationTests.A_key_deleted_after_a_batch_was_prepared_stays_deleted_when_the_batch_commits_late`, `FoldRangeDeleteRewriteIntegrationTests.A_batch_prepared_after_a_delete_keeps_its_value_when_it_commits_late`, `FoldRangeDeleteRewriteIntegrationTests.A_key_written_again_after_a_range_delete_survives_a_batch_that_commits_behind_the_last_copy` and `FoldRangeDeleteRewriteIntegrationTests.A_key_written_again_after_a_range_delete_inside_a_fold_survives_the_fold`. |
 | `SwapAgain` | The coordinator stops after the map change, and its swap starts over: it copies again and gives nothing back | `TreeShardConsolidationGrain.SwapAsync` with `TreeShardConsolidationGrain.HasMapChangedAsync`. | Yes: `TreeShardConsolidationGrainTests.Swap_that_is_repeated_after_the_map_change_gives_nothing_back`. |
 | `Move(m)` | The map gives the slot to the new owner | `LatticeRegistryGrain.ReassignSlotsAsync`. | Yes: `TreeShardConsolidationGrainTests.Swap_reclaims_on_the_survivor_after_the_final_drain_and_before_the_flip`. |
-| `Finish(m)` | The source sends every row again; a receiver that has given the slot away passes a tombstone on; a fold's donor is cleared | `TreeShardConsolidationGrain.FinaliseAsync` and `TreeShardSplitGrain.FinaliseAsync` under `LatticeFinaliseDrainContext`, and `ShardRootGrain.ForwardLateTombstonesAsync`. | Yes: `RangeDeleteDuringMigrationIntegrationTests.A_tombstone_carried_across_late_follows_a_slot_its_new_owner_has_handed_on`. |
+| `Finish(m, whole)` | The source sends every row again; a receiver that has given the slot away passes a tombstone on if it has taken it; a fold's donor is cleared. Not `whole`: the tombstone does not get to the next shard, and the source sends every row again | `TreeShardConsolidationGrain.FinaliseAsync` and `TreeShardSplitGrain.FinaliseAsync` under `LatticeFinaliseDrainContext`, `ShardRootGrain.ForwardLateTombstonesAsync`, and `BPlusLeafGrain.MergeIntoStateAsync`. | Yes: `RangeDeleteDuringMigrationIntegrationTests.A_tombstone_carried_across_late_follows_a_slot_its_new_owner_has_handed_on`, `RangeDeleteDuringMigrationIntegrationTests.A_tombstone_carried_across_late_leaves_a_key_alone_that_its_new_owner_wrote_and_handed_on` and `BPlusLeafGrainTests.MergeMany_in_a_finalise_drain_leaves_the_shards_own_row_in_a_sealed_slot`. |
 | `SurvivorRestarts` | A survivor's leaf restarts and keeps the copies once the fold has noted itself | `TreeShardConsolidationGrain.NoteFoldAsync`, read by `BPlusLeafGrain.ShouldApplyDuringReplay` through `ShardMap.IsFoldingInto`. | Yes: `MigrationTargetReactivationIntegrationTests.Acknowledged_keys_survive_a_reactivation_of_their_new_owner_before_the_flip`. |
 | `ReadsOldRecords(s)` | A leaf that serves the slot and has no record of its own reads what the other shards logged for the key, the range delete included | `BPlusLeafGrain.ShouldApplyDuringReplay` lets the record through, and `BPlusLeafGrain.NoteWhoseRecord` keeps in mind that the row is not the shard's own. | Yes: `BPlusLeafGrainTests.What_the_old_shard_deleted_stays_deleted_when_the_leaf_reads_its_records`. |
 | `ReadsTheDelete(s)` | A leaf, opening or running, reads another shard's record of the range delete. It removes only a row it knows from other shards alone, and what it leaves is still a copy if that was one | `BPlusLeafGrain.ApplyDeleteRange` with `BPlusLeafGrain.IsOutOfReach`, for a record whose `LatticeMutation.ShardIndex` names another shard. **Over-approximation:** the model reads the record whenever that shard has been walked, also if the delete logged nothing for this key. | Yes: `RangeDeleteOfAnotherShardIntegrationTests.A_write_acknowledged_after_a_range_delete_stays`, `BPlusLeafGrainTests.What_this_shard_acknowledged_stays_under_a_range_delete_that_another_shard_logged`, `BPlusLeafGrainTests.A_copy_that_is_read_after_another_shards_delete_is_there` and `SplitRangeDeleteRewriteIntegrationTests.A_key_written_again_after_a_range_delete_inside_a_split_survives_an_opening_of_the_new_leaf`. |
@@ -165,14 +170,7 @@ Each is a mutation that fails, and so is one repair that must not be built:
   grace period of a tombstone, 24 hours unless configured, is far longer than a batch is open
   (`LatticeOptions.TombstoneGracePeriod`).
   Production symbols: `LatticeOptions.TombstoneGracePeriod`.
-- **A late tombstone that is passed on.** Two splits of one slot overlap, and a range delete runs
-  before the first has finished. It fails, or finds nothing to delete on the shard between, which so
-  does not learn its stamp. The key is then written again there by a silo whose clock is behind. The
-  finish of the first split brings the delete's tombstone, the shard between passes it on without
-  asking whether its own row outlives it, and the copy of the write on the third shard loses. The
-  model found it, a known issue (#7067), and leaves the order out (`LateOverAnOldDelete`, `Unseen`).
-  v10.6.0 loses such a write without a second split.
-  Production symbols: `ShardRootGrain.ForwardLateTombstonesAsync`.
+
 - **What a scan shows during a fold.** A scan reads both shards. The survivor can show the value of a
   batch although the donor holds a newer delete: it has refused that one over its own tombstone, or
   the fold has passed on the open prepare and not yet copied the delete. It can also still show a key
