@@ -48,7 +48,8 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// the shard root lost it, or its link did not land - so a division completes with
 /// no further write. An activation that finds an unfinished or unlinked division
 /// arms the watchdog too, and so does a batch write that fails with a division it has
-/// yet to report (<see cref="WatchUnreportedDivision"/>). This is the
+/// yet to report (<see cref="WatchUnreportedDivision"/>), and a division that has to wait
+/// for the log or for writes under way (<see cref="PutDivisionOff"/>). This is the
 /// <c>SplitCompletesWithoutWrite</c> property of <c>spec/bplustree/SplitLink.tla</c>.
 /// </para>
 /// </remarks>
@@ -81,6 +82,9 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>Watchdog re-requests since the division was last found complete.</summary>
     private int _divisionWatchdogRequests;
+
+    /// <summary>The last division this activation tried could not begin yet (<see cref="PutDivisionOff"/>).</summary>
+    private bool _divisionWaits;
 
     /// <summary>
     /// The shard root predates root-driven division (a rolling upgrade), so this
@@ -255,6 +259,21 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// The division cannot begin yet: this leaf has to read a part of the log first (issue #7042), or
+    /// writes admitted before it are still under way (issue #5706). Has the watchdog ask again, with a
+    /// growing pause, for as long as the division is put off: the write that made it due may have been
+    /// the leaf's last, as in the first leaf of a new shard. The call that would have divided the leaf
+    /// is over, so this holds with <see cref="LatticeOptions.AsyncLeafSplitCompletion"/> off as well.
+    /// </summary>
+    private void PutDivisionOff()
+    {
+        RecordSplitAttempt(LatticeMetrics.LeafSplitCommitsInFlight);
+        _divisionWaits = true;
+        if (_divisionWatchdog is null)
+            TryArmDivisionWatchdog(DivisionWatchdogInitialDelay);
+    }
+
+    /// <summary>
     /// A batch write has failed. Arms the watchdog if a division completed meanwhile and is not
     /// linked: its report travels in a write's result and is lost with it, and a repeated batch
     /// write does not make it again (issue #7072). Not for any other division: the shard root
@@ -323,10 +342,10 @@ internal sealed partial class BPlusLeafGrain
             }
 
             var options = await GetOptionsAsync();
-            if (!options.AsyncLeafSplitCompletion
-                || !HasDivisionWork(options)
+            if (!HasDivisionWork(options)
                 || state.State.TreeId is null
-                || _divisionWatchdogRequests >= MaxDivisionWatchdogRequests)
+                || (!_divisionWaits
+                    && (!options.AsyncLeafSplitCompletion || _divisionWatchdogRequests >= MaxDivisionWatchdogRequests)))
             {
                 // Done, or left to the next write, which requests it afresh.
                 ClearDivisionRequest();

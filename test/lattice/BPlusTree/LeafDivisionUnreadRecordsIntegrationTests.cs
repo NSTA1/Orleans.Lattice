@@ -5,6 +5,7 @@ using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Testing;
 using Orleans.Runtime;
 using Orleans.TestingHost;
 
@@ -125,7 +126,10 @@ public sealed class LeafDivisionUnreadRecordsIntegrationTests
             Timestamp = HybridLogicalClock.Tick(HybridLogicalClock.Zero),
         });
 
-    /// <summary>Writes keys in order until the shard has <paramref name="leaves"/> leaves, and returns them.</summary>
+    /// <summary>
+    /// Writes keys in order until the shard has <paramref name="leaves"/> leaves, and returns them. A leaf that has to
+    /// read its log first may still be reading when all are written; it then divides without another write.
+    /// </summary>
     private async Task<List<string>> WriteUntilDividedAsync(ILattice tree, IShardRootGrain shard, int leaves, string[]? keys = null)
     {
         keys ??= [.. Enumerable.Range(0, 200).Select(static i => $"k{i:D3}")];
@@ -138,7 +142,8 @@ public sealed class LeafDivisionUnreadRecordsIntegrationTests
                 return written;
         }
 
-        Assert.Fail($"the leaves did not divide within {written.Count} writes");
+        await TestPoll.UntilAsync(async () => (await ChainAsync(shard)).Count >= leaves,
+            $"{leaves} leaves after {written.Count} writes", TimeSpan.FromMinutes(1));
         return written;
     }
 

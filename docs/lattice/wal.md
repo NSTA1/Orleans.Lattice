@@ -2114,7 +2114,8 @@ leaves without narrowing and applies no hint, exactly as 10.2.0 does, so a slow 
 never fails a bulk chunk; a leaf an earlier attempt already narrowed forwards its later
 out-of-span writes and does not wait. A
 division that times out is declined (split_attempts outcome commits_in_flight)
-and retried by the next write. A division resumed from its persisted intent cannot
+and tried again: the leaf asks for it with a pause that grows from 1 to 30 seconds, and
+so does its next write. A division resumed from its persisted intent cannot
 wait - a write blocked on the gate it holds would be among those it waits for - so it
 gives neither leaf a read position and the sibling replays its range from the log's
 start. The marker's close heads do not cover this: they gate the live advance's arming,
@@ -2166,7 +2167,8 @@ read, and none of the donor's own writes failed with an unknown outcome
 ([#7042](https://github.com/NSTA1/Orleans.Lattice/issues/7042),
 [#7075](https://github.com/NSTA1/Orleans.Lattice/issues/7075)). In a new tree that takes
 ordinary writes the proof is there. Without it the division is declined, the donor reads
-the log at once, and its next write divides it; from then on it has a frontier. A donor
+the log at once, and it divides afterwards in the same way, also without a further write;
+from then on it has a frontier. A donor
 that holds a range delete back, because it is still reading the log, is declined the same
 way. While a cluster still runs a silo of an earlier build there is no such proof, and a
 donor without a frontier reads its log once before it divides.

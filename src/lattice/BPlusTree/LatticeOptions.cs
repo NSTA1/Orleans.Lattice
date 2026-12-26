@@ -318,7 +318,8 @@ public class LatticeOptions
     /// </para>
     /// <para>
     /// Set to <see langword="false"/> to divide inside the triggering write
-    /// always, as before. A large merge then makes every division its rows need within the
+    /// always, as before, unless the leaf has to read its log first or other writes hold the
+    /// division up; it then divides shortly afterwards. A large merge then makes every division its rows need within the
     /// call, which takes longer. A leaf that cannot schedule a turn of its own (no grain
     /// runtime), or whose shard root predates this option during a rolling
     /// upgrade, always divides inline.

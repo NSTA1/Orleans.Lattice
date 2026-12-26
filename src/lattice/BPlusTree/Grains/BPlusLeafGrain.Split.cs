@@ -1016,6 +1016,7 @@ internal sealed partial class BPlusLeafGrain
     /// </param>
     private async Task<SplitResult?> SplitAsync(int ownMutationScopes)
     {
+        _divisionWaits = false;
         using var routingMutation = EnterLeafRoutingMutation();
         _warmCacheTopologyChanged = true;
 
@@ -1181,7 +1182,7 @@ internal sealed partial class BPlusLeafGrain
         // The read this division waits for has not run yet, so it need not look at the log again.
         if (_divisionAwaitsRead && _interleavedTimerDrive is not null)
         {
-            RecordSplitAttempt(LatticeMetrics.LeafSplitCommitsInFlight);
+            PutDivisionOff();
             return null;
         }
 
@@ -1215,11 +1216,11 @@ internal sealed partial class BPlusLeafGrain
             // this leaf's replay would skip it as out of span and the sibling's would
             // start above it. So every such commit applies before the division
             // begins. Nothing is persisted yet, so a drain that does not finish
-            // declines the division, which the next write retries.
+            // puts the division off.
             if (!await DrainMutationsAdmittedBeforeAsync(ownMutationScopes))
             {
                 _appendFence?.DisarmSplitWindow();
-                RecordSplitAttempt(LatticeMetrics.LeafSplitCommitsInFlight);
+                PutDivisionOff();
                 return null;
             }
 
@@ -1245,14 +1246,14 @@ internal sealed partial class BPlusLeafGrain
 
             // Issue #7042. In a partition without a position the head would be passed on over
             // records this leaf has not read, and over a range delete it holds back the new leaf
-            // would never hear of it. So the leaf reads the log first, and the next write divides
-            // it. The read runs at once: the leaf grows until then. It ends at the last record the cut
+            // would never hear of it. So the leaf reads the log first and divides afterwards.
+            // The read runs at once: the leaf grows until then. It ends at the last record the cut
             // names, unless a hand-off is open: the drive would then wait for that to close.
             _divisionAwaitsRead = HasUnappliedRangeDelete() || LacksReadPosition(walHeadsAtSplit, heads);
             if (_divisionAwaitsRead)
             {
                 _appendFence?.DisarmSplitWindow();
-                RecordSplitAttempt(LatticeMetrics.LeafSplitCommitsInFlight);
+                PutDivisionOff();
                 await DispatchTimerDriveAsync(heads.Length, OwedReadArm, cutFirst: IsCutUsable(view, in cutReader, out _));
                 return null;
             }
