@@ -354,10 +354,22 @@ offset `-1`, and the records of its first writes in that partition are their onl
 durable copy until the save succeeds. The GC therefore trims the partition no further
 than that frontier, however far the leaf's in-memory cursor is (issue #7051). The
 frontier is below the stamp of every write that was still under way when the leaf
-published it, because the leaf does not hold that write's row yet. A leaf
-that still holds nothing there moves its frontier on with every report, so it does not
-keep the log. While the snapshot saves of a leaf that does hold something fail, the
-partition's log grows.
+published it, because the leaf does not hold that write's row yet. It is also no higher
+than the clock in the leaf's stored row (issue #7059): a write whose append failed has
+moved the leaf's clock, and nothing stored would tell the leaf after a crash. A leaf
+that still holds nothing there moves its frontier on with every report that follows a
+write of its row, so it does not keep the log. While the snapshot saves of a leaf that
+does hold something fail, the partition's log grows.
+
+#### The clock of a leaf that opens again
+
+Every new write needs a stamp above everything the leaf had confirmed. Otherwise it
+loses against an older value, or lies below the leaf's own pin. A leaf therefore opens
+with the highest of three clocks: the one in its stored row, the one its snapshot names,
+and the newest one among the records it reads from the log (issue #7060). This holds
+when the silo's clock is behind, and when the leaf has taken over a value from another
+region whose clock is ahead. A snapshot that v10.6.0 saved names no clock. The leaf then
+reads the stamps of its rows instead, until its next snapshot is saved.
 
 Two cold-path **retention barriers** turn the durable pin from a
 best-effort mirror into an authoritative trim floor, so a write-once

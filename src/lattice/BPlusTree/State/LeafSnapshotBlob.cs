@@ -405,6 +405,13 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     [Id(17)] public Dictionary<string, Guid[]>? BatchesOpenElsewhere { get; set; }
 
     /// <summary>
+    /// The leaf's clock when the rows were copied, and never below the stamp of one of them (issue #7060). A leaf
+    /// that opens from here skips the records this snapshot claims, and its row can be older, so nothing else
+    /// tells it what it has already seen. <see langword="null"/> from a build that does not record it.
+    /// </summary>
+    [Id(18)] public HybridLogicalClock? LeafClock { get; set; }
+
+    /// <summary>
     /// <see langword="true"/> when this blob is a segmented manifest whose rows
     /// live in separate segment grains rather than inline.
     /// <para>

@@ -246,7 +246,7 @@ internal sealed partial class BPlusLeafGrain
         else
         {
             var partitionsWithLiveData = WithUnreplayedPartitionsLive(ComputePartitionsWithLiveData(partitionCount));
-            var emptyClock = ClockBelowWritesInFlight(clock);
+            var emptyClock = StoredClock(ClockBelowWritesInFlight(clock));
             var partitionsWithEmptyWal = await ComputeEmptyWalPartitionsAsync(
                 partitionCount, partitionsWithLiveData, treeId);
             for (var partition = 0; partition < partitionCount; partition++)
@@ -451,8 +451,13 @@ internal sealed partial class BPlusLeafGrain
         // any pin that licenses the WAL GC to trim behind that snapshot.
         await PersistKeptSnapshotCoverageMarkerAsync();
 
+        // An empty partition would keep its block pin, and with it the whole tree's log, if the leaf's row had
+        // never been stored with a clock (issue #7059). At most once in the life of a leaf.
+        if (!neverWritten && _clockInRow <= HybridLogicalClock.Zero)
+            await PersistAsync();
+
         var partitionsWithLiveData = WithUnreplayedPartitionsLive(ComputePartitionsWithLiveData(partitionCount));
-        var emptyClock = ClockBelowWritesInFlight(clock);
+        var emptyClock = StoredClock(ClockBelowWritesInFlight(clock));
         if (neverWritten && !HasNeverWrittenScannedThroughPartition(partitionCount, partitionsWithLiveData))
         {
             return 0;
@@ -844,7 +849,7 @@ internal sealed partial class BPlusLeafGrain
         var options = await GetOptionsAsync();
         var partitionCount = Math.Max(1, options.WalPartitions);
         var partitionsWithLiveData = WithUnreplayedPartitionsLive(ComputePartitionsWithLiveData(partitionCount));
-        var emptyClock = ClockBelowWritesInFlight(clock);
+        var emptyClock = StoredClock(ClockBelowWritesInFlight(clock));
         var partitionsWithEmptyWal = await ComputeEmptyWalPartitionsAsync(
             partitionCount, partitionsWithLiveData, treeId);
         for (var partition = 0; partition < partitionCount; partition++)
@@ -1562,8 +1567,8 @@ internal sealed partial class BPlusLeafGrain
                 && partitionsWithEmptyWal[partition],
             releaseNeverWrittenScannedThrough && clock <= HybridLogicalClock.Zero);
 
-        // A release without an offset promises that whatever the leaf writes here is
-        // stamped above it, so it carries the clock from before the writes in flight.
+        // A release without an offset promises that whatever the leaf writes here is stamped above it, also after a
+        // crash. So it carries a clock from before the writes in flight that the leaf is sure to open with.
         return (decision.HasZeroFrontier ? HybridLogicalClock.Zero : decision.Offset < 0 ? emptyClock : clock, decision.Offset);
     }
 }

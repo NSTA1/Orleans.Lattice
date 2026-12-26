@@ -1127,6 +1127,35 @@ internal static class LeafSnapshotCodec
     }
 
     /// <summary>
+    /// The newest stamp of the rows in <paramref name="frame"/>, which <see cref="Validate"/> has accepted. Only for
+    /// a snapshot that does not name its leaf's clock (issue #7060); no key or value is decoded.
+    /// </summary>
+    internal static HybridLogicalClock NewestStamp(ReadOnlySpan<byte> frame)
+    {
+        var newest = HybridLogicalClock.Zero;
+        if (!TryReadHeader(frame, out var rowCount, out var indexOffset))
+            return newest;
+
+        for (var i = 0; i < rowCount; i++)
+        {
+            if (!TryGetRowStart(frame, i, rowCount, indexOffset, out var pos)
+                || !TryReadSpan(frame, indexOffset, ref pos, out _)
+                || !TryReadByte(frame, indexOffset, ref pos, out _)
+                || !TryReadInt64(frame, indexOffset, ref pos, out var ticks)
+                || !TryReadInt32(frame, indexOffset, ref pos, out var counter))
+            {
+                return newest;
+            }
+
+            var stamp = new HybridLogicalClock { WallClockTicks = ticks, Counter = counter };
+            if (stamp > newest)
+                newest = stamp;
+        }
+
+        return newest;
+    }
+
+    /// <summary>
     /// Header-free row seek: resolves row <paramref name="index"/> against an
     /// already-validated <paramref name="rowCount"/> and
     /// <paramref name="indexOffset"/>.

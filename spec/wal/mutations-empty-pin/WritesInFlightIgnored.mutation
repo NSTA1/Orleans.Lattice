@@ -6,7 +6,7 @@ SUMMARY: an empty report names the clock, also above a write that has a stamp an
 PERTURBS: Report
 
 --- FIND
-Max(@, BelowWritesInFlight)
+Min(BelowWritesInFlight, rowClock')
 --- REPLACE
-Max(@, clock)
+Min(clock, rowClock')
 --- END

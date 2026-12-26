@@ -1991,6 +1991,7 @@ internal sealed partial class BPlusLeafGrain
             var copiesUnderRows = CaptureCopiesUnderRows();
             var carriedPreparesUpTo = CaptureCarriedPreparesUpTo();
             var batchesOpenElsewhere = CaptureBatchesOpenElsewhere();
+            var leafClock = state.State.Clock;
             var deletesUnknownUpTo = _deletesUnknownUpTo;
             var replayWorkHeld = _replayWorkAwaitingSnapshot?.ToArray();
             var handOnsHeld = _handOns;
@@ -2016,6 +2017,8 @@ internal sealed partial class BPlusLeafGrain
                     }
 
                     buffer[written++] = new LeafSnapshotRow(kv.Key, kv.Value, Cache.GetMergeMode(kv.Key));
+                    if (kv.Value.Timestamp > leafClock)
+                        leafClock = kv.Value.Timestamp;
                 }
 
                 if (resolved.LeafSnapshotBinaryEncodingEnabled)
@@ -2164,6 +2167,7 @@ internal sealed partial class BPlusLeafGrain
                 CopiesUnderRows = copiesUnderRows,
                 CarriedPreparesUpTo = carriedPreparesUpTo,
                 BatchesOpenElsewhere = batchesOpenElsewhere,
+                LeafClock = leafClock,
             };
 
             // Record what the store KEPT, never what this capture offered it
@@ -4550,11 +4554,14 @@ internal sealed partial class BPlusLeafGrain
         // on its way may still be kept, but it strikes only records noted as applied, and none is.
         ForgetWhatTheRowsHeld();
         var attached = false;
+        var newestStamp = HybridLogicalClock.Zero;
         if (hydrationOptions.LeafPartialHydrationEnabled
             && blob.HasBinaryRowPayload()
             && blob.EncodedRows is { Length: > 0 } frame)
         {
             attached = Cache.TryAttachSnapshot(frame, hydrationOptions.LeafHydrationResidentBytes);
+            if (attached && blob.LeafClock is null)
+                newestStamp = LeafSnapshotCodec.NewestStamp(frame);
         }
 
         // Segmented snapshots (issue #2914). A snapshot whose encoded frame
@@ -4633,6 +4640,8 @@ internal sealed partial class BPlusLeafGrain
                 foreach (var row in segmentRows.EnumerateRows())
                 {
                     Cache.StoreRow(row.Key, row.Value);
+                    if (row.Value.Timestamp > newestStamp)
+                        newestStamp = row.Value.Timestamp;
                     if (row.MergeMode is { } segmentMode)
                     {
                         Cache.SetMergeMode(row.Key, segmentMode);
@@ -4659,6 +4668,8 @@ internal sealed partial class BPlusLeafGrain
             foreach (var row in blob.EnumerateRows())
             {
                 Cache.StoreRow(row.Key, row.Value);
+                if (row.Value.Timestamp > newestStamp)
+                    newestStamp = row.Value.Timestamp;
                 if (row.MergeMode is { } mode)
                 {
                     // Recover the durable per-key merge-mode discriminator from
@@ -4761,6 +4772,7 @@ internal sealed partial class BPlusLeafGrain
         state.State.ProjectionHash = null;
         AdoptUnappliedReplayRecords(blob);
         AdoptDeletesUnderRows(blob);
+        AdoptClock(blob, newestStamp);
         _copiesUnderRows = blob.CopiesUnderRows is { Count: > 0 } copies ? new(copies) : null;
         _rowsOfOtherShards = blob.RowsOfOtherShards is { } others ? [.. others] : null;
         for (var p = 0; p < (blob.CarriedPreparesUpTo?.Length ?? 0); p++)

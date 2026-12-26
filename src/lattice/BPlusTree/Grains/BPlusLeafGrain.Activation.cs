@@ -4377,6 +4377,7 @@ internal sealed partial class BPlusLeafGrain
     {
         AwaitDiagnostics.Elapsed("leaf.activation.pre", "leaf.activation.pre.us", _constructedAt, "leaf.activation.pre.over-1s");
         _reclaimRetired = state.State.ReclaimRetired ? 1 : 0;
+        _clockInRow = state.State.Clock;
 
         // A leaf a maintenance walk quarantined as rowless that now activates with
         // its row (restored from a backup, say) is released at once (issue #6875).

@@ -208,6 +208,8 @@ internal sealed partial class BPlusLeafGrain
 
         var startTicks = Stopwatch.GetTimestamp();
         var stored = false;
+        var creates = !state.RecordExists;
+        var clock = state.State.Clock;
         BeginStoringReplayWork();
         try
         {
@@ -219,6 +221,10 @@ internal sealed partial class BPlusLeafGrain
             // preserving the #1560 fail-loud contract.
             await TopologySeedPersist.WriteAdoptingBenignFirstCreateRaceAsync(state, ResolveLogger(), context);
             stored = true;
+
+            // Of two activations that create the row at once, one takes over what the other stored.
+            if (!creates)
+                _clockInRow = clock;
         }
         catch (Orleans.Storage.InconsistentStateException)
         {

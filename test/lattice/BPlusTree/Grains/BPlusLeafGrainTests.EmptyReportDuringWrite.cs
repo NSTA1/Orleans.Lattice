@@ -70,15 +70,23 @@ public partial class BPlusLeafGrainTests
             await held.Write;
         }
 
+        // As in production, the leaf reports once it has stored its row.
+        var position = 0;
+        async Task ReportAsync()
+        {
+            await AsProjection(grain).SetCheckpointOffsetAsync(++position, default);
+            await grain.FlushDurableMaterialiserFrontierAsync();
+        }
+
         // At every moment at least one write is under way.
         var first = await BeginAsync(keys[0]);
-        await grain.FlushDurableMaterialiserFrontierAsync();
+        await ReportAsync();
         var second = await BeginAsync(keys[1]);
         await EndAsync(first);
-        await grain.FlushDurableMaterialiserFrontierAsync();
+        await ReportAsync();
         var third = await BeginAsync(keys[2]);
         await EndAsync(second);
-        await grain.FlushDurableMaterialiserFrontierAsync();
+        await ReportAsync();
         var reported = lastFlush()![partition].Frontier;
         await EndAsync(third);
 
