@@ -105,9 +105,11 @@ Marked == marked /\ dec # "none" /\ srow < bver
 Shown == IF dec = "committed" THEN Max2(acked, bver) ELSE acked
 
 \* The donor may have given the row away. If it has none now, a value that is stored belongs to the
-\* sibling: a newer row may be there, and a read would find the donor's first (#7047).
+\* sibling: a newer row may be there, and a read would find the donor's first (#7047). Not before the
+\* chain pointer is stored: no row has moved until then, and a donor that is lost first would come back
+\* without knowing whom to ask.
 MovedAway == phase = "narrowed" \/ (phase = "intent" /\ chained)
-Left == phase = "narrowed" \/ (MovedAway /\ drow = 0)
+Left == phase = "narrowed" \/ (phase = "intent" /\ chainDur /\ drow = 0)
 
 TypeOK ==
     /\ phase \in {"idle", "intent", "narrowed"}

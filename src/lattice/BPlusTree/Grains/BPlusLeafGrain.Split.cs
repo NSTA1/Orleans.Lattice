@@ -1697,6 +1697,7 @@ internal sealed partial class BPlusLeafGrain
 
             var previousNext = state.State.NextSibling;
             state.State.NextSibling = siblingId;
+            _isStoringDivisionLink = true;
             try
             {
                 using (AwaitDiagnostics.Begin("leaf.split.persist-link", context.GrainId, splitDiag))
@@ -1708,6 +1709,10 @@ internal sealed partial class BPlusLeafGrain
             {
                 state.State.NextSibling = previousNext;
                 throw;
+            }
+            finally
+            {
+                _isStoringDivisionLink = false;
             }
         }
 
