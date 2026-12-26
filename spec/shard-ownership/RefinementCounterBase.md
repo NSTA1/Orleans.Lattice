@@ -175,10 +175,12 @@ whole log.
   - A copy that says nothing, as one of v10.6.0, is still decided by its stamp where the leaf does not know the counter.
   - Of two ordinary values with one stamp the larger bytes win, on every silo.
   Production symbols: `LwwValue.Merge`, `BPlusLeafGrain.StoreEntry`, `LeafSnapshotStorageGrain.MergeMonotone`.
-- **Copies to another tree.** An online resize copies a tree into a new one and passes writes on to it. Those copies do not
-  name their base. There is one source, no way back, and every single delete arrives as a deleted row, so the older rules
-  tell a deleted amount apart, by reading. A range delete is the exception: a copy that is joined there while the delete is on
-  its way gets a new time, and the delete has no effect on it, as in #7053.
+- **Copies to another tree.** An online resize copies a tree into a new one and passes writes on to it. These copies name
+  their base too (#7138). A copy that was joined there without it got a new time, and a delete that was on its way had no
+  effect on it, as in #7053. The model does not have this copy as a step of its own: there is one source and no way back, and
+  every delete arrives as a deleted row. A bulk load's rows name nothing, since they replace what is there. Undoing a resize
+  copies no rows. Pinned by `CounterDeletedDuringOnlineResizeIntegrationTests.A_counter_deleted_during_an_online_resize_stays_deleted`
+  and `BPlusLeafGrainTests.A_row_that_a_resize_copies_is_removed_by_a_delete_that_was_on_its_way`.
   Production symbols: `ShardRootGrain.MirrorRowsAsync`, `TreeSnapshotGrain.MergeCopiedRowsAsync`.
 - **The clean-up of deleted rows.** Production removes a deleted row after
   `LatticeOptions.TombstoneGracePeriod`. The model lets that happen only while no copy is under way and

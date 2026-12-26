@@ -1520,20 +1520,10 @@ internal sealed partial class TreeSnapshotGrain(
         // terminal of a CRDT key at its own stamp, so a drained source row
         // below that stamp still carries contributions the fold lacks; join
         // CRDT rows instead of keeping only the last-writer-wins winner.
+        // Issue #7138: the rows say which deletes lie under them. Without that, a joined row gets a new
+        // time, and a delete that is on its way there is older than the row it has to remove.
         using var join = LatticeCrdtJoinMergeContext.BeginScope();
-        var merge = new Dictionary<string, LwwValue<byte[]>>(Math.Min(entries.Count, MaxRowsPerCopyMerge));
-        foreach (var entry in entries)
-        {
-            if (merge.Count >= MaxRowsPerCopyMerge || merge.ContainsKey(entry.Key))
-            {
-                await destination.MergeManyAsync(merge);
-                merge.Clear();
-            }
-
-            merge[entry.Key] = entry.ToLwwValue();
-        }
-
-        await destination.MergeManyAsync(merge);
+        await CopyBatch.SendAsync(entries, MaxRowsPerCopyMerge, rows => destination.MergeManyAsync(rows));
     }
 
     /// <summary>

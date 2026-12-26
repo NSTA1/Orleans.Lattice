@@ -5243,7 +5243,7 @@ internal sealed partial class BPlusLeafGrain(
                     // (pre-saga visibility). See GetWithPendingAsync.
                 }
                 if (lww.IsTombstone || lww.IsExpired(nowTicks)) continue;
-                result.Add(new LwwEntry(key, lww, Cache.GetMergeModeWithoutHydrating(key)));
+                result.Add(new LwwEntry(key, lww, Cache.GetMergeModeWithoutHydrating(key)) { DeletedUpTo = DeletedUpTo(key, lww) });
             }
         }
         foreach (var (key, pending) in pendingKeys)

@@ -42,6 +42,53 @@ public partial class BPlusLeafGrainTests
         Assert.That(await ReadAfterAsync(home, how, home.Key), Is.EqualTo(5));
     }
 
+    /// <summary>
+    /// The new copy of a tree that is being resized takes the row beside a batch's change of its own, and the delete
+    /// after that (issue #7138).
+    /// </summary>
+    [Test]
+    public async Task A_row_that_a_resize_copies_is_removed_by_a_delete_that_was_on_its_way(
+        [Values] bool undeclared, [Values] bool saysDeletes, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var (tree, copy) = (CounterLeaf(LatticeMergeMode.GCounter, undeclared), CounterLeaf(LatticeMergeMode.GCounter, undeclared));
+        await tree.OpenAsync();
+        await copy.OpenAsync();
+        await tree.WriteAsync(tree.Key, 8);
+        var row = (await tree.Leaf.Grain.GetRawEntryAsync(tree.Key))!.Value;
+        await copy.WriteAsync(copy.Key, 2);
+        await tree.DeleteAsync();
+        var delete = (await tree.Leaf.Grain.GetRawEntryAsync(tree.Key))!.Value;
+
+        foreach (var sent in new[] { saysDeletes ? row : row with { DeletedUpTo = null }, delete })
+        {
+            using var join = LatticeCrdtJoinMergeContext.BeginScope();
+            await CopyBatch.SendAsync([sent], 10, rows => copy.Leaf.Grain.MergeManyAsync(rows));
+        }
+
+        // An older silo's row says nothing, and keeps getting a new time.
+        int? expected = saysDeletes ? null : 10;
+        Assert.That(await copy.ReadAsync(copy.Key), Is.EqualTo(expected));
+        await copy.PadAsync();
+        Assert.That(await ReadAfterAsync(copy, how, copy.Key), Is.EqualTo(expected));
+    }
+
+    [Test]
+    public async Task Copied_rows_that_say_nothing_travel_apart_from_those_that_do()
+    {
+        static LwwEntry Row(string key, long at, bool says) =>
+            new(key, LwwValue<byte[]>.Create([1], new() { WallClockTicks = at })) { DeletedUpTo = says ? default(HybridLogicalClock) : null };
+        var sent = new List<string>();
+
+        await CopyBatch.SendAsync([Row("a", 1, true), Row("b", 9, false), Row("c", 2, true), Row("d", 3, true), Row("c", 4, true)], 2, rows =>
+        {
+            var notes = CopyBatch.TakeNotes();
+            sent.Add(string.Join(",", rows.Select(row => row.Key + (notes.KnowsDeletesUnder(row.Key, row.Value.Timestamp) ? "" : "?"))));
+            return Task.CompletedTask;
+        });
+
+        Assert.That(sent, Is.EqualTo(new[] { "a,c", "d,c", "b?" }));
+    }
+
     /// <summary>Nothing was deleted, so every amount of both shards counts, whichever copy comes first.</summary>
     [Test]
     public async Task Copies_that_name_no_delete_count_every_amount_once(

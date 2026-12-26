@@ -378,7 +378,7 @@ internal sealed partial class ShardRootGrain
         if (late is null)
             return;
 
-        var held = new Dictionary<string, LwwValue<byte[]>>(late.Count);
+        var held = new Dictionary<string, LwwEntry>(late.Count);
         await ReadAppliedRowsAsync(late, held);
         Dictionary<IShardRootGrain, Dictionary<string, LwwValue<byte[]>>> byOwner = [];
         foreach (var (key, row) in held)

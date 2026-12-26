@@ -20,7 +20,7 @@ internal sealed class CopyBatch(int capacity)
     private HybridLogicalClock _deletesUnknownUpTo;
     private long _noteBytes;
 
-    internal Dictionary<string, LwwValue<byte[]>> Rows { get; } = new(capacity, StringComparer.Ordinal);
+    internal Dictionary<string, LwwValue<byte[]>> Rows { get; private set; } = new(capacity, StringComparer.Ordinal);
 
     /// <summary>Whether it has <paramref name="rows"/> rows, or as many notes as one call may carry.</summary>
     internal bool IsFull(int rows) => Rows.Count >= rows || _noteBytes >= BPlusLeafGrain.MaxNoteBytes;
@@ -67,11 +67,39 @@ internal sealed class CopyBatch(int capacity)
         return batch.SendAsync(merge);
     }
 
-    /// <summary>Sends the rows with their notes, and is empty then.</summary>
+    /// <summary>
+    /// Sends <paramref name="entries"/> in calls of at most <paramref name="rows"/> rows, a key only once in each. Rows
+    /// whose leaf says nothing, such as the value of a batch that a leaf has not applied yet, go by themselves:
+    /// beside them the others would count as unknown too.
+    /// </summary>
+    internal static async Task SendAsync(IReadOnlyCollection<LwwEntry> entries, int rows, Func<Dictionary<string, LwwValue<byte[]>>, Task> merge)
+    {
+        var batch = new CopyBatch(Math.Min(entries.Count, rows));
+        var saysNothing = false;
+        foreach (var entry in entries.OrderBy(SaysNothing))
+        {
+            var switches = SaysNothing(entry) && !saysNothing;
+            saysNothing |= switches;
+            if (batch.Rows.Count > 0 && (switches || batch.IsFull(rows) || batch.Rows.ContainsKey(entry.Key)))
+                await batch.SendAsync(merge);
+            batch.Add(entry);
+        }
+
+        if (batch.Rows.Count > 0)
+            await batch.SendAsync(merge);
+
+        static bool SaysNothing(LwwEntry entry) => entry.DeletedUpTo is null && !entry.IsTombstone;
+    }
+
+    /// <summary>
+    /// Sends the rows with their notes, and is empty then. The rows it has sent are not touched again: a call that
+    /// was given up at its deadline may still read them.
+    /// </summary>
     internal async Task SendAsync(Func<Dictionary<string, LwwValue<byte[]>>, Task> merge)
     {
-        await RunAsync(() => merge(Rows), new(_deletes, _deletesUnknownUpTo, _kinds, _treeKind));
-        Rows.Clear();
+        var rows = Rows;
+        await RunAsync(() => merge(rows), new(_deletes, _deletesUnknownUpTo, _kinds, _treeKind));
+        Rows = new(StringComparer.Ordinal);
         (_deletes, _kinds, _treeKind, _deletesUnknownUpTo, _noteBytes) = (null, null, null, default, 0);
     }
 

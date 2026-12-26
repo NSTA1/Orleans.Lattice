@@ -100,8 +100,15 @@ internal sealed partial class ShardRootGrain
         if (keys.Count == 0 || TryGetShadowTarget() is null)
             return;
 
-        await MirrorRowsAsync(await AppliedRowsAsync(keys, missing), joinCrdt);
+        var rows = await AppliedRowsAsync(keys, missing);
+        if (joinCrdt)
+            await CopyBatch.SendAsync(rows.Values, int.MaxValue, copied => MirrorRowsAsync(copied));
+        else
+            await MirrorRowsAsync(ToRows(rows), joinCrdt: false);
     }
+
+    private static Dictionary<string, LwwValue<byte[]>> ToRows(Dictionary<string, LwwEntry> entries) =>
+        entries.ToDictionary(static entry => entry.Key, static entry => entry.Value.ToLwwValue(), StringComparer.Ordinal);
 
     /// <summary>
     /// Mirrors <paramref name="rows"/> - rows this shard has just stored, at its
@@ -256,9 +263,9 @@ internal sealed partial class ShardRootGrain
     /// its caller retries it.
     /// </para>
     /// </summary>
-    private async Task<Dictionary<string, LwwValue<byte[]>>> AppliedRowsAsync(IReadOnlyCollection<string> keys, MissingRow onMissing)
+    private async Task<Dictionary<string, LwwEntry>> AppliedRowsAsync(IReadOnlyCollection<string> keys, MissingRow onMissing)
     {
-        var rows = new Dictionary<string, LwwValue<byte[]>>(keys.Count, StringComparer.Ordinal);
+        var rows = new Dictionary<string, LwwEntry>(keys.Count, StringComparer.Ordinal);
         var missing = await ReadAppliedRowsAsync(keys, rows);
         if (missing is null || onMissing == MissingRow.Omit)
             return rows;
@@ -288,7 +295,7 @@ internal sealed partial class ShardRootGrain
     /// and returns the keys that had none, or <see langword="null"/>.
     /// </summary>
     private async Task<List<string>?> ReadAppliedRowsAsync(
-        IReadOnlyCollection<string> keys, Dictionary<string, LwwValue<byte[]>> rows)
+        IReadOnlyCollection<string> keys, Dictionary<string, LwwEntry> rows)
     {
         var reads = new List<(string Key, Task<LwwEntry?> Read)>(keys.Count);
         foreach (var key in keys)
@@ -303,7 +310,7 @@ internal sealed partial class ShardRootGrain
         foreach (var (key, read) in reads)
         {
             if (await read is { } row)
-                rows[key] = row.ToLwwValue();
+                rows[key] = row;
             else
                 (missing ??= []).Add(key);
         }
