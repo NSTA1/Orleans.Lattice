@@ -121,7 +121,7 @@ VARIABLES
     sg,         \* saga phase
     prepped,    \* keys the saga has dispatched
     told,       \* shards the terminal broadcast has visited
-    plan,       \* the shards the saga tells, and the keys it sends each shard a value for
+    plan,       \* what the saga delivers (see NoPlan)
     dec,        \* the registry's recorded decision for the saga
     dels,       \* the keys the saga deletes; it sets the others
     opDone,     \* the later write or delete of a key has happened
@@ -224,7 +224,7 @@ GivesTo(s) == sealed[s] # {} \/ (mp # "idle" /\ s = src)
 \* every shard holding one of its buckets, every shard it has visited, and every
 \* shard one of those has given slots to, at any time (TerminalFanOutResolver).
 TermTargets ==
-    LET touched == {Owner(k) : k \in Keys} \cup told
+    LET touched == {Owner(k) : k \in Keys} \cup told \cup plan.base
                    \cup {s \in Shards : \E k \in Keys : pend[s][k] # "none"}
     IN touched \cup {t \in Shards : GivesTo(Other(t)) /\ Other(t) \in touched}
 
@@ -235,9 +235,14 @@ FallbackKeys(s) ==
                   \/ k \in sealed[Owner(k)]
                   \/ (mp # "idle" /\ s = dst /\ k \in mv)}
 
-\* A shard that is sent k's value names the shard k's slot goes to, if it is frozen for a
-\* migration or has given the slot away (#6991). The saga sends the value there.
-Names(s, k) == IF Frozen(s, k) THEN {dst} ELSE IF k \in sealed[s] THEN {Other(s)} ELSE {}
+\* A shard that is sent k's value names the shard k's slot goes to, if it is giving the slot
+\* away in the open migration or has given it away (#6991). The saga sends the value there.
+Names(s, k) == IF mp # "idle" /\ s = src /\ k \in mv THEN {dst}
+               ELSE IF k \in sealed[s] THEN {Other(s)} ELSE {}
+
+\* The shards that get a value although they do not own its key yet. The saga tells them
+\* after the others, because the owner first says which values it has a newer row for (#7002).
+Receivers == {s \in Shards : \E k \in FallbackKeys(s) : Owner(k) # s}
 
 \* The fallback value of k: the batch's value, or a tombstone if the batch deletes k.
 Fallback(k) == SagaOf(k)
@@ -263,6 +268,11 @@ ScanFinds(k) ==
 \* The shards whose row of k the scan can return. It takes the owner's row if the owner
 \* has a live one (ScanOwnership.PickOwnerRow). Otherwise it takes whichever it met first.
 ScanTakes(k) == IF Owner(k) \in ScanFinds(k) THEN {Owner(k)} ELSE ScanFinds(k)
+
+\* What the saga delivers. to: the shards it tells. val: the keys it sends each of them a value
+\* for. late: those of them it tells last. newer: the keys a shard has reported a newer row for.
+\* again: whether an answer was lost and it has begun anew. base: the shards it knew of then.
+NoPlan == [to |-> {}, val |-> [s \in Shards |-> {}], late |-> {}, newer |-> {}, again |-> FALSE, base |-> {}]
 
 -----------------------------------------------------------------------------
 MapWith(slots) == [k \in Slots |-> IF k \in slots THEN s2 ELSE s1]
@@ -299,7 +309,7 @@ Init ==
     /\ sg = "idle"
     /\ prepped = {}
     /\ told = {}
-    /\ plan = [to |-> {}, val |-> [s \in Shards |-> {}]]
+    /\ plan = NoPlan
     /\ dec = "none"
     /\ dels \in SUBSET Keys
     /\ opDone = FALSE
@@ -490,25 +500,48 @@ SagaAnnounce ==
     /\ sg = "decided"
     /\ plan.to \subseteq told
     /\ plan.to = {} \/ \E s \in Shards \ told, k \in Keys : pend[s][k] # "none"
-    /\ plan' = [to |-> plan.to \cup TermTargets,
-                val |-> [s \in Shards |-> plan.val[s] \cup
-                            IF dec = "committed" THEN FallbackKeys(s) ELSE {}]]
+    /\ plan' = [plan EXCEPT
+                !.to = @ \cup TermTargets,
+                !.val = [s \in Shards |-> @[s] \cup
+                            IF dec = "committed" THEN FallbackKeys(s) \ plan.newer ELSE {}],
+                !.late = @ \cup IF dec = "committed" THEN Receivers \ told ELSE {}]
     /\ UNCHANGED <<rmap, cmap, ck, published, row, pend, term, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, sg, prepped, told, dec, dels, opDone, young, ackOn>>
 
-\* One shard of the terminal broadcast. Any of its buckets may be gone by then: the
+\* The commit or abort arrives at one shard. Any of its buckets may be gone by then: the
 \* leaf that took the prepare divided, or a receiving leaf restarted (#6990).
-SagaTerminal(s) ==
+TerminalArrives(s) ==
     /\ sg = "decided"
     /\ s \in plan.to \ told
-    /\ LET sent(x) == {k \in plan.val[s] : x \in Names(s, k)} \ plan.val[x]
-       IN /\ told' = (told \cup {s}) \ {x \in Shards : sent(x) # {}}
-          /\ plan' = [to |-> plan.to \cup {x \in Shards : sent(x) # {}},
-                      val |-> [x \in Shards |-> plan.val[x] \cup sent(x)]]
+    /\ s \in plan.late => plan.to \ plan.late \subseteq told
     /\ \E lost \in SUBSET {k \in Keys : pend[s][k] # "none"} :
           row' = [row EXCEPT ![s] = [k \in Keys |-> TermRow(s, k, lost)]]
     /\ pend' = [pend EXCEPT ![s] = [k \in Keys |-> "none"]]
     /\ term' = [term EXCEPT ![s] = TRUE]
     /\ UNCHANGED <<rmap, cmap, ck, published, sealed, retired, mp, mk, src, dst, mv, mdone, cancels, sg, prepped, dec, dels, opDone, young, ackOn>>
+
+\* The keys shard s reports, in its answer, a newer row for than the batch's: a write or a
+\* delete that came between. It is asked only for keys it gives away, whose newer row the
+\* migration copies. A retired shard has no rows to look at.
+Newer(s) ==
+    {k \in plan.val[s] : Names(s, k) # {} /\ ~retired[s] /\ Stamp(row'[s][k]) > Stamp(SagaOf(k))}
+
+\* One shard of the terminal broadcast, and its answer.
+SagaTerminal(s) ==
+    /\ TerminalArrives(s)
+    /\ LET sent(x) == {k \in plan.val[s] \ Newer(s) : x \in Names(s, k)} \ plan.val[x]
+       IN /\ told' = (told \cup {s}) \ {x \in Shards : sent(x) # {}}
+          /\ plan' = [plan EXCEPT
+                      !.to = @ \cup {x \in Shards : sent(x) # {}},
+                      !.val = [x \in Shards |-> IF x = s THEN @[x] ELSE (@[x] \ Newer(s)) \cup sent(x)],
+                      !.newer = @ \cup Newer(s)]
+
+\* The shard's answer is lost, or the saga's coordinator is. The saga works everything out anew
+\* and tells every shard again, once in a behaviour.
+TerminalAnswerLost(s) ==
+    /\ ~plan.again
+    /\ TerminalArrives(s)
+    /\ told' = {}
+    /\ plan' = [NoPlan EXCEPT !.again = TRUE, !.base = plan.to]
 
 \* The broadcast has visited every target: the saga completes, and a committed
 \* saga's caller is acknowledged.
@@ -590,6 +623,7 @@ Next ==
     \/ SagaAbort
     \/ SagaAnnounce
     \/ \E s \in Shards : SagaTerminal(s)
+    \/ \E s \in Shards : TerminalAnswerLost(s)
     \/ SagaComplete
     \/ \E m \in published, k \in Keys, v \in {LaterV, DelV} : LaterOp(m, k, v)
     \/ \E s \in Shards, k \in Keys : Compact(s, k)
@@ -637,7 +671,8 @@ TypeOK ==
     /\ sg \in {"idle", "exec", "decided", "done"}
     /\ prepped \subseteq Keys
     /\ told \subseteq Shards
-    /\ plan \in [to : SUBSET Shards, val : [Shards -> SUBSET Keys]]
+    /\ plan \in [to : SUBSET Shards, val : [Shards -> SUBSET Keys], late : SUBSET Shards,
+                 newer : SUBSET Keys, again : BOOLEAN, base : SUBSET Shards]
     /\ dec \in {"none", "committed", "aborted"}
     /\ dels \subseteq Keys
     /\ opDone \in BOOLEAN
@@ -671,18 +706,14 @@ OwnerMonotonic ==
     \A k \in Keys : OwnerValue(k) >= vis[k]
 
 \* A scan shows no value older than one already acknowledged, and no deleted key, with
-\* two exceptions. Both are for a key whose owner has no live row, that is a deleted one.
-\* A row that an earlier build left on a shard that does not own the key shows. And while a
-\* fold copies, its survivor may show what a commit sent it for a key that was deleted just
-\* before the fold opened: the copy brings the tombstone (#7002). A scan that meets a frozen
-\* owner is refused and retried.
+\* one exception: a row that an earlier build left on a shard that does not own the key
+\* shows while the owner has no live row, that is while the key is deleted. A scan that
+\* meets a frozen owner is refused and retried.
 ScanShowsNoOldValue ==
     \A k \in Keys : ~Frozen(Owner(k), k) =>
         \A s \in ScanTakes(k) :
             \/ Rank(ValueAt(s, k)) >= ackOn[k]
-            \/ /\ Owner(k) \notin ScanFinds(k)
-               /\ \/ ValueAt(s, k) = StrayV
-                  \/ ValueAt(s, k) = SagaV /\ s = dst /\ k \in mv /\ mp \in {"shadow", "swept"}
+            \/ Owner(k) \notin ScanFinds(k) /\ ValueAt(s, k) = StrayV
 
 \* No shard keeps a live row, outside its seal, of a key it neither owns nor is being
 \* given, but for one an earlier build left.

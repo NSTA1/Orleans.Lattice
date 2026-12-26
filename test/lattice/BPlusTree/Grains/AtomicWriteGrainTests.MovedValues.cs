@@ -185,6 +185,75 @@ public partial class AtomicWriteGrainTests
         Assert.That(sent, Is.EqualTo(new[] { $"receiver:{own}", "late:a", "receiver:a" }));
     }
 
+    /// <summary>
+    /// Issue #7002. The owner is giving <c>a</c> away. The other shard is told only when the owner has answered, and
+    /// is not sent <c>a</c> if the owner has a newer row for it.
+    /// </summary>
+    /// <param name="isMoving">Whether the owner was giving it away when the batch resolved the owners, or says so only now.</param>
+    /// <param name="isReplaced">Whether the owner has a newer row.</param>
+    [Test]
+    public async Task A_shard_that_is_about_to_own_a_key_is_told_after_its_owner([Values] bool isMoving, [Values] bool isReplaced)
+    {
+        var other = CreateOtherShard(out var sent);
+        var (grain, state, _, _, shard) = CreateGrain(
+            configureFactory: factory => factory.GetGrain<IShardRootGrain>($"{TreeId}/{OtherShard}").Returns(other));
+        StubForwards(shard, isMoving ? ForwardAnswer.SlotOfAMoves : null);
+        var asked = new TaskCompletionSource();
+        var answer = new TaskCompletionSource<TxTerminalAnswer>();
+        shard.AppendTxTerminalAsync(Arg.Any<Guid>(), Arg.Any<IReadOnlyDictionary<string, byte[]>>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                asked.TrySetResult();
+                return answer.Task;
+            });
+
+        var batch = grain.ExecuteAsync(TreeId, MakeEntries(("a", [1]), ("b", [2])));
+        await asked.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.That(sent, Is.Empty, "the owner has not answered yet");
+        answer.SetResult(new TxTerminalAnswer
+        {
+            IsStored = true,
+            SlotTargets = new() { [SlotOfA] = OtherShard },
+            ReplacedKeys = isReplaced ? ["a"] : null,
+        });
+        await batch;
+
+        Assert.That(sent, Is.EqualTo(isReplaced ? isMoving ? new[] { "" } : [] : ["a"]));
+        Assert.That(state.State.Phase, Is.EqualTo(AtomicWritePhase.Completed));
+    }
+
+    /// <summary>The order costs a batch nothing when none of its keys is on the move: every shard is told at once, and once.</summary>
+    [Test]
+    public async Task A_batch_whose_keys_stay_where_they_are_tells_every_shard_at_once([Values] bool otherSlotsMoved)
+    {
+        var map = ShardMap.CreateDefault(LatticeConstants.DefaultVirtualShardCount, LatticeConstants.DefaultShardCount);
+        var own = Enumerable.Range(0, 1000).Select(i => $"b{i}").First(k => map.Resolve(k) != map.Resolve("a"));
+        var second = CreateOtherShard(out _);
+        PreparedKeysReadBack.Stub(second, () => [own]);
+        second.GetRawEntriesAsync(Arg.Any<List<string>>())
+            .Returns(call => Task.FromResult(call.Arg<List<string>>().Select(_ => (LwwEntry?)null).ToList()));
+        var (grain, _, _, _, shard) = CreateGrain(
+            configureFactory: factory => factory.GetGrain<IShardRootGrain>($"{TreeId}/{map.Resolve(own)}").Returns(second));
+        StubForwards(shard, otherSlotsMoved ? ForwardAnswer.OtherSlotsMoved : null, map.Resolve(own));
+        var told = new List<string>();
+        var bothTold = new TaskCompletionSource();
+        foreach (var (name, target) in new[] { ("first", shard), ("second", second) })
+        {
+            target.AppendTxTerminalAsync(Arg.Any<Guid>(), Arg.Any<IReadOnlyDictionary<string, byte[]>>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
+                .Returns(async _ =>
+                {
+                    told.Add(name);
+                    if (told.Count == 2) bothTold.TrySetResult();
+                    await bothTold.Task;
+                    return new TxTerminalAnswer { IsStored = true };
+                });
+        }
+
+        await grain.ExecuteAsync(TreeId, MakeEntries(("a", [1]), (own, [2]))).WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.That(told, Is.EquivalentTo(new[] { "first", "second" }));
+    }
+
     private static void StubAnswer(IShardRootGrain shard, string name, List<string> sent, Func<TxTerminalAnswer> answer) =>
         shard.AppendTxTerminalAsync(Arg.Any<Guid>(), Arg.Any<IReadOnlyDictionary<string, byte[]>>(), Arg.Any<int>(), Arg.Any<CancellationToken>())
             .Returns(call =>

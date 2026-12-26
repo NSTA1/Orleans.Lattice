@@ -1,0 +1,17 @@
+# Pairs with AtomicOnOwner. The saga tells the survivor of the commit at once and sends it the
+# value only when the donor has named it. The survivor's leaf has lost the prepare, and the fold
+# commits in between: readers get the old value of one key and the new one of the other.
+MODULE: AtomicOnOwnerFoldSurvivorToldWithoutValue
+TARGET: AtomicOnOwner
+CLASS: Invariant
+SUMMARY: the survivor learns of the commit before it gets the value, and becomes the owner in between
+
+--- FIND
+FallbackKeys(s) ==
+    {k \in Keys : \/ Owner(k) = s
+                  \/ k \in sealed[Owner(k)]
+                  \/ (mp # "idle" /\ s = dst /\ k \in mv)}
+--- REPLACE
+\* MUTATION: only the owner gets the value at first.
+FallbackKeys(s) == {k \in Keys : Owner(k) = s}
+--- END

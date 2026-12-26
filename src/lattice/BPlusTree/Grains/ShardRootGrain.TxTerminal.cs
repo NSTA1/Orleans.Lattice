@@ -500,7 +500,66 @@ internal sealed partial class ShardRootGrain
             slotTargets = report.SlotTargets;
         }
 
-        return new TxTerminalAnswer { Terminal = terminal, IsStored = isStored, SlotTargets = slotTargets };
+        return new TxTerminalAnswer
+        {
+            Terminal = terminal,
+            IsStored = isStored,
+            SlotTargets = slotTargets,
+            ReplacedKeys = slotTargets is null || state.State.IsRetired
+                ? null
+                : await FindReplacedKeysAsync(committedValues.Keys, slotTargets, virtualShardCount),
+        };
+    }
+
+    /// <summary>
+    /// The keys in the slots of <paramref name="slotTargets"/> whose row here is newer than the batch's prepare.
+    /// <para>
+    /// Such a row is from before the freeze, so the receiver has it before it owns the key. That holds for the batch's
+    /// own change as well only if the row replaced it. A live row of a CRDT key can have taken the change in after
+    /// the rows were copied, and keeps its stamp then, so it is not reported.
+    /// </para>
+    /// </summary>
+    private async Task<List<string>?> FindReplacedKeysAsync(
+        IEnumerable<string> keys, Dictionary<int, int> slotTargets, int virtualShardCount)
+    {
+        Dictionary<GrainId, List<string>>? byLeaf = null;
+        foreach (var key in keys)
+        {
+            if (!slotTargets.ContainsKey(ShardMap.GetVirtualSlot(key, virtualShardCount))
+                || !LatticeOriginalPrepareStampContext.TryGetStamp(key, out _)
+                || state.State.RootNodeId is not { } root)
+            {
+                continue;
+            }
+
+            var leaf = RootIsLeafTyped ? root : await TraverseToLeafAsync(key);
+            byLeaf ??= [];
+            if (!byLeaf.TryGetValue(leaf, out var own))
+                byLeaf[leaf] = own = [];
+            own.Add(key);
+        }
+
+        if (byLeaf is null)
+            return null;
+
+        List<string>? replaced = null;
+        var declared = context.ActivationServices?.GetService<ILatticeMergeModeResolver>()?
+            .Resolve(TreeDeletionGrain.ResizeLogicalTreeId(TreeId) ?? TreeId) ?? LatticeMergeMode.LwwRegister;
+        foreach (var rows in await Task.WhenAll(byLeaf.Select(leaf => ResolveLeafGrain(leaf.Key).GetRawEntriesAsync(leaf.Value))))
+        {
+            foreach (var row in rows)
+            {
+                if (row is { } found
+                    && (found.IsTombstone || (found.MergeMode ?? declared) == LatticeMergeMode.LwwRegister)
+                    && LatticeOriginalPrepareStampContext.TryGetStamp(found.Key, out var prepared)
+                    && found.Timestamp > prepared)
+                {
+                    (replaced ??= []).Add(found.Key);
+                }
+            }
+        }
+
+        return replaced;
     }
 
     /// <summary>
