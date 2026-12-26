@@ -5,6 +5,7 @@ using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Testing;
 using Orleans.TestingHost;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
@@ -80,7 +81,7 @@ public sealed class CopyBesideADecidedCounterChangeIntegrationTests
         {
             var other = await tree.GCounter(Key).StageIncrementAsync("other", 16);
             second = _cluster.GrainFactory.BeginAtomicWrite($"second-{id}").ForTree(id).Set(other).CommitAsync();
-            Assert.That(async () => await PreparesAsync(id), Is.EqualTo(2).After(30_000, 50), "precondition: both are open");
+            await TestPoll.UntilAsync(async () => await PreparesAsync(id) == 2, "both batches to have staged their changes", Limit);
         }
 
         if (meanwhile.StartsWith("deleted"))
@@ -104,7 +105,7 @@ public sealed class CopyBesideADecidedCounterChangeIntegrationTests
         Hold.Release(nameof(IAtomicWriteGrain.PrepareForCoordinatorAsync));
         await (await Task.WhenAny(ended.Task, batch)).WaitAsync(Limit);
         if (beside == "two batches")
-            Assert.That(async () => Hold.WaitingFor(nameof(IShardRootGrain.AppendTxTerminalAsync)), Is.EqualTo(2).After(30_000, 50), "precondition: both are decided");
+            await TestPoll.UntilAsync(() => Hold.WaitingFor(nameof(IShardRootGrain.AppendTxTerminalAsync)) == 2, "both batches to be decided", Limit);
         Assert.That(batch.IsCompleted, Is.False, "precondition: the batch's end has not arrived");
         var expected = (meanwhile.StartsWith("deleted") ? 0 : 8) + (meanwhile.EndsWith("increased") ? 4 : 0) + 2 + (beside == "two batches" ? 16 : 0);
         // On the new leaf a read waits for the batch's end.
@@ -114,12 +115,13 @@ public sealed class CopyBesideADecidedCounterChangeIntegrationTests
         await tree.SnapshotAsync($"{id}-copy", mode).WaitAsync(Limit);
         if (mode == SnapshotMode.Online)
         {
-            // An online copy only ends once the batch has.
-            await Task.Delay(500);
+            // It only ends once the batch has.
+            var copied = _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{id}-copy/0");
+            await TestPoll.UntilAsync(async () => await copied.GetRawEntryAsync(Key) is not null, "the copy to have the counter", Limit);
             Hold.ReleaseAll();
         }
 
-        Assert.That(async () => await tree.IsSnapshotCompleteAsync(), Is.True.After(30_000, 50), "precondition: the copy is done");
+        await TestPoll.UntilAsync(() => tree.IsSnapshotCompleteAsync(), "the copy to be done", Limit);
         Hold.ReleaseAll();
         await Task.WhenAll(batch, second).WaitAsync(Limit);
 

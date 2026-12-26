@@ -75,7 +75,7 @@ public sealed class NewPeerOfAnOlderCrdtTreeIntegrationTests
         await old.GCounter("later").IncrementAsync("w1", 1);
 
         await UntilAsync(async () => await CounterAsync(peer, "later") == 1 && await CounterAsync(peer, "k") >= 5, "the peer to have both counters");
-        await SettledAsync(tree);
+        await SettledAsync(tree, old, peer);
         Assert.That((await CounterAsync(old, "k"), await CounterAsync(peer, "k")), Is.EqualTo((5L, 5L)));
     }
 
@@ -90,7 +90,7 @@ public sealed class NewPeerOfAnOlderCrdtTreeIntegrationTests
         await old.GCounter("later").IncrementAsync("w1", 1);
 
         await UntilAsync(async () => await CounterAsync(peer, "later") == 1, "the peer to have the later counter");
-        await SettledAsync(tree);
+        await SettledAsync(tree, old, peer);
         Assert.That(await peer.GetAsync("k"), Is.Null);
     }
 
@@ -106,7 +106,7 @@ public sealed class NewPeerOfAnOlderCrdtTreeIntegrationTests
         await old.OrSet("later").AddAsync([3], "w1");
 
         await UntilAsync(async () => await peer.OrSet("later").ContainsAsync([3]) && await peer.OrSet("k").ContainsAsync([2]), "the peer to have both sets");
-        await SettledAsync(tree);
+        await SettledAsync(tree, old, peer);
         Assert.That(await peer.OrSet("k").ContainsAsync([1]), Is.False);
     }
 
@@ -129,7 +129,7 @@ public sealed class NewPeerOfAnOlderCrdtTreeIntegrationTests
 
         await ReplicateAsync(tree, LatticeMergeMode.GCounter);
         await UntilAsync(async () => await CounterAsync(peer, "before") == 4 && await CounterAsync(peer, "k") >= 5, "the peer to have both counters");
-        await SettledAsync(tree);
+        await SettledAsync(tree, old, peer);
         Assert.That(await CounterAsync(peer, "k"), Is.EqualTo(5));
     }
 
@@ -169,12 +169,28 @@ public sealed class NewPeerOfAnOlderCrdtTreeIntegrationTests
         await _old.Client.GetGrain<IReplicationShipperGrain>($"{tree}/{NewSite}").EnsureActiveAsync(CancellationToken.None);
     }
 
-    /// <summary>Until the peer has taken a snapshot, if one was asked for, and the log has been read on after it.</summary>
-    private async Task SettledAsync(string tree)
+    /// <summary>
+    /// Until the peer has taken a snapshot, if one was asked for, and has everything that is in the log by now: a key that
+    /// is written to each partition of the log at last has arrived.
+    /// </summary>
+    private async Task SettledAsync(string tree, ILattice old, ILattice peer)
     {
         if (_wire.Reseeds.ContainsKey(tree))
             await UntilAsync(() => Task.FromResult(_wire.Settled.ContainsKey(tree)), "the peer to be on the log again");
-        await Task.Delay(TimeSpan.FromSeconds(1));
+
+        string[] last = [.. Enumerable.Range(0, 1000).Select(static i => $"last-{i}")
+            .DistinctBy(static key => WalPartitionHash.Compute(key, LatticeOptions.DefaultWalPartitions))];
+        Assert.That(last, Has.Length.EqualTo(LatticeOptions.DefaultWalPartitions), "precondition: a key for each partition");
+        foreach (var key in last)
+        {
+            if (Declared[(OldSite, tree)] == LatticeMergeMode.OrSet)
+                await old.OrSet(key).AddAsync([9], "w1");
+            else
+                await old.GCounter(key).IncrementAsync("w1", 1);
+        }
+
+        foreach (var key in last)
+            await UntilAsync(async () => await peer.GetAsync(key) is not null, "the peer to have what was written last to a partition");
     }
 
     public enum How { OneKey, Range, Batch, AnotherCluster }

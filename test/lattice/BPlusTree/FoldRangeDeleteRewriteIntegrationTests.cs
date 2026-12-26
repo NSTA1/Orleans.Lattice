@@ -714,7 +714,10 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
         }
     }
 
-    /// <summary>Holds an atomic batch before its commit is recorded, when every shard has prepared it.</summary>
+    /// <summary>
+    /// Holds an atomic batch before it is decided, when every shard has prepared it. If it can span several trees, that is
+    /// before the coordinator hears that a tree has: it decides then, and tells the registry of it afterwards.
+    /// </summary>
     private sealed class BatchHold : IOutgoingGrainCallFilter
     {
         private static bool _armed;
@@ -738,13 +741,18 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
 
         public async Task Invoke(IOutgoingGrainCallContext context)
         {
-            if (Volatile.Read(ref _armed) && context.MethodName == nameof(ITxRegistryGrain.MarkCommittedAsync))
+            var holdsAnswer = context.MethodName == nameof(IAtomicWriteGrain.PrepareForCoordinatorAsync);
+            if (holdsAnswer)
+                await context.Invoke();
+
+            if (Volatile.Read(ref _armed) && (holdsAnswer || context.MethodName == nameof(ITxRegistryGrain.MarkCommittedAsync)))
             {
                 _prepared.TrySetResult();
                 await _released.Task.WaitAsync(Limit);
             }
 
-            await context.Invoke();
+            if (!holdsAnswer)
+                await context.Invoke();
         }
     }
 
