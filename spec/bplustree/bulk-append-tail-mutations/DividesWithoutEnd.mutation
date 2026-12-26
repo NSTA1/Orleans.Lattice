@@ -6,12 +6,12 @@ SUMMARY: a division counts twice, and there are more than the model allows
 PERTURBS: EndDivision
 
 --- FIND
-    /\ open # NoDivision
-    /\ Ended
-    /\ UNCHANGED <<parent, made, append, acked, crashes>>
+    /\ Born(l)
+    /\ Ended(l)
+    /\ UNCHANGED <<opened, parent, made, append, acked, crashes>>
 --- REPLACE
-    /\ open # NoDivision
-    /\ Ended
+    /\ Born(l)
+    /\ Ended(l)
     /\ made' = made + 1
-    /\ UNCHANGED <<parent, append, acked, crashes>>
+    /\ UNCHANGED <<opened, parent, append, acked, crashes>>
 --- END

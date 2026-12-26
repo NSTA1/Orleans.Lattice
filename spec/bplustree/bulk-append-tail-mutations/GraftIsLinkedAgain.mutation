@@ -7,9 +7,9 @@ PERTURBS: Enter
 
 --- FIND
     /\ other' = FALSE
-    /\ UNCHANGED <<chain, owing, open, made, tail, sep, crashes>>
+    /\ UNCHANGED <<opened, chain, owing, open, made, tail, sep, crashes>>
 --- REPLACE
     /\ other' = FALSE
     /\ next' = [next EXCEPT ![graft] = Added]
-    /\ UNCHANGED <<start, end, rows, owing, open, made, tail, sep, crashes>>
+    /\ UNCHANGED <<opened, start, end, rows, owing, open, made, tail, sep, crashes>>
 --- END

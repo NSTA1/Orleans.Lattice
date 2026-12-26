@@ -18,7 +18,7 @@ step' = "narrow"
 --- END
 
 --- FIND
-Refuses(l) == next[l] \notin {None, Added} \/ open.leaf = l
+Refuses(l) == next[l] \notin {None, Added} \/ open[l] # NoDivision
 --- REPLACE
 Refuses(l) == FALSE
 --- END

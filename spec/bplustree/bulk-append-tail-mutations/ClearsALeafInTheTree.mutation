@@ -1,0 +1,14 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: ClearsALeafInTheTree
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the new leaf is cleared although the append found it in the tree
+PERTURBS: Merge
+
+--- FIND
+IF step = "giveup"
+       THEN /\ rows'
+--- REPLACE
+IF TRUE
+       THEN /\ rows'
+--- END

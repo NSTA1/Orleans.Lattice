@@ -1,5 +1,5 @@
 # Pairs with ReadFindsEveryKey.
-MODULE: WriteIgnoresTheRange
+MODULE: ClientWriteIgnoresTheRange
 TARGET: ReadFindsEveryKey
 CLASS: Invariant
 SUMMARY: the leaf the parent names stores the key, also above its range

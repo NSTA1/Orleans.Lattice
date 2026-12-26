@@ -8,8 +8,8 @@ PERTURBS: Deliver
 --- FIND
     /\ rows' = Given(graft)
     /\ step' = "enter"
-    /\ UNCHANGED <<start, end, next,
+    /\ UNCHANGED <<opened, start, end, next,
 --- REPLACE
     /\ step' = "enter"
-    /\ UNCHANGED <<start, end, next, rows,
+    /\ UNCHANGED <<opened, start, end, next, rows,
 --- END

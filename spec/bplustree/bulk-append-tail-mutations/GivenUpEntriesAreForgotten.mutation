@@ -6,7 +6,7 @@ SUMMARY: the append is acknowledged after its graft was given up, and its entrie
 PERTURBS: Merge
 
 --- FIND
-rows' = [l \in Leaves |-> rows[l] \cup {k \in Brought : Dest(Route(k), k) = l}]
+rows' = [Written EXCEPT ![Added] = {}]
 --- REPLACE
-UNCHANGED rows
+rows' = [rows EXCEPT ![Added] = {}]
 --- END

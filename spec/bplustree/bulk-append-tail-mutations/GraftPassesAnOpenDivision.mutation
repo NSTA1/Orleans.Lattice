@@ -1,0 +1,11 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: GraftPassesAnOpenDivision
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: the append goes on to a new half whose division has not ended
+
+--- FIND
+Waits(l) == open[l] # NoDivision
+--- REPLACE
+Waits(l) == open[l] # NoDivision /\ ~Born(l)
+--- END

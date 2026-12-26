@@ -399,7 +399,7 @@
         "tlc": true,
         "tiers": ["deterministic"],
         "includeCategories": ["TlcShardLeafDivision"],
-        "note": "Every base, variant and mutation of the modules of a leaf's division (DivisionReads, DivisionTransfer, DivisionTurns, RebuildDivision, ResumedDivision, SecondDivision) and of FoldComparison and OfflineSnapshot, which read a shard while a leaf divides (epic #6938)."
+        "note": "Every base, variant and mutation of the modules of a leaf's division (BulkAppendTail, DivisionReads, DivisionTransfer, DivisionTurns, RebuildDivision, ResumedDivision, SecondDivision) and of FoldComparison and OfflineSnapshot, which read a shard while a leaf divides (epic #6938)."
       },
       {
         "shard": "formal-tlc-wal-leaf-position",

@@ -8,10 +8,10 @@ PERTURBS: Begin
 --- FIND
        THEN step' = "look" /\ other' \in BOOLEAN /\ UNCHANGED tail
        ELSE step' = "walk" /\ tail' = LastByTheParent /\ UNCHANGED other
-    /\ UNCHANGED <<chain, parent, owing, open, made, sep, graft, acked, crashes>>
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, graft, acked, crashes>>
 --- REPLACE
        THEN step' = "walk" /\ tail' = LastByTheParent /\ UNCHANGED other
        ELSE step' = "walk" /\ tail' = LastByTheParent /\ UNCHANGED other
     /\ graft' = None
-    /\ UNCHANGED <<chain, parent, owing, open, made, sep, acked, crashes>>
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, acked, crashes>>
 --- END

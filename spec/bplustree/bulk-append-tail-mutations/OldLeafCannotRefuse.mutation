@@ -5,7 +5,7 @@ CLASS: Invariant
 SUMMARY: the shard root looks before it attaches, and a leaf on v10.6.0 cannot refuse
 
 --- FIND
-Refuses(l) == next[l] \notin {None, Added} \/ open.leaf = l
+Refuses(l) == next[l] \notin {None, Added} \/ open[l] # NoDivision
 --- REPLACE
 Refuses(l) == FALSE
 --- END

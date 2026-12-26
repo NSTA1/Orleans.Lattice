@@ -1,0 +1,14 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: DropsRowsOfAnUnfinishedAppend
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: a leaf drops the rows above its range without asking whether an append is unfinished
+PERTURBS: FirstCount
+
+--- FIND
+    /\ opened = l
+    /\ graft = None
+
+--- REPLACE
+    /\ opened = l
+--- END

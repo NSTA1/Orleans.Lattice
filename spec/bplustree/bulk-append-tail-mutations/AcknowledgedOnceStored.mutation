@@ -8,10 +8,10 @@ PERTURBS: Store
 --- FIND
     /\ graft' = tail
     /\ step' = "look"
-    /\ UNCHANGED <<chain, parent, owing, open, made, tail, sep, other, acked, crashes>>
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, tail, sep, other, acked, crashes>>
 --- REPLACE
     /\ graft' = tail
     /\ step' = "look"
     /\ acked' = acked \cup Brought
-    /\ UNCHANGED <<chain, parent, owing, open, made, tail, sep, other, crashes>>
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, tail, sep, other, crashes>>
 --- END

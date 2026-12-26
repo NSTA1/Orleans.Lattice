@@ -1,0 +1,11 @@
+# Pairs with ReadFindsEveryKey. The rule before #7084.
+MODULE: NewHalfDoesNotWait
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: a new half divides before the division that made it has ended, and a late row ends up where no read looks
+
+--- FIND
+MayDivide(l) == MakerHasEnded(l) /\ (l = Added => Attached)
+--- REPLACE
+MayDivide(l) == l = Added => Attached
+--- END

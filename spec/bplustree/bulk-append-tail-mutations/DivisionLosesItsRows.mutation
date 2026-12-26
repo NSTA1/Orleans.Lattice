@@ -5,7 +5,7 @@ CLASS: Invariant
 SUMMARY: the old half drops the upper rows, and the new one does not get them
 
 --- FIND
-rows' = [rows EXCEPT ![d.half] = up, ![d.leaf] = @ \ up]
+rows' = [rows EXCEPT ![d.half] = Moved(l), ![l] = @ \ Moved(l)]
 --- REPLACE
-rows' = [rows EXCEPT ![d.leaf] = @ \ up]
+rows' = [rows EXCEPT ![l] = @ \ Moved(l)]
 --- END

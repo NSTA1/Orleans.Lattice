@@ -5,7 +5,7 @@ CLASS: Invariant
 SUMMARY: a leaf whose division has begun and not ended does not refuse
 
 --- FIND
-\/ open.leaf = l
+\/ open[l] # NoDivision
 --- REPLACE
 \/ FALSE
 --- END

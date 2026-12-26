@@ -12,7 +12,7 @@ PERTURBS: LinkRefused
     /\ step' = "idle"
     /\ tail' = Old
     /\ other' = FALSE
-    /\ UNCHANGED <<chain, parent, owing, open, made, sep, graft, acked>>
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, graft, acked>>
 --- REPLACE
     /\ owing # {}
     /\ crashes < MaxCrashes
@@ -21,5 +21,5 @@ PERTURBS: LinkRefused
     /\ tail' = Old
     /\ other' = FALSE
     /\ acked' = acked \cup Brought
-    /\ UNCHANGED <<chain, parent, owing, open, made, sep, graft>>
+    /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, graft>>
 --- END

@@ -1,0 +1,15 @@
+# Pairs with TypeOK.
+MODULE: BearsWithoutEnd
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: the birth of a half counts as another division
+PERTURBS: BearHalf
+
+--- FIND
+    /\ Birth(l)
+    /\ UNCHANGED <<opened, parent, made, append, acked, crashes>>
+--- REPLACE
+    /\ Birth(l)
+    /\ made' = made + 1
+    /\ UNCHANGED <<opened, parent, append, acked, crashes>>
+--- END
