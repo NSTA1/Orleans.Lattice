@@ -431,6 +431,11 @@ internal sealed partial class BPlusLeafGrain
             return false;
         }
 
+        if (await MayBeUnattachedAsync())
+        {
+            return false;
+        }
+
         var splits = 0;
         while (splits < MaxByteOverflowSplitsPerPass
                && IsLeafOverCapacity(maxLeafKeys, maxLeafBytes))

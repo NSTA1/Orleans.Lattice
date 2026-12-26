@@ -7,11 +7,12 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 public partial class BPlusLeafGrainTests
 {
     /// <summary>A leaf from "m" on, over its byte limit, and what the leaf before it says.</summary>
-    private static async Task<DeferredWorkLeaf> LeafOverItsLimitAsync(Func<DeferredWorkLeaf, LeafPrevChainLink> before)
+    private static async Task<DeferredWorkLeaf> LeafOverItsLimitAsync(Func<DeferredWorkLeaf, LeafPrevChainLink> before, Func<DescentVerdict>? tree = null)
     {
         var leaf = new DeferredWorkLeaf { WritesLog = true, Timers = [] };
         leaf.EditRow(row => (row.LowKeyInclusive, row.PrevSibling) = ("m", GrainId.Create("leaf", Guid.NewGuid().ToString("N"))));
         leaf.Sibling.GetKeyRangeAndPrevSiblingAsync().Returns(_ => before(leaf));
+        leaf.ShardRoot.GetDescentVerdictAsync(leaf.Id, "m").Returns(_ => tree?.Invoke() ?? DescentVerdict.Reachable);
         await leaf.ActivateAsync();
         foreach (var n in Enumerable.Range(0, 8)) await leaf.Grain.SetAsync($"m{n}", new byte[400]);
         leaf.MaxLeafBytes = 2048;

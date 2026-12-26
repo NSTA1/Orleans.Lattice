@@ -196,7 +196,7 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task Leaf_that_divides_while_it_hears_its_birth_positions_skips_no_record([Values] bool undecidedBatch)
     {
-        var born = new DeferredWorkLeaf { Unborn = true, WritesLog = true, DetectsTrim = true, MaxLeafBytes = 1024 };
+        var born = new DeferredWorkLeaf { Unborn = true, WritesLog = true, DetectsTrim = true, MaxLeafBytes = 1024, Timers = [] };
         var pair = new DividingPair(born);
         born.OnSave = _ => LeafSnapshotSaveOutcome.Kept;
         await pair.Donor.ActivateAsync();
@@ -215,8 +215,9 @@ public partial class BPlusLeafGrainTests
         var second = new List<SiblingInitialization>();
         born.Sibling.InitializeSiblingAsync(Arg.Do<SiblingInitialization>(second.Add)).Returns(Task.CompletedTask);
 
-        // It is told that the donor has ended, or it would wait for that (issue #7084).
+        // It is told that the donor has ended and that the tree leads to it, or it would wait for that (issues #7084, #7095).
         born.Sibling.GetKeyRangeAndPrevSiblingAsync().Returns(new LeafPrevChainLink { DividedInto = born.Id });
+        born.ShardRoot.GetDescentVerdictAsync(born.Id, Arg.Any<string?>()).Returns(DescentVerdict.Reachable);
 
         await pair.DivideAsync();
 
