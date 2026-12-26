@@ -1,0 +1,16 @@
+# Pairs with ScanShowsNoOldValue. The donor's answer is lost, and the saga goes on as if the
+# donor had reported nothing. So the survivor gets a value that the donor has replaced (#7002).
+MODULE: ScanShowsNoOldValueFoldLostAnswerNotAskedAgain
+TARGET: ScanShowsNoOldValue
+CLASS: Invariant
+SUMMARY: a shard whose answer was lost counts as told, so its report of a newer row never arrives
+PERTURBS: TerminalAnswerLost
+
+--- FIND
+    /\ told' = {}
+    /\ plan' = [NoPlan EXCEPT !.again = TRUE, !.base = plan.to]
+--- REPLACE
+\* MUTATION: the saga goes on without the answer.
+    /\ told' = told \cup {s}
+    /\ plan' = [plan EXCEPT !.again = TRUE]
+--- END

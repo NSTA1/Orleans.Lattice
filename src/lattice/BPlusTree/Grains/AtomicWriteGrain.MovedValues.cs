@@ -10,6 +10,11 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// was told of the commit without the value. The broadcast sends the value there before it counts
 /// the batch as delivered.
 /// </para>
+/// <para>
+/// A value that the asked shard has a newer row for is not sent on. The move brings that row, and until then a
+/// scan would show the batch's value (issue #7002). So a shard that is about to own a key is told of the commit only
+/// when the others have answered. It must not be told before without the value: it could become the owner in between.
+/// </para>
 /// </summary>
 internal sealed partial class AtomicWriteGrain
 {
@@ -100,6 +105,7 @@ internal sealed partial class AtomicWriteGrain
     {
         private readonly List<(string Tree, int Shard, IReadOnlyDictionary<string, byte[]> Values)> _stored = [];
         private Dictionary<(string Tree, int Shard), Dictionary<string, byte[]>>? _moved;
+        private HashSet<string>? _replaced;
 
         public ShardMap Map => map;
 
@@ -113,6 +119,8 @@ internal sealed partial class AtomicWriteGrain
         {
             if (answer.IsStored) _stored.Add((tree, shard, values));
             if (answer.SlotTargets is not { } targets) return;
+            if (answer.ReplacedKeys is { } replaced)
+                (_replaced ??= new(StringComparer.Ordinal)).UnionWith(replaced);
             foreach (var (key, value) in values)
             {
                 if (targets.TryGetValue(ShardMap.GetVirtualSlot(key, map.VirtualShardCount), out var target))
@@ -155,8 +163,15 @@ internal sealed partial class AtomicWriteGrain
             return moved.Count == 0 ? null : moved;
         }
 
+        /// <summary><paramref name="values"/> without those that a shard has reported a newer row for.</summary>
+        public Dictionary<string, byte[]> WithoutReplaced(Dictionary<string, byte[]> values) =>
+            _replaced is { } replaced && values.Keys.Any(replaced.Contains)
+                ? new(values.Where(value => !replaced.Contains(value.Key)), StringComparer.Ordinal)
+                : values;
+
         private void Add(string tree, int shard, string key, byte[] value)
         {
+            if (_replaced?.Contains(key) == true) return;
             _moved ??= [];
             if (!_moved.TryGetValue((tree, shard), out var values))
                 _moved[(tree, shard)] = values = new Dictionary<string, byte[]>(StringComparer.Ordinal);

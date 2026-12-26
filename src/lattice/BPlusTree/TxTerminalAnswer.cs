@@ -22,4 +22,11 @@ internal sealed record TxTerminalAnswer
     /// <see langword="null"/> when it keeps all of them.
     /// </summary>
     [Id(2)] public Dictionary<int, int>? SlotTargets { get; init; }
+
+    /// <summary>
+    /// The keys in <see cref="SlotTargets"/>' slots that were written or deleted here after the batch had prepared them.
+    /// The move takes the newer row along, so the receiver is not sent the batch's value (issue #7002).
+    /// <see langword="null"/> when there are none, and from a shard that does not know the question.
+    /// </summary>
+    [Id(3)] public List<string>? ReplacedKeys { get; init; }
 }

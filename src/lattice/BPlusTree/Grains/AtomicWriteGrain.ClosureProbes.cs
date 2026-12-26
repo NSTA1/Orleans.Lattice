@@ -103,7 +103,8 @@ internal sealed partial class AtomicWriteGrain
     /// given. A shard that neither owns a key nor is about to gets no value for it: it would
     /// store a row that nothing removes and a scan returns (issue #6991).
     /// </summary>
-    private void AddReceivedBackstops(
+    /// <returns>The shards that are about to own a key, or <see langword="null"/> when there are none or it is not known.</returns>
+    private HashSet<int>? AddReceivedBackstops(
         Dictionary<int, Dictionary<string, byte[]>> perShard, ShardMap map, SplitForwardClosure closure)
     {
         if (closure.SlotTargets is null)
@@ -124,12 +125,13 @@ internal sealed partial class AtomicWriteGrain
                 perShard[shardIndex] = whole;
             }
 
-            return;
+            return null;
         }
 
         if (closure.SlotTargets.Count == 0)
-            return;
+            return null;
 
+        HashSet<int>? receivers = null;
         foreach (var entry in state.State.Entries)
         {
             var slot = ShardMap.GetVirtualSlot(entry.Key, map.VirtualShardCount);
@@ -138,8 +140,11 @@ internal sealed partial class AtomicWriteGrain
                 if (!perShard.TryGetValue(receiver, out var values))
                     perShard[receiver] = values = new Dictionary<string, byte[]>(StringComparer.Ordinal);
                 values[entry.Key] = entry.Value;
+                (receivers ??= []).Add(receiver);
             }
         }
+
+        return receivers;
     }
 
     /// <summary>

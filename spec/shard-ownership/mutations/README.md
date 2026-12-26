@@ -247,6 +247,11 @@ generates exactly that cfg.
 | [`NoKeyLostFoldSecondMergeKeepsNewerRow`](../mutations-fold/NoKeyLostFoldSecondMergeKeepsNewerRow.mutation) | `NoKeyLost` | Invariant | none (edits `DonorDeleted`) | a tombstone on the donor that is older than the survivor's row does not count as a delete, and the second of two folds in a row brings the deleted key back |
 | [`NoKeyLostFoldAnyPrepareProtectsTheOldRow`](../mutations-fold/NoKeyLostFoldAnyPrepareProtectsTheOldRow.mutation) | `NoKeyLost` | Invariant | none (edits `DonorDeleted`) | **reproduces production before #6991 was fixed**: a prepare on the donor protects an old row of the survivor, and a deleted key is back once the batch aborts |
 | [`NoKeyLostFoldSagaSendsNoValues`](../mutations-fold/NoKeyLostFoldSagaSendsNoValues.mutation) | `NoKeyLost` | Invariant | `SagaAnnounce` | the terminal carries no fallback values, so a prepare its leaf has lost is gone |
+| [`ScanShowsNoOldValueFoldReplacedValueSentOn`](../mutations-fold/ScanShowsNoOldValueFoldReplacedValueSentOn.mutation) | `ScanShowsNoOldValue` | Invariant | none (edits `Newer`) | **reproduces production before #7002 was fixed**: the survivor is sent a value that the donor has already replaced |
+| [`ScanShowsNoOldValueFoldSurvivorNotToldLast`](../mutations-fold/ScanShowsNoOldValueFoldSurvivorNotToldLast.mutation) | `ScanShowsNoOldValue` | Invariant | none (edits `TerminalArrives`) | the survivor is told of the commit without waiting for the donor's answer |
+| [`ScanShowsNoOldValueFoldLostAnswerNotAskedAgain`](../mutations-fold/ScanShowsNoOldValueFoldLostAnswerNotAskedAgain.mutation) | `ScanShowsNoOldValue` | Invariant | `TerminalAnswerLost` | a shard whose answer was lost counts as told, so its report of a newer row never arrives |
+| [`AtomicOnOwnerFoldSurvivorToldWithoutValue`](../mutations-fold/AtomicOnOwnerFoldSurvivorToldWithoutValue.mutation) | `AtomicOnOwner` | Invariant | none (edits `FallbackKeys`) | the survivor learns of the commit before it gets the value, and becomes the owner in between |
+
 ## Inventory: ShardOwnershipAdmission
 
 | Mutation | Target | Class | Perturbs | What it breaks |

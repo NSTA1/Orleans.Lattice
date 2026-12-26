@@ -1866,8 +1866,10 @@ internal sealed partial class AtomicWriteGrain(
         // A shard the map does not name yet - the target of a migration that has
         // not swapped - gets the keys it is about to own, in case its prepared
         // bucket was dropped (sweep failure, drain race, a leaf restart).
-        if (perShardCommitted is not null)
-            AddReceivedBackstops(perShardCommitted, backstopMap!, closure);
+        // Such a shard is told last, when the owner has said which keys it has a newer row for (issue #7002).
+        var toldLast = perShardCommitted is null ? null : AddReceivedBackstops(perShardCommitted, backstopMap!, closure);
+        if (toldLast?.IsSupersetOf(state.State.TouchedShards) == true)
+            toldLast = null;
 
         // Where every shard can say what it passes on, each one that is sent values also says
         // where they belong now (issue #6991).
@@ -1885,10 +1887,23 @@ internal sealed partial class AtomicWriteGrain(
         var pending = new List<Task<WalRecord?>>(state.State.TouchedShards.Count);
         foreach (var shardIndex in state.State.TouchedShards)
         {
+            if (toldLast?.Contains(shardIndex) == true)
+                continue;
             IReadOnlyDictionary<string, byte[]>? subset = null;
             if (perShardCommitted is not null && perShardCommitted.TryGetValue(shardIndex, out var bucket))
                 subset = bucket;
             pending.Add(MarkOneShardAsync(physicalTreeId, shardIndex, transactionId, committed, subset, passMap, deliveries));
+        }
+
+        if (toldLast is not null)
+        {
+            await Task.WhenAll(pending);
+            foreach (var shardIndex in toldLast)
+            {
+                var values = perShardCommitted![shardIndex];
+                pending.Add(MarkOneShardAsync(
+                    physicalTreeId, shardIndex, transactionId, committed, deliveries?.WithoutReplaced(values) ?? values, passMap, deliveries));
+            }
         }
 
         var initialRecords = await Task.WhenAll(pending);
@@ -1987,7 +2002,7 @@ internal sealed partial class AtomicWriteGrain(
                 {
                     IReadOnlyDictionary<string, byte[]>? subset = null;
                     if (perShardCommitted is not null && perShardCommitted.TryGetValue(shardIndex, out var existing))
-                        subset = existing;
+                        subset = deliveries?.WithoutReplaced(existing) ?? existing;
                     latePending.Add(MarkOneShardAsync(physicalTreeId, shardIndex, transactionId, committed, subset, deliveries: deliveries));
                 }
                 var lateRecords = await Task.WhenAll(latePending);

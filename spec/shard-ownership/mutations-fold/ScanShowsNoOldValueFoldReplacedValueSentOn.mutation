@@ -1,0 +1,14 @@
+# Regression check for #7002. The donor does not say that it has a newer row for a key, so the
+# survivor gets the batch's value of a key that was deleted before the fold opened, and a scan
+# shows it until the fold has copied the delete.
+MODULE: ScanShowsNoOldValueFoldReplacedValueSentOn
+TARGET: ScanShowsNoOldValue
+CLASS: Invariant
+SUMMARY: reproduces production before #7002 was fixed: the survivor is sent a value that the donor has already replaced
+
+--- FIND
+    {k \in plan.val[s] : Names(s, k) # {} /\ ~retired[s] /\ Stamp(row'[s][k]) > Stamp(SagaOf(k))}
+--- REPLACE
+\* MUTATION: no shard reports a newer row.
+    {}
+--- END
