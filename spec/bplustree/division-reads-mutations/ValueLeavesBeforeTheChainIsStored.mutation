@@ -1,0 +1,11 @@
+# Pairs with AcknowledgedKeyNeverAbsent. A donor that is lost then comes back without the pointer and without the value.
+MODULE: ValueLeavesBeforeTheChainIsStored
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: a value goes to the sibling as soon as the donor's chain pointer names it in memory, before the pointer is stored
+
+--- FIND
+Left == phase = "narrowed" \/ (phase = "intent" /\ chainDur /\ drow = 0)
+--- REPLACE
+Left == phase = "narrowed" \/ (phase = "intent" /\ chained /\ drow = 0) \* MUTATION
+--- END

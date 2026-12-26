@@ -23,7 +23,9 @@ A batch that is settled hands the leaf its value, and no division waits for that
 while the value waits for its log record. The leaf then has to look again whether it still
 declares the key, and sends the value to the key's new leaf (#7041). While the division is still running,
 the leaf declares the key although its row may have moved. A late value that is older than that row must not be
-stored here, or reads would find it first, so it goes to the new leaf too (#7047).
+stored here, or reads would find it first, so it goes to the new leaf too (#7047). It may do so only once the
+leaf's stored row names the new leaf: a leaf that is lost before would come back without the value and without
+knowing whom to ask.
 
 A batch that is not settled yet stays out of sight. Production took a key for absent while a batch
 held a prepared value of it, so a `GetOrSet` or a create-only `SetIfVersion` beside an open batch
@@ -110,7 +112,7 @@ is shared and replay looks at the key and never at who appended the record.
 | `AbortSettles(reached)` | An abort drops the prepared value, or goes to the leaf that does not hold it | `BPlusLeafGrain.ApplyTxAbort`. | Yes: `BPlusLeafGrainTests.Materialiser_terminal_abort_drops_pending_tx_without_visible_writes`. |
 | `SettleArrives` | A batch is settled, and its value goes to the leaf that declares the key | `BPlusLeafGrain.ApplyTxTerminalAsync`. | Yes: `BPlusLeafGrainTests.ApplyTxTerminalAsync_backstop_whose_key_moves_during_its_append_goes_to_the_owner`. |
 | `SettleLogs` | The value is logged there | The append in `BPlusLeafGrain.ApplyTxTerminalAsync`. | Yes: `BPlusLeafGrainTests.ApplyTxTerminalAsync_backstop_whose_key_moves_during_its_append_goes_to_the_owner`. |
-| `SettleLands` | The leaf looks again whether the key is still here, and stores the value or sets it aside | `BPlusLeafGrain.StoreAdmittedEntry`, through `BPlusLeafGrain.TryResolveStoreTarget`. | Yes: `BPlusLeafGrainTests.ApplyTxTerminalAsync_backstop_whose_key_moves_during_its_append_goes_to_the_owner` and `BPlusLeafGrainTests.Late_older_write_does_not_hide_the_newer_row_that_a_division_has_moved`. |
+| `SettleLands` | The leaf looks again whether the key is still here, and stores the value or sets it aside | `BPlusLeafGrain.StoreAdmittedEntry`, through `BPlusLeafGrain.TryResolveStoreTarget`. | Yes: `BPlusLeafGrainTests.ApplyTxTerminalAsync_backstop_whose_key_moves_during_its_append_goes_to_the_owner`, `BPlusLeafGrainTests.Late_older_write_does_not_hide_the_newer_row_that_a_division_has_moved` and `BPlusLeafGrainTests.Late_write_is_still_read_when_its_leaf_is_lost_before_it_has_stored_the_new_leaf_in_its_chain`. |
 | `SettleForwarded` | The new leaf stores the value, unless its row is newer | The same call on the new leaf. | Yes: `BPlusLeafGrainTests.ApplyTxTerminalAsync_backstop_whose_key_moves_during_its_append_is_taken_once`. |
 | `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock | Not applicable: a modelling device with no production step. | Not applicable |
 

@@ -112,15 +112,23 @@ internal sealed partial class BPlusLeafGrain
     /// Whether this leaf declares <paramref name="key"/> and has no row of it because a division in flight
     /// may have moved it. A value stored here now could be older than that row, and a read would find it
     /// here first. A key that never had a row looks the same; its new leaf takes it as well.
+    /// <para>
+    /// Not before this leaf's stored row names the new leaf: no row has moved until then, and if this leaf is
+    /// lost first, it opens again without knowing whom to ask for the key.
+    /// </para>
     /// </summary>
     private bool HasLeftDuringDivision(string key, out GrainId target)
     {
         target = default;
         return HasInterruptedSplit
+            && !_isStoringDivisionLink
             && DeclaresKey(key)
             && !Cache.TryPeekRow(key, out _, out _)
             && TryResolveMovedReadTarget(key, out target);
     }
+
+    /// <summary>The chain names the new leaf of a division in memory, and the row that says so is being written.</summary>
+    private bool _isStoringDivisionLink;
 
     /// <summary>
     /// Whether <paramref name="pivot"/> may be used to divide this leaf, via the

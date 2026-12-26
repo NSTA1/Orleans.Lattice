@@ -168,6 +168,59 @@ public partial class BPlusLeafGrainTests
         Assert.That(await pair.Old.GetAsync(key), Is.EqualTo(new byte[] { 2 }));
     }
 
+    /// <summary>
+    /// The new leaf is born, but the old one is lost before it has stored that its chain names it. When it opens
+    /// again it asks nobody for the key. So no value may have left it by then, although its snapshot
+    /// covers the record. Found by the model DivisionReads.
+    /// </summary>
+    [Test]
+    public async Task Late_write_is_still_read_when_its_leaf_is_lost_before_it_has_stored_the_new_leaf_in_its_chain()
+    {
+        var pair = new DividingPair();
+        var (old, born) = (pair.Donor, pair.Born);
+        old.Sibling.MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>())
+            .Returns(call => born.Grain.MergeManyAsync(call.ArgAt<Dictionary<string, LwwValue<byte[]>>>(0), call.ArgAt<bool>(1)));
+        old.Sibling.GetAsync(Arg.Any<string>()).Returns(call => born.Grain.GetAsync(call.ArgAt<string>(0)));
+        await pair.WriteAsync();
+
+        Task Held(Func<Task> write, out TaskCompletionSource letGo)
+        {
+            letGo = old.Writer!.HoldAppends = new();
+            var writing = write();
+            old.Writer.HoldAppends = null;
+            return writing;
+        }
+
+        // The division waits for the earlier write, and lets the late one in meanwhile.
+        var earlier = Held(() => old.Grain.SetAsync("a0", [1]), out var earlierGoes);
+        var dividing = old.Grain.SetAsync("a1", new byte[4096]);
+        var late = Held(() => old.Grain.SetAsync("m99", [2]), out var lateGoes);
+        Assert.That((dividing.IsCompleted, old.Row.SplitInFlight), Is.EqualTo((false, false)), "precondition: the division waits");
+        var (lateWasDone, isKept) = (false, false);
+        old.OnRowWrite = () =>
+        {
+            if (old.State.State is not { SplitInFlight: true, NextSibling: not null })
+                return;
+            old.OnRowWrite = null;
+            lateGoes.SetResult();
+            lateWasDone = late.IsCompletedSuccessfully;
+            isKept = old.Grain.EntriesForTest.ContainsKey("m99") && !born.Grain.EntriesForTest.ContainsKey("m99");
+            old.Grain.CaptureSnapshotAsync().GetAwaiter().GetResult();
+            old.Crash();
+            throw new IOException("the silo is gone");
+        };
+        earlierGoes.SetResult();
+        await earlier;
+        await Assert.ThatAsync(() => dividing, Throws.InstanceOf<IOException>());
+        Assert.That((lateWasDone, old.Row.SplitInFlight, old.Row.NextSibling), Is.EqualTo((true, true, (GrainId?)null)),
+            "precondition: the late write was confirmed, and the stored row does not name the new leaf");
+        Assert.That(isKept, Is.True, "the snapshot has the value: after the loss only this leaf is asked for it");
+
+        await old.ActivateAsync();
+
+        Assert.That(await old.Grain.GetAsync("m99"), Is.EqualTo(new byte[] { 2 }));
+    }
+
     /// <summary>A counter whose row has moved with a newer change is not replaced by the late change alone.</summary>
     [Test]
     public async Task Late_counter_change_is_added_to_the_row_that_a_division_has_moved([Values] bool inBatch)
