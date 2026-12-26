@@ -1,3 +1,4 @@
+using System.Reflection;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using Orleans.Lattice.BPlusTree;
@@ -140,6 +141,127 @@ public partial class TreeResizeGrainTests
             .GetMirrorDestinationAsync().ThrowsAsync(new TimeoutException("silo leaving"));
 
         Assert.That(await grain.HoldsShardMigrationsAsync(), Is.True);
+    }
+
+    [Test]
+    public async Task HoldsShardMigrations_asks_the_shards_no_more_often_for_more_leaves()
+    {
+        // Issue #7083: every leaf of the resized copy asks, until the replaced copy is purged.
+        var (grain, state, _, grainFactory, _) = CreateGrain();
+        SeedCompletedResize(state, TreeId);
+        var first = grainFactory.GetGrain<IShardRootGrain>($"{TreeId}/0");
+        var answer = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.GetMirrorDestinationAsync().Returns(answer.Task);
+
+        var together = Enumerable.Range(0, 50).Select(_ => grain.HoldsShardMigrationsAsync()).ToArray();
+        answer.SetResult(HoldResizedTreeId);
+        Assert.That(await Task.WhenAll(together), Is.All.True);
+        for (var leaf = 0; leaf < 50; leaf++)
+            Assert.That(await grain.HoldsShardMigrationsAsync(), Is.True);
+
+        await first.Received(1).GetMirrorDestinationAsync();
+        await grainFactory.GetGrain<IShardRootGrain>($"{TreeId}/1").DidNotReceive().GetMirrorDestinationAsync();
+    }
+
+    [Test]
+    public async Task HoldsShardMigrations_asks_again_once_a_kept_answer_is_old_and_never_keeps_a_no()
+    {
+        var (grain, state, _, grainFactory, _) = CreateGrain();
+        SeedCompletedResize(state, TreeId);
+        StubMirror(grainFactory, TreeId, 0, HoldResizedTreeId);
+        StubMirror(grainFactory, TreeId, 1, null);
+        grain.MirrorAnswerLifetime = TimeSpan.Zero;
+        Assert.That(await grain.HoldsShardMigrationsAsync(), Is.True);
+
+        StubMirror(grainFactory, TreeId, 0, null);
+        Assert.That(await grain.HoldsShardMigrationsAsync(), Is.False, "the purge released the hold");
+
+        StubMirror(grainFactory, TreeId, 1, HoldResizedTreeId);
+        Assert.That(await grain.HoldsShardMigrationsAsync(), Is.True);
+    }
+
+    [Test]
+    public async Task HoldsShardMigrations_does_not_carry_an_answer_over_to_another_resize()
+    {
+        var (grain, state, _, grainFactory, _) = CreateGrain();
+        SeedCompletedResize(state, TreeId);
+        StubMirror(grainFactory, TreeId, 0, HoldResizedTreeId);
+        Assert.That(await grain.HoldsShardMigrationsAsync(), Is.True);
+
+        SeedCompletedResize(state, HoldResizedTreeId);
+        state.State.SnapshotTreeId = $"{TreeId}/resized/next";
+        grain.GetType().GetField("_durableResize", BindingFlags.Instance | BindingFlags.NonPublic)!.SetValue(grain, null); // as once stored
+        StubMirror(grainFactory, HoldResizedTreeId, 0, null);
+        StubMirror(grainFactory, HoldResizedTreeId, 1, null);
+
+        Assert.That(await grain.HoldsShardMigrationsAsync(), Is.False);
+    }
+
+    [Test]
+    public async Task HoldsShardMigrations_leaves_one_call_in_the_queue_of_a_shard_that_does_not_answer()
+    {
+        var (grain, state, _, grainFactory, _) = CreateGrain();
+        SeedCompletedResize(state, TreeId);
+        var first = grainFactory.GetGrain<IShardRootGrain>($"{TreeId}/0");
+        first.GetMirrorDestinationAsync().Returns(new TaskCompletionSource<string?>().Task);
+        grain.MirrorAnswerLifetime = TimeSpan.Zero;
+        grain.MirrorProbeTimeout = TimeSpan.FromMilliseconds(50);
+
+        Assert.That(await grain.HoldsShardMigrationsAsync(), Is.True, "nothing was established");
+        Assert.That(await grain.HoldsShardMigrationsAsync(), Is.True, "nothing was established");
+
+        await first.Received(1).GetMirrorDestinationAsync();
+    }
+
+    [Test]
+    public async Task HoldsShardMigrations_waits_one_limit_for_all_silent_shards_together()
+    {
+        var (grain, state, _, grainFactory, _) = CreateGrain();
+        SeedCompletedResize(state, TreeId);
+        state.State.ShardIndices = [0, 1, 2];
+        StubMirror(grainFactory, TreeId, 0, null);
+        foreach (var silent in new[] { 1, 2 })
+            grainFactory.GetGrain<IShardRootGrain>($"{TreeId}/{silent}").GetMirrorDestinationAsync().Returns(new TaskCompletionSource<string?>().Task);
+        grain.MirrorAnswerLifetime = TimeSpan.Zero;
+        grain.MirrorProbeTimeout = TimeSpan.FromMilliseconds(200);
+
+        for (var question = 1; question <= 2; question++)
+        {
+            Assert.That(await grain.HoldsShardMigrationsAsync(), Is.True, "nothing was established");
+
+            // Waiting for one silent shard after the other would not have asked the last one yet,
+            // and the second question takes up the calls that are still waiting.
+            foreach (var silent in new[] { 1, 2 })
+                await grainFactory.GetGrain<IShardRootGrain>($"{TreeId}/{silent}").Received(1).GetMirrorDestinationAsync();
+        }
+    }
+
+    [Test]
+    public async Task HoldsShardMigrations_asks_the_shards_after_the_first_side_by_side()
+    {
+        var (grain, state, _, grainFactory, _) = CreateGrain();
+        SeedCompletedResize(state, TreeId);
+        state.State.ShardIndices = [0, 1, 2, 3];
+        StubMirror(grainFactory, TreeId, 0, null);
+        var answers = new List<TaskCompletionSource<string?>>();
+        var allAsked = new TaskCompletionSource();
+        foreach (var index in new[] { 1, 2, 3 })
+        {
+            grainFactory.GetGrain<IShardRootGrain>($"{TreeId}/{index}").GetMirrorDestinationAsync().Returns(_ =>
+            {
+                answers.Add(new());
+                if (answers.Count == 3) allAsked.SetResult();
+                return answers[^1].Task;
+            });
+        }
+
+        grain.MirrorProbeTimeout = TimeSpan.FromMinutes(5);
+        var question = grain.HoldsShardMigrationsAsync();
+        await allAsked.Task.WaitAsync(TimeSpan.FromSeconds(30));
+        Assert.That(question.IsCompleted, Is.False, "all are asked before any has answered");
+
+        foreach (var answer in answers) answer.SetResult(null);
+        Assert.That(await question, Is.False);
     }
 
     [Test]

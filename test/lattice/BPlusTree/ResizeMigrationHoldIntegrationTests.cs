@@ -100,7 +100,7 @@ public class ResizeMigrationHoldIntegrationTests
         await _cluster.GrainFactory.GetGrain<ITreeDeletionGrain>(treeId).PurgePhysicalAsync();
 
         await AssertReplacedCopyMirrorsNowhereAsync(treeId, treeId);
-        Assert.That(await resize.HoldsShardMigrationsAsync(), Is.False, "the purge must release the hold");
+        Assert.That(resize.HoldsShardMigrationsAsync, Is.False.After(10_000, 200), "the purge must release the hold");
         await SplitAndVerifyAsync(treeId, tree, expected);
     }
 
@@ -124,7 +124,7 @@ public class ResizeMigrationHoldIntegrationTests
 
         Assert.That(await Registry.GetEntryAsync(firstCopy), Is.Null, "precondition: the purge unregistered the copy");
         await AssertReplacedCopyMirrorsNowhereAsync(firstCopy, treeId);
-        Assert.That(await resize.HoldsShardMigrationsAsync(), Is.False, "the purge must release the hold");
+        Assert.That(resize.HoldsShardMigrationsAsync, Is.False.After(10_000, 200), "the purge must release the hold");
         await SplitAndVerifyAsync(treeId, tree, expected);
     }
 
