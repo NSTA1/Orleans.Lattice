@@ -1,0 +1,14 @@
+# Pairs with TakesEffectOnce.
+MODULE: EarlierIncreaseStays
+TARGET: TakesEffectOnce
+CLASS: Invariant
+SUMMARY: the delete removes a later increase and leaves an earlier one
+PERTURBS: DeleteIt
+
+--- FIND
+THEN [row EXCEPT ![serving] = Tomb(last + 1)] ELSE row
+--- REPLACE
+THEN [row EXCEPT ![serving] = \* MUTATION
+                                        LET one == {c \in @.has : c > before /\ \A x \in @.has : x > before => c <= x}
+                                        IN  IF one = {} THEN Tomb(last + 1) ELSE [ts |-> last + 1, on |-> stamp, has |-> one, all |-> stamp]] ELSE row
+--- END

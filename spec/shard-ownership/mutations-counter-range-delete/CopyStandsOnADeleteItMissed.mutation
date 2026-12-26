@@ -1,0 +1,12 @@
+# Pairs with DeletedAmountIsGone.
+MODULE: CopyStandsOnADeleteItMissed
+TARGET: DeletedAmountIsGone
+CLASS: Invariant
+SUMMARY: a copy that arrives after the delete is taken for one that came after it
+BOUNDS: CopyIsWalked = TRUE
+
+--- FIND
+!.on = on, !.all = b.on]
+--- REPLACE
+!.on = on, !.all = on] \* MUTATION
+--- END

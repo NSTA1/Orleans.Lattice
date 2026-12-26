@@ -194,6 +194,7 @@ whole log.
   `SnapshotProjectionFolder.ApplyTombstoneReap`, `LatticeOptions.TombstoneGracePeriod`.
 - **A range delete on its way.** It takes its stamp first and reaches a shard later. An increase that is
   made there in between has a newer stamp, and the delete then leaves the older amounts as well (#7033).
+  The router deletes such a counter with a call of its own, which [`CounterRangeDelete`](RefinementCounterRangeDelete.md) has.
   The model lets no increase happen on a shard while a range delete is on its way to it. A copy can land
   there: a joined row is only as new as its parts.
   Production symbols: `BPlusLeafGrain.TryJoinMigratedCrdtRow`.

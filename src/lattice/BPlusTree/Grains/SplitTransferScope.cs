@@ -19,12 +19,13 @@ internal static class SplitTransferScope
     private const string KindsKey = "lattice.split.transfer.kinds";
     private const string TreeKindKey = "lattice.split.transfer.tree-kind";
     private const string CopiesKey = "lattice.split.transfer.copies";
+    private const string StandOnlyOnKey = "lattice.split.transfer.stand-only-on";
 
     /// <summary>
     /// Every key of this scope. <see cref="LatticeCapabilityStrippingCallFilter"/> removes them from an external
     /// client's call, so a new key belongs here (issue #7137).
     /// </summary>
-    internal static readonly string[] Keys = [ContextKey, DeletesKey, DeletesUnknownUpToKey, KindsKey, TreeKindKey, CopiesKey];
+    internal static readonly string[] Keys = [ContextKey, DeletesKey, DeletesUnknownUpToKey, KindsKey, TreeKindKey, CopiesKey, StandOnlyOnKey];
 
     /// <summary>What a donor says about the rows it transfers (issue #7080). One of an earlier build says nothing.</summary>
     /// <param name="DeletesUnderRows">The newest delete it knows under each row that stands on one.</param>
@@ -32,12 +33,14 @@ internal static class SplitTransferScope
     /// <param name="Kinds">The kind of each row it knows one of, where that is not the whole tree's.</param>
     /// <param name="TreeKind">The kind the whole tree is declared for, if it is.</param>
     /// <param name="CopiesUnderRows">The newest copy from another shard in each CRDT row that holds one, by the stamp it was sent with (issue #7088).</param>
+    /// <param name="StandOnlyOn">For each row that holds a copy which stands on an older delete than <paramref name="DeletesUnderRows"/> says: that delete (issue #7033).</param>
     internal readonly record struct Notes(
         Dictionary<string, HybridLogicalClock>? DeletesUnderRows,
         HybridLogicalClock? DeletesUnknownUpTo,
         Dictionary<string, LatticeMergeMode>? Kinds,
         LatticeMergeMode? TreeKind = null,
-        Dictionary<string, HybridLogicalClock>? CopiesUnderRows = null)
+        Dictionary<string, HybridLogicalClock>? CopiesUnderRows = null,
+        Dictionary<string, HybridLogicalClock>? StandOnlyOn = null)
     {
         /// <summary>The kind of CRDT value <paramref name="key"/> holds; <see langword="null"/> for a plain value and when the donor did not say.</summary>
         internal LatticeMergeMode? KindOf(string key) =>
@@ -52,6 +55,7 @@ internal static class SplitTransferScope
             DeletesUnderRows = Pick(DeletesUnderRows, rows),
             Kinds = Pick(Kinds, rows),
             CopiesUnderRows = Pick(CopiesUnderRows, rows),
+            StandOnlyOn = Pick(StandOnlyOn, rows),
         };
 
         private static Dictionary<string, T>? Pick<T>(Dictionary<string, T>? of, Dictionary<string, LwwValue<byte[]>> rows)
@@ -84,7 +88,8 @@ internal static class SplitTransferScope
             RequestContext.Get(DeletesUnknownUpToKey) as HybridLogicalClock?,
             RequestContext.Get(KindsKey) as Dictionary<string, LatticeMergeMode>,
             RequestContext.Get(TreeKindKey) as LatticeMergeMode?,
-            RequestContext.Get(CopiesKey) as Dictionary<string, HybridLogicalClock>);
+            RequestContext.Get(CopiesKey) as Dictionary<string, HybridLogicalClock>,
+            RequestContext.Get(StandOnlyOnKey) as Dictionary<string, HybridLogicalClock>);
         RemoveNotes();
         return notes;
     }
@@ -96,6 +101,7 @@ internal static class SplitTransferScope
         RequestContext.Remove(KindsKey);
         RequestContext.Remove(TreeKindKey);
         RequestContext.Remove(CopiesKey);
+        RequestContext.Remove(StandOnlyOnKey);
     }
 
     /// <summary>Whether the call in flight is a split donor's transfer.</summary>
@@ -110,6 +116,7 @@ internal static class SplitTransferScope
         if (notes.DeletesUnknownUpTo is { } unknownUpTo) RequestContext.Set(DeletesUnknownUpToKey, unknownUpTo);
         if (notes.Kinds is { } kinds) RequestContext.Set(KindsKey, kinds);
         if (notes.CopiesUnderRows is { } copies) RequestContext.Set(CopiesKey, copies);
+        if (notes.StandOnlyOn is { } standOnlyOn) RequestContext.Set(StandOnlyOnKey, standOnlyOn);
         if (notes.TreeKind is { } treeKind) RequestContext.Set(TreeKindKey, treeKind);
         try
         {

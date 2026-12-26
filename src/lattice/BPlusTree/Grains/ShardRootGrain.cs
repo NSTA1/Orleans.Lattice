@@ -2359,6 +2359,9 @@ internal sealed partial class ShardRootGrain(
             DeleteRangeBoundedCoreAsync(startInclusive, endExclusive, predicate, scan, ticket.Generation > 0 ? ticket : null));
     }
 
+    /// <summary>How many counters a batch of a range delete reports before it stops at the next leaf (#7033).</summary>
+    internal const int MaxNewerCrdtKeysPerPage = 256;
+
     private async Task<ShardRangeDeletePage> DeleteRangeBoundedCoreAsync(
         string startInclusive,
         string endExclusive,
@@ -2413,6 +2416,7 @@ internal sealed partial class ShardRootGrain(
         var totalWritten = 0;
         SortedDictionary<int, int>? frozenSlots = null;
         List<string>? matchedKeys = predicate is null ? null : [];
+        List<string>? newerCrdtKeys = null;
         // Work bound (issue 1956). Releasing this non-reentrant shard between
         // batches does NOT weaken any documented guarantee: LatticeGrain
         // already fans this out to every physical shard in parallel with no
@@ -2499,6 +2503,8 @@ internal sealed partial class ShardRootGrain(
                 await MarkLeafDirtyAsync(leafId);
             if (matchedKeys is not null && result.MatchedKeys is { Count: > 0 })
                 matchedKeys.AddRange(result.MatchedKeys);
+            if (predicate is null && result.NewerCrdtKeys is { Count: > 0 } newer)
+                (newerCrdtKeys ??= []).AddRange(newer);
 
             // Link any leaf split the range delete caused (issue #3523); see
             // DeleteAsync. An older leaf never sets Split, so this is inert
@@ -2538,7 +2544,7 @@ internal sealed partial class ShardRootGrain(
             if (nextSibling is null)
                 break;
 
-            if (scan.Budget.ShouldYield()
+            if ((scan.Budget.ShouldYield() || newerCrdtKeys?.Count >= MaxNewerCrdtKeysPerPage)
                 && page.KeyRange.HighKeyExclusive is { } high
                 && string.CompareOrdinal(high, startInclusive) > 0
                 && string.CompareOrdinal(high, endExclusive) < 0
@@ -2574,6 +2580,7 @@ internal sealed partial class ShardRootGrain(
             Deleted = totalDeleted,
             ResumeFromInclusive = resumeFrom,
             FrozenSlots = SealedSlotDeletes.From(state.State.SplitInProgress?.VirtualShardCount ?? 0, frozenSlots),
+            NewerCrdtKeys = newerCrdtKeys,
         };
     }
 

@@ -68,7 +68,7 @@ and its mutations as the record each module took its own from.
 | `WalHandOffFence` | 6 | 1 | 37 | 48 | 42 | 8,826 |
 | `WalRangeDeleteWindow` | 5 | 0 | 25 | 29 | 28 | 53,317 |
 | `WalReopenPastGap` | 6 | 2 | 17 | 19 | 23 | 556,109 |
-| `WalDeleteOrder` | 4 | 0 | 18 | 33 | 20 | 207,807 |
+| `WalDeleteOrder` | 4 | 0 | 22 | 39 | 24 | 207,807 |
 | `WalCarriedPrepares` | 5 | 0 | 12 | 19 | 15 | 2,724,664 |
 | `WalBirthPosition` | 7 | 0 | 20 | 40 | 25 | 6,029,680 |
 | `WalDivisionPosition` | 3 | 2 | 10 | 19 | 13 | 1,097,664 |
@@ -105,7 +105,7 @@ find 4,680,662 (`Free`), 2,386,428 (`FreeKeyMove`), 3,562,343 (`FreeSplitHint`),
 (`FreeReforward`), 1,993,821 (`FreeChainEvict`), 3,045,174 (`FreeOrphanEvict`), 1,032,584
 (`FreeForwardIn`), 712,124 (`FreeEpochOnly`), 1,159,405 (`FreeSplitView`), 1,056,232
 (`FreeOtherLinkRaise`), 8,791 (`FreeKeyFilter`) and 24,397 (`FreeReportFetch`).
-`WalDeleteOrder`'s variants find 1,213,481 (`Batches`), 69,352 (`Copies`), 1,148,847 (`Elsewhere`), 35,271 (`LateEnds`), 93,368 (`OldRecord`), 330,914 (`OldSnapshot`) and
+`WalDeleteOrder`'s variants find 1,213,481 (`Batches`), 69,352 (`Copies`), 1,148,847 (`Elsewhere`), 35,271 (`LateEnds`), 93,368 (`OldRecord`), 330,914 (`OldSnapshot`), 450,882 (`OnTheWay`) and
 1,525,833 (`RouterStamp`) distinct states.
 `WalCarriedPrepares`'s `Two` variant finds 1,756,108.
 `WalBulkSwitch` searches to depth 31, and its `Skip` variant finds 650,328 distinct
@@ -209,7 +209,7 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | [`reopen-past-gap-mutations/`](reopen-past-gap-mutations/) | One or more deliberate defects per property and per action of `WalReopenPastGap`. |
 | [`ReopenPastGapRefinement.md`](ReopenPastGapRefinement.md) | `WalReopenPastGap` mapped to production. |
 | `WalDeleteOrder.tla` / `.cfg` / `.manifest.json` | The delete order module, its TLC model and its manifest. |
-| `WalDeleteOrder.Batches.cfg` / `.Copies.cfg` / `.Elsewhere.cfg` / `.LateEnds.cfg` / `.OldRecord.cfg` / `.OldSnapshot.cfg` / `.RouterStamp.cfg` | The same with batches, with a prepare that a shard split logs a second time, with values and range deletes from another shard or region, with batches that reads show before their end arrives, with a range delete that v10.6.0 has logged, with a snapshot of an older build, and with deletes that bring an older stamp along. |
+| `WalDeleteOrder.Batches.cfg` / `.Copies.cfg` / `.Elsewhere.cfg` / `.LateEnds.cfg` / `.OldRecord.cfg` / `.OldSnapshot.cfg` / `.OnTheWay.cfg` / `.RouterStamp.cfg` | The same with batches, with a prepare that a shard split logs a second time, with values and range deletes from another shard or region, with batches that reads show before their end arrives, with a range delete that v10.6.0 has logged, with a snapshot of an older build, with a range delete that is on its way while the counter changes, and with deletes that bring an older stamp along. |
 | [`delete-order-mutations/`](delete-order-mutations/) | One or more deliberate defects per property and per action of `WalDeleteOrder`. |
 | [`DeleteOrderRefinement.md`](DeleteOrderRefinement.md) | `WalDeleteOrder` mapped to production. |
 | `WalCarriedPrepares.tla` / `.cfg` / `.manifest.json` | The carried prepares module, its TLC model and its manifest. |
@@ -741,14 +741,14 @@ that claims less than its rows hold, and a running leaf may read records again.
 | #7027 | A new key written while a range delete was being logged was gone after an opening. **Fixed**: the record names the keys the delete found, and this is none of them. | `RecordNamesTheWholeRange` |
 | #7046, #7057 | A value with an older stamp came after a range delete that had not found the key. The leaf showed it, and an opening or the next reading of the log removed it, or the other way round. **Fixed** by the same rule. | `RecordNamesTheWholeRange`, `NamedKeyNeedsARow` |
 | #7136 | A read showed the value of a batch before its end had reached the leaf, and a delete that came then left it. **Fixed**: a delete first applies the batches that are decided. | `DeleteDoesNotAskHowABatchEnded` |
+| #7033 | A counter that was changed while a range delete was on its way kept the deleted amount, and an opening could show another one than the leaf. **Fixed**: the leaf leaves such a counter alone and reports it, and the router deletes it. | `NewerCounterIsNotReported`, `ReportIsDropped`, `OlderRowGoesBesideANewerChange`, `CounterIsDeletedAfterTheCallerGaveUp` |
 | #7036 | Of two changes logged at the same time one was lost. **Fixed**: a change is added to what the row holds when it lands. | `ChangeIsAddedToWhatItRead`, `OlderChangeLosesInTheLog` |
 | #7036 | After that fix, a change that had been deleted since came back when the leaf read it again. **Fixed** before release: the leaf keeps the newest delete under each row, also in its snapshot. | `DeletedChangeIsReadAgain`, `SnapshotDoesNotSayWhatWasDeleted`, `OldSnapshotIsTrusted` |
 
 ### What it covers, and what it does not
 
 It covers one leaf and one log partition. Batches are checked without a snapshot, because together
-they show a known issue (#7044). A delete that is older than a change being logged is left out: there
-the leaf and an opening can differ, a known issue as well (#7033). Of what comes from a split, a
+they show a known issue (#7044). Of what comes from a split, a
 merge or another cluster it covers plain values and range deletes; the refinement note says more.
 
 ```powershell

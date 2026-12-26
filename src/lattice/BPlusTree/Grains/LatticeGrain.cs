@@ -3774,8 +3774,8 @@ internal sealed partial class LatticeGrain(
     private Task<int> DeleteRangeAsyncOuter(string startInclusive, string endExclusive, LatticePredicateNode? predicate, CancellationToken cancellationToken)
     {
         return RetryOnStaleRoutingAsync(
-            (self: this, startInclusive, endExclusive, predicate, cancellationToken),
-            static args => args.self.DeleteRangeAsyncCore(args.startInclusive, args.endExclusive, args.predicate, args.cancellationToken),
+            (self: this, startInclusive, endExclusive, predicate, deadline: RangeDeleteDeadline(), cancellationToken),
+            static args => args.self.DeleteRangeAsyncCore(args.startInclusive, args.endExclusive, args.predicate, args.deadline, args.cancellationToken),
             cancellationToken);
     }
 
@@ -3785,7 +3785,7 @@ internal sealed partial class LatticeGrain(
     /// delete checks its routing against the registry and walks the owners of every slot that
     /// moved, under the same stamp, until nothing has (#6962).
     /// </summary>
-    private async Task<int> DeleteRangeAsyncCore(string startInclusive, string endExclusive, LatticePredicateNode? predicate, CancellationToken cancellationToken)
+    private async Task<int> DeleteRangeAsyncCore(string startInclusive, string endExclusive, LatticePredicateNode? predicate, long deadline, CancellationToken cancellationToken)
     {
         var routing = await GetRoutingAsync();
         cancellationToken.ThrowIfCancellationRequested();
@@ -3827,6 +3827,10 @@ internal sealed partial class LatticeGrain(
             (routing, stamp) = await IssueRangeDeleteStampAsync(routing, startInclusive, endExclusive, cancellationToken);
         }
 
+        // A stamp that comes from outside can belong to a delete that ended long ago, in another region or under the
+        // same idempotency key, and what has been added to a counter since then must stay. A counter need not match
+        // a predicate any more by the time it is deleted.
+        var newerUntil = pinned is null && predicate is null ? deadline : (long?)null;
         var shards = routing.Map.GetPhysicalShardIndices();
         var total = 0;
         var reissues = 0;
@@ -3835,6 +3839,7 @@ internal sealed partial class LatticeGrain(
         while (true)
         {
             var passDeleted = 0;
+            var newerDeleted = 0;
             List<FrozenSlotReport>? frozen = null;
 
             // Epic #5605, member 2: fence each pass at the tree before any shard appends.
@@ -3857,10 +3862,11 @@ internal sealed partial class LatticeGrain(
                     using (pinned is null ? LatticeFreshStampContext.Begin() : NoOpDisposable.Instance)
                     {
                         (walks, refusal) = await DeleteRangeFanOutAsync(
-                            routing.PhysicalTreeId, shards, startInclusive, endExclusive, predicate, ticket, cancellationToken);
+                            routing.PhysicalTreeId, shards, startInclusive, endExclusive, predicate, ticket, routing.Map, newerUntil, cancellationToken);
                     }
 
                     passDeleted += walks.Deleted;
+                    newerDeleted += walks.NewerDeleted;
                     if (walks.Frozen is not null)
                     {
                         (frozen ??= []).AddRange(walks.Frozen);
@@ -3897,7 +3903,7 @@ internal sealed partial class LatticeGrain(
 
             // A frozen slot's keys were reported apart by its old owner. Whichever of the two
             // shards still finds them live, they are the same keys: count them once (#6963).
-            total += Math.Max(passDeleted, carried);
+            total += Math.Max(passDeleted, carried) + newerDeleted;
             carried = FrozenDeletes(routing, frozen);
             firstWalksEnded ??= System.Diagnostics.Stopwatch.GetTimestamp();
             var current = await ConfirmRoutingAsync(routing, cancellationToken);
@@ -3920,6 +3926,10 @@ internal sealed partial class LatticeGrain(
     /// </summary>
     internal static readonly TimeSpan FallbackRangeDeleteIntentDeadline = TimeSpan.FromMinutes(5);
 
+    /// <summary>The UTC ticks by which the caller of a range delete that arrives now is taken to have given up.</summary>
+    private long RangeDeleteDeadline() =>
+        SagaDecisionDeadline() is var deadline and not 0 ? deadline : DateTime.UtcNow.Add(FallbackRangeDeleteIntentDeadline).Ticks;
+
     /// <summary>
     /// Opens a range-delete intent at the tree's fence (epic #5605, member 2), or
     /// returns <see langword="null"/> when the append-fence gate is closed or the open
@@ -3939,11 +3949,7 @@ internal sealed partial class LatticeGrain(
         }
 
         var intentId = Guid.NewGuid();
-        var deadline = SagaDecisionDeadline();
-        if (deadline == 0)
-        {
-            deadline = DateTime.UtcNow.Add(FallbackRangeDeleteIntentDeadline).Ticks;
-        }
+        var deadline = RangeDeleteDeadline();
 
         try
         {
@@ -4033,6 +4039,8 @@ internal sealed partial class LatticeGrain(
         string endExclusive,
         LatticePredicateNode? predicate,
         RangeDeleteFenceTicket? ticket,
+        ShardMap map,
+        long? newerUntil,
         CancellationToken cancellationToken)
     {
 
@@ -4050,7 +4058,7 @@ internal sealed partial class LatticeGrain(
         for (int i = 0; i < physicalShards.Count; i++)
         {
             var shard = GetShardGrainByIndex(physicalTreeId, physicalShards[i]);
-            tasks[i] = DrainShardRangeDeleteAsync(shard, startInclusive, endExclusive, predicate, ticket, cancellationToken);
+            tasks[i] = DrainShardRangeDeleteAsync(shard, startInclusive, endExclusive, predicate, ticket, newerUntil is null ? null : new(map, physicalShards[i], newerUntil.Value), cancellationToken);
         }
 
         try
@@ -4065,6 +4073,7 @@ internal sealed partial class LatticeGrain(
         cancellationToken.ThrowIfCancellationRequested();
 
         var total = 0;
+        var newerDeleted = 0;
         List<FrozenSlotReport>? frozen = null;
         WalStampBelowFloorException? refusal = null;
         for (int i = 0; i < tasks.Length; i++)
@@ -4073,6 +4082,7 @@ internal sealed partial class LatticeGrain(
             if (task.IsCompletedSuccessfully)
             {
                 total += task.Result.Deleted;
+                newerDeleted += task.Result.NewerDeleted;
                 AddFrozen(physicalShards[i], task.Result.Frozen, ref frozen);
                 continue;
             }
@@ -4088,7 +4098,7 @@ internal sealed partial class LatticeGrain(
             await task;
         }
 
-        return (new RangeDeleteWalks(total, frozen), refusal);
+        return (new RangeDeleteWalks(total, frozen, newerDeleted), refusal);
     }
 
     /// <summary>
@@ -4103,9 +4113,11 @@ internal sealed partial class LatticeGrain(
         string endExclusive,
         LatticePredicateNode? predicate,
         RangeDeleteFenceTicket? ticket,
+        NewerCrdtKeyDeletes? newerKeys,
         CancellationToken cancellationToken)
     {
         var total = 0;
+        var newerDeleted = 0;
         List<SealedSlotDeletes>? frozen = null;
         var from = startInclusive;
         while (true)
@@ -4133,7 +4145,7 @@ internal sealed partial class LatticeGrain(
             {
                 // Issue #4586: carry what this shard already deleted, so the
                 // re-issued walk's count adds only the remainder.
-                throw new RangeDeleteRefusedException(total, refusal);
+                throw new RangeDeleteRefusedException(total + newerDeleted, refusal);
             }
 
             total += page.Deleted;
@@ -4142,16 +4154,99 @@ internal sealed partial class LatticeGrain(
                 (frozen ??= []).Add(met);
             }
 
+            if (newerKeys is { } allowed && page.NewerCrdtKeys is { Count: > 0 } newer)
+            {
+                var (deleted, moved) = await DeleteNewerCrdtKeysAsync(shard, newer, allowed);
+                newerDeleted += deleted;
+                if (moved is not null)
+                {
+                    (frozen ??= []).Add(moved);
+                }
+            }
+
             if (page.ResumeFromInclusive is not { } next)
-                return new ShardRangeDeleteWalk(total, frozen);
+                return new ShardRangeDeleteWalk(total, frozen, newerDeleted);
 
             // The shard guarantees a strictly advancing resume key, but assert
             // it here too: a non-advancing cursor would spin this loop forever
             // against a shard from a build with a different notion of progress.
             if (string.CompareOrdinal(next, from) <= 0)
-                return new ShardRangeDeleteWalk(total, frozen);
+                return new ShardRangeDeleteWalk(total, frozen, newerDeleted);
 
             from = next;
+        }
+    }
+
+    /// <summary>How many counters of one shard a range delete removes at a time.</summary>
+    private const int NewerCrdtKeyDeletesInFlight = 8;
+
+    /// <summary>
+    /// What a range delete needs to delete the counters that <paramref name="Shard"/> reports: the map it was routed
+    /// by, and the UTC ticks after which it may delete no more of them.
+    /// </summary>
+    private readonly record struct NewerCrdtKeyDeletes(ShardMap Map, int Shard, long Deadline);
+
+    /// <summary>
+    /// Deletes the CRDT rows that a range delete has met on <paramref name="shard"/> and left alone, because they were
+    /// changed after it had got its stamp, and hold what was in them before as well (issue #7033). Each delete is an
+    /// ordinary one with a stamp of its own, so every copy of the key gets it as it gets any other. The changes that it
+    /// removes were made while the range delete was running, so they count as before it.
+    /// <para>
+    /// A row in a slot that the map gives to another shard is a copy, as the surviving shard of a merge has them. It
+    /// is left to its owner: this shard would accept the delete, and stamp it by its own clock.
+    /// </para>
+    /// </summary>
+    /// <returns>
+    /// How many were deleted, and the slots of those that have moved. Such a key is not followed to its new shard: the
+    /// range delete visits that one, and it can tell what in its row came before the delete.
+    /// </returns>
+    /// <exception cref="TimeoutException">
+    /// The caller has given up by now, and what is added to a counter from then on has to stay.
+    /// </exception>
+    private static async Task<(int Deleted, SealedSlotDeletes? Moved)> DeleteNewerCrdtKeysAsync(
+        IShardRootGrain shard, IReadOnlyList<string> reported, NewerCrdtKeyDeletes allowed)
+    {
+        var slots = allowed.Map.VirtualShardCount;
+        List<string> keys = [.. reported.Where(key => allowed.Map.Slots[ShardMap.GetVirtualSlot(key, slots)] == allowed.Shard)];
+        var deleted = 0;
+        SortedDictionary<int, int>? moved = null;
+        using var ownStamps = LatticeHlcOverrideContext.With(null);
+        for (var i = 0; i < keys.Count; i += NewerCrdtKeyDeletesInFlight)
+        {
+            if (DateTime.UtcNow.Ticks >= allowed.Deadline)
+            {
+                throw new TimeoutException(
+                    "The range delete ran out of time. Some counters that were increased while it was running still hold what was in them before. Repeat it.");
+            }
+
+            var deletes = new Task<bool?>[Math.Min(NewerCrdtKeyDeletesInFlight, keys.Count - i)];
+            for (var j = 0; j < deletes.Length; j++)
+            {
+                deletes[j] = DeleteUnlessMovedAsync(keys[i + j]);
+            }
+
+            var existed = await Task.WhenAll(deletes);
+            for (var j = 0; j < existed.Length; j++)
+            {
+                if (existed[j] is null)
+                    (moved ??= []).TryAdd(ShardMap.GetVirtualSlot(keys[i + j], slots), 0);
+                else if (existed[j] == true)
+                    deleted++;
+            }
+        }
+
+        return (deleted, SealedSlotDeletes.From(slots, moved));
+
+        async Task<bool?> DeleteUnlessMovedAsync(string key)
+        {
+            try
+            {
+                return await shard.DeleteAsync(key);
+            }
+            catch (StaleShardRoutingException)
+            {
+                return null;
+            }
         }
     }
 

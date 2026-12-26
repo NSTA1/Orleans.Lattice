@@ -399,7 +399,7 @@ Arrive(i) ==
     /\ ~OnItsWay
     /\ LET t == call[i].ts
            found == Found(Keys, t)
-           newer == (Live(row["count"]) /\ row["count"].ts >= t /\ below < t) \/ NewerIsLogged(t)
+           newer == Live(row["count"]) /\ ((row["count"].ts >= t /\ below < t) \/ NewerIsLogged(t))
        IN  /\ call' = [call EXCEPT ![i] = [@ EXCEPT !.phase = IF found = {} THEN "done" ELSE "stamped",
                                                    !.covers = found, !.targets = found, !.left = newer,
                                                    !.open = IF found = {} THEN {} ELSE Undecided]]

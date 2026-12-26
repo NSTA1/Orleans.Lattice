@@ -88,6 +88,46 @@ internal sealed partial class BPlusLeafGrain
         public void Dispose() => changes?.Remove(key);
     }
 
+    /// <summary>CRDT changes and copies from their stamp until their row is stored.</summary>
+    private List<(string Key, HybridLogicalClock Stamp)>? _changesBeingLogged;
+
+    /// <summary>Call as a CRDT change is stamped. Dispose once its row is stored, and on every way out.</summary>
+    private ChangeBeingLogged BeginLoggingChange(string key, HybridLogicalClock stamp)
+    {
+        (_changesBeingLogged ??= []).Add((key, stamp));
+        return new(_changesBeingLogged, (key, stamp));
+    }
+
+    private readonly struct ChangeBeingLogged(List<(string Key, HybridLogicalClock Stamp)> changes, (string Key, HybridLogicalClock Stamp) change) : IDisposable
+    {
+        public void Dispose() => changes?.Remove(change);
+    }
+
+    /// <summary>
+    /// Whether a change of the CRDT row of <paramref name="key"/> is being logged that is newer than a delete which
+    /// brought <paramref name="delete"/> along (issue #7033). The delete then leaves the row alone, as it does once the
+    /// change has landed: an opening adds the change to the row it finds in the log, and the delete is older than both.
+    /// </summary>
+    private bool IsNewerChangeBeingLogged(string key, HybridLogicalClock delete)
+    {
+        for (var i = 0; i < (_changesBeingLogged?.Count ?? 0); i++)
+        {
+            if (_changesBeingLogged![i].Stamp > delete && _changesBeingLogged[i].Key == key)
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Whether a range delete stamped <paramref name="delete"/> leaves the row of <paramref name="key"/> alone although
+    /// it can hold what was there before the delete began (issue #7033). It does not if all that is in it is known to
+    /// have come after a delete at least as new. The leaf gives no stamp of its own: the router deletes the key.
+    /// </summary>
+    private bool OutlivesWithOlderAmounts(string key, in LwwValue<byte[]> row, HybridLogicalClock delete) =>
+        IsCrdtRow(key) && (row.Timestamp > delete || IsNewerChangeBeingLogged(key, delete))
+        && !((StandsOnlyOn(key) ?? NotedDeleteUnder(key)) >= delete);
+
     /// <summary>The end of a delete of <paramref name="key"/> that is being logged, or <see langword="null"/> when there is none.</summary>
     private Task? DeleteBeingLoggedOver(string key)
     {

@@ -1,0 +1,16 @@
+# Pairs with DeletedAmountIsGone. This is a gap the code has: see the note.
+MODULE: LeafOpensDuringAMerge
+TARGET: DeletedAmountIsGone
+CLASS: Invariant
+SUMMARY: a leaf opens during a merge and has lost its marks
+PERTURBS: Open
+BOUNDS: CopyIsWalked = TRUE
+
+--- FIND
+    /\ ~opened
+    /\ ~CopyIsWalked
+
+--- REPLACE
+    /\ ~opened \* MUTATION
+
+--- END

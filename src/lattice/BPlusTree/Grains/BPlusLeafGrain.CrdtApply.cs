@@ -449,6 +449,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         PublishVersionAdvance(stamp);
+        using var changeBeingLogged = batch is null ? BeginLoggingChange(key, stamp) : default;
         var buildsOnDelete = DeleteUnder(key, existing, stamp);
 
         // step 3 (path select) - the post-merge full-state re-serialisation is

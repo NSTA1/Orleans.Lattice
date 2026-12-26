@@ -152,6 +152,7 @@ internal sealed partial class BPlusLeafGrain
         Dictionary<string, HybridLogicalClock>? deletes = null;
         Dictionary<string, LatticeMergeMode>? kinds = null;
         Dictionary<string, HybridLogicalClock>? copies = null;
+        Dictionary<string, HybridLogicalClock>? standOnlyOn = null;
         foreach (var (key, row) in rows)
         {
             if (row.IsTombstone)
@@ -162,9 +163,11 @@ internal sealed partial class BPlusLeafGrain
                 (kinds ??= new(StringComparer.Ordinal))[key] = kind;
             if (CopyToName(key) is { } copy)
                 (copies ??= new(StringComparer.Ordinal))[key] = copy;
+            if (StandsOnlyOn(key) is { } older)
+                (standOnlyOn ??= new(StringComparer.Ordinal))[key] = older;
         }
 
-        return new(deletes, _deletesUnknownUpTo, kinds, IsCrdtTree ? ResolveMergeMode() : null, copies);
+        return new(deletes, _deletesUnknownUpTo, kinds, IsCrdtTree ? ResolveMergeMode() : null, copies, standOnlyOn);
     }
 
     /// <summary>What a copy of the one row says (see <see cref="LwwEntry.DeletedUpTo"/>).</summary>
@@ -229,10 +232,11 @@ internal sealed partial class BPlusLeafGrain
         var named = DeleteToName(key, row) is not null;
         var kind = KindOfItsOwn(key, plain) is not null;
         var copy = CopyToName(key) is not null;
-        if (!named && !kind && !copy)
+        var older = StandsOnlyOn(key) is not null;
+        if (!named && !kind && !copy && !older)
             return 0;
         var keyBytes = LeafEntryCache.EntryBytes(key, null);
-        return (named ? keyBytes + DeleteNoteBytes : 0) + (copy ? keyBytes + DeleteNoteBytes : 0) + (kind ? keyBytes + KindNoteBytes : 0);
+        return (named ? keyBytes + DeleteNoteBytes : 0) + (copy ? keyBytes + DeleteNoteBytes : 0) + (older ? keyBytes + DeleteNoteBytes : 0) + (kind ? keyBytes + KindNoteBytes : 0);
     }
 
     /// <summary>

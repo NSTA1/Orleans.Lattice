@@ -42,4 +42,11 @@ internal readonly record struct ShardRangeDeletePage
     /// complete: the new owner may not have the tombstones.
     /// </summary>
     [Id(2)] public SealedSlotDeletes? FrozenSlots { get; init; }
+
+    /// <summary>
+    /// The keys of this batch that the delete has left alone although they can hold something from before it
+    /// began (<see cref="RangeDeleteResult.NewerCrdtKeys"/>), or <see langword="null"/>. A delete whose stamp
+    /// is its caller's own ignores them, and so does one with a predicate (#7033).
+    /// </summary>
+    [Id(3)] public IReadOnlyList<string>? NewerCrdtKeys { get; init; }
 }

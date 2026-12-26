@@ -1,0 +1,13 @@
+# Pairs with SomeOrderExplains. The deleted amount is still there.
+MODULE: GivenUpDeleteCountsAsDone
+TARGET: SomeOrderExplains
+CLASS: Invariant
+SUMMARY: a caller who gives up is told that the counter is deleted
+PERTURBS: GiveUp
+BOUNDS: OnTheWay = TRUE, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+    /\ call' = [call EXCEPT ![i].quit = TRUE, ![i].at = n]
+--- REPLACE
+    /\ call' = [call EXCEPT ![i].left = FALSE] \* MUTATION
+--- END

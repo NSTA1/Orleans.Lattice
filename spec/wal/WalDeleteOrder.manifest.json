@@ -8,7 +8,7 @@
     "invariants": 4,
     "properties": 0,
     "actions": 22,
-    "mutations": 37,
+    "mutations": 39,
     "behaviourRows": 24,
     "distinctStates": 207807
   },

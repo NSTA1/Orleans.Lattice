@@ -1,0 +1,13 @@
+# Pairs with SomeOrderExplains. A value that was there before the delete stays.
+MODULE: RangeDeleteIsStampedTooLow
+TARGET: SomeOrderExplains
+CLASS: Invariant
+SUMMARY: a range delete gets a stamp that is older than what the leaf has
+PERTURBS: Pin
+BOUNDS: OnTheWay = TRUE, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+!.phase = "pinned", !.ts = Above4(clock)]
+--- REPLACE
+!.phase = "pinned", !.ts = 4] \* MUTATION
+--- END
