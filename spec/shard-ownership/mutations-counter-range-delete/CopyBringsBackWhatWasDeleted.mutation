@@ -1,0 +1,12 @@
+# Pairs with DeletedAmountIsGone.
+MODULE: CopyBringsBackWhatWasDeleted
+TARGET: DeletedAmountIsGone
+CLASS: Invariant
+SUMMARY: two rows are joined without a look at the deletes under them
+PERTURBS: Copy
+
+--- FIND
+{c \in a.has \cup b.has : ts[c] > on}
+--- REPLACE
+a.has \cup b.has
+--- END

@@ -1,0 +1,12 @@
+# Pairs with DeletedAmountIsGone. This is v10.6.0.
+MODULE: NewerCounterIsNotReported
+TARGET: DeletedAmountIsGone
+CLASS: Invariant
+SUMMARY: a newer counter is left alone and nobody is told
+PERTURBS: Visit
+
+--- FIND
+           newer == r.has # {} /\ r.ts > stamp /\ r.on < stamp
+--- REPLACE
+           newer == FALSE \* MUTATION
+--- END

@@ -1,0 +1,15 @@
+# Pairs with SomeOrderExplains. The delete succeeds for its caller all the same.
+MODULE: ReportIsDropped
+TARGET: SomeOrderExplains
+CLASS: Invariant
+SUMMARY: the router takes a counter off its list and does not delete it
+PERTURBS: Follow
+BOUNDS: OnTheWay = TRUE, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+           found == Found({"count"}, t)
+           later ==
+--- REPLACE
+           found == {} \* MUTATION
+           later ==
+--- END

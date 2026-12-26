@@ -1,0 +1,13 @@
+# Pairs with SomeOrderExplains. The deleted amount stays beside the new one.
+MODULE: NewerCounterIsNotReported
+TARGET: SomeOrderExplains
+CLASS: Invariant
+SUMMARY: a range delete leaves a newer counter alone and tells nobody
+PERTURBS: Arrive
+BOUNDS: OnTheWay = TRUE, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+           newer == (Live(row["count"]) /\ row["count"].ts >= t /\ below < t) \/ NewerIsLogged(t)
+--- REPLACE
+           newer == FALSE \* MUTATION
+--- END

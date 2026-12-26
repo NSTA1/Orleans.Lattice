@@ -1,0 +1,12 @@
+# Pairs with TakesEffectOnce.
+MODULE: ReadShowsTheCopy
+TARGET: TakesEffectOnce
+CLASS: Invariant
+SUMMARY: a read is served by the copy before the key has moved
+PERTURBS: Read
+
+--- FIND
+p.holds = row[serving].has}
+--- REPLACE
+p.holds = row["copy"].has}
+--- END

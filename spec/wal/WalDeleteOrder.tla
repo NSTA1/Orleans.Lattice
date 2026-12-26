@@ -2,7 +2,7 @@
 EXTENDS Integers, FiniteSets, Sequences
 
 \* Writes, deletes and a batch that overlap on one leaf, and what the leaf shows when it opens
-\* again (#7006, #7021, #7022, #7027, #7036, #7046, #7057, #7136).
+\* again (#7006, #7021, #7022, #7027, #7033, #7036, #7046, #7057, #7136).
 \*
 \* A leaf gives a call its stamp, waits until the call's record is in the log, and only then
 \* changes the row. Other calls run in between. The log does not say in which order the calls
@@ -20,6 +20,12 @@ EXTENDS Integers, FiniteSets, Sequences
 \* single deletes of these: it says nothing about a key it did not find, whatever arrives there later
 \* and however old its stamp is. A named key gets the delete's tombstone also where it has no row. A
 \* delete first applies the batches that are decided and whose end has not arrived yet.
+\*
+\* A range delete gets its stamp at the router and arrives later. A counter that was changed in between has
+\* a newer row, also with what was in it before the delete began. The delete leaves it alone and reports it,
+\* and the router deletes it with a call of its own (#7033). The same goes for a counter with a newer change
+\* that is still being logged. A row that is known to live on a delete at least as new is not reported: what
+\* it holds came later. If the caller has given up, the router deletes nothing more.
 \*
 \* A snapshot claims less than its rows hold, as a rule. An opening then reads records again that
 \* the rows have absorbed already, or that were absorbed and deleted since. A running leaf does the
@@ -41,6 +47,7 @@ CONSTANTS
     OldSnapshots,   \* TRUE: a snapshot does not say which deletes lie under its rows
     RouterStamps,   \* TRUE: a delete brings a stamp along that was given before it arrived
     Elsewhere,      \* TRUE: values and range deletes can also come from elsewhere
+    OnTheWay,       \* TRUE: a range delete gets its stamp first and arrives later
     LateEnds,       \* TRUE: a batch is decided, and reads show it, before its end arrives at the leaf
     OldRecord       \* TRUE: the log begins with a write and a range delete of v10.6.0
 
@@ -65,7 +72,9 @@ VARIABLES
     n,        \* the calls begun so far
     call,     \* per call: its kind, its phase, its stamp; the delete a change names (0: none);
               \* what a change read when it began; and for a delete the keys it found (targets),
-              \* those its record names (covers), and the batches it names (open)
+              \* those its record names (covers), and the batches it names (open). For a range delete also:
+              \* whether it has left a newer counter alone (left), the call that deletes that one (rest;
+              \* 0: none), whether its caller has given up (quit), and how many calls had begun by then (at)
     clock,    \* the leaf's clock
     row,      \* the leaf's rows
     recent,   \* the deletes the leaf remembers for writes that come late: stamp and keys
@@ -87,15 +96,16 @@ known == <<below, unsure>>
 vars == <<n, call, clock, row, recent, under, below, unsure, wal, commits, ended, reopens, extra>>
 
 NoCall == [kind |-> "none", phase |-> "new", ts |-> 0, on |-> 0, read |-> {}, covers |-> {},
-           targets |-> {}, open |-> {}]
+           targets |-> {}, open |-> {}, left |-> FALSE, rest |-> 0, quit |-> FALSE, at |-> 0]
 
 TypeOK ==
     /\ n \in 0..MaxCalls
     /\ \A i \in Calls :
           /\ call[i].kind \in Kinds \cup {"none"}
-          /\ call[i].phase \in {"new", "stamped", "logged", "prepared", "decided", "done", "lost"}
+          /\ call[i].phase \in {"new", "pinned", "stamped", "logged", "prepared", "decided", "done", "lost"}
           /\ call[i].covers \subseteq Keys /\ call[i].targets \subseteq Keys
-
+          /\ call[i].left \in BOOLEAN /\ call[i].quit \in BOOLEAN
+          /\ call[i].rest \in 0..n /\ call[i].at \in 0..n
           /\ call[i].open \subseteq Calls /\ call[i].read \subseteq Calls
           /\ i > n => call[i] = NoCall
     /\ \A k \in Keys : row[k].shows \subseteq 1..n /\ (row[k].deleted => row[k].shows = {})
@@ -114,6 +124,9 @@ InFlight(i) == call[i].phase \in {"stamped", "logged"}
 OnItsWay == \E i \in Calls : call[i].phase = "decided"
 Quiet == ~OnItsWay /\ \A i \in Calls : ~InFlight(i)
 Undecided == {i \in Calls : call[i].kind = "batch" /\ call[i].phase \in {"stamped", "logged", "prepared"}}
+
+\* The router still has to delete the counter that range delete i has left alone.
+Owed(i) == call[i].left /\ call[i].rest = 0 /\ ~call[i].quit
 
 \* The delete that a change made on row r has to name: the one the row holds or, if the key has no
 \* row, the newest remembered one, since an older change may be on its way that lands under it.
@@ -251,18 +264,20 @@ OpeningAgrees == (Quiet /\ ~OldSnapshots) => \A k \in Keys : Opened.row[k].shows
 NothingComesBack == Quiet => \A k \in Keys : Opened.row[k].shows \subseteq row[k].shows
 
 \* What a key shows is what some order of the calls gives that puts each call before those that
-\* began after it had ended.
+\* began after it had ended. A range delete that has left a counter alone is there for the plain key only:
+\* the call that follows it removes the counter. If its caller had given up, what began later comes later.
 Answered == {i \in Calls : call[i].phase \in {"decided", "done"}}
 Orders == {f \in [Answered -> 1..Cardinality(Answered)] :
               /\ \A i, j \in Answered : f[i] = f[j] => i = j
               /\ \A i, j \in Answered : <<i, j>> \in ended => f[i] < f[j]}
 Adds(k) == {i \in Answered : call[i].kind \in {"batch", IF k = "count" THEN "change" ELSE "put"}}
-Removes(k) == {i \in Answered : call[i].kind \in Deletes \cup {"old"} /\ k \in Covered(call[i].kind)}
+Removes(k) == {i \in Answered : /\ call[i].kind \in Deletes \cup {"old"} /\ k \in Covered(call[i].kind)
+                               /\ ~(k = "count" /\ call[i].left)}
 Result(k, f) ==
     LET left == {i \in Adds(k) : \A d \in Removes(k) : f[d] < f[i]}
     IN  IF k = "count" THEN left ELSE {i \in left : \A j \in left : f[j] <= f[i]}
 SomeOrderExplains ==
-    (Quiet /\ ~RouterStamps /\ ~OldSnapshots /\ ~Elsewhere) =>
+    (Quiet /\ ~RouterStamps /\ ~OldSnapshots /\ ~Elsewhere /\ \A i \in Calls : ~Owed(i)) =>
         \A k \in Keys : \E f \in Orders : Result(k, f) = row[k].shows
 
 \* What v10.6.0 has left: a change or a plain write, and a range delete, in either order in the log. If
@@ -301,10 +316,13 @@ Init ==
 
 BeingLogged(k) == {d \in Calls : InFlight(d) /\ call[d].kind \in Deletes /\ k \in Covered(call[d].kind)}
 
+\* The calls whose caller has an answer. That of a range delete comes after the call that follows it.
+Ended == {i \in Answered : \/ ~call[i].left \/ call[i].quit
+                           \/ (call[i].rest # 0 /\ call[call[i].rest].phase = "done")}
 Begin(c) ==
     /\ n' = n + 1
     /\ call' = [call EXCEPT ![n + 1] = c]
-    /\ ended' = ended \cup {<<i, n + 1>> : i \in Answered}
+    /\ ended' = ended \cup {<<i, n + 1>> : i \in Ended}
     /\ UNCHANGED <<row, known, wal, commits, reopens, extra>>
 
 \* A change waits while a delete of its key is being logged.
@@ -345,20 +363,71 @@ FromElsewhere(kind, t) ==
 
 DeleteStamps == IF RouterStamps THEN {8 * x + 4 : x \in 0..(clock \div 8)} ELSE {Next8(clock)}
 
-\* A delete that finds nothing ends at once. A row that is newer than its stamp counts as not found.
-\* One that is older than a change being logged does not arrive in this model: what the leaf shows can
-\* then change when it opens again, a known issue (#7033).
+\* A change of the counter that is newer than a delete stamped t is being logged. It has a delete under it
+\* that is newer still, or it is added to what the delete would remove.
+NewerIsLogged(t) ==
+    \E i \in Calls : call[i].kind = "change" /\ InFlight(i) /\ call[i].ts > t /\ call[i].on < t
+
+\* What a delete of these keys removes. A row that is newer than its stamp stays, and so does a counter with
+\* a newer change that is being logged: an opening would add that change to the row it finds in the log.
+Found(keys, t) ==
+    {k \in keys : Live(row[k]) /\ row[k].ts < t /\ ~(k = "count" /\ NewerIsLogged(t))}
+
+\* A delete that finds nothing ends at once.
 BeginDelete(kind, t) ==
     /\ n < MaxCalls
     /\ ~OnItsWay
-    /\ \A i \in Calls : call[i].kind = "change" /\ InFlight(i) => call[i].ts < t
-    /\ LET found == {k \in Covered(kind) : Live(row[k]) /\ row[k].ts < t}
+    /\ LET found == Found(Covered(kind), t)
        IN  IF found = {}
            THEN Begin([NoCall EXCEPT !.kind = kind, !.phase = "done"]) /\ UNCHANGED clock
            ELSE /\ Begin([NoCall EXCEPT !.kind = kind, !.phase = "stamped", !.ts = t,
                                         !.covers = found, !.targets = found, !.open = Undecided])
                 /\ clock' = Max(clock, t)
     /\ UNCHANGED <<recent, under>>
+
+\* The router stamps a range delete, above all that the leaf has then.
+Above4(t) == IF 8 * (t \div 8) + 4 > t THEN 8 * (t \div 8) + 4 ELSE 8 * (t \div 8) + 12
+Pin ==
+    /\ OnTheWay
+    /\ n < MaxCalls
+    /\ Begin([NoCall EXCEPT !.kind = "range", !.phase = "pinned", !.ts = Above4(clock)])
+    /\ UNCHANGED <<clock, recent, under>>
+
+\* It arrives. It reports a newer counter that may hold what was there before.
+Arrive(i) ==
+    /\ call[i].phase = "pinned"
+    /\ ~OnItsWay
+    /\ LET t == call[i].ts
+           found == Found(Keys, t)
+           newer == (Live(row["count"]) /\ row["count"].ts >= t /\ below < t) \/ NewerIsLogged(t)
+       IN  /\ call' = [call EXCEPT ![i] = [@ EXCEPT !.phase = IF found = {} THEN "done" ELSE "stamped",
+                                                   !.covers = found, !.targets = found, !.left = newer,
+                                                   !.open = IF found = {} THEN {} ELSE Undecided]]
+           /\ clock' = Max(clock, t)
+    /\ UNCHANGED <<n, row, recent, under, known, wal, commits, ended, reopens, extra>>
+
+\* The router deletes that counter with a call of its own, and not for a caller who has given up.
+Follow(i) ==
+    /\ call[i].phase = "done" /\ call[i].left /\ call[i].rest = 0
+    /\ ~call[i].quit
+    /\ n < MaxCalls
+    /\ LET t == Next8(clock)
+           found == Found({"count"}, t)
+           later == {j \in 1..n : call[i].quit /\ j > call[i].at}
+           c == IF found = {} THEN [NoCall EXCEPT !.kind = "delete", !.phase = "done"]
+                ELSE [NoCall EXCEPT !.kind = "delete", !.phase = "stamped", !.ts = t, !.covers = found,
+                                    !.targets = found, !.open = Undecided]
+       IN  /\ n' = n + 1
+           /\ call' = [call EXCEPT ![n + 1] = c, ![i].rest = n + 1]
+           /\ ended' = ended \cup {<<j, n + 1>> : j \in Ended \ later} \cup {<<n + 1, j>> : j \in later}
+           /\ clock' = IF found = {} THEN clock ELSE t
+    /\ UNCHANGED <<row, recent, under, known, wal, commits, reopens, extra>>
+
+\* The caller gives up, by a timeout.
+GiveUp(i) ==
+    /\ call[i].phase = "done" /\ Owed(i)
+    /\ call' = [call EXCEPT ![i].quit = TRUE, ![i].at = n]
+    /\ UNCHANGED <<n, clock, row, recent, under, known, wal, commits, ended, reopens, extra>>
 
 ---------------------------------------------------------------------------
 \* Its record is stored, and it lands.
@@ -506,6 +575,10 @@ Next ==
     \/ BeginPut
     \/ BeginBatch
     \/ \E kind \in Deletes, t \in DeleteStamps : BeginDelete(kind, t)
+    \/ Pin
+    \/ \E i \in Calls : Arrive(i)
+    \/ \E i \in Calls : Follow(i)
+    \/ \E i \in Calls : GiveUp(i)
     \/ \E kind \in {"sent", "listed"}, x \in 0..(clock \div 8) : FromElsewhere(kind, 8 * x + 2)
     \/ \E i \in Calls : StoreRecord(i)
     \/ \E i \in Calls : LandChange(i)

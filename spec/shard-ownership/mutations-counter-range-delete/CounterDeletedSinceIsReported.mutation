@@ -1,0 +1,12 @@
+# Pairs with TakesEffectOnce. A client had seen the counter empty, and then the new amount.
+MODULE: CounterDeletedSinceIsReported
+TARGET: TakesEffectOnce
+CLASS: Invariant
+SUMMARY: a counter that began anew after the delete is reported and deleted again
+PERTURBS: Visit
+
+--- FIND
+r.ts > stamp /\ r.on < stamp
+--- REPLACE
+r.ts > stamp
+--- END

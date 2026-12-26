@@ -6,7 +6,7 @@ SUMMARY: a delete whose stamp is older than the counter names it all the same
 BOUNDS: Batches = TRUE, RouterStamps = TRUE, MaxSnapshots = 0, MaxRereads = 0
 
 --- FIND
-    /\ LET found == {k \in Covered(kind) : Live(row[k]) /\ row[k].ts < t}
+    {k \in keys : Live(row[k]) /\ row[k].ts < t /\ ~(k = "count" /\ NewerIsLogged(t))}
 --- REPLACE
-    /\ LET found == {k \in Covered(kind) : Live(row[k])} \* MUTATION
+    {k \in keys : Live(row[k]) /\ ~(k = "count" /\ NewerIsLogged(t))} \* MUTATION
 --- END

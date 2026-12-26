@@ -1,0 +1,12 @@
+# Pairs with TakesEffectOnce.
+MODULE: ChangeReplacesTheRow
+TARGET: TakesEffectOnce
+CLASS: Invariant
+SUMMARY: an increase replaces what the counter held
+PERTURBS: Change
+
+--- FIND
+has |-> @.has \cup {n + 1}]]
+--- REPLACE
+has |-> {n + 1}]]
+--- END

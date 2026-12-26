@@ -1,0 +1,14 @@
+# Pairs with LaterChangesStay.
+MODULE: GivingUpGoesUnnoticed
+TARGET: LaterChangesStay
+CLASS: Invariant
+SUMMARY: the router does not learn that its caller has given up
+PERTURBS: GiveUp
+
+--- FIND
+    /\ quit' = TRUE
+
+--- REPLACE
+    /\ quit' = FALSE \* MUTATION
+
+--- END

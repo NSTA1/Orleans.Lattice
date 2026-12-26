@@ -1,0 +1,18 @@
+# Pairs with LaterChangesStay. An increase that the owner took in between is gone after the move.
+MODULE: CopyChoosesAStampOfItsOwn
+TARGET: LaterChangesStay
+CLASS: Invariant
+SUMMARY: the copy deletes its newer row itself
+PERTURBS: Visit
+
+--- FIND
+       IN  /\ row' = IF r.has # {} /\ r.ts < stamp THEN [row EXCEPT ![p] = Tomb(stamp)] ELSE row
+           /\ last' = last
+
+--- REPLACE
+           own == newer /\ p # serving \* MUTATION
+       IN  /\ row' = IF own THEN [row EXCEPT ![p] = Tomb(last + 1)]
+                     ELSE IF r.has # {} /\ r.ts < stamp THEN [row EXCEPT ![p] = Tomb(stamp)] ELSE row
+           /\ last' = IF own THEN last + 1 ELSE last
+
+--- END
