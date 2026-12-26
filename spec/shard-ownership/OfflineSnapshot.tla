@@ -259,8 +259,8 @@ SettleFirst ==
     /\ UNCHANGED <<dec, must, sent, calls, holds, wrote>>
     /\ UNCHANGED <<world, rows, phase, loads, locked, answer, copy, walk>>
 
-\* A value that is older than the row that has just moved away is left out: it could be read there until
-\* the division ends, which is a known issue of its own (#7047, #7087).
+\* A value that is older than the row that has just moved away is left out. Production sends it to the
+\* row's new leaf (#7047), except in a tree that v10.6.0 has divided wrongly (#7087).
 Lands(r, l) == r[l] # 0 \/ \A m \in Leaves : r[m] <= 2
 
 \* The value goes to the leaf that declares the key, and then the prepare goes.

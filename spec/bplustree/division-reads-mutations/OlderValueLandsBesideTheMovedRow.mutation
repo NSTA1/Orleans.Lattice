@@ -1,0 +1,14 @@
+# Pairs with ReadNotOlderThanAcknowledged. A newer write has moved to the sibling already, and the donor's own row is found first.
+MODULE: OlderValueLandsBesideTheMovedRow
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: reproduces production before #7047 was fixed: until its division has ended, the donor stores a late value although the row of its key has moved
+PERTURBS: SettleLands
+
+--- FIND
+    /\ IF Left
+       THEN bst' = "forward" /\ UNCHANGED <<drow, acked>>
+--- REPLACE
+    /\ IF phase = "narrowed" \* MUTATION
+       THEN bst' = "forward" /\ UNCHANGED <<drow, acked>>
+--- END

@@ -136,8 +136,8 @@ public partial class BPlusLeafGrainTests
         Assert.Multiple(() =>
         {
             Assert.That(grain.EntriesForTest.Keys, Is.EquivalentTo(new[] { "a" }),
-                "The completed split carries the in-span key \"h\" to the sibling with the rest of its right half.");
-            Assert.That(siblingCalls, Is.EqualTo(new[] { "init", "merge:p,z" }));
+                "The in-span key \"h\" has no row here, so it goes to the sibling that takes its half (#7047).");
+            Assert.That(siblingCalls, Is.EqualTo(new[] { "init", "merge:h,p,z" }));
         });
         await successor.DidNotReceiveWithAnyArgs().MergeManyAsync(default!, default);
     }
@@ -187,12 +187,15 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
-    public async Task SetAsync_keeps_a_key_the_in_flight_donor_still_declares_local()
+    public async Task SetAsync_keeps_a_key_the_in_flight_donor_still_declares_local_only_if_it_has_its_row([Values] bool hasRow)
     {
         // "h" is above the in-flight split key but below the donor's pre-split
-        // high bound, so the donor still declares it and the split's own
-        // transfer carries it to the sibling once that sibling is initialised.
+        // high bound, so the donor still declares it. With its row here the split's own
+        // transfer carries it to the sibling. Without one its row may have moved already, so
+        // it goes to the sibling the chain names (#7047).
         var (grain, newSibling, successor, _, arm) = CreateSplitStartingDuringAppendGrain();
+        if (hasRow)
+            await grain.SetAsync("h", Utf8("old"));
         arm();
 
         var split = await grain.SetAsync("h", Utf8("v"));
@@ -200,9 +203,10 @@ public partial class BPlusLeafGrainTests
         Assert.Multiple(() =>
         {
             Assert.That(split, Is.Null);
-            Assert.That(grain.EntriesForTest.ContainsKey("h"), Is.True);
+            Assert.That(grain.EntriesForTest.ContainsKey("h"), Is.EqualTo(hasRow));
         });
-        await newSibling.DidNotReceiveWithAnyArgs().MergeManyAsync(default!, default);
+        await newSibling.Received(hasRow ? 0 : 1).MergeManyAsync(
+            Arg.Is<Dictionary<string, LwwValue<byte[]>>>(d => d.Count == 1 && d.ContainsKey("h")), false);
         await successor.DidNotReceiveWithAnyArgs().MergeManyAsync(default!, default);
     }
 
@@ -424,16 +428,16 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
-    public async Task SetAsync_after_recovery_keeps_a_declared_key_local_when_a_second_split_starts()
+    public async Task SetAsync_after_recovery_sends_a_declared_key_without_a_row_to_the_new_sibling_when_a_second_split_starts()
     {
-        var (grain, _, newSibling) = await CreateRecoveryRacedBySecondSplitGrainAsync();
+        var (grain, recoveredSibling, newSibling) = await CreateRecoveryRacedBySecondSplitGrainAsync();
 
         await grain.SetAsync("h", Utf8("v"));
 
-        Assert.That(grain.EntriesForTest.ContainsKey("h"), Is.True,
-            "The donor still declares the key, so the in-flight division's transfer carries it.");
-        await newSibling.DidNotReceiveWithAnyArgs().SetAsync(default!, default!, default);
-        await newSibling.DidNotReceiveWithAnyArgs().MergeManyAsync(default!, default);
+        Assert.That(grain.EntriesForTest.ContainsKey("h"), Is.False, "its row may have moved already (#7047)");
+        await newSibling.Received(1).MergeManyAsync(
+            Arg.Is<Dictionary<string, LwwValue<byte[]>>>(d => d.Count == 1 && d.ContainsKey("h")), false);
+        await recoveredSibling.DidNotReceiveWithAnyArgs().MergeManyAsync(default!, default);
     }
 
     [Test]
@@ -460,12 +464,10 @@ public partial class BPlusLeafGrainTests
             ["p"] = LwwValue<byte[]>.Create(Utf8("p"), stamp),
         });
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(grain.EntriesForTest.ContainsKey("h"), Is.True);
-            Assert.That(grain.EntriesForTest.ContainsKey("p"), Is.False);
-        });
-        await newSibling.DidNotReceiveWithAnyArgs().MergeManyAsync(default!, default);
+        Assert.That(grain.EntriesForTest, Does.Not.ContainKey("h").And.Not.ContainKey("p"));
+        await newSibling.Received(1).MergeManyAsync(
+            Arg.Is<Dictionary<string, LwwValue<byte[]>>>(d => d.Count == 1 && d.ContainsKey("h")),
+            false);
         await recoveredSibling.Received(1).MergeManyAsync(
             Arg.Is<Dictionary<string, LwwValue<byte[]>>>(d => d.Count == 1 && d.ContainsKey("p")),
             false);

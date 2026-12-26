@@ -113,7 +113,7 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
         await AwaitLinkedAsync(shard, 2, "the division to link");
 
         await AssertCrdtAsync(lattice, key, write);
-        Assert.That(ForwardedReply.Seen, Is.EqualTo(afterNarrow), "precondition: where the key was when the append finished");
+        Assert.That(ForwardedReply.Seen, Is.True, "the change goes to the leaf that has the row, before the range narrows too (#7047)");
         foreach (var id in await ChainAsync(shard))
         {
             var leaf = _cluster.Client.GetGrain<IBPlusLeafGrain>(id);

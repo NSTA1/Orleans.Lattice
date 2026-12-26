@@ -21,15 +21,15 @@ internal sealed partial class BPlusLeafGrain
             // A running leaf commits here too: what an opening leaf hands on, and what it reads
             // while it serves. Nothing may come between this wait and the commit (issue #7006).
             await AwaitDeletesUnderCommitAsync(transactionId, committedValues: null);
-            if (!HasDeclaredSpan || _pendingTx?.TryGetValue(transactionId, out var bucket) != true)
+            if (!MayStoreElsewhere || _pendingTx?.TryGetValue(transactionId, out var bucket) != true)
                 break;
 
             Dictionary<GrainId, List<PendingMutationSnapshot>>? targets = null;
             foreach (var (key, value) in bucket!)
             {
-                if (forwarded?.Contains(key) == true || DeclaresKey(key))
+                if (forwarded?.Contains(key) == true || (DeclaresKey(key) && !HasLeftDuringDivision(key, out _)))
                     continue;
-                if (!TryResolveSpanForwardTarget(key, out var target, out var reason))
+                if (!TryResolveStoreTarget(key, out var target, out var reason))
                     throw new InvalidOperationException(
                         $"Cannot route a prepared replay commit outside this leaf's span ({reason}).");
 

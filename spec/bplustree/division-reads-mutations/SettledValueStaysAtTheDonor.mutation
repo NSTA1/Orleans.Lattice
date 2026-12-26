@@ -6,7 +6,7 @@ SUMMARY: reproduces production before #7041 was fixed: a batch value that waited
 PERTURBS: SettleLands
 
 --- FIND
-    /\ IF phase = "narrowed"
+    /\ IF Left
        THEN bst' = "forward" /\ UNCHANGED <<drow, acked>>
 --- REPLACE
     /\ IF FALSE \* MUTATION

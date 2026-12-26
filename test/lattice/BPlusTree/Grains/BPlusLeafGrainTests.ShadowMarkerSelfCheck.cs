@@ -428,7 +428,7 @@ public partial class BPlusLeafGrainTests
         state.State.MovedAwayVirtualShardCount = 16;
         Task? settled = null;
         sibling.When(s => s.MergeEntriesAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>()))
-            .Do(_ => settled ??= grain.ApplyTxTerminalAsync(Guid.NewGuid(), committed: true, new Dictionary<string, byte[]> { ["z"] = [2] }));
+            .Do(_ => settled ??= grain.ApplyTxTerminalAsync(Guid.NewGuid(), committed: true, new Dictionary<string, byte[]> { ["m"] = [2] }));
 
         ArmInterruptedSplit(state, sibling, splitKey: "m");
         await grain.SetAsync("b", Encoding.UTF8.GetBytes("3"));
