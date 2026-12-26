@@ -78,10 +78,10 @@ public sealed class PrepareFoundByNewLeafAfterSiloLossIntegrationTests
     private static async Task<Dictionary<string, string>> AskEveryWayAsync(ILattice tree, IShardRootGrain shard)
     {
         var keys = new List<string>();
-        await foreach (var scanned in tree.KeysAsync())
+        await foreach (var scanned in tree.ScanKeysAsync())
             keys.Add(scanned);
         var entries = new Dictionary<string, byte[]>();
-        await foreach (var scanned in tree.EntriesAsync())
+        await foreach (var scanned in tree.ScanEntriesAsync())
             entries[scanned.Key] = scanned.Value;
 
         var other = "other"u8.ToArray();
