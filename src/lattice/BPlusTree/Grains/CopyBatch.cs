@@ -20,7 +20,7 @@ internal sealed class CopyBatch(int capacity)
     private HybridLogicalClock _deletesUnknownUpTo;
     private long _noteBytes;
 
-    internal Dictionary<string, LwwValue<byte[]>> Rows { get; private set; } = new(capacity, StringComparer.Ordinal);
+    internal Dictionary<string, LwwValue<byte[]>> Rows { get; } = new(capacity, StringComparer.Ordinal);
 
     /// <summary>Whether it has <paramref name="rows"/> rows, or as many notes as one call may carry.</summary>
     internal bool IsFull(int rows) => Rows.Count >= rows || _noteBytes >= BPlusLeafGrain.MaxNoteBytes;
@@ -64,7 +64,7 @@ internal sealed class CopyBatch(int capacity)
     {
         var batch = new CopyBatch(1);
         batch.Add(entry);
-        return batch.SendAsync(merge);
+        return batch.SendLastAsync(merge);
     }
 
     /// <summary>
@@ -86,22 +86,25 @@ internal sealed class CopyBatch(int capacity)
         }
 
         if (batch.Rows.Count > 0)
-            await batch.SendAsync(merge);
+            await batch.SendLastAsync(merge);
 
         static bool SaysNothing(LwwEntry entry) => entry.DeletedUpTo is null && !entry.IsTombstone;
     }
 
     /// <summary>
-    /// Sends the rows with their notes, and is empty then. The rows it has sent are not touched again: a call that
-    /// was given up at its deadline may still read them.
+    /// Sends the rows with their notes, and is empty then. Orleans copies the arguments of a call before it leaves, also
+    /// within a silo, so the collection is used again. If the call fails, it keeps its rows.
     /// </summary>
     internal async Task SendAsync(Func<Dictionary<string, LwwValue<byte[]>>, Task> merge)
     {
-        var rows = Rows;
-        await RunAsync(() => merge(rows), new(_deletes, _deletesUnknownUpTo, _kinds, _treeKind));
-        Rows = new(StringComparer.Ordinal);
+        await SendLastAsync(merge);
+        Rows.Clear();
         (_deletes, _kinds, _treeKind, _deletesUnknownUpTo, _noteBytes) = (null, null, null, default, 0);
     }
+
+    /// <summary>Sends the rows with their notes, and leaves it as it is.</summary>
+    private Task SendLastAsync(Func<Dictionary<string, LwwValue<byte[]>>, Task> merge) =>
+        RunAsync(() => merge(Rows), new(_deletes, _deletesUnknownUpTo, _kinds, _treeKind));
 
     private static readonly AsyncLocal<SplitTransferScope.Notes> Held = new();
 
