@@ -125,6 +125,9 @@ internal sealed partial class AtomicWriteGrain(
     /// </summary>
     private static readonly TimeSpan StaleRoutingRetryBudget = TimeSpan.FromSeconds(60);
 
+    /// <summary>The pause before a conditional batch reads a leaf again that is still opening.</summary>
+    private static readonly TimeSpan OpeningLeafPause = TimeSpan.FromMilliseconds(500);
+
     /// <summary>
     /// Maximum wall-clock budget the saga coordinator will spend
     /// parked on
@@ -1375,6 +1378,7 @@ internal sealed partial class AtomicWriteGrain(
         var deadline = DateTime.UtcNow + StaleRoutingRetryBudget;
         var refused = new RefusedCallRetry();
         var routing = initialRouting;
+        var started = System.Diagnostics.Stopwatch.GetTimestamp();
 #if LATTICE_DIAG
         var swCapShard = System.Diagnostics.Stopwatch.StartNew();
         int capAttempts = 0;
@@ -1459,6 +1463,15 @@ internal sealed partial class AtomicWriteGrain(
                 if (DateTime.UtcNow >= deadline) throw;
                 await Task.Delay(refused.NextPause(routing.PhysicalTreeId, deadline - DateTime.UtcNow));
                 routing = await lattice.GetRoutingAsync(forceRefresh: true);
+                continue;
+            }
+            catch (LatticeSaturatedException opening) when (
+                ShardActivationRetry.IsRetryableSaturation(opening)
+                && System.Diagnostics.Stopwatch.GetElapsedTime(started) < optionsMonitor.Get(state.State.TreeId).LeafReplayBarrierWaitBudget)
+            {
+                // A leaf that takes long to open refuses this read at once, because a wait there
+                // would hold its shard up (issue #7015). The saga can wait instead.
+                await Task.Delay(OpeningLeafPause);
                 continue;
             }
 
