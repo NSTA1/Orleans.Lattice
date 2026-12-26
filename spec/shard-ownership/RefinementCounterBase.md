@@ -161,17 +161,25 @@ whole log.
 - **A row as new as its base.** A delete removes a row of the same stamp: the tombstone wins, on the leaf, at an opening
   and in v10.6.0. A joined row can get exactly that stamp, because it is one step above its parts. So a side that is only
   as new as the base was put on it if it names that delete itself, and otherwise it is what the delete removed. No
-  configuration gets to such a pair with more to join; five calls would be needed. A leaf test has it,
+  configuration gets to such a pair with more to join. A leaf test has it,
   `BPlusLeafGrainTests.A_copy_that_is_joined_ahead_of_a_range_delete_goes_with_it`.
   Production symbols: `BPlusLeafGrain.StandsOn`, `BPlusLeafGrain.IsRemovedBy`.
-- **Equal stamps.** Of two rows with one stamp and different amounts the larger bytes win. Which that
-  is depends on the writers' names. The model always keeps the one that is there,
-  and does not check the other outcome. In production two copies of one counter can also have one
-  stamp although the later one holds more, or the later one can have the older stamp: a silo's clock was
-  behind, or a leaf opened again while increases were landing. If that copy is the last one of the move, an
-  acknowledged increase is lost (#7081). No configuration gets there.
-  Production symbols: `LwwValue.Merge`, `BPlusLeafGrain.StoreEntry`,
-  `TreeShardConsolidationGrain.RestoreRowsWrittenAfterARangeDeleteAsync`.
+- **Which of two rows holds more.** The stamp does not say it. A leaf that opened again while increases were landing can
+  show a fuller counter with the same stamp or an older one, and so can a silo whose clock is behind (#7081). The model
+  always joins, so it loses nothing, but no configuration has such a pair. In production:
+  - A copy says that it is a counter, so the new shard joins it whatever the stamps are. Pinned by
+    `BPlusLeafGrainTests.The_fuller_of_two_copies_counts_whatever_their_stamps`.
+  - Two snapshots of one leaf that would have to be merged are not, if a counter differs in them. The store keeps the one it
+    has (`LeafSnapshotStorageGrain.MergeMonotone`). Pinned by
+    `LeafSnapshotStorageGrainTests.SaveAsync_declines_a_regressing_capture_in_which_a_counter_differs`.
+  - A copy that says nothing, as one of v10.6.0, is still decided by its stamp where the leaf does not know the counter.
+  - Of two ordinary values with one stamp the larger bytes win, on every silo.
+  Production symbols: `LwwValue.Merge`, `BPlusLeafGrain.StoreEntry`, `LeafSnapshotStorageGrain.MergeMonotone`.
+- **Copies to another tree.** An online resize copies a tree into a new one and passes writes on to it. Those copies do not
+  name their base. There is one source, no way back, and every single delete arrives as a deleted row, so the older rules
+  tell a deleted amount apart, by reading. A range delete is the exception: a copy that is joined there while the delete is on
+  its way gets a new time, and the delete has no effect on it, as in #7053.
+  Production symbols: `ShardRootGrain.MirrorRowsAsync`, `TreeSnapshotGrain.MergeCopiedRowsAsync`.
 - **The clean-up of deleted rows.** Production removes a deleted row after
   `LatticeOptions.TombstoneGracePeriod`. The model lets that happen only while no copy is under way and
   no range delete on its way, and takes every clock to be past the delete then. So a shard move or a

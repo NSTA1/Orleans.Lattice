@@ -65,6 +65,48 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// The last copy of a counter holds more than the one before it, but has the same stamp or an older one (issue #7081).
+    /// That happens when the old shard's leaf has opened again in between, or its clock is behind.
+    /// </summary>
+    [Test]
+    public async Task The_fuller_of_two_copies_counts_whatever_their_stamps(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool undeclared, [Values(-1, 0)] int lastIsNewerBy,
+        [Values] bool changedHere, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var (from, to) = (CounterLeaf(mode, undeclared), CounterLeaf(mode, undeclared));
+        await from.OpenAsync();
+        await to.OpenAsync();
+        await from.WriteAsync(from.Key, 2);
+        await from.WriteAsync(from.Key, 9);
+        var before = (await from.Leaf.Grain.GetRawEntryAsync(from.Key))!.Value;
+        await from.WriteAsync(from.Key, 4);
+        var last = (await from.Leaf.Grain.GetRawEntryAsync(from.Key))!.Value with { Timestamp = Steps(before.Timestamp with { Counter = 5 }, lastIsNewerBy) };
+
+        await SendAsync(before with { Timestamp = before.Timestamp with { Counter = 5 } }, to);
+        if (changedHere)
+            await to.WriteAsync(to.Key, 16);
+        await SendAsync(last, to);
+
+        var expected = changedHere ? 31 : 15;
+        Assert.That(await to.ReadAsync(to.Key), Is.EqualTo(expected));
+        await to.PadAsync();
+        Assert.That(await ReadAfterAsync(to, how, to.Key), Is.EqualTo(expected));
+    }
+
+    /// <summary>Two ordinary values with one stamp: the larger bytes win, whichever comes first, as on every other silo and in every other cluster.</summary>
+    [Test]
+    public async Task Of_two_copies_of_a_plain_value_with_one_stamp_the_same_one_counts_in_any_order([Values] bool largerFirst)
+    {
+        var to = CounterLeaf(LatticeMergeMode.LwwRegister, undeclared: true);
+        await to.OpenAsync();
+        var stamp = HybridLogicalClock.Tick(await to.Leaf.Grain.GetClockAsync());
+        foreach (var value in largerFirst ? new byte[] { 9, 2 } : [2, 9])
+            await SendAsync(new LwwEntry(to.Key, LwwValue<byte[]>.Create([value], stamp)) { DeletedUpTo = default(HybridLogicalClock) }, to);
+
+        Assert.That(await to.Leaf.Grain.GetAsync(to.Key), Is.EqualTo(new byte[] { 9 }));
+    }
+
+    /// <summary>
     /// The two copies stand on both sides of a delete. One of them can come from a silo of v10.6.0, which does not say so.
     /// The leaf that gets that one last has the other's delete to compare it with.
     /// </summary>
