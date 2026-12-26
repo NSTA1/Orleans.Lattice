@@ -7,9 +7,9 @@ PERTURBS: Fail
 
 --- FIND
     /\ Takes(Append, Old)
-    /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, graft, acked>>
+    /\ UNCHANGED <<opened, health, chain, parent, owing, open, made, sep, graft, acked>>
 --- REPLACE
     /\ Takes(Append, Old)
     /\ acked' = acked \cup Brought
-    /\ UNCHANGED <<opened, chain, parent, owing, open, made, sep, graft>>
+    /\ UNCHANGED <<opened, health, chain, parent, owing, open, made, sep, graft>>
 --- END

@@ -237,20 +237,19 @@ NewLeafDivides(l, s) ==
 ---------------------------------------------------------------------------
 \* The activation is lost, and the next one opens from the stored snapshot. The log gives it the
 \* newest row of each key in its range. A row above the range comes from the snapshot, and is
-\* removed at once only when the leaf knows of a division that has ended and none is open.
-\* That also removes the row an unfinished bulk append still has to hand over, so no activation is
-\* lost here at such a moment (#7048).
-Opened(k, open) ==
+\* removed at once only when the leaf knows of a division that has ended, none is open, and the shard
+\* root answers that no bulk append is unfinished. That one still has to hand such a row over (#7048).
+Opened(k, open, keeps) ==
     IF own[k] = Leaf THEN ver[k]
-    ELSE IF ~open /\ made > 0 THEN 0
+    ELSE IF ~open /\ made > 0 /\ ~keeps THEN 0
     ELSE snap[k]
 \* The one before may go on for a while with the split key it had chosen.
 Crash(stays) ==
     /\ crashes < MaxCrashes
-    /\ ~(owed /\ split = 0 /\ made > 0)
     /\ stays => chosen # <<>>
     /\ crashes' = crashes + 1
-    /\ rows' = [rows EXCEPT ![Leaf] = [k \in Keys |-> Opened(k, split # 0)]]
+    /\ \E keeps \in {owed, TRUE} :      \* the root may not answer
+           rows' = [rows EXCEPT ![Leaf] = [k \in Keys |-> Opened(k, split # 0, keeps)]]
     /\ moved' = FALSE
     /\ chosen' = <<>>
     /\ old' = IF stays THEN Head(chosen) ELSE old
@@ -266,7 +265,7 @@ OldBegins ==
     /\ old' = 0
     /\ chosen' = <<>>
     /\ moved' = FALSE
-    /\ rows' = [rows EXCEPT ![Leaf] = [k \in Keys |-> Opened(k, TRUE)]]
+    /\ rows' = [rows EXCEPT ![Leaf] = [k \in Keys |-> Opened(k, TRUE, TRUE)]]
     /\ UNCHANGED <<own, ver, gone, snap, tree, owed, crashes>>
 
 \* The leaf drops the rows above its range, if no bulk append still has to hand one over.

@@ -1,0 +1,14 @@
+# Pairs with ReadFindsEveryKey.
+MODULE: AbandonedAppendIsAcknowledged
+TARGET: ReadFindsEveryKey
+CLASS: Invariant
+SUMMARY: a caller that does not make its append again takes it for done
+PERTURBS: Abandon
+
+--- FIND
+    /\ Goes(Append, "gone")
+    /\ acked' = acked
+--- REPLACE
+    /\ Goes(Append, "gone")
+    /\ acked' = acked \cup Brought
+--- END
