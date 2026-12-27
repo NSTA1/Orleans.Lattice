@@ -1,7 +1,11 @@
+using Microsoft.Extensions.DependencyInjection;
+using NSubstitute;
 using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Metadata;
+using Orleans.Runtime;
 using Orleans.TestingHost;
 
 namespace Orleans.Lattice.Tests.Wal;
@@ -51,6 +55,30 @@ public sealed class WalTrimWatermarkSupportTests
     }
 
     [Test]
+    public void A_silo_that_may_trim_without_an_announcement_is_noticed()
+    {
+        // Issue #7058: the watermark is kept in memory only while every trim is announced.
+        var services = _cluster.GetActiveSilos().Cast<InProcessSiloHandle>().First().SiloHost.Services;
+        Assert.That(WalTrimWatermarkSupport.AllSilosAnnounceTrims(services), Is.True, "this build");
+
+        var resolver = services.GetRequiredService<GrainInterfaceTypeResolver>();
+        var manifest = services.GetRequiredService<IClusterManifestProvider>().Current;
+        var (address, current) = manifest.Silos.First();
+        var older = new GrainManifest(
+            current.Grains,
+            current.Interfaces.Remove(resolver.GetGrainInterfaceType(typeof(ILatticePreparedDispatchGrain))));
+        var manifests = Substitute.For<IClusterManifestProvider>();
+        manifests.Current.Returns(new ClusterManifest(manifest.Version, manifest.Silos.SetItem(address, older)));
+        var mixed = new ServiceCollection().AddSingleton(manifests).AddSingleton(resolver).BuildServiceProvider();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(WalTrimWatermarkSupport.AllSilosAnnounceTrims(mixed), Is.False);
+            Assert.That(WalTrimWatermarkSupport.AllSilosMaintain(mixed), Is.True, "it still keeps the watermark in storage");
+        });
+    }
+
+    [Test]
     public void A_host_without_runtime_services_has_no_other_silo_and_maintains_it()
         => Assert.That(WalTrimWatermarkSupport.AllSilosMaintain(null), Is.True);
 
@@ -66,6 +94,7 @@ public sealed class WalTrimWatermarkSupportTests
         var shard = _cluster.Client.GetGrain<IWalShardGrain>($"{Tree}/0");
         Assert.That(await shard.GetTrimWatermarkAsync(CancellationToken.None), Is.EqualTo(-1L), "nothing has been trimmed");
 
+        await shard.NoteTrimPendingAsync(0, CancellationToken.None);
         await SharedWal.TrimAsync(Tree, 0, 0, CancellationToken.None);
 
         Assert.That(await shard.GetTrimWatermarkAsync(CancellationToken.None), Is.EqualTo(0L));

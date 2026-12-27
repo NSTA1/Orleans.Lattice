@@ -52,7 +52,20 @@ internal static class WalTrimWatermarkSupport
     /// runtime services (a bare unit-test activation) has no other silo and
     /// answers <see langword="true"/>.
     /// </summary>
-    public static bool AllSilosMaintain(IServiceProvider? services)
+    public static bool AllSilosMaintain(IServiceProvider? services) =>
+        AllSilosHost(services, typeof(IWalTrimWatermarkSupportGrain));
+
+    /// <summary>
+    /// <see langword="true"/> when every silo in the current cluster manifest announces a trim to
+    /// the partition before it trims (<see cref="IWalShardGrain.NoteTrimPendingAsync"/>), so that
+    /// a watermark stays valid until one is announced. v10.6.0 does and v10.5.0 does not, but no
+    /// interface tells the two apart. So this waits for <see cref="ILatticePreparedDispatchGrain"/>,
+    /// which came with the release after them.
+    /// </summary>
+    public static bool AllSilosAnnounceTrims(IServiceProvider? services) =>
+        AllSilosHost(services, typeof(ILatticePreparedDispatchGrain));
+
+    private static bool AllSilosHost(IServiceProvider? services, Type grainInterface)
     {
         var manifests = services?.GetService<IClusterManifestProvider>();
         var interfaces = services?.GetService<GrainInterfaceTypeResolver>();
@@ -61,7 +74,7 @@ internal static class WalTrimWatermarkSupport
             return true;
         }
 
-        var marker = interfaces.GetGrainInterfaceType(typeof(IWalTrimWatermarkSupportGrain));
+        var marker = interfaces.GetGrainInterfaceType(grainInterface);
         var silos = manifests.Current.Silos;
         if (silos.Count == 0)
         {

@@ -586,6 +586,14 @@ keeps no watermark, readers treat every jump in offsets as a trim, which can
 trigger a needless rebuild or re-seed during a rolling upgrade but never skips a
 trim.
 
+Every leaf that reads the log asks for the watermark at every partition, and the
+Azure Table provider needs three requests to answer. The partition therefore keeps
+the last answer in memory ([#7058](https://github.com/NSTA1/Orleans.Lattice/issues/7058)).
+The log trimmer announces each trim to the partition before it makes it. From then
+on the partition asks storage again, until storage has answered with that trim. The
+answer is kept only once every silo runs a release later than v10.6.0, because
+v10.5.0 and earlier trim without an announcement.
+
 A watermark is only ever inferred from what was committed. Up to 10.2.0 the Azure
 Table provider inferred an empty shard's watermark from its highest offset, which
 counts batches accepted but not yet committed; a probe during a shard's first

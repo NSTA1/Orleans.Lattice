@@ -60,6 +60,8 @@ public sealed class TrimWhileOpeningIntegrationTests
         // Every activation goes, the log's caches included. The rows from 20 on are in the log only.
         await _cluster.Client.GetGrain<IManagementGrain>(0).ForceActivationCollection(TimeSpan.Zero);
         await Task.Delay(1000);
+        // As the log's trimmer does before each trim.
+        await _cluster.Client.GetGrain<IWalShardGrain>($"{TreeId}/0").NoteTrimPendingAsync(Written - 2, CancellationToken.None);
         TrimmingWal.TrimOnRead = 2;
 
         await Assert.ThatAsync(() => tree.GetAsync(Key(0)), Throws.InstanceOf<LeafProjectionStaleException>());

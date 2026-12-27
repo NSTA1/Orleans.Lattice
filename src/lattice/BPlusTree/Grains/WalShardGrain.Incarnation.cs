@@ -33,6 +33,8 @@ internal sealed partial class WalShardGrain
                 ResetReadZonesLocked();
                 ResetReadCacheLocked();
             }
+
+            _storedTrimWatermark = null;
             try
             {
                 await floorState.WriteStateAsync().ConfigureAwait(true);

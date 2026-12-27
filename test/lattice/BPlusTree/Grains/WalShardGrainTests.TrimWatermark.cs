@@ -140,6 +140,57 @@ public partial class WalShardGrainTests
     }
 
     [Test]
+    public async Task The_trim_watermark_is_read_from_storage_again_only_once_a_trim_is_announced()
+    {
+        // Issue #7058: every leaf that reads the log asks for the watermark at every partition, and a
+        // storage provider can need several requests to answer.
+        var inner = new InMemoryWalStorageProvider();
+        await inner.AppendBatchAsync(TreeId, 0, [WalEntryAt(0), WalEntryAt(1), WalEntryAt(2)], CancellationToken.None);
+        var provider = new GatedWatermarkWalStorageProvider(inner);
+        provider.Release();
+        var grain = await CreateGrainAsync(provider);
+        grain.TrimWatermarkSupportForTesting = () => true;
+
+        Assert.That(await AskAsync(3), Is.EqualTo((-1L, 1)), "nothing trimmed");
+
+        await grain.NoteTrimPendingAsync(1, CancellationToken.None);
+        Assert.That(await AskAsync(2), Is.EqualTo((-1L, 3)), "announced, not trimmed yet: storage decides each time");
+
+        await inner.TrimAsync(TreeId, 0, 1, CancellationToken.None);
+        Assert.That(await AskAsync(3), Is.EqualTo((1L, 4)), "trimmed");
+
+        await grain.NoteTrimPendingAsync(1, CancellationToken.None);
+        Assert.That(await AskAsync(1), Is.EqualTo((1L, 4)), "announced again, already done");
+
+        await grain.AdvanceIncarnationAsync(CancellationToken.None);
+        Assert.That(await AskAsync(2), Is.EqualTo((1L, 5)), "the log was reset: storage is asked again");
+
+        async Task<(long?, int)> AskAsync(int times)
+        {
+            long? answer = null;
+            for (var i = 0; i < times; i++)
+                answer = await grain.GetTrimWatermarkAsync(CancellationToken.None);
+            return (answer, provider.WatermarkReads);
+        }
+    }
+
+    [Test]
+    public async Task A_refresh_of_the_trim_watermark_replaces_the_answer_that_is_kept()
+    {
+        var provider = new GatedWatermarkWalStorageProvider(new InMemoryWalStorageProvider()) { Answer = 5 };
+        provider.Release();
+        var grain = await CreateGrainAsync(provider);
+        grain.TrimWatermarkSupportForTesting = () => true;
+        Assert.That(await grain.GetTrimWatermarkAsync(CancellationToken.None), Is.EqualTo(5L));
+
+        // Issue #6036: the provider had answered above the stored trim point.
+        provider.Answer = 2;
+        await grain.RefreshTrimWatermarkAsync(CancellationToken.None);
+
+        Assert.That(await grain.GetTrimWatermarkAsync(CancellationToken.None), Is.EqualTo(2L));
+    }
+
+    [Test]
     public async Task A_cancelled_tail_probe_does_not_cancel_the_shared_trim_watermark_read()
     {
         var inner = new InMemoryWalStorageProvider();
@@ -168,6 +219,9 @@ public partial class WalShardGrainTests
 
         public int WatermarkReads { get; private set; }
 
+        /// <summary>When set, answered in place of what <paramref name="inner"/> holds.</summary>
+        public long? Answer { get; set; }
+
         public void Release() => _gate.TrySetResult();
 
         public async Task<long?> GetTrimWatermarkAsync(string treeId, int shardIndex, CancellationToken cancellationToken)
@@ -175,7 +229,7 @@ public partial class WalShardGrainTests
             // Observe the store at issue time, then hold the answer: a read in flight
             // across a later trim returns the value it saw when it was issued.
             WatermarkReads++;
-            var observed = await inner.GetTrimWatermarkAsync(treeId, shardIndex, cancellationToken).ConfigureAwait(false);
+            var observed = Answer ?? await inner.GetTrimWatermarkAsync(treeId, shardIndex, cancellationToken).ConfigureAwait(false);
             await _gate.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
             return observed;
         }

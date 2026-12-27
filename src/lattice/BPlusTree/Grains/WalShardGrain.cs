@@ -2260,10 +2260,26 @@ internal sealed partial class WalShardGrain(
             return null;
         }
 
+        var isAnnounced = WalTrimWatermarkSupport.AllSilosAnnounceTrims(context.ActivationServices);
+        if (isAnnounced && _storedTrimWatermark is { } known && known >= _readCacheTrimFloor)
+        {
+            return known;
+        }
+
+        var incarnation = floorState.State?.Incarnation;
         var watermark = await CoalescedTrimWatermarkReadAsync().WaitAsync(cancellationToken).ConfigureAwait(true);
         RaiseReadCacheTrimFloor(watermark);
+        _storedTrimWatermark = isAnnounced && floorState.State?.Incarnation == incarnation ? watermark : null;
         return watermark;
     }
+
+    /// <summary>
+    /// The watermark storage last answered (issue #7058). Every leaf that reads the log asks for it at
+    /// every partition, and the Azure Table provider needs three requests to answer. Only a trim moves it,
+    /// and each is announced first (<see cref="NoteTrimPendingAsync"/>), so it holds until one beyond it is.
+    /// From then on storage is asked, until it has answered with that trim.
+    /// </summary>
+    private long? _storedTrimWatermark;
 
     /// <summary>
     /// Issue #6761: the tail probe behind every fall-off classification reads the
@@ -2320,6 +2336,7 @@ internal sealed partial class WalShardGrain(
 
         var refreshed = await _provider.RefreshTrimWatermarkAsync(_treeId, _shardIndex, cancellationToken).ConfigureAwait(true);
         RaiseReadCacheTrimFloor(refreshed);
+        _storedTrimWatermark = refreshed;
         return refreshed;
     }
 
