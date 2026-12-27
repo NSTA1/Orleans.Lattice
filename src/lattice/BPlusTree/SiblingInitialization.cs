@@ -211,7 +211,7 @@ internal readonly record struct SiblingInitialization
     [Id(19)] public BatchOpenElsewhere[]? BatchesOpenAtBirth { get; init; }
 
     /// <summary>
-    /// By moved key that was deleted at some time, the batches whose change of it the donor has settled and does not
+    /// By moved key, the batches whose change of it a delete has removed and whose prepare the donor does not
     /// claim yet (issue #7044): <see cref="State.LeafSnapshotBlob.SettledChangesOfDeletedKeys"/>, which it becomes.
     /// <see langword="null"/> for none. An older silo skips the member.
     /// </summary>

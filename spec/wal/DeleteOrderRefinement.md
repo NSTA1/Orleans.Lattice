@@ -70,8 +70,9 @@ not hold yet (#7044). An opening that reads such a prepare again passes it over,
 Before, it asked how the batch had ended and added the change once more, above a delete that had removed it.
 
 Production says the same the other way round. `LeafSnapshotBlob.SettledChangesOfDeletedKeys` names the changes
-that are settled and not claimed, and only for keys that were deleted at some time. For any other key the row
-holds the change, and adding it again changes nothing. A name that is missing, as from an older build, brings
+that a delete has removed and whose prepare is not claimed. Any other change is added again to the row that
+has it. The model has no expiry, and so does not show why that matters: a change with an expiry that is read
+again puts it on the row, and the batch's change takes it off. A name that is missing, as from an older build, brings
 the deleted amount back as before. In the model's form it would lose a change. A division passes the names on
 with the new leaf's birth.
 

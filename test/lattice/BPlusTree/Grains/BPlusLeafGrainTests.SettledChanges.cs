@@ -80,6 +80,39 @@ public partial class BPlusLeafGrainTests
         }
     }
 
+    /// <summary>
+    /// A batch's change takes the expiry off the counter. The leaf reads the change that had put it there again, so it has
+    /// to read the batch's again as well, unless a delete has removed that since.
+    /// </summary>
+    [Test]
+    public Task A_batchs_change_that_no_delete_has_removed_since_still_ends_the_expiry(
+        [Values(LatticeMergeMode.GCounter)] LatticeMergeMode mode, [Values("never", "before the batch", "after a first batch")] string deleted,
+        [Values(0, 1)] int rangeIn, [ValueSource(nameof(WaysToReadTheLog))] string how, [Values(0, 1)] int readLast) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(mode, range: true, rangeIn, readLast);
+        await it.OpenAsync();
+        if (deleted == "after a first batch")
+            await CommitAsync(3);
+        else
+            await it.WriteAsync(it.Key, 2);
+        if (deleted != "never")
+            await it.DeleteAsync();
+        await it.Leaf.Grain.ApplyCrdtDeltaAsync(it.Key, mode, GCounterDeltaBytes("r8", 8), DateTimeOffset.UtcNow.AddHours(-1).UtcTicks);
+        await CommitAsync(5);
+        var expected = deleted == "never" ? 15 : 13;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        await it.PadAsync();
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected), "after it has read its log");
+
+        async Task CommitAsync(int amount)
+        {
+            var batch = Guid.NewGuid();
+            await it.PrepareAsync(batch, amount);
+            await it.CommitAsync(batch);
+        }
+    });
+
     /// <summary>Many batches come after it before the leaf's position can pass any of them.</summary>
     [Test]
     public async Task A_deleted_change_of_a_batch_stays_deleted_after_a_thousand_more([Values(LatticeMergeMode.GCounter)] LatticeMergeMode mode)

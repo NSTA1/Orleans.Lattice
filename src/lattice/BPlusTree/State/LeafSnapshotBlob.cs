@@ -413,8 +413,8 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     [Id(18)] public HybridLogicalClock? LeafClock { get; set; }
 
     /// <summary>
-    /// By key, the atomic batches whose change of a counter, set or map the rows have settled, if the key was deleted at
-    /// some time and the snapshot does not claim the batch's prepare (issue #7044). A leaf that opens from here and reads
+    /// By key, the atomic batches whose change of a counter, set or map a delete has removed, if the snapshot
+    /// does not claim the batch's prepare (issue #7044). A leaf that opens from here and reads
     /// that prepare again passes it over. <see langword="null"/> for none, as in nearly every snapshot, and from a build
     /// that does not record them.
     /// </summary>

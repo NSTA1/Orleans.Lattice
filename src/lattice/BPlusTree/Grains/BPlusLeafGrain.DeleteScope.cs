@@ -180,7 +180,7 @@ internal sealed partial class BPlusLeafGrain
             SettleReplayWorkOfPrepare(batch, key);
             // The batch's end may still bring the change once more, and a later opening its prepare.
             RecordTerminalWitness(batch, key);
-            NoteChangeSettled(batch, key);
+            NoteChangeSettled(batch, key, removed: true);
         }
     }
 
