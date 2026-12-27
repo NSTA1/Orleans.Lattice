@@ -248,7 +248,7 @@ def run_item(item: dict, results_dir: str) -> dict:
     )
     command += [
         *(TLC_BLAME_ARGS if tlc_only else BLAME_ARGS),
-        "--logger", f"trx;LogFileName={trx_name}",
+        "--logger", f"trx;LogFileName={trx_name}", "--logger", "console;verbosity=normal",
     ]
 
     print(f"::group::{label}")

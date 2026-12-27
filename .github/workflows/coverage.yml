@@ -669,7 +669,7 @@ jobs:
     name: ${{ matrix.leg.pool && '[pool] ' || '' }}Exhaustive TLC / ${{ matrix.leg.name }}
     # Hosted or the self-hosted pool, as runner-overflow.py decided at plan time.
     runs-on: ${{ fromJSON(matrix.leg.runsOn || '"ubuntu-latest"') }}
-    timeout-minutes: ${{ matrix.leg.timeout }}
+    timeout-minutes: 170
     strategy:
       fail-fast: false
       matrix:
