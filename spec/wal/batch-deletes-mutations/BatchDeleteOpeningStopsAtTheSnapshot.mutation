@@ -6,7 +6,7 @@ SUMMARY: an opening does not read the log above its snapshot
 PERTURBS: Open
 
 --- FIND
-leaf' \in Opened(HasRead)
+leaf' \in Openings
 --- REPLACE
 leaf' = snap.leaf
 --- END

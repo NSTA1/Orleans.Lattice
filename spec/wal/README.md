@@ -76,7 +76,7 @@ and its mutations as the record each module took its own from.
 | `WalDivisionPosition` | 3 | 2 | 10 | 19 | 13 | 1,097,664 |
 | `WalEmptyPin` | 4 | 0 | 11 | 15 | 13 | 18,599,402 |
 | `WalBatchAtBirth` | 4 | 0 | 15 | 19 | 17 | 6,189 |
-| `WalBatchDeletes` | 3 | 0 | 12 | 20 | 13 | 56,511 |
+| `WalBatchDeletes` | 3 | 0 | 12 | 23 | 13 | 56,511 |
 | `WalPositionBeyondEnd` | 5 | 0 | 16 | 20 | 19 | 350,122 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 9 | 1 | 23 | 34 | 31 | 6,925,482 |
@@ -112,8 +112,8 @@ find 4,680,662 (`Free`), 2,386,428 (`FreeKeyMove`), 3,562,343 (`FreeSplitHint`),
 `WalDeleteOrder`'s variants find 1,610,766 (`BatchSnapshot`), 1,276,521 (`Batches`), 70,480 (`Copies`), 1,223,411
 (`EarlyCommits`), 1,148,847 (`Elsewhere`), 57,479 (`LateEnds`), 2,609,706 (`LateRecord`), 954,899 (`LateSnapshot`), 93,368 (`OldRecord`), 330,914 (`OldSnapshot`), 628,010
 (`OnTheWay`) and 1,695,141 (`RouterStamp`) distinct states.
-`WalCarriedPrepares`'s `Two` variant finds 1,756,108. `WalBatchDeletes`'s variants find 120,884 (`FourCalls`),
-1,193,507 (`FourCallsSnapshot`), 424,462 (`LaggingSnapshot`) and 394,161 (`MovedRow`).
+`WalCarriedPrepares`'s `Two` variant finds 1,756,108. `WalBatchDeletes`'s variants find 367,155 (`EarlyEnd`), 25,806
+(`EarlyEndMovedRow`), 120,884 (`FourCalls`), 1,193,507 (`FourCallsSnapshot`), 424,462 (`LaggingSnapshot`) and 394,161 (`MovedRow`).
 `WalBulkSwitch` searches to depth 31, and its `Skip` variant finds 650,328 distinct
 states to depth 32.
 `WalLiveAdvanceComposite`'s actions are non-behavioural interface steps, which the five
@@ -234,7 +234,7 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | `WalBatchAtBirth.tla` / `.cfg` / `.manifest.json` | The module of a leaf born beside an undecided batch, its TLC model and its manifest. |
 | [`batch-at-birth-mutations/`](batch-at-birth-mutations/) | One or more deliberate defects per property and per action of `WalBatchAtBirth`. |
 | [`BatchAtBirthRefinement.md`](BatchAtBirthRefinement.md) | `WalBatchAtBirth` mapped to production. |
-| `WalBatchDeletes.tla` / `.cfg` / `.manifest.json` | The module of atomic batches that delete, its TLC model with four variant configurations, and its manifest. |
+| `WalBatchDeletes.tla` / `.cfg` / `.manifest.json` | The module of atomic batches that delete, its TLC model with six variant configurations, and its manifest. |
 | [`batch-deletes-mutations/`](batch-deletes-mutations/) | One or more deliberate defects per property and per action of `WalBatchDeletes`. |
 | [`BatchDeletesRefinement.md`](BatchDeletesRefinement.md) | `WalBatchDeletes` mapped to production. |
 | `WalPositionBeyondEnd.tla` / `.cfg` / `.manifest.json` | The module of positions beyond the end of the log, its TLC model and its manifest. |
@@ -958,11 +958,14 @@ confirmed delete is gone, and everything else is there (#7162).
 | #7162 | A change whose end came after a batch's delete was added to it, and a delete whose end came after a change did nothing. In v10.6.0 too. **Fixed**: the prepares decide. | `BatchDeleteKeepsOpenChanges`, `BatchDeleteGoesByTheEnds` |
 | #7162 | Found by random orders of events in the first version of that repair: an ordinary delete and a write hid from an opening that the leaf had applied the batch's delete. **Fixed** before release: the opening asks. | `BatchDeleteOpeningDoesNotAsk` |
 | #7162, #7044 | An open leaf that caught up on its log added a change again, on top of a delete that it had not read yet, if the change was in the row that another leaf had given it. After an ordinary delete too. **Fixed**: it goes by where the row's own record stands. | `BatchDeleteGivenRowIsNotPlaced` |
+| #7162 | A leaf that read its log again gave all changes of a batch one stamp, above the latest row of any of its keys. A later write to one key so lifted another above its own delete, and it came back. After an ordinary delete too. **Fixed**: each key is stamped just above its own prepare and row. | `BatchDeleteEarlyEndGoesAboveTheClock` |
+| #7162 | Found by this module: an opening that had applied a batch's delete early took in the row that an older change had left in the log. **Fixed** before release: that row is passed over. | `BatchDeleteRemovedChangeComesBack` |
 | #7162 | Found by this module: an ordinary delete between a batch's delete and its decision made the row that a change's end leaves in the log look newer than the batch's delete. **Fixed** before release: the record names its batch. | `BatchDeleteLoggedRowSaysNothing` |
 
 ### What it covers, and what it does not
 
-It covers one key, up to four calls, and one opening, one snapshot, one move to another leaf or one repeated read. A change that begins
+It covers one key, up to four calls, and one opening, one snapshot, one move to another leaf or one repeated read. An
+opening can apply one end before it has read all. With one key, a stamp that another key has raised is a stamp above the clock. A change that begins
 while a batch's delete is undecided has no certain place in the order and is left out. So is the move of a row that is older than an
 open delete: one order is wrong there, see the refinement note.
 

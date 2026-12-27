@@ -1,0 +1,13 @@
+# Pairs with OpeningIsRight.
+MODULE: BatchDeleteRemovedChangeComesBack
+TARGET: OpeningIsRight
+CLASS: Invariant
+SUMMARY: the row that a change left in the log is taken although a batch that deletes it has been applied early
+PERTURBS: Open
+BOUNDS: MaxCalls = 4, MaxSaves = 0, Early = 1
+
+--- FIND
+ \/ IsLeftForRemoved(r, first) THEN s
+--- REPLACE
+ THEN s
+--- END

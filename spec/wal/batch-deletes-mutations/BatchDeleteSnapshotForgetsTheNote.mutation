@@ -6,7 +6,7 @@ SUMMARY: a snapshot does not say which open delete a row is older than
 PERTURBS: Save
 
 --- FIND
-snap' = [leaf |-> leaf, read |-> p]
+[leaf EXCEPT !.given = NoLeaf.given]
 --- REPLACE
-snap' = [leaf |-> [leaf EXCEPT !.below = 0], read |-> p]
+[leaf EXCEPT !.given = NoLeaf.given, !.below = 0]
 --- END

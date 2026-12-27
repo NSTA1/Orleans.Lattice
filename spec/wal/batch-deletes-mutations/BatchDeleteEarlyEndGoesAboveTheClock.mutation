@@ -1,0 +1,13 @@
+# Pairs with OpeningIsRight.
+MODULE: BatchDeleteEarlyEndGoesAboveTheClock
+TARGET: OpeningIsRight
+CLASS: Invariant
+SUMMARY: reproduces production before #7162 was fixed: an end that is applied before all is read stamps the change above a delete that comes later
+PERTURBS: Open
+BOUNDS: MaxSaves = 0, Early = 1
+
+--- FIND
+{ReadThrough(LandInOpening(s, b), p + 1, Len(log), b)
+--- REPLACE
+{ReadThrough(IF call[b].kind = "staged" THEN LandChange(s, b, clock + 1) ELSE LandInOpening(s, b), p + 1, Len(log), b)
+--- END
