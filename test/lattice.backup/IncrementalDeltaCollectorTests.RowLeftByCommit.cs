@@ -20,7 +20,7 @@ public sealed partial class IncrementalDeltaCollectorTests
         var row = plain with
         {
             Key = "counter", Timestamp = new HybridLogicalClock { WallClockTicks = 102 }, Category = MutationCategory.Maintenance,
-            KnowsDeletes = true, BuildsOnDelete = new HybridLogicalClock { WallClockTicks = 101 },
+            KnowsDeletes = true, BuildsOnDelete = new HybridLogicalClock { WallClockTicks = 101 }, TransactionId = Guid.NewGuid(),
         };
         var collector = MakeCollector(new WalLogSubscriber(new RecordsReader(plain, row), new InMemoryWalCursorRegistry()));
 
