@@ -1354,7 +1354,20 @@ the leaf stores what it has read of the others and releases those
 with leaf activations; see
 [Starvation-drive admission](projection-rebuild.md#starvation-drive-admission)
 for how a pass sizes its fan-out to that share and what a refused drive costs.
-The two cases log differently
+
+Each pass wakes 4 leaves of a tree, one more for every 512 pins that hold its log, and at
+most 32. A leaf that nobody uses any more holds the log of its whole tree until it is
+woken, and again after later writes. So a tree with many such leaves is trimmed late
+([#7092](https://github.com/NSTA1/Orleans.Lattice/issues/7092)). Measured with the default
+options and simulated time, from a burst of writes until all of it was trimmed:
+
+| Unused leaves | First time | Later |
+| --- | --- | --- |
+| none | 7 min | 13 min |
+| 1 | 20 min | 13 min |
+| 63 | 2.6 to 5.4 h | 2.1 to 2.8 h |
+
+The two reasons to wake a leaf log differently
 ([#3613](https://github.com/NSTA1/Orleans.Lattice/issues/3613)). A blocked
 floor's warnings say the cursor floor is blocked and the WAL stays retained. A
 repair of a dormant pin holding a usable floor logs once per episode, naming the
