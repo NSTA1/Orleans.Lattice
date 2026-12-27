@@ -14,8 +14,8 @@ public sealed partial class SingleClusterWalDurabilityTests
 {
     /// <summary>
     /// Issue #6971: the leaf of a shard that was never written to holds the log back, whether
-    /// the shard is in use or was dropped by a reshard of the empty tree. The collector's drives
-    /// free such leaves.
+    /// the shard is in use or was dropped by a reshard of the empty tree. The reshard releases the
+    /// shards it drops, and the collector's drives free the leaves of the others.
     /// </summary>
     [Test]
     public async Task A_tree_with_many_shards_that_were_never_written_to_starts_to_trim_its_log([Values] bool dropped)
@@ -37,7 +37,14 @@ public sealed partial class SingleClusterWalDurabilityTests
             await tree.SetAsync(key, Bytes("v"));
         }
 
-        Assert.That(await BlockedLeavesAsync(id), Has.Count.GreaterThanOrEqualTo(Shards - 2), "precondition: every unwritten leaf blocks");
+        if (dropped)
+        {
+            await TestPoll.UntilAsync(async () => (await BlockedLeavesAsync(id)).Count <= 2, "the dropped shards to release the log", timeout: TimeSpan.FromMinutes(1));
+        }
+        else
+        {
+            Assert.That(await BlockedLeavesAsync(id), Has.Count.GreaterThanOrEqualTo(Shards - 2), "precondition: every unwritten leaf blocks");
+        }
 
         var services = RequireSiloServices();
         var gc = new CountingGc(services.GetRequiredService<ILatticeWalGc>(), id);

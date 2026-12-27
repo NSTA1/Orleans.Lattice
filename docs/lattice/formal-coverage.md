@@ -567,7 +567,8 @@ gaps, states its full scope.
     bound across a shadow-cutover restore; and the reuse of a purged tree's id against routers
     that still hold the purged tree's map or the default map they resolved while
     the id had no row.
-  - **Does not cover:** other alias moves, a fold back whose stamps disagree
+  - **Does not cover:** other alias moves, the reshard of an empty tree (it
+    publishes a new map without a split or a fold), a fold back whose stamps disagree
     with real time, and any cross-cluster replication of ownership moves.
 - **B+ tree topology** ([`spec/bplustree/`](../../spec/bplustree/README.md)).
   - **Covers:** a donor-to-sibling split and parent-link crash window; right-edge

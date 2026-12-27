@@ -12,9 +12,9 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// Phase machine:
 /// </para>
 /// <list type="number">
-/// <item><description><see cref="ReshardPhase.Planning"/> - persist the
-/// target shard count and transition to
-/// <see cref="ReshardPhase.Migrating"/>.</description></item>
+/// <item><description><see cref="ReshardPhase.Planning"/> - the tree was found
+/// empty: publish a new map without moving data. If something was written
+/// meanwhile, transition to <see cref="ReshardPhase.Migrating"/>.</description></item>
 /// <item><description><see cref="ReshardPhase.Migrating"/> - each tick
 /// inspects the current <see cref="ShardMap"/> and moves it towards the target.
 /// A <b>grow</b> dispatches up to
@@ -196,7 +196,12 @@ internal sealed class TreeReshardGrain(
 
         if (state.State.InProgress)
         {
-            if (state.State.TargetShardCount == newShardCount) return;
+            if (state.State.TargetShardCount == newShardCount)
+            {
+                await StartIfUndrivenAsync();
+                return;
+            }
+
             LatticeMetrics.ShardRootReshardRejected.Add(1, treeTag, new KeyValuePair<string, object?>("reason", "already_in_progress"), tenantTag);
             throw new InvalidOperationException(
                 $"A reshard is already in progress for tree '{TreeId}' (target={state.State.TargetShardCount}).");
@@ -205,17 +210,15 @@ internal sealed class TreeReshardGrain(
         // Inspect the current map to pick the direction.
         var currentCount = currentMap.GetPhysicalShardIndices().Count;
 
-        // Empty-tree fast-path: if the tree has no live entries yet,
-        // repin ShardCount atomically and rebuild the default identity map
-        // without activating the coordinator machinery. No data has to move,
-        // so a grow and a shrink are the same single registry write.
+        // Empty-tree fast-path: if the tree has no live entries yet, only a new
+        // map is written, with no data to move. The intent is persisted and
+        // anchored first (issue #7150): shards that refuse slots under a map that
+        // was never published would refuse them for good if this silo stopped.
         if (newShardCount != currentCount && await IsObservablyEmptyAsync(resolved, currentMap, physicalTreeId))
         {
-            var previousIndices = currentMap.GetPhysicalShardIndices();
-            var previousHighestShardIndex = Math.Max(
-                resolved.ShardCount - 1,
-                previousIndices.Count > 0 ? previousIndices[previousIndices.Count - 1] : -1);
-            await ApplyEmptyTreeResharAsync(registry, currentMap, newShardCount, virtualShardCount, previousHighestShardIndex, physicalTreeId);
+            await PersistStartAsync(ReshardPhase.Planning, newShardCount, currentCount, treeTag, tenantTag);
+            await StartCoordinatorAsync();
+            await ReshardEmptyTreeAsync();
             return;
         }
 
@@ -228,11 +231,6 @@ internal sealed class TreeReshardGrain(
         {
             return;
         }
-
-        // A populated tree below its current count shrinks by online shard
-        // consolidation - the inverse of the split a grow dispatches - folding
-        // adjacent shards together until the map holds the target count.
-        var shrinking = newShardCount < currentCount;
 
         // Interlock: refuse to start a reshard while a resize is in flight.
         // Resize crosses physical trees; concurrent ShardMap mutation on the
@@ -257,6 +255,14 @@ internal sealed class TreeReshardGrain(
             throw new InvalidOperationException(ResizeHoldsMigrationsMessage);
         }
 
+        await PersistStartAsync(ReshardPhase.Migrating, newShardCount, currentCount, treeTag, tenantTag);
+        await StartCoordinatorAsync();
+    }
+
+    /// <summary>Persists that a reshard to <paramref name="newShardCount"/> shards runs, beginning in <paramref name="phase"/>.</summary>
+    private async Task PersistStartAsync(
+        ReshardPhase phase, int newShardCount, int currentCount, KeyValuePair<string, object?> treeTag, KeyValuePair<string, object?> tenantTag)
+    {
         // Snapshot every field the mutation set touches so a failing
         // WriteStateAsync leaves the activation observably equal to what
         // disk (and any future reactivation) see. Without this, the
@@ -281,10 +287,10 @@ internal sealed class TreeReshardGrain(
 
         state.State.InProgress = true;
         state.State.OperationId = Guid.NewGuid().ToString("N");
-        state.State.Phase = ReshardPhase.Migrating;
+        state.State.Phase = phase;
         state.State.TargetShardCount = newShardCount;
         state.State.StartShardCount = currentCount;
-        state.State.Shrinking = shrinking;
+        state.State.Shrinking = newShardCount < currentCount;
         state.State.ConsolidationDonorShardIndices = [];
         try
         {
@@ -307,8 +313,6 @@ internal sealed class TreeReshardGrain(
         // Reshard activity counter: a reshard coordinator has been
         // successfully started.
         LatticeMetrics.ShardRootReshardInitiated.Add(1, treeTag, tenantTag);
-
-        await StartCoordinatorAsync();
     }
 
     /// <summary>
@@ -357,26 +361,7 @@ internal sealed class TreeReshardGrain(
         if (!state.State.InProgress) return;
 
         if (state.State.Phase == ReshardPhase.Planning)
-        {
-            // Snapshot Phase so a failing persist of the Planning->Migrating
-            // flip doesn't leak an in-memory Phase=Migrating ahead of disk.
-            // Bundled with the high-priority guarded sites above per the
-            // same-grain Class B rule: this site self-heals via Phase
-            // replay on a subsequent reactivation, but a concurrent reader
-            // on the dirty in-memory Phase could observe Migrating while
-            // disk still says Planning.
-            var prevPhase = state.State.Phase;
-            state.State.Phase = ReshardPhase.Migrating;
-            try
-            {
-                await WriteReshardStateAsync();
-            }
-            catch
-            {
-                state.State.Phase = prevPhase;
-                throw;
-            }
-        }
+            await ReshardEmptyTreeAsync();
 
         if (state.State.Phase == ReshardPhase.Migrating)
             await MigrateAsync();
@@ -408,22 +393,7 @@ internal sealed class TreeReshardGrain(
         switch (state.State.Phase)
         {
             case ReshardPhase.Planning:
-                // Snapshot Phase so a failing persist of the Planning->Migrating
-                // flip doesn't leak an in-memory Phase=Migrating ahead of
-                // disk. Bundled with the high-priority guarded sites in
-                // ReshardAsync / FinaliseAsync above per the same-grain
-                // Class B rule.
-                var prevPhase = state.State.Phase;
-                state.State.Phase = ReshardPhase.Migrating;
-                try
-                {
-                    await WriteReshardStateAsync();
-                }
-                catch
-                {
-                    state.State.Phase = prevPhase;
-                    throw;
-                }
+                await ReshardEmptyTreeAsync();
                 break;
             case ReshardPhase.Migrating:
                 await MigrateAsync();
@@ -551,7 +521,9 @@ internal sealed class TreeReshardGrain(
     /// Flips the persisted phase from <see cref="ReshardPhase.Migrating"/> to
     /// <see cref="ReshardPhase.Complete"/> once the target is reached.
     /// </summary>
-    private async Task EnterCompletePhaseAsync()
+    private Task EnterCompletePhaseAsync() => EnterPhaseAsync(ReshardPhase.Complete);
+
+    private async Task EnterPhaseAsync(ReshardPhase phase)
     {
         // Snapshot Phase so a failing persist of the Migrating->Complete
         // flip doesn't leak an in-memory Phase=Complete ahead of disk.
@@ -562,7 +534,7 @@ internal sealed class TreeReshardGrain(
         // next tick (without a fresh reload), advancing the workflow
         // past Migrating while disk still says we're mid-migration.
         var prevPhase = state.State.Phase;
-        state.State.Phase = ReshardPhase.Complete;
+        state.State.Phase = phase;
         try
         {
             await WriteReshardStateAsync();
@@ -1087,31 +1059,60 @@ internal sealed class TreeReshardGrain(
     }
 
     /// <summary>
-    /// Empty-tree fast-path for <see cref="ReshardAsync"/>: with no
-    /// live entries the reshard reduces to a single registry write that
-    /// updates the <see cref="State.TreeRegistryEntry.ShardCount"/> pin and
-    /// rebuilds the default identity <see cref="ShardMap"/> for the new
-    /// count over the tree's existing virtual slot count. With no data to
-    /// move, a grow and a shrink are the same single registry write. The
-    /// split-allocation high-water mark is raised to
-    /// <paramref name="previousHighestShardIndex"/> in the same write as the
-    /// pin, so a shrink's dropped shards - which may still hold tombstones -
-    /// stay inside every later delete, recover and purge walk (issue #4234).
+    /// The <see cref="ReshardPhase.Planning"/> phase: with no live entries the
+    /// reshard reduces to a single registry write that updates the
+    /// <see cref="State.TreeRegistryEntry.ShardCount"/> pin and rebuilds the
+    /// default identity <see cref="ShardMap"/> for the new count over the tree's
+    /// existing virtual slot count, for a grow and a shrink alike. The
+    /// split-allocation high-water mark is raised to the highest index the tree
+    /// had in the same write as the pin, so a shrink's dropped shards stay inside
+    /// every later delete, recover and purge walk (issue #4234).
     /// Every slot whose owner changes is fenced on its previous owner before
     /// any new owner is revived or the map is published, and each new owner
-    /// then reclaims the slots it now owns, so a router still holding
-    /// <paramref name="currentMap"/> is redirected rather than writing to a
+    /// then reclaims the slots it now owns, so a router still holding the
+    /// previous map is redirected rather than writing to a
     /// shard that no longer owns the slot (issue #4066).
+    /// <para>
+    /// A write can be confirmed after the tree was found empty and before its shard was fenced, and
+    /// no reader of the new map would find it (issue #7150). So the fenced shards are asked again. If
+    /// one holds something, all take their slots back and the reshard goes on as for a tree with data.
+    /// A write that was let in before the fence and lands after it is passed on to the new owner.
+    /// </para>
+    /// <para>
+    /// It can be repeated from any point, also with the map already published: then no slot moves,
+    /// and <see cref="ReshardPhase.Migrating"/> finds the target reached.
+    /// </para>
     /// </summary>
-    private async Task ApplyEmptyTreeResharAsync(
-        ILatticeRegistry registry,
-        ShardMap currentMap,
-        int newShardCount,
-        int virtualShardCount,
-        int previousHighestShardIndex,
-        string physicalTreeId)
+    private async Task ReshardEmptyTreeAsync()
     {
+        var registry = grainFactory.GetLatticeRegistry();
+        var entry = await registry.GetEntryAsync(TreeId);
+        var resolved = optionsResolver.Resolve(TreeId, entry);
+        var physicalTreeId = entry?.PhysicalTreeId ?? TreeId;
+        var currentMap = entry?.ShardMap
+            ?? ShardMap.GetOrCreateDefaultShared(LatticeConstants.DefaultVirtualShardCount, resolved.ShardCount);
+        var virtualShardCount = currentMap.VirtualShardCount;
+        var newShardCount = state.State.TargetShardCount;
         var newMap = ShardMap.CreateDefault(virtualShardCount, newShardCount);
+
+        // Fence every moved slot on the shard giving it up before any router
+        // can be handed the new map. A router still on the old map would
+        // otherwise keep writing to the old owner, where the data is
+        // invisible to every reader on the new map. A failed fence aborts the
+        // attempt before the map is published.
+        var fences = CollectMovedSlotFences(currentMap, newMap, virtualShardCount);
+        await BoundedFanOut.RunAsync(fences.Length, BoundedFanOut.DefaultWidth, i =>
+            Shard(fences[i].OldOwner).FenceMovedSlotsAsync(fences[i].Slots, fences[i].NewOwners, virtualShardCount));
+
+        if (fences.Length == 0 || !await TreeEmptinessProbe.IsObservablyEmptyAsync(
+                grainFactory, physicalTreeId, [.. fences.Select(static fence => fence.OldOwner)], resolved.EmptyTreeProbeBudget,
+                index => HoldsPreparedWriteAsync(Shard(index), fences.First(fence => fence.OldOwner == index).Slots, virtualShardCount)))
+        {
+            await BoundedFanOut.RunAsync(fences.Length, BoundedFanOut.DefaultWidth, i =>
+                Shard(fences[i].OldOwner).ReclaimSlotsAsync(fences[i].Slots, virtualShardCount));
+            await EnterPhaseAsync(ReshardPhase.Migrating);
+            return;
+        }
 
         // The identity map routes to indices 0..n-1, which may include shards a
         // shrink retired. Return them to service before any router can be
@@ -1126,22 +1127,9 @@ internal sealed class TreeReshardGrain(
             if (ordinal >= 0) ownedSlots[ordinal].Add(slot);
         }
 
-        // Fence every moved slot on the shard giving it up before any router
-        // can be handed the new map. A router still on the old map would
-        // otherwise keep writing to the old owner, where the data is
-        // invisible to every reader on the new map. A failed fence aborts the
-        // reshard before the map is published.
-        var fences = CollectMovedSlotFences(currentMap, newMap, virtualShardCount);
-        if (fences.Length > 0)
-        {
-            await BoundedFanOut.RunAsync(fences.Length, BoundedFanOut.DefaultWidth, i =>
-                grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{fences[i].OldOwner}")
-                    .FenceMovedSlotsAsync(fences[i].Slots, fences[i].NewOwners, virtualShardCount));
-        }
-
         await BoundedFanOut.RunAsync(indices.Count, BoundedFanOut.DefaultWidth, async i =>
         {
-            var shard = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{indices[i]}");
+            var shard = Shard(indices[i]);
             int[] owned = [.. ownedSlots[i]];
             await shard.ReviveAsync(owned, virtualShardCount);
 
@@ -1151,45 +1139,60 @@ internal sealed class TreeReshardGrain(
             await shard.ReclaimSlotsAsync(owned, virtualShardCount);
         });
 
-        await UpdateShardCountPinAsync(newShardCount, previousHighestShardIndex);
+        await UpdateShardCountPinAsync(newShardCount, Math.Max(resolved.ShardCount - 1, currentMap.GetPhysicalShardIndices()[^1]));
         await registry.SetShardMapAsync(TreeId, newMap);
-        // Snapshot the three fields the empty-tree fast-path mutates so a
-        // failing persist doesn't leak Complete=true / Phase=None /
-        // TargetShardCount=N into in-memory state while disk holds the
-        // pre-call values. No coordinator is active on this path, so a
-        // post-throw dirty Complete=true would make IsCompleteAsync lie
-        // to callers, and a subsequent ReshardAsync retry from the same
-        // activation would observe TargetShardCount=newShardCount on the
-        // empty-tree fast-path's `if (newShardCount != currentCount)`
-        // re-evaluation. Bundled with the high-priority guarded sites
-        // above per the same-grain Class B rule.
-        var prevComplete = state.State.Complete;
-        var prevPhase = state.State.Phase;
-        var prevTargetShardCount = state.State.TargetShardCount;
 
-        state.State.Complete = true;
-        state.State.Phase = ReshardPhase.None;
-        state.State.TargetShardCount = newShardCount;
+        // A dropped shard is never written to again, so its leaves would hold the
+        // tree's log until the collector wakes them (issue #6971). Best effort, as
+        // after a fold: a shard that stays costs only that. Not beside a snapshot or
+        // merge, which reads the shards it recorded when it started.
+        var isReadElsewhere = await TreeMaintenanceProbe.IsSnapshotOrMergeInFlightAsync(grainFactory, TreeId);
+        await BoundedFanOut.RunAsync(isReadElsewhere ? 0 : fences.Length, BoundedFanOut.DefaultWidth, async i =>
+        {
+            if (IndexOfAscending(indices, fences[i].OldOwner) >= 0) return;
+            try
+            {
+                await Shard(fences[i].OldOwner).RetireAsync();
+            }
+            catch (Exception ex)
+            {
+                Logger.LogWarning(ex, "Reshard of the empty tree {TreeId} left the storage of dropped shard {Shard} in place.", TreeId, fences[i].OldOwner);
+            }
+        });
+
+        // Reverted if the write fails, so that memory never runs ahead of disk.
+        (state.State.Complete, state.State.InProgress, state.State.Phase) = (true, false, ReshardPhase.None);
         try
         {
             await WriteReshardStateAsync();
         }
         catch
         {
-            state.State.Complete = prevComplete;
-            state.State.Phase = prevPhase;
-            state.State.TargetShardCount = prevTargetShardCount;
+            (state.State.Complete, state.State.InProgress, state.State.Phase) = (false, true, ReshardPhase.Planning);
             throw;
         }
 
-        // Reshard activity counters: the empty-tree fast path is a
-        // successful reshard (registry pin + map are atomically updated
-        // to the new shard count) - count it via Initiated + Completed
-        // in lockstep so dashboard sums match the coordinator-driven
-        // path.
-        var treeTag = new KeyValuePair<string, object?>(LatticeMetrics.TagTree, optionsResolver.GetMetricTreeId(TreeId));
-        var tenantTag = LatticeTenantLabel.ForTree(TreeId);
-        LatticeMetrics.ShardRootReshardInitiated.Add(1, treeTag, tenantTag);
-        LatticeMetrics.ShardRootReshardCompleted.Add(1, treeTag, tenantTag);
+        LatticeMetrics.ShardRootReshardCompleted.Add(1,
+            new KeyValuePair<string, object?>(LatticeMetrics.TagTree, optionsResolver.GetMetricTreeId(TreeId)),
+            LatticeTenantLabel.ForTree(TreeId));
+        await StopCoordinatorAsync();
+
+        IShardRootGrain Shard(int index) => grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{index}");
+    }
+
+    /// <summary>
+    /// Whether a leaf of a fenced shard holds a write of an atomic batch that is not decided yet. It
+    /// shows no key, and would be decided on a shard that no reader of the new map asks.
+    /// </summary>
+    private async Task<bool> HoldsPreparedWriteAsync(IShardRootGrain shard, int[] slots, int virtualShardCount)
+    {
+        for (var next = await shard.GetLeftmostLeafIdAsync(); next is { } id;)
+        {
+            var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(id);
+            if ((await leaf.GetPendingMutationsForSlotsAsync(slots, virtualShardCount)).Count > 0) return true;
+            next = await leaf.GetNextSiblingAsync();
+        }
+
+        return false;
     }
 }

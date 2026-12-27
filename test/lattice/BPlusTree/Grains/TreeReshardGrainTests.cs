@@ -441,6 +441,7 @@ public partial class TreeReshardGrainTests
         var (grain, state, _, _) = CreateGrain();
         state.State.InProgress = true;
         state.State.Phase = ReshardPhase.Planning;
+        state.State.TargetShardCount = 4;
 
         await grain.ProcessNextPhaseAsync();
 

@@ -55,6 +55,10 @@ internal static class TreeEmptinessProbe
     /// Ceiling on the whole probe, or <see cref="Timeout.InfiniteTimeSpan"/> to
     /// wait indefinitely.
     /// </param>
+    /// <param name="holdsMore">
+    /// When set, also asked for each shard index that shows no live key, within the same budget:
+    /// whether the shard holds something that is not visible yet.
+    /// </param>
     /// <returns><see langword="true"/> only when the tree was positively observed to be empty.</returns>
     /// <remarks>
     /// Runs inside a grain turn, so the continuation model matters:
@@ -80,7 +84,8 @@ internal static class TreeEmptinessProbe
         IGrainFactory grainFactory,
         string physicalTreeId,
         IReadOnlyList<int> physicalShards,
-        TimeSpan budget)
+        TimeSpan budget,
+        Func<int, Task<bool>>? holdsMore = null)
     {
         try
         {
@@ -117,20 +122,24 @@ internal static class TreeEmptinessProbe
             if (physicalShards.Count == 0) return true;
 
             var first = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{physicalShards[0]}");
-            if (await DriveShardAnyAsync(first).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext))
+            if (await HoldsAnythingAsync(first, physicalShards[0]).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext))
                 return false;
 
             var probes = new Task<bool>[physicalShards.Count - 1];
             for (var i = 1; i < physicalShards.Count; i++)
             {
                 var shard = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{physicalShards[i]}");
-                probes[i - 1] = DriveShardAnyAsync(shard);
+                probes[i - 1] = HoldsAnythingAsync(shard, physicalShards[i]);
             }
 
             foreach (var hasKeys in await Task.WhenAll(probes).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext))
                 if (hasKeys) return false;
             return true;
         }
+
+        async Task<bool> HoldsAnythingAsync(IShardRootGrain shard, int index) =>
+            await DriveShardAnyAsync(shard).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext)
+            || (holdsMore is not null && await holdsMore(index).ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext));
     }
 
     // Observes an abandoned probe's eventual fault so it cannot surface as an
