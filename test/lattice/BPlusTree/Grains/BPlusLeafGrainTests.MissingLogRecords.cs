@@ -790,6 +790,40 @@ public partial class BPlusLeafGrainTests
             await AssertServesAsync(leaf, partition: 1, count: 4, "new");
     }
 
+    /// <summary>
+    /// The log does not answer when the leaf shuts down. The leaf must end all the same, or no other activation can open. Its
+    /// snapshot claims nothing it could not check, and keeps what one before it has claimed.
+    /// </summary>
+    [Test]
+    public async Task Leaf_shuts_down_and_stores_its_snapshot_when_the_log_does_not_name_its_oldest_record([Values] bool claimedBefore)
+    {
+        var leaf = claimedBefore ? await CoveredLeafAsync() : await LeafWithAPositionAndNoSnapshotAsync();
+        var claimed = claimedBefore ? leaf.Stored!.SnapshotOffsetsByPartition![0] : -1;
+        leaf.OnSave = null;
+        if (claimedBefore)
+            leaf.Wal[0].GrowTo(leaf.Wal[0].NewestOffset + 5, OtherLeafsRecord);
+        await leaf.Grain.SetAsync(DeferredWorkKey(1), DeferredWorkValue(claimedBefore ? "old" : "new"));
+        var held = new TaskCompletionSource<long>();
+        var silent = true;
+        leaf.Wal[0].Coordinator.GetTailOffsetAsync(Arg.Any<CancellationToken>()).Returns(
+            _ => silent ? held.Task : Task.FromResult(leaf.Wal[0].TrimWatermark + 1 ?? 0));
+
+        await ((IGrainBase)leaf.Grain).OnDeactivateAsync(
+            new DeactivationReason(DeactivationReasonCode.ShuttingDown, "restart"), CancellationToken.None).WaitAsync(TimeSpan.FromSeconds(30));
+
+        silent = false;
+        Assert.That(leaf.Stored?.SnapshotOffsetsByPartition, Is.Not.Null.And.ItemAt(1).GreaterThanOrEqualTo(0L), "the snapshot is stored");
+        Assert.That(leaf.Stored!.SnapshotOffsetsByPartition![0], claimedBefore ? Is.GreaterThanOrEqualTo(claimed) : Is.EqualTo(-1L));
+        leaf.Wal[0].GrowTo(80, OtherLeafsRecord);
+        leaf.Wal[0].TrimThrough(claimedBefore ? leaf.Stored.SnapshotOffsetsByPartition[0] : 70);
+        for (var restart = 0; restart < 2; restart++)
+        {
+            await AssertServesAsync(leaf, partition: 1, count: 4, claimedBefore ? "old" : "new");
+            if (claimedBefore)
+                await AssertServesAsync(leaf, partition: 0, count: 4, "old");
+        }
+    }
+
     [Test]
     public async Task Rebuild_and_a_failed_row_write_leave_no_word_that_the_leaf_held_nothing()
     {

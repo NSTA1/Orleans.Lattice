@@ -226,13 +226,16 @@ PersistCheckpoint ==
 \* the higher claim. A save that fails changes nothing and has no step. A first position below
 \* the oldest record is left out of the claim: the other partitions are stored all the same. So is a
 \* later one while the leaf holds nothing here: the claim would outlive what the row says about that.
+\* It is left out too when the log gives no answer about its oldest record, as when a leaf shuts down.
 ClaimBelowTheLog(p) == ~HeldSomething(StoredSoFar) /\ Trimmed(p)
-Claim == IF ClaimBelowTheLog(rp) THEN -1 ELSE rp
-Save ==
+NoAnswerForbids == ~HeldSomething(StoredSoFar)
+Claim(answered) == IF ClaimBelowTheLog(rp) \/ (~answered /\ NoAnswerForbids) THEN -1 ELSE rp
+KeepsClaim(answered) == snap.exists /\ Claim(answered) < snap.claim
+Save(answered) ==
     /\ Live
     /\ ReadsAreWhole(rp)
-    /\ IF ~snap.exists \/ Claim >= snap.claim
-       THEN snap' = [exists |-> TRUE, claim |-> Claim, rows |-> cache]
+    /\ IF ~KeepsClaim(answered)
+       THEN snap' = [exists |-> TRUE, claim |-> Claim(answered), rows |-> cache]
        ELSE /\ snap.rows \subseteq cache
             /\ snap' = [snap EXCEPT !.rows = cache]
     /\ cov' = Max(cov, snap'.claim)
@@ -424,7 +427,7 @@ Next ==
     \/ TrimUnderAnEmptyLeaf
     \/ \E t \in 1..HeadAtBirth : LateTrim(t)
     \/ PersistCheckpoint
-    \/ Save
+    \/ \E answered \in BOOLEAN : Save(answered)
     \/ SaveForAnotherPartition
     \/ PublishPin
     \/ ReadOn

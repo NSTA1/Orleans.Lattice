@@ -5,7 +5,7 @@ CLASS: Invariant
 SUMMARY: a leaf that has a checkpoint and no snapshot asks for the checkpoint before it stores a first snapshot
 
 --- FIND
-Claim == IF ClaimBelowTheLog(rp) THEN -1 ELSE rp
+Claim(answered) == IF ClaimBelowTheLog(rp) \/ (~answered
 --- REPLACE
-Claim == IF ClaimBelowTheLog(Reached) THEN -1 ELSE rp \* MUTATION
+Claim(answered) == IF ClaimBelowTheLog(Reached) \/ (~answered
 --- END
