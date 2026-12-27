@@ -1578,8 +1578,7 @@ internal sealed partial class BPlusLeafGrain
             && (IsOlderThanCopyUnder(mutation) || WasDeletedSince(mutation)))
         {
             AdvanceProjectionClock(mutation.Timestamp);
-            if (mutation.IsBackstop)
-                RecordTerminalWitness(mutation.TransactionId, mutation.Key);
+            NoteBackstopRead(mutation);
             return;
         }
 
@@ -1624,8 +1623,7 @@ internal sealed partial class BPlusLeafGrain
             if (mutation.IsMigrated || mutation.KnowsDeletes)
                 NoteWhatTheCopySaid(mutation.Key, mutation.KnowsDeletes);
             AdvanceProjectionClock(incoming.Timestamp);
-            if (mutation.IsBackstop)
-                RecordTerminalWitness(mutation.TransactionId, mutation.Key);
+            NoteBackstopRead(mutation);
             return;
         }
 
@@ -1642,8 +1640,16 @@ internal sealed partial class BPlusLeafGrain
         // record does not say whether it carried a prepare stamp, so it is
         // recorded either way: a superset of the witness is still exact about
         // what the terminal settled.
-        if (mutation.IsBackstop)
-            RecordTerminalWitness(mutation.TransactionId, mutation.Key);
+        NoteBackstopRead(mutation);
+    }
+
+    private void NoteBackstopRead(in LatticeMutation mutation)
+    {
+        if (!mutation.IsBackstop)
+            return;
+        RecordTerminalWitness(mutation.TransactionId, mutation.Key);
+        if (mutation.JoinedAs is { } and not LatticeMergeMode.LwwRegister)
+            NoteBroughtChangeSettled(mutation.TransactionId, mutation.Key, LatticeApplyOffsetContext.Current ?? -1);
     }
 
     /// <summary>
@@ -1654,7 +1660,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void ApplyPreparedSet(in LatticeMutation mutation)
     {
-        if (IsSettledChange(mutation))
+        if (IsSettledChange(mutation, LatticeApplyOffsetContext.Current))
         {
             NoteSettledChangeRead(mutation);
             NoteCarriedPrepareRead(mutation);

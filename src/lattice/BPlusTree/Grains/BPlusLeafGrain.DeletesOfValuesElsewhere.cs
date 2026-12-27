@@ -16,11 +16,14 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// The keys from <paramref name="startInclusive"/> to <paramref name="endExclusive"/>, or the one key without an end, that
     /// a committed batch has a value for that is not here, with these batches. <see langword="null"/> for none, and
-    /// without a call if the leaf waits for nothing. A delete that has its stamp from elsewhere has its place by that.
+    /// without a call if the leaf waits for nothing. A replicated delete has its place by
+    /// its stamp, and one repeated under an idempotency key does not reach what was prepared after it.
     /// </summary>
     private async ValueTask<Dictionary<string, List<Guid>>?> ConfirmedElsewhereAsync(string startInclusive, string? endExclusive)
     {
-        if (!HasMarkers || LatticeHlcOverrideContext.Current is not null)
+        // The tree gives all leaves of a range delete the same stamp, but has just made it.
+        var sent = LatticeHlcOverrideContext.Current;
+        if (!HasMarkers || (sent is not null && !LatticeFreshStampContext.IsActive))
             return null;
 
         await EnsureTerminalWitnessHydratedAsync();
@@ -29,7 +32,7 @@ internal sealed partial class BPlusLeafGrain
                 ? open.Key == startInclusive
                 : string.CompareOrdinal(open.Key, startInclusive) >= 0 && string.CompareOrdinal(open.Key, endExclusive) < 0)
             .SelectMany(static open => open.Value.Select(batch => (open.Key, batch)))
-            .Where(open => AwaitsValue(open.batch, open.Key))
+            .Where(open => AwaitsValue(open.batch, open.Key) && !(sent is { } stamp && PreparedElsewhereAt(open.batch, open.Key) > stamp))
             .Distinct()];
 
         Dictionary<string, List<Guid>>? confirmed = null;
@@ -48,6 +51,10 @@ internal sealed partial class BPlusLeafGrain
 
         return confirmed;
     }
+
+    /// <summary>When the batch prepared the key on the leaf it came from, if that leaf has told.</summary>
+    private HybridLogicalClock? PreparedElsewhereAt(Guid batch, string key) =>
+        _preparesOpenElsewhere?.TryGetValue((batch, key), out var prepared) == true ? prepared.At : ShadowMarkerStamp(key, batch);
 
     /// <summary>Whether one of the <paramref name="confirmed"/> batches still brings a value for the key, and not a delete.</summary>
     private bool BringsValue(string key, List<Guid>? confirmed) =>
@@ -86,8 +93,7 @@ internal sealed partial class BPlusLeafGrain
                 continue;
             foreach (var batch in batches.ToArray())
             {
-                HybridLogicalClock? preparedAt = _preparesOpenElsewhere?.TryGetValue((batch, key), out var prepared) == true ? prepared.At : ShadowMarkerStamp(key, batch);
-                if (preparedAt < delete.Timestamp && _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true
+                if (PreparedElsewhereAt(batch, key) < delete.Timestamp && _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true
                     && delete.DeleteScope.OpenBatches?.AsSpan().Contains(batch) != true)
                     SettleElsewhere(batch, key);
             }
@@ -129,5 +135,7 @@ internal sealed partial class BPlusLeafGrain
 
         RecordTerminalWitness(batch, key);
         NoteBatchSettledKey(batch, key);
+        // This leaf may still read its prepare, wherever that stands.
+        KeepSettledChange(batch, key, long.MaxValue);
     }
 }

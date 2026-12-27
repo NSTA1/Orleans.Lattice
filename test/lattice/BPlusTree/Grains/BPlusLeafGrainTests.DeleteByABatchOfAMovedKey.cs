@@ -148,7 +148,7 @@ public partial class BPlusLeafGrainTests
     /// was added since the last confirmed delete, as in <see cref="A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events"/>.
     /// </summary>
     [Test]
-    public async Task A_counter_holds_what_was_added_since_a_batch_deleted_it_when_its_leaf_divides_at_any_point([Range(1, 40)] int seed)
+    public async Task A_counter_holds_what_was_added_since_a_batch_deleted_it_when_its_leaf_divides_at_any_point([Range(1, 60), Values(740, 968, 1029, 1057, 1102, 1147, 1483)] int seed)
     {
         const string key = "m06x";
         var random = new Random(seed * 7919);
@@ -159,7 +159,7 @@ public partial class BPlusLeafGrainTests
         var open = new List<(BatchInAStory Batch, bool IsOfTheOldLeaf)>();
         var ending = new List<(BatchInAStory Batch, bool IsOfTheOldLeaf)>();
         var awaited = new HashSet<Guid>();
-        var (divides, hasDivided, next) = (random.Next(2, 9), false, 1);
+        var (divides, hasDivided, next, busy) = (random.Next(2, 9), false, 1, 1);
         for (var step = 0; step < 16; step++)
         {
             if (step == divides)
@@ -171,12 +171,27 @@ public partial class BPlusLeafGrainTests
                 await CheckAsync();
             }
 
+            await StepAsync(random.Next(16));
+        }
+
+        foreach (var of in open.ToArray())
+            Confirm(of);
+        foreach (var of in ending)
+            await EndAsync(of);
+        await CheckAsync();
+        pair.Born.Crash();
+        await pair.Born.ActivateAsync();
+        story.Add("opens");
+        await CheckAsync();
+
+        async Task StepAsync(int what)
+        {
             var leaf = hasDivided ? pair.Born : pair.Donor;
             var isDeleteOpen = open.Exists(static of => of.Batch.Amount == 0);
-            switch (random.Next(12))
+            switch (what)
             {
                 case <= 3 when isDeleteOpen:
-                    continue;
+                    return;
                 case 0 or 1:
                     story.Add($"change {next}");
                     await leaf.Grain.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes($"r{next}", next));
@@ -201,16 +216,16 @@ public partial class BPlusLeafGrainTests
                     await EndAsync(ending[random.Next(ending.Count)]);
                     break;
                 case 10:
-                    var what = new[] { "snapshot", "opens", "snapshot, opens" }[random.Next(3)];
-                    story.Add(what);
-                    if (what.StartsWith('s'))
+                    var how = new[] { "snapshot", "opens", "snapshot, opens" }[random.Next(3)];
+                    story.Add(how);
+                    if (how.StartsWith('s'))
                     {
                         leaf.OnSave = null;
                         await leaf.Grain.DriveStarvedCheckpointAsync();
                         leaf.OnSave = static _ => LeafSnapshotSaveOutcome.Declined;
                     }
 
-                    if (what.EndsWith("opens"))
+                    if (how.EndsWith("opens"))
                     {
                         leaf.Crash();
                         await leaf.ActivateAsync();
@@ -219,25 +234,68 @@ public partial class BPlusLeafGrainTests
                     break;
                 case 11:
                     story.Add("delete");
-                    await leaf.Grain.DeleteAsync(key);
+                    if (random.Next(2) == 0)
+                        await leaf.Grain.DeleteAsync(key);
+                    else
+                        await DeleteRangeAsTheTreeAsync(leaf.Grain, "m06w", "m06y");
                     holds.Clear();
                     break;
+                case 12:
+                    story.Add("reads on");
+                    await leaf.Grain.DriveStarvedCheckpointAsync();
+                    break;
+                case 13:
+                    // A leaf reads its log while it serves, and need not read as far as the log goes by now.
+                    story.Add("reads on, and meanwhile (");
+                    var (calls, before) = (random.Next(1, 4), random.Next(4));
+                    foreach (var log in leaf.Wal)
+                    {
+                        log.OnRead = async () =>
+                        {
+                            if (before-- > 0)
+                                return;
+                            while (calls-- > 0)
+                                await StepAsync(random.Next(10));
+                        };
+                    }
+
+                    await leaf.Grain.DriveStarvedCheckpointAsync();
+                    foreach (var log in leaf.Wal)
+                        log.OnRead = null;
+                    story.Add(")");
+                    break;
+                case 14 when hasDivided && busy-- > 0:
+                    // More than an opening leaf holds back until it has read all.
+                    story.Add("70 batches end on another key");
+                    for (var i = 0; i < 70; i++)
+                    {
+                        var other = Guid.NewGuid();
+                        await StageOnAsync(leaf.Grain, other, 1 + i, key + "0");
+                        decided.Add(other);
+                        LogEnd(other);
+                        await leaf.Grain.ApplyTxTerminalAsync(other, committed: true);
+                    }
+
+                    break;
+                case 15 when hasDivided:
+                    // As when the log was trimmed no further than another leaf allows, or the store refused what came after.
+                    story.Add("opens from a snapshot that claims less");
+                    leaf.OnSave = null;
+                    await leaf.Grain.CaptureSnapshotAsync();
+                    leaf.OnSave = static _ => LeafSnapshotSaveOutcome.Declined;
+                    if (leaf.Stored is { } stored)
+                        stored.SnapshotOffset = (stored.SnapshotOffsetsByPartition = [.. pair.BirthPins])[0];
+                    leaf.Crash();
+                    await leaf.ActivateAsync();
+                    break;
                 default:
-                    continue;
+                    return;
             }
 
             await CheckAsync();
         }
 
-        foreach (var of in open.ToArray())
-            Confirm(of);
-        foreach (var of in ending)
-            await EndAsync(of);
-        await CheckAsync();
-        pair.Born.Crash();
-        await pair.Born.ActivateAsync();
-        story.Add("opens");
-        await CheckAsync();
+        void LogEnd(Guid batch) => pair.Born.Wal[0].GrowTo(Math.Max(1, pair.Born.Wal[0].NewestOffset + 1), _ => BuildTerminal(batch, committed: true));
 
         async Task CheckAsync()
         {
@@ -250,6 +308,11 @@ public partial class BPlusLeafGrainTests
             {
                 // The new leaf waits for a confirmed value that the old one passes on, and the caller asks again.
                 return;
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                Assert.Fail("shows a value that only a prepare has: " + string.Join(", ", story));
+                throw;
             }
             catch (StaleShardRoutingException)
             {
@@ -283,6 +346,8 @@ public partial class BPlusLeafGrainTests
         async Task EndAsync((BatchInAStory Batch, bool IsOfTheOldLeaf) of)
         {
             story.Add($"end of {of.Batch.Amount}");
+            if (random.Next(2) == 0)
+                LogEnd(of.Batch.Id);
             await (of.IsOfTheOldLeaf ? pair.Donor : pair.Born).Grain.ApplyTxTerminalAsync(of.Batch.Id, committed: true);
             awaited.Remove(of.Batch.Id);
         }

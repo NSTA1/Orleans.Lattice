@@ -210,7 +210,7 @@ public partial class BPlusLeafGrainTests
     /// </summary>
     [Test]
     public async Task A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events(
-        [Values(4, 29, 42, 83, 131, 191, 237, 247, 255, 297, 298, 701, 770)] int seed, [Values] bool rarely)
+        [Range(1, 120)] int seed, [Values] bool rarely)
     {
         var random = new Random(seed * 7919);
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, seed % 2) { Undeclared = true, WritesRowRarely = rarely };
@@ -220,6 +220,7 @@ public partial class BPlusLeafGrainTests
         var open = new List<BatchInAStory>();
         var decided = new List<BatchInAStory>();
         var next = 1;
+        var hasBeenBusy = false;
         async Task CheckAsync(string when)
         {
             var sum = holds.Sum();
@@ -227,9 +228,12 @@ public partial class BPlusLeafGrainTests
         }
 
         for (var step = 0; step < 14; step++)
+            await StepAsync(isMeanwhile: false);
+
+        async Task StepAsync(bool isMeanwhile)
         {
             var isDeleteOpen = open.Exists(static batch => batch.Staged is null);
-            switch (random.Next(14))
+            switch (isMeanwhile ? random.Next(11) : random.Next(17))
             {
                 // What begins beside an undecided delete has no place in the order that is certain.
                 case <= 3 when isDeleteOpen:
@@ -286,6 +290,36 @@ public partial class BPlusLeafGrainTests
                     var reads = random.Next(2) == 0;
                     story.Add(reads ? "reads on" : "is rebuilt");
                     await (reads ? it.Leaf.Grain.DriveStarvedCheckpointAsync() : RebuildAsync(it));
+                    break;
+                case 14:
+                    // A leaf reads its log while it serves, and need not read as far as the log goes by now.
+                    story.Add("reads on, and meanwhile (");
+                    var (calls, before) = (random.Next(1, 4), random.Next(3));
+                    foreach (var log in it.Leaf.Wal)
+                    {
+                        log.OnRead = async () =>
+                        {
+                            if (before-- > 0)
+                                return;
+                            while (calls-- > 0)
+                                await StepAsync(isMeanwhile: true);
+                        };
+                    }
+
+                    await it.Leaf.Grain.DriveStarvedCheckpointAsync();
+                    foreach (var log in it.Leaf.Wal)
+                        log.OnRead = null;
+                    story.Add(")");
+                    break;
+                case 15:
+                    story.Add("opens from a snapshot that claims less");
+                    await ReadAfterAsync(it, "opens from a snapshot that claims less", it.Key);
+                    break;
+                case 16 when !hasBeenBusy:
+                    // More than an opening leaf holds back until it has read all.
+                    story.Add("70 batches end on another key");
+                    hasBeenBusy = true;
+                    await it.GoOnAsync(70);
                     break;
             }
 

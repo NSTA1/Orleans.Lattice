@@ -100,13 +100,15 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private bool WaitsForDeleteItDoesNotName(Guid batch)
     {
-        if (_deletesUnderRows is not { Count: > 0 } || _pendingTxDeltas?.TryGetValue(batch, out var changes) != true
+        if (_pendingTxDeltas?.TryGetValue(batch, out var changes) != true
             || _pendingTx?.TryGetValue(batch, out var prepared) != true)
             return false;
         var named = _deletesUnderPrepares?.GetValueOrDefault(batch);
         foreach (var key in changes!.Keys)
         {
-            if (NotedDeleteUnder(key) is { } delete && prepared!.TryGetValue(key, out var prepare) && prepare.Timestamp < delete
+            // The delete is the row itself if the leaf's snapshot is ahead of what it has read.
+            var known = Cache.TryPeekRow(key, out var row, out _) && row.IsTombstone ? row.Timestamp : NotedDeleteUnder(key);
+            if (known is { } delete && prepared!.TryGetValue(key, out var prepare) && prepare.Timestamp < delete
                 && !(DeleteNamed(named, key) >= delete))
                 return true;
         }

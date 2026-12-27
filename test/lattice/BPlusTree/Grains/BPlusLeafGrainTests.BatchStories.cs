@@ -73,11 +73,7 @@ public partial class BPlusLeafGrainTests
                 case 9:
                     var early = random.Next(2) == 0;
                     story.Add(early ? "range delete stamped before the last step" : "range delete");
-                    RangeDeleteResult deleted;
-                    using (LatticeHlcOverrideContext.With(early ? HybridLogicalClock.Tick(before) : null))
-                        deleted = await it.Leaf.Grain.DeleteRangeAsync(it.RangeStart, it.Neighbour + "\0");
-                    foreach (var key in deleted.NewerCrdtKeys ?? [])
-                        await it.Leaf.Grain.DeleteAsync(key);
+                    await DeleteRangeAsTheTreeAsync(it.Leaf.Grain, it.RangeStart, it.Neighbour + "\0", stamp: early ? HybridLogicalClock.Tick(before) : null);
                     holds.Clear();
                     break;
                 case 10:
