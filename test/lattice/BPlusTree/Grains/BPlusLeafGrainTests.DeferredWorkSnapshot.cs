@@ -36,6 +36,12 @@ public partial class BPlusLeafGrainTests
 
         private readonly Guid _key;
         internal GrainId Id => GrainId.Create("leaf", _key.ToString("N"));
+
+        /// <summary>The leaf's own key, when others have to find it by that.</summary>
+        internal Guid Key { init => _key = value; }
+
+        /// <summary>When set, says which grains the leaf reaches, in place of <see cref="Sibling"/> and <see cref="ShardRoot"/>.</summary>
+        internal Action<IGrainFactory, Func<bool>>? Connect { get; init; }
         private LeafNodeState _row = new() { TreeId = MaterialiserTreeId };
         private int _activation;
 
@@ -164,7 +170,14 @@ public partial class BPlusLeafGrainTests
         /// The leaf's silo is gone: nothing its activation still does reaches the stores. The caller
         /// lets the activation end, so that it returns what it holds of the process's shared gates.
         /// </summary>
-        internal void Crash() => _activation++;
+        internal void Crash()
+        {
+            _activation++;
+            IsGone = true;
+        }
+
+        /// <summary>Stopped, and nobody has called it since.</summary>
+        internal bool IsGone { get; private set; }
 
         private void ThrowIfGone(int activation)
         {
@@ -189,6 +202,7 @@ public partial class BPlusLeafGrainTests
         internal async Task ActivateAsync()
         {
             var activation = ++_activation;
+            IsGone = false;
             State = new FakePersistentState<LeafNodeState>
             {
                 State = Copy(_row),
@@ -335,6 +349,7 @@ public partial class BPlusLeafGrainTests
             Factory = factory;
             if (Map is not null)
                 factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).GetShardMapAsync(Arg.Any<string>()).Returns(_ => Task.FromResult<ShardMap?>(Map));
+            Connect?.Invoke(factory, () => activation != _activation);
             var origin = Substitute.For<ILatticeOriginClusterIdResolver>();
             origin.Resolve(Arg.Any<string>()).Returns(ClusterId);
             Grain = new BPlusLeafGrain(context, State, factory, options, TestMutationObservers.NoObservers(), origin);

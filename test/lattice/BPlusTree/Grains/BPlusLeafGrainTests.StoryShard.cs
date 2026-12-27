@@ -1,0 +1,400 @@
+using System.Reflection;
+using Castle.DynamicProxy;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
+using NSubstitute;
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Testing;
+using Orleans.Lattice.Tests.Fakes;
+using Orleans.Runtime;
+using Orleans.Serialization;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+public partial class BPlusLeafGrainTests
+{
+    /// <summary>A reference to a grain of a <see cref="StoryShard"/>: it finds the activation of the moment, as a silo does.</summary>
+    private sealed class StoryReference(IGrainContext context, Func<MethodInfo, object?[], object?> call) : IInterceptor
+    {
+        private static readonly ProxyGenerator Proxies = new();
+
+        internal static T To<T>(GrainId id, Func<MethodInfo, object?[], object?> call) where T : class
+        {
+            var context = Substitute.For<IGrainContext>();
+            context.GrainId.Returns(id);
+            return To<T>(context, call);
+        }
+
+        internal static T To<T>(IGrainContext context, Func<MethodInfo, object?[], object?> call) where T : class =>
+            (T)Proxies.CreateInterfaceProxyWithoutTarget(typeof(T), [typeof(IGrainBase)], new StoryReference(context, call));
+
+        public void Intercept(IInvocation invocation) =>
+            invocation.ReturnValue = invocation.Method.Name == "get_GrainContext" ? context : call(invocation.Method, invocation.Arguments);
+    }
+
+    /// <summary>An atomic batch, with what each of its keys is to hold.</summary>
+    private sealed record StoryBatch(int Number)
+    {
+        internal Guid Id { get; } = Guid.NewGuid();
+        internal Dictionary<string, byte[]> Values { get; } = [];
+        internal Dictionary<string, (byte[] Delta, LatticeMergeMode Kind)> Changes { get; } = [];
+        internal Dictionary<string, long> Amounts { get; } = [];
+        internal Dictionary<string, string> Plain { get; } = [];
+        internal HashSet<string> Deletes { get; } = [];
+        internal Dictionary<string, HybridLogicalClock>? Stamps { get; set; }
+        internal bool Committed { get; set; }
+    }
+
+    /// <summary>
+    /// A shard as a silo runs it, without a silo: the real shard root, parent nodes and leaves, one log, and a snapshot store
+    /// for each leaf. A leaf is born when somebody first calls it. Everything is lost with an activation except
+    /// what was stored. A stopped activation takes no call and reaches nobody: one that went on in memory would finish what
+    /// the stop was to interrupt, and hide the fault.
+    /// </summary>
+    private sealed class StoryShard
+    {
+        private static readonly ServiceProvider Serialization = new ServiceCollection().AddSerializer().BuildServiceProvider();
+        private static readonly string[] Questions = ["Get", "Route", "Count", "Is", "Has", "Try", "Survey"];
+
+        private readonly Dictionary<GrainId, IBPlusLeafGrain> _leafReferences = [];
+        private readonly Dictionary<GrainId, IBPlusInternalGrain> _nodeReferences = [];
+        private readonly Dictionary<GrainId, BPlusInternalGrain> _nodes = [];
+        private readonly Dictionary<GrainId, Task> _openings = [];
+        private readonly Dictionary<string, ILeafCacheGrain> _caches = [];
+        private readonly int _maxLeafKeys;
+        private ShardRootState _rootRow = new();
+        private readonly IShardRootGrain _rootReference;
+        private int _callsUntilCut = -1;
+        private Action? _onCut;
+
+        internal GrowingWal[] Wal { get; } = [new(), new()];
+        internal Dictionary<GrainId, DeferredWorkLeaf> Leaves { get; } = [];
+
+        /// <summary>By leaf and partition, how far the leaf lets the log be trimmed.</summary>
+        internal Dictionary<GrainId, long[]> Pins { get; } = [];
+        internal ShardRootGrain Root { get; private set; } = null!;
+
+        /// <summary>Whether the shard root leaves the calls of leaves unanswered.</summary>
+        internal bool IsRootSilent { get; set; }
+        internal int NodeCount => _nodes.Count;
+
+        /// <summary>The shard root's own writer, for the ends of batches.</summary>
+        internal DeferredWorkWriter Terminals { get; }
+
+        /// <summary>Runs once a leaf has taken rows of a division, and before the one that sent them hears of it.</summary>
+        internal Func<Task>? OnHandedOver { get; set; }
+
+        /// <summary>Whether the armed cut has struck.</summary>
+        internal bool WasCut { get; private set; }
+
+        /// <summary>What was decided about batches, and what of it is forgotten once <see cref="Clock"/> has gone on.</summary>
+        internal TxRegistryGrain Registry { get; }
+        internal ManualTimeProvider Clock { get; } = new(DateTimeOffset.UtcNow);
+        internal Func<LeafSnapshotSaveOutcome> OnSave { get; init; } = static () => LeafSnapshotSaveOutcome.Kept;
+        internal Func<TimeSpan> RowInterval { get; init; } = static () => TimeSpan.Zero;
+        internal int Cap { get; init; } = LatticeOptions.DefaultMaxDurableUnresolvedReplayWork;
+
+        internal StoryShard(int maxLeafKeys)
+        {
+            _maxLeafKeys = maxLeafKeys;
+            _rootReference = StoryReference.To<IShardRootGrain>(GrainId.Create("shard", $"{MaterialiserTreeId}/0"), (method, args) =>
+                IsRootSilent ? Failed(method.ReturnType) : method.Invoke(Root, BindingFlags.DoNotWrapExceptions, null, args, null));
+            Terminals = new(Wal, reportsOffsets: true);
+            var context = Substitute.For<IGrainContext>();
+            context.GrainId.Returns(GrainId.Create("tx-registry", MaterialiserTreeId));
+            var options = Substitute.For<IOptionsMonitor<LatticeOptions>>();
+            options.Get(Arg.Any<string>()).Returns(new LatticeOptions { WalPartitions = Wal.Length });
+            Registry = new(context, Substitute.For<IGrainFactory>(), options, NullLogger<TxRegistryGrain>.Instance, new FakePersistentState<TxRegistryState>()) { TimeProvider = Clock };
+        }
+
+        private static T Copy<T>(T value) => Serialization.GetRequiredService<DeepCopier<T>>().Copy(value)!;
+
+        /// <summary>The next <paramref name="calls"/> changing calls and row writes go through, and the one after that fails.</summary>
+        internal void Cut(int calls, Action? onCut)
+        {
+            (_callsUntilCut, _onCut, WasCut) = (calls, onCut, false);
+        }
+
+        internal void Heal() => (_callsUntilCut, _onCut) = (-1, null);
+
+        private bool Strikes()
+        {
+            if (_callsUntilCut < 0 || _callsUntilCut-- > 0)
+                return false;
+            WasCut = true;
+            _onCut?.Invoke();
+            return true;
+        }
+
+        internal async Task OpenRootAsync()
+        {
+            var state = new FakePersistentState<ShardRootState> { State = Copy(_rootRow) };
+            state.OnWriteState = row =>
+            {
+                if (Strikes())
+                    throw new IOException("the shard root's row was not stored");
+                _rootRow = Copy(row);
+            };
+            var context = Substitute.For<IGrainContext>();
+            context.GrainId.Returns(GrainId.Create("shard", $"{MaterialiserTreeId}/0"));
+            context.ActivationServices.Returns(new ServiceCollection()
+                .AddSingleton<ICommitLogWriter>(Terminals)
+                .AddSingleton(Serialization.GetRequiredService<DeepCopier>())
+                .BuildServiceProvider());
+            var factory = Substitute.For<IGrainFactory>();
+            var options = TestOptionsResolver.Create(new LatticeOptions { WalPartitions = Wal.Length }, _maxLeafKeys, maxInternalChildren: 4, shardCount: 1, factory: factory);
+            Connect(factory);
+            Root = new ShardRootGrain(context, state, factory, options, NullLogger<ShardRootGrain>.Instance, TestMutationObservers.NoObservers());
+            await ((IGrainBase)Root).OnActivateAsync(CancellationToken.None);
+        }
+
+        /// <summary>A stopped activation (<paramref name="isGone"/>) reaches nobody any more.</summary>
+        private void Connect(IGrainFactory factory, Func<bool>? isGone = null)
+        {
+            factory.GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>()).Returns(call => From(LeafReference(call.ArgAt<GrainId>(0))));
+            factory.GetGrain<IBPlusLeafGrain>(Arg.Any<Guid>()).Returns(call => From(LeafReference(GrainId.Create("leaf", call.ArgAt<Guid>(0).ToString("N")))));
+            factory.GetGrain<IBPlusInternalGrain>(Arg.Any<GrainId>()).Returns(call => From(NodeReference(call.ArgAt<GrainId>(0))));
+            factory.GetGrain<IBPlusInternalGrain>(Arg.Any<Guid>()).Returns(call => From(NodeReference(GrainId.Create("node", call.ArgAt<Guid>(0).ToString("N")))));
+            factory.GetGrain<IShardRootGrain>(Arg.Any<string>()).Returns(_ => From(_rootReference));
+            factory.GetGrain<ITxRegistryGrain>(Arg.Any<string>()).Returns(Registry);
+            factory.GetGrain<ILeafCacheGrain>(Arg.Any<string>()).Returns(call => CacheReference(call.ArgAt<string>(0)));
+
+            T From<T>(T called) where T : class => isGone is null ? called
+                : StoryReference.To<T>(((IGrainBase)called).GrainContext, (method, args) =>
+                    isGone() ? Failed(method.ReturnType) : method.Invoke(called, BindingFlags.DoNotWrapExceptions, null, args, null));
+        }
+
+        /// <summary>What reads go through. It outlives its leaf, as on another silo.</summary>
+        private ILeafCacheGrain CacheReference(string leaf)
+        {
+            if (_caches.TryGetValue(leaf, out var known))
+                return known;
+            var context = Substitute.For<IGrainContext>();
+            context.GrainId.Returns(GrainId.Create("cache", leaf));
+            var monitor = Substitute.For<IOptionsMonitor<LatticeOptions>>();
+            monitor.Get(Arg.Any<string>()).Returns(new LatticeOptions { WalPartitions = Wal.Length, CacheTtl = TimeSpan.Zero });
+            var factory = Substitute.For<IGrainFactory>();
+            var options = TestOptionsResolver.Create(new LatticeOptions { WalPartitions = Wal.Length }, _maxLeafKeys, maxInternalChildren: 4, shardCount: 1, factory: factory);
+            Connect(factory);
+            var cache = new LeafCacheGrain(context, factory, monitor, options, TestOriginClusterIdResolver.Default());
+            var opening = ((IGrainBase)cache).OnActivateAsync(CancellationToken.None);
+            return _caches[leaf] = StoryReference.To<ILeafCacheGrain>(context.GrainId, (method, args) => Call(method, args, () => cache, opening));
+        }
+
+        private IBPlusLeafGrain LeafReference(GrainId id) => _leafReferences.TryGetValue(id, out var known) ? known
+            : _leafReferences[id] = StoryReference.To<IBPlusLeafGrain>(id, (method, args) =>
+            {
+                if (method.Name == nameof(IBPlusLeafGrain.InitializeSiblingAsync) && ((SiblingInitialization)args[0]!).WalHeadsAtBirth is { } heads)
+                    RaisePins(id, (long[])heads.Clone());
+                var leaf = LeafOf(id);
+                if (leaf.IsGone)
+                    _openings[id] = leaf.ActivateAsync();
+                return Call(method, args, () =>
+                {
+                    leaf.Grain.MissingValueClock = Clock;
+                    return leaf.Grain;
+                }, _openings[id]);
+            });
+
+        private IBPlusInternalGrain NodeReference(GrainId id) => _nodeReferences.TryGetValue(id, out var known) ? known
+            : _nodeReferences[id] = StoryReference.To<IBPlusInternalGrain>(id, (method, args) => Call(method, args, () => NodeOf(id), Task.CompletedTask));
+
+        private object? Call(MethodInfo method, object?[] args, Func<object> grain, Task opening)
+        {
+            var changes = !Questions.Any(method.Name.StartsWith);
+            if (changes && Strikes())
+                return Failed(method.ReturnType);
+            var copier = Serialization.GetRequiredService<DeepCopier>();
+            object?[] copies = [.. args.Select(arg => arg is null or string or ValueType ? arg : copier.Copy(arg))];
+            if (method.Name == nameof(IBPlusLeafGrain.MergeEntriesAsync) && OnHandedOver is { } next)
+                return OnceOpenAsync(opening, async () =>
+                {
+                    await (Task)Go()!;
+                    await next();
+                });
+            if (opening.IsCompletedSuccessfully)
+                return Go();
+            var answer = method.ReturnType;
+            return answer == typeof(Task) ? OnceOpenAsync(opening, () => (Task)Go()!)
+                : typeof(StoryShard).GetMethod(nameof(AnswerOnceOpenAsync), BindingFlags.NonPublic | BindingFlags.Static)!
+                    .MakeGenericMethod(answer.GetGenericArguments()).Invoke(null, [opening, (Func<object?>)Go]);
+
+            object? Go() => method.Invoke(grain(), BindingFlags.DoNotWrapExceptions, null, copies, null);
+        }
+
+        private static async Task OnceOpenAsync(Task opening, Func<Task> call)
+        {
+            await opening;
+            await call();
+        }
+
+        private static async Task<T> AnswerOnceOpenAsync<T>(Task opening, Func<object?> call)
+        {
+            await opening;
+            return await (Task<T>)call()!;
+        }
+
+        private static object Failed(Type answer)
+        {
+            var lost = new IOException("the silo that was called is gone");
+            return answer == typeof(Task)
+                ? Task.FromException(lost)
+                : typeof(Task).GetMethods().Single(static m => m is { Name: nameof(Task.FromException), IsGenericMethod: true })
+                    .MakeGenericMethod(answer.GetGenericArguments()).Invoke(null, [lost])!;
+        }
+
+        private BPlusInternalGrain NodeOf(GrainId id)
+        {
+            if (_nodes.TryGetValue(id, out var known))
+                return known;
+            var context = Substitute.For<IGrainContext>();
+            context.GrainId.Returns(id);
+            var factory = Substitute.For<IGrainFactory>();
+            var options = TestOptionsResolver.Create(new LatticeOptions { WalPartitions = Wal.Length }, _maxLeafKeys, maxInternalChildren: 4, shardCount: 1, factory: factory);
+            Connect(factory);
+            var state = new FakePersistentState<InternalNodeState> { RecordExistsValue = false };
+            state.OnWriteState = _ => state.RecordExistsValue = true;
+            return _nodes[id] = new BPlusInternalGrain(context, state, factory, options);
+        }
+
+        internal DeferredWorkLeaf LeafOf(GrainId id)
+        {
+            if (Leaves.TryGetValue(id, out var known))
+                return known;
+            var leaf = new DeferredWorkLeaf
+            {
+                Key = id.GetGuidKey(),
+                Wal = Wal,
+                Unborn = true,
+                WritesLog = true,
+                DetectsTrim = true,
+                MaxLeafKeys = _maxLeafKeys,
+                Cap = Cap,
+                PersistInterval = RowInterval(),
+                Connect = Connect,
+                HasNoRow = true,
+            };
+            Leaves[id] = leaf;
+            leaf.OnSave = _ => OnSave();
+            leaf.OnRowWrite = () =>
+            {
+                if (Strikes())
+                    throw new IOException("the leaf's row was not stored");
+            };
+            leaf.Reporter.FlushDurableMaterialiserFrontierAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<MaterialiserPinReport>>(), Arg.Any<CancellationToken>())
+                .Returns(call =>
+                {
+                    RaisePins(id, [.. call.ArgAt<IReadOnlyList<MaterialiserPinReport>>(1).Select(static report => report.CheckpointOffset)]);
+                    return Task.FromResult(true);
+                });
+            _openings[id] = leaf.ActivateAsync();
+            return leaf;
+        }
+
+        /// <summary>Opens a stopped leaf without a call that asks for it.</summary>
+        internal Task ReopenAsync(DeferredWorkLeaf leaf) =>
+            _openings[Leaves.Single(known => known.Value == leaf).Key] = leaf.ActivateAsync();
+
+        private void RaisePins(GrainId leaf, long[] offsets)
+        {
+            var pins = Pins.TryGetValue(leaf, out var known) ? known : Pins[leaf] = [.. Wal.Select(static _ => -1L)];
+            for (var p = 0; p < offsets.Length; p++)
+                pins[p] = Math.Max(pins[p], offsets[p]);
+        }
+
+        /// <summary>Prepares the batch as the coordinator does. Returns whether it may commit.</summary>
+        internal async Task<bool> PrepareAsync(StoryBatch batch)
+        {
+            using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
+            LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
+            LatticeTransactionContext.Set(batch.Id);
+            Dictionary<string, HybridLogicalClock?>? stamps;
+            try
+            {
+                var at = 0;
+                using var prepared = LatticePreparedContext.BeginScope();
+                using var atomic = LatticeAtomicBatchContext.With(
+                    (batch.Values.Count, 0),
+                    batch.Values.Keys.ToDictionary(static key => key, _ => at++),
+                    batch.Changes.Count == 0 ? null : batch.Changes.ToDictionary(static c => c.Key, static c => c.Value.Delta),
+                    batch.Deletes.Count == 0 ? null : batch.Deletes);
+                using var kinds = LatticeStagedKindContext.With(batch.Changes.Count == 0 ? null : batch.Changes.ToDictionary(static c => c.Key, static c => c.Value.Kind));
+                stamps = await Root.SetManyPreparedAsync([.. batch.Values]);
+            }
+            finally
+            {
+                LatticeTransactionContext.Set(Guid.Empty);
+            }
+
+            // Without a whole report the coordinator reads the stamps back, and a batch without them never commits.
+            foreach (var exhaustive in new[] { false, true })
+            {
+                if (stamps is null || batch.Values.Keys.Except(stamps.Keys).Any())
+                    stamps = await Root.GetOriginalPrepareStampsAsync(batch.Id, exhaustive);
+            }
+
+            if (stamps is null || batch.Values.Keys.Except(stamps.Keys).Any())
+                return false;
+            batch.Stamps = stamps.Where(static s => s.Value is not null).ToDictionary(static s => s.Key, static s => s.Value!.Value);
+            return true;
+        }
+
+        internal Task DecideAsync(StoryBatch batch, bool committed)
+        {
+            batch.Committed = committed;
+            return committed ? Registry.MarkCommittedAsync(batch.Id) : Registry.MarkAbortedAsync(batch.Id);
+        }
+
+        /// <summary>Tells the shard how the batch ended. The coordinator logs that after it, and then the decision may be forgotten.</summary>
+        internal async Task EndAsync(StoryBatch batch, bool logs)
+        {
+            using var stamps = LatticeOriginalPrepareStampContext.With(batch.Committed ? batch.Stamps : null);
+            using var changes = LatticeTerminalChangeContext.With(batch.Committed && batch.Changes.Count > 0 ? new(batch.Changes) : null);
+            using var deletes = LatticeTerminalDeleteContext.With(batch.Committed && batch.Deletes.Count > 0 ? batch.Deletes.ToDictionary(static key => key, static _ => true) : null);
+            var end = await Root.AppendTxTerminalAsync(batch.Id, batch.Committed, batch.Committed ? batch.Values : null, CancellationToken.None, inlineWalAppend: false);
+            if (!logs)
+                return;
+            if (end is { } record)
+                await Terminals.AppendAsync(record);
+            await Registry.ForgetAsync(batch.Id);
+        }
+
+        internal async Task DeleteRangeAsync(string from, string to)
+        {
+            var stamp = HybridLogicalClock.Zero;
+            for (var start = from; start is not null;)
+            {
+                var page = await Root.GetRangeClockBoundedAsync(start, to);
+                stamp = page.MaxClock > stamp ? page.MaxClock : stamp;
+                start = page.ResumeFromInclusive;
+            }
+
+            for (var start = from; start is not null;)
+            {
+                ShardRangeDeletePage page;
+                using (LatticeHlcOverrideContext.With(HybridLogicalClock.Tick(stamp)))
+                    page = await Root.DeleteRangeBoundedAsync(start, to);
+                foreach (var key in page.NewerCrdtKeys ?? [])
+                    await Root.DeleteAsync(key);
+                start = page.ResumeFromInclusive;
+            }
+        }
+
+        /// <summary>Trims each partition as far as every leaf allows.</summary>
+        internal string Trim()
+        {
+            for (var p = 0; p < Wal.Length; p++)
+            {
+                var allowed = Leaves.Keys.Min(leaf => Pins.TryGetValue(leaf, out var pins) ? pins[p] : -1L);
+                if (allowed > (Wal[p].TrimWatermark ?? -1))
+                    Wal[p].TrimThrough(Math.Min(allowed, Wal[p].NewestOffset));
+            }
+
+            return string.Join(',', Wal.Select(static wal => wal.TrimWatermark?.ToString() ?? "-"));
+        }
+    }
+}

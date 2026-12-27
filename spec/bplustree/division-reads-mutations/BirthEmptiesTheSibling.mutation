@@ -9,12 +9,13 @@ PERTURBS: Birth
     /\ ~born
     /\ born' = TRUE
     /\ UNCHANGED <<phase, durable, run, chained, chainDur, linked>>
-    /\ UNCHANGED <<rows, clock,
+    /\ given' = IF given = "settled" THEN "told" ELSE given
+    /\ UNCHANGED <<drow, log, srow, copied>>
 --- REPLACE
     \* MUTATION: the birth is not idempotent
     /\ born' = TRUE
     /\ srow' = 0
-    /\ UNCHANGED <<drow, log, copied>>
     /\ UNCHANGED <<phase, durable, run, chained, chainDur, linked>>
-    /\ UNCHANGED <<clock,
+    /\ given' = IF given = "settled" THEN "told" ELSE given
+    /\ UNCHANGED <<drow, log, copied>>
 --- END

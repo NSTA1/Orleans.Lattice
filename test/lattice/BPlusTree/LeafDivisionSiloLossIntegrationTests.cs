@@ -58,6 +58,9 @@ public sealed class LeafDivisionSiloLossIntegrationTests
         /// <summary>The shard root's request that the donor divide, not yet delivered.</summary>
         BeforeDivision,
 
+        /// <summary>The sibling born, and no row copied yet.</summary>
+        BeforeCopy,
+
         /// <summary>Rows moved to the sibling, the donor's span not yet narrowed.</summary>
         RowsMoved,
 
@@ -211,6 +214,43 @@ public sealed class LeafDivisionSiloLossIntegrationTests
     }
 
     /// <summary>
+    /// The sibling is told at its birth which batches have ended, before any row comes. A donor lost right then reads the
+    /// batch from the log again and must keep what it brought: a counter that only this batch has written (issue #7047).
+    /// </summary>
+    [Test]
+    public async Task A_counter_that_a_batch_has_created_survives_the_donors_loss_before_the_copy()
+    {
+        var treeName = $"division-loss-counter-{Guid.NewGuid():N}";
+        const string counter = "kz";
+        var (_, leavesBefore) = await AcknowledgeWithDivisionHeldThenKillAsync(
+            treeName, LossPoint.BeforeCopy, laterDivision: true,
+            beforeFilling: async grains =>
+            {
+                var change = await grains.GetGrain<ILattice>(treeName).GCounter(counter).StageIncrementAsync("batch", 3);
+                await grains.BeginAtomicWrite($"add-{Guid.NewGuid():N}").ForTree(treeName).Set(change).CommitAsync();
+            });
+
+        var second = await DeployAsync();
+        try
+        {
+            var lattice = second.Client.GetGrain<ILattice>(treeName);
+            var shard = second.Client.GetGrain<IShardRootGrain>($"{treeName}/0");
+            Assert.That(await lattice.GCounter(counter).ValueAsync(), Is.EqualTo(3), "read as soon as the donor is back");
+            await TestPoll.UntilAsync(
+                async () => (await ChainAsync(second, shard)).Count > leavesBefore
+                    && (await LeafChainTiling.FindBreaksAsync(second.Client, shard)).Count == 0,
+                "the interrupted division to link",
+                timeout: ConvergenceTimeout);
+            Assert.That(await lattice.GCounter(counter).ValueAsync(), Is.EqualTo(3), "once the division is linked");
+        }
+        finally
+        {
+            await second.StopAllSilosAsync();
+            await second.DisposeAsync();
+        }
+    }
+
+    /// <summary>
     /// Fills a one-shard tree's rightmost leaf to capacity - after one division has
     /// linked, for a later division - holds a companion write in flight so the shard
     /// root takes the next division off its write, holds that division at
@@ -219,7 +259,7 @@ public sealed class LeafDivisionSiloLossIntegrationTests
     /// leaves the chain held before the held division.
     /// </summary>
     private static async Task<(int Acknowledged, int LeavesBefore)> AcknowledgeWithDivisionHeldThenKillAsync(
-        string treeName, LossPoint point, bool laterDivision, Func<ILattice, int, Task>? beforeLoss = null)
+        string treeName, LossPoint point, bool laterDivision, Func<ILattice, int, Task>? beforeLoss = null, Func<IGrainFactory, Task>? beforeFilling = null)
     {
         var first = await DeployAsync();
         try
@@ -244,6 +284,11 @@ public sealed class LeafDivisionSiloLossIntegrationTests
                         && (await LeafChainTiling.FindBreaksAsync(first.Client, shard)).Count == 0,
                     "the first division to link",
                     timeout: ConvergenceTimeout);
+                if (beforeFilling is not null)
+                {
+                    await beforeFilling(first.GrainFactory);
+                }
+
                 while ((await first.Client.GetGrain<IBPlusLeafGrain>((await ChainAsync(first, shard))[^1]).GetKeysAsync()).Count < MaxLeafKeys)
                 {
                     await lattice.SetAsync(Key(written), Value(written));
@@ -397,6 +442,8 @@ public sealed class LeafDivisionSiloLossIntegrationTests
             {
                 LossPoint.BeforeDivision => method.Name == nameof(IBPlusLeafGrain.CompleteRequestedDivisionAsync)
                     && context.TargetId == _donor,
+                LossPoint.BeforeCopy => method.Name == nameof(IBPlusLeafGrain.MergeEntriesAsync)
+                    && context.SourceId == _donor,
                 LossPoint.RowsMoved => method.Name == nameof(IBPlusLeafGrain.SetCheckpointOffsetHintsAsync)
                     && context.SourceId == _donor,
                 LossPoint.BeforeLink => method.Name == nameof(IBPlusLeafGrain.SetParentAndGetChildDigestSnapshotAsync)

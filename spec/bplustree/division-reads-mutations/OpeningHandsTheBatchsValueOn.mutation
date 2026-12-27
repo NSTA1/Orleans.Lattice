@@ -1,0 +1,11 @@
+# Pairs with AcknowledgedKeyNeverAbsent. The sibling passes the value over, and no leaf has it.
+MODULE: OpeningHandsTheBatchsValueOn
+TARGET: AcknowledgedKeyNeverAbsent
+CLASS: Invariant
+SUMMARY: the first repair of #7047: a donor that opens in the middle of its division hands a batch's value to the sibling, which was told of the batch at its birth
+
+--- FIND
+HandsOnWhileOpening == FALSE
+--- REPLACE
+HandsOnWhileOpening == TRUE \* MUTATION
+--- END

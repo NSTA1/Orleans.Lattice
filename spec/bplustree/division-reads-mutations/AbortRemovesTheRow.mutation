@@ -7,10 +7,10 @@ PERTURBS: AbortSettles
 
 --- FIND
     /\ UNCHANGED drow
-    /\ UNCHANGED <<log, srow, copied>>
+    /\ UNCHANGED <<log, srow, copied, given>>
 
 --- REPLACE
     /\ drow' = 0 \* MUTATION
-    /\ UNCHANGED <<log, srow, copied>>
+    /\ UNCHANGED <<log, srow, copied, given>>
 
 --- END

@@ -1,0 +1,11 @@
+# Pairs with ReadNotOlderThanAcknowledged. The donor's own row is found first, until the division has ended.
+MODULE: SnapshotTakenWhileRowsAreAway
+TARGET: ReadNotOlderThanAcknowledged
+CLASS: Invariant
+SUMMARY: a snapshot is taken after the row has moved, and the donor that opens from it stores an older value of a batch that it reads from the log
+
+--- FIND
+SnapshotWhileRowsAreAway == FALSE
+--- REPLACE
+SnapshotWhileRowsAreAway == TRUE \* MUTATION
+--- END

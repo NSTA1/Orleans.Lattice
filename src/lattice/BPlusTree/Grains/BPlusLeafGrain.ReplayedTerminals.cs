@@ -27,7 +27,7 @@ internal sealed partial class BPlusLeafGrain
             Dictionary<GrainId, List<PendingMutationSnapshot>>? targets = null;
             foreach (var (key, value) in bucket!)
             {
-                if (forwarded?.Contains(key) == true || (DeclaresKey(key) && !HasLeftDuringDivision(key, out _)))
+                if (forwarded?.Contains(key) == true || (DeclaresKey(key) && !HandsOnDuringDivision(key)))
                     continue;
                 if (!TryResolveStoreTarget(key, out var target, out var reason))
                     throw new InvalidOperationException(
@@ -83,6 +83,31 @@ internal sealed partial class BPlusLeafGrain
         AdvanceProjectionClock(terminalTimestamp);
         await LogRowsLeftByCommitsAsync();
     }
+
+    /// <summary>
+    /// Whether a value read from the log goes to the new leaf of a division in flight, since this leaf has no row of
+    /// the key any more. Not while this leaf opens, unless it already divides on. All rows of its range come back with
+    /// what it reads, and one that was never copied exists nowhere else. The new leaf was told at its birth which batches
+    /// had ended, before any row came, and would pass such a value over. And a range delete further on in the log has to
+    /// find the row.
+    /// </summary>
+    private bool HandsOnDuringDivision(string key) =>
+        (_replayBarrierSatisfied || !_replayBarrierArmed || _rowsMayBeAway) && HasLeftDuringDivision(key, out _);
+
+    /// <summary>
+    /// A division may have moved rows, or sent late values, to the new leaf, and the stored row still says that this leaf has the whole
+    /// range. The new leaf has logged each row, so an opening reads it back, unless its snapshot claims that record: this
+    /// leaf can have read it just before it dropped the row. It would then store what follows in the log as the whole value,
+    /// and a read would find that here although the new leaf has more. So no snapshot is taken from before the first row
+    /// leaves until the narrower range is stored. An opening has every row that it has read, so it may store how far it has come.
+    /// </summary>
+    private bool _rowsMayBeAway;
+
+    /// <summary>A snapshot was refused for that reason, and none has been taken since.</summary>
+    private bool _snapshotOwed;
+
+    /// <summary>Call once the leaf has opened. If its division is not over it takes calls beside it from now on.</summary>
+    private void NoteOpenedWhileDividing() => _rowsMayBeAway |= HasInterruptedSplit && LastDivisionSibling is not null;
 
     private PendingMutationSnapshot CaptureReplayPrepare(
         Guid transactionId, string key, Primitives.LwwValue<byte[]> value)
