@@ -570,7 +570,9 @@ internal sealed class LeafNodeState : ILatticeBinaryPersistedState
     /// born (#7009). That leaf logs every row it is given again, so all it needs lies above, and a log
     /// whose oldest record is at most one above has lost none of it. A leaf born by a division takes
     /// over its donor's value: it cannot need what its donor does not. That is lower than where the
-    /// log ended at its own birth, because rows and undecided batches it takes over can lie between.
+    /// log ended at its own birth, because rows and undecided batches it takes over can lie between. One born beside an
+    /// undecided batch stores where it would otherwise have started to read (<see cref="BirthReadPositions"/>), as
+    /// all but the batch's prepare is logged above that, and it can do without the prepare (#7091).
     /// <see langword="null"/> when it is not known: on a leaf born by a build that does not store it,
     /// or written by one.
     /// </summary>

@@ -1267,7 +1267,9 @@ each log partition ended when it was born, and leaves divided off it take
 that over. If only records from before that point are gone, none of them
 belonged to the shard. The leaf opens from the oldest record left and logs
 a warning with its position, the oldest record and the end at its birth. A
-leaf created by v10.6.0 or earlier has no such mark and refuses.
+leaf created by v10.6.0 or earlier has no such mark and refuses. A leaf divided
+off while an atomic batch on one of its keys is undecided stores its own birth
+instead ([#7091](https://github.com/NSTA1/Orleans.Lattice/issues/7091)).
 
 **A log that does not answer** when a snapshot is stored, as at a shutdown, is
 waited for up to 2 seconds. The snapshot then names no position in such a

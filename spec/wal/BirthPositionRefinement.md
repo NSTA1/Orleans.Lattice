@@ -140,12 +140,13 @@ that were tried or shipped before are mutations that fail:
   Production symbols: `BPlusLeafGrain.NoteLogEndsAtBirthAsync`, `ShardRootGrain.AppendTxTerminalAsync`.
 - **A division that stores no b.** The model's division always knows b, and
   [`WalDivisionPosition`](DivisionPositionRefinement.md) checks what it tells the new leaf. Production stores none
-  for a division that is resumed, or while the donor holds undecided work for a moved key
-  (`BPlusLeafGrain.HoldsUndecidedWorkFrom`), and stores -1 where the donor cannot prove the position
-  (`BPlusLeafGrain.ProvenReadPositions`). The model has such a leaf as one with a b
-  of -1. Pinned by `BPlusLeafGrainTests.Division_stores_no_birth_position_while_a_moved_key_has_an_undecided_batch`
+  for a division that is resumed, and stores -1 where the donor cannot prove the position
+  (`BPlusLeafGrain.ProvenReadPositions`). The model has such a leaf as one with a b of -1. While the donor holds
+  undecided work for a moved key (`BPlusLeafGrain.HoldsUndecidedWorkFrom`), it stores none either, but a mark at b (#7091):
+  [`WalBatchAtBirth`](BatchAtBirthRefinement.md) has that case. Pinned by
+  `BPlusLeafGrainTests.Division_stores_no_birth_position_while_a_moved_key_has_an_undecided_batch`
   and `BPlusLeafGrainTests.Record_of_another_author_that_the_donor_never_read_is_still_found_by_the_born_leaf`.
-  Production symbols: `BPlusLeafGrain.HoldsUndecidedWorkFrom`, `BPlusLeafGrain.ProvenReadPositions`.
+  Production symbols: `BPlusLeafGrain.HoldsUndecidedWorkFrom`, `BPlusLeafGrain.ProvenReadPositions`, `BPlusLeafGrain.LogEndsBesideABatch`.
 - **A row is the set of its records.** Reading a record never takes another away here. In production a
   newer or equal stamp decides which row stays, and the record of a division that a new leaf reads
   has the stamp of the last change. For a counter that lost amounts (#7080), which this module

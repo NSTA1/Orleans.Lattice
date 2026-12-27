@@ -1,0 +1,12 @@
+# Pairs with OldValueIsNotShown.
+MODULE: BatchReadOnForgetsTheName
+TARGET: OldValueIsNotShown
+CLASS: Invariant
+SUMMARY: a leaf that reads on past a commit without its value takes the batch for ended
+PERTURBS: ReadOn
+
+--- FIND
+    /\ holds' = AfterReading(rp, head - 1, holds)
+--- REPLACE
+    /\ holds' = [AfterReading(rp, head - 1, holds) EXCEPT !.names = FALSE]
+--- END

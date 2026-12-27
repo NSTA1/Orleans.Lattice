@@ -1,0 +1,11 @@
+# Pairs with ConfirmedValueStays.
+MODULE: BatchLeafStartsAtItsBirth
+TARGET: ConfirmedValueStays
+CLASS: Invariant
+SUMMARY: the leaf starts at its birth position although the log still has the prepare
+
+--- FIND
+StartAt == snap.claim
+--- REPLACE
+StartAt == Max(snap.claim, Birth)
+--- END
