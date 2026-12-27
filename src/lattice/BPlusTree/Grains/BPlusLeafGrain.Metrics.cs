@@ -210,6 +210,7 @@ internal sealed partial class BPlusLeafGrain
         var stored = false;
         var creates = !state.RecordExists;
         var clock = state.State.Clock;
+        var endsDivision = _rowsMayBeAway && !state.State.SplitInFlight;
         BeginStoringReplayWork();
         try
         {
@@ -221,6 +222,8 @@ internal sealed partial class BPlusLeafGrain
             // preserving the #1560 fail-loud contract.
             await TopologySeedPersist.WriteAdoptingBenignFirstCreateRaceAsync(state, ResolveLogger(), context);
             stored = true;
+            if (endsDivision && !state.State.SplitInFlight)
+                _rowsMayBeAway = false;
 
             // Of two activations that create the row at once, one takes over what the other stored.
             if (!creates)

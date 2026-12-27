@@ -27,6 +27,15 @@ stored here, or reads would find it first, so it goes to the new leaf too (#7047
 leaf's stored row names the new leaf: a leaf that is lost before would come back without the value and without
 knowing whom to ask.
 
+The first repair of #7047 did the same while the leaf opened, and lost values. At its birth the new leaf is told which
+batches have ended for the keys that move, before any row has come (#4545). It passes such a batch's value over, since the
+row will bring it. If the old leaf stopped before it had copied the row, it read the batch from the log again, found no
+row, and handed the value to a leaf that did not take it. So an opening leaf stores what it reads. A newer row may have
+moved, and must be read back as well. So no snapshot is taken while rows may be away: it would claim records whose rows it
+does not have. That holds until the narrower range is stored, not only narrowed in memory. A snapshot that v10.6.0 takes, or
+has taken before an upgrade, in the middle of a division can still hide the newer row until the division ends. And a
+division that cannot go on keeps the leaf's part of the log for as long.
+
 A batch that is not settled yet stays out of sight. Production took a key for absent while a batch
 held a prepared value of it, so a `GetOrSet` or a create-only `SetIfVersion` beside an open batch
 replaced a value that every read still returned. The rule now is that a conditional write decides on
@@ -64,6 +73,7 @@ is shared and replay looks at the key and never at who appended the record.
 | `drow`, `srow` | The donor's and the sibling's row for the moved key | Each leaf's own rows. A version in `tombs` is a tombstone row. |
 | `log` | The newest record of the moved key in the shared log | The tree's write-ahead log, which every leaf of the shard appends to and replays. |
 | `copied` | What the transfer has copied and not yet removed | The batch between `MergeEntriesAsync` on the sibling and `BPlusLeafGrain.RemoveTransferredRows` on the donor. |
+| `given` | Whether the key's only record is that of a batch the donor has settled, and whether the sibling was told of that batch at its birth | `SiblingInitialization.TerminalWitnesses`, from `BPlusLeafGrain.CollectTerminalWitnessesForSibling`. |
 | `last`, `acked`, `tombs` | The newest version written, the newest acknowledged, and which versions are deletes | The row's timestamp, the completed call, and the tombstone flag. |
 | `wst` | One writer | A set or delete between its admission and its reply. `"orphan"` is a forward whose donor was lost. |
 | `rst`, `rkey`, `rfloor` | One reader: where it reads next, its key, and what was acknowledged when it started | A `GetAsync`, `ExistsAsync`, `GetManyAsync` or `GetWithVersionAsync` call, or one of the raw reads. |
@@ -104,7 +114,7 @@ is shared and replay looks at the key and never at who appended the record.
 | `ConditionalAnsweredAtSibling` | The same at the sibling, for a value it holds or a marked key | `BPlusLeafGrain.DecideConditionalWriteAsync` on the sibling. | Yes: `ConditionalWriteBesideABatchIntegrationTests.Conditional_write_sees_the_stored_value_beside_a_batch_that_aborts_later`. |
 | `ConditionalCommits` | The donor stores the value it decided to write | `BPlusLeafGrain.GetOrSetWriteAsync` and `BPlusLeafGrain.SetIfVersionWriteAsync`. | Yes: `LeafSplitPointReadWindowIntegrationTests.A_conditional_write_that_reaches_a_dividing_leaf_decides_on_the_moved_value`. |
 | `ConditionalAtSibling` | The sibling decides a forwarded call on its own row, and commits it | The same methods on the sibling, called as conditional writes and never as a plain set. | Yes: `LeafSplitPointReadWindowIntegrationTests.A_conditional_write_that_reaches_a_dividing_leaf_decides_on_the_moved_value`. |
-| `Crash(replayed)` | The donor's activation is lost, and comes back with its persisted range, its persisted chain pointer, the newest logged row of every key it declares, and the prepared value of an undecided batch | Activation replay under `BPlusLeafGrain.ShouldApplyDuringReplay`, or a snapshot from `BPlusLeafGrain.CaptureSnapshotCoreAsync`. | Yes: `BPlusLeafGrainTests.Donor_that_lost_its_narrow_replays_the_write_it_forwarded_to_the_sibling`, `BPlusLeafGrainTests.Donor_that_lost_its_narrow_replays_the_delete_it_forwarded_to_the_sibling` and `BPlusLeafGrainTests.Capture_during_a_cold_rebuild_never_claims_coverage_its_rows_lack`. |
+| `Crash(replayed)` | The donor's activation is lost, and comes back with its persisted range, its persisted chain pointer, the newest logged row of every key it declares, and the prepared value of an undecided batch. What it reads of a batch that has ended it stores | Activation replay under `BPlusLeafGrain.ShouldApplyDuringReplay`, or a snapshot from `BPlusLeafGrain.CaptureSnapshotCoreAsync`, without one while `BPlusLeafGrain._rowsMayBeAway`; `BPlusLeafGrain.HandsOnDuringDivision`. | Yes: `BPlusLeafGrainTests.A_batchs_value_survives_a_stop_anywhere_in_the_division_of_its_leaf`, `BPlusLeafGrainTests.Donor_that_lost_its_narrow_replays_the_write_it_forwarded_to_the_sibling`, `BPlusLeafGrainTests.Donor_that_lost_its_narrow_replays_the_delete_it_forwarded_to_the_sibling` and `BPlusLeafGrainTests.Capture_during_a_cold_rebuild_never_claims_coverage_its_rows_lack`. |
 | `PrepareLands` | The leaf that declares the key logs the batch's value and holds it aside | `BPlusLeafGrain.CommitSetAsync` for a prepared write, through `BPlusLeafGrain.AddPreparedMutation`. | Yes: `BPlusLeafGrainTests.GetAsync_with_in_flight_pending_uses_pre_saga_visibility`. |
 | `BatchCommits` | The commit is recorded, and from then on the value shows at the leaf that holds it | `TxRegistryGrain.MarkCommittedAsync`. | Yes: `BPlusLeafGrainTests.Reads_still_surface_a_lone_committed_prepare_newer_than_the_row`. |
 | `BatchAborts` | The abort is recorded | `TxRegistryGrain.MarkAbortedAsync`. | Yes: `ConditionalWriteBesideABatchIntegrationTests.Conditional_write_sees_the_stored_value_beside_a_batch_that_aborts_later`. |

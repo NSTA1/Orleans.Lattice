@@ -1691,6 +1691,7 @@ internal sealed partial class BPlusLeafGrain
         // an interleaved scan reaches an unadmitted rowless leaf and the #4654
         // gate correctly fails it closed. Persist the link before removing
         // any donor rows, so a crash cannot strand a transferred batch.
+        _rowsMayBeAway = true;
         if (state.State.NextSibling != siblingId)
         {
             if (walHeadsAtSplit is null)

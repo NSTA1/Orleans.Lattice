@@ -1929,6 +1929,8 @@ internal sealed partial class BPlusLeafGrain
             // #1965). Starting a multi-persist division that cannot finish
             // before the deadline would leave a half-migrated split behind; the
             // next activation re-enters this seam and divides then.
+            // It also has a broken-off division go on, and that can throw.
+            _snapshotOwed |= _rowsMayBeAway;
             if (coverageOverride is null && !_comparesItsEnd && !cancellationToken.IsCancellationRequested)
             {
                 await TrySplitForByteOverflowAsync(resolved.MaxLeafKeys, resolved.MaxLeafBytes);
@@ -1946,7 +1948,9 @@ internal sealed partial class BPlusLeafGrain
             // serves and reaches its head, so a capture here would claim full coverage and
             // replace the stored snapshot that held the rest. Tested after the last await
             // before the rows are copied; the next activation captures as usual.
-            if (_replayBarrierRetired || _openingGivenUp)
+            // Nor while a division has rows away (issue #7047). The timer makes up for that one.
+            _snapshotOwed |= _rowsMayBeAway;
+            if (_replayBarrierRetired || _openingGivenUp || _rowsMayBeAway)
             {
                 ObserveSnapshotCaptureDecline(LatticeMetrics.SnapshotDeclineNoCoverageClaim);
                 return;
@@ -3415,6 +3419,12 @@ internal sealed partial class BPlusLeafGrain
         // replay-gate slot, kept for the WAL GC sweep; a refusal is counted and
         // backed off rather than thrown out of this callback (issue #3575).
         var starvationPartitionCount = Math.Max(1, resolved.WalPartitions);
+        if (_snapshotOwed && !_rowsMayBeAway)
+        {
+            _snapshotOwed = false;
+            await TryCaptureSnapshotForAdvisoryAsync();
+        }
+
         RearmHintCapture();
 
         // #6166: renew, or release, the residency an owed catch-up holds.

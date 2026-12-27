@@ -31,6 +31,10 @@ EXTENDS Naturals
 \* batch has committed, until the value has come. A plain write may be newer than the prepared
 \* value, and its row may have moved: the donor then asks the sibling and takes the newer one.
 \*
+\* The sibling is told at its birth of a batch that has ended before, for each key that moves (#4545). It passes the
+\* value of such a batch over, since the row will bring it. So a donor that is lost before it has copied the row,
+\* and reads the batch from the log again, must keep the value itself.
+\*
 \* A division of the inner node above has the same gap one level up (#6977). Until its
 \* link lands, a key past the donor's range is routed to the donor, which passes the
 \* read on to the right. The cache in front of it must pass that miss on too, although
@@ -55,6 +59,8 @@ VARIABLES
     log,      \* the newest record of it in the shared log, whoever appended it
     srow,     \* the sibling's row for it
     copied,   \* the version the transfer has copied and not yet removed
+    given,    \* "settled" if the key's only record is that of a batch the donor has settled, "told" if the
+              \* sibling was told of that batch at its birth, or "no"
     last,     \* the newest version written
     acked,    \* the newest version acknowledged
     tombs,    \* the versions that are deletes
@@ -83,7 +89,7 @@ VARIABLES
     unborn    \* ghost: a read or a write reached the sibling before its birth
 
 division == <<phase, durable, run, born, chained, chainDur, linked>>
-rows == <<drow, log, srow, copied>>
+rows == <<drow, log, srow, copied, given>>
 clock == <<last, acked, tombs>>
 reader == <<rst, rkey, rfloor>>
 cond == <<cst, cseen, cfloor>>
@@ -123,6 +129,7 @@ TypeOK ==
     /\ log \in Versions
     /\ srow \in Versions
     /\ copied \in Versions
+    /\ given \in {"no", "settled", "told"}
     /\ last \in Versions
     /\ acked \in Versions
     /\ tombs \subseteq Versions
@@ -176,6 +183,7 @@ Init ==
     /\ log = drow
     /\ srow = 0
     /\ copied = 0
+    /\ given = "no"
     /\ last = drow
     /\ acked = drow
     /\ tombs = {}
@@ -225,7 +233,9 @@ Birth ==
     /\ ~born
     /\ born' = TRUE
     /\ UNCHANGED <<phase, durable, run, chained, chainDur, linked>>
-    /\ UNCHANGED <<rows, clock, wst, reader, cond, batch, crashes, ghosts>>
+    /\ given' = IF given = "settled" THEN "told" ELSE given
+    /\ UNCHANGED <<drow, log, srow, copied>>
+    /\ UNCHANGED <<clock, wst, reader, cond, batch, crashes, ghosts>>
 
 \* The chain pointer names the sibling only after its birth.
 Chain ==
@@ -255,7 +265,7 @@ Copy ==
     /\ drow # 0
     /\ srow' = Max2(srow, drow)
     /\ copied' = drow
-    /\ UNCHANGED <<drow, log>>
+    /\ UNCHANGED <<drow, log, given>>
     /\ UNCHANGED <<division, clock, wst, reader, cond, batch, crashes, ghosts>>
 
 \* Only then is it removed from the donor, unless a newer one has landed there.
@@ -264,7 +274,7 @@ Remove ==
     /\ copied # 0
     /\ drow' = IF drow = copied THEN 0 ELSE drow
     /\ copied' = 0
-    /\ UNCHANGED <<log, srow>>
+    /\ UNCHANGED <<log, srow, given>>
     /\ UNCHANGED <<division, clock, wst, reader, cond, batch, crashes, ghosts>>
 
 \* The donor marks the key at the sibling if it holds a prepared value of it.
@@ -329,6 +339,7 @@ StoreAtDonor(del) ==
     /\ IF Left
        THEN srow' = last + 1 /\ UNCHANGED drow
        ELSE drow' = last + 1 /\ UNCHANGED srow
+    /\ given' = "no"
     /\ UNCHANGED copied
 
 \* The sibling appends to the same log.
@@ -338,6 +349,7 @@ StoreAtSibling(del, answered) ==
     /\ tombs' = IF del THEN tombs \cup {last + 1} ELSE tombs
     /\ srow' = last + 1
     /\ log' = last + 1
+    /\ given' = "no"
     /\ UNCHANGED <<drow, copied>>
 
 WriteLands(del) ==
@@ -412,7 +424,7 @@ AbortSettles(reached) ==
     /\ bst = "held"
     /\ dec = "aborted"
     /\ UNCHANGED drow
-    /\ UNCHANGED <<log, srow, copied>>
+    /\ UNCHANGED <<log, srow, copied, given>>
     /\ Over(dheld /\ ~reached, sheld /\ ~reached)
     /\ UNCHANGED <<division, clock, wst, reader, cond, crashes, ghosts>>
 
@@ -436,13 +448,14 @@ SettleLogs ==
             /\ bver' = last + 1
     /\ bst' = "logged"
     /\ UNCHANGED <<dheld, sheld, marked, dec, masked>>
-    /\ UNCHANGED <<drow, srow, copied, acked, tombs>>
+    /\ UNCHANGED <<drow, srow, copied, given, acked, tombs>>
     /\ UNCHANGED <<division, wst, reader, cond, crashes, ghosts>>
 
 \* It looks again whether the key is still here, and stores the value or sends it to the sibling.
 \* The value can be older than a row that has moved meanwhile.
 SettleLands ==
     /\ bst = "logged"
+    /\ given' = IF Left \/ drow # 0 THEN "no" ELSE "settled"
     /\ UNCHANGED <<log, srow, copied, last, tombs>>
     /\ IF Left
        THEN bst' = "forward" /\ UNCHANGED <<drow, acked>>
@@ -461,7 +474,7 @@ SettleForwarded ==
        ELSE /\ srow' = Max2(srow, bver)
             /\ acked' = Max2(acked, bver)
             /\ log' = Max2(log, bver)
-            /\ UNCHANGED <<drow, copied, last, tombs>>
+            /\ UNCHANGED <<drow, copied, given, last, tombs>>
     /\ Over(dheld /\ linked, FALSE)
     /\ unborn' = (unborn \/ ~born)
     /\ UNCHANGED <<division, wst, reader, cond, crashes, absent, older, blind>>
@@ -654,13 +667,20 @@ ConditionalAnsweredAtSibling ==
 
 ---------------------------------------------------------------------------
 \* The donor's activation is lost. It comes back with its durable division and its
-\* chain pointer, and replays the log for the range it still declares. Its snapshot
-\* may already cover the newest record, but then it was taken after the row had been
-\* removed, and the donor comes back without one. Calls in the donor fail, a forward
+\* chain pointer, and replays the log for the range it still declares. If its snapshot
+\* covered the newest record and was taken after the row had been removed, it would come
+\* back without one. Calls in the donor fail, a forward
 \* it was waiting for may still land but is not acknowledged, and a read is sent
 \* again. It also finds a prepared value, unless the log says how the batch has ended: of a key it
 \* declares whichever leaf logged it, and of one that has moved if it held it, for it has it on
 \* record. A batch whose end was on its way is told again.
+\*
+\* What the log says of a batch that has ended is stored at the donor like any other record. Handed on, it would be
+\* lost if the sibling was told of the batch at its birth. Such a value can be older than the sibling's row. So no
+\* snapshot is taken while rows may be away: without one, the donor reads the newer record back as well.
+HandsOnWhileOpening == FALSE
+SnapshotWhileRowsAreAway == FALSE
+
 Crash(replayed) ==
     /\ crashes < MaxCrashes
     /\ crashes' = crashes + 1
@@ -668,8 +688,11 @@ Crash(replayed) ==
     /\ chained' = chainDur
     /\ run' = FALSE
     /\ copied' = 0
-    /\ replayed \/ durable = "narrowed" \/ srow >= log
-    /\ drow' = IF durable = "narrowed" \/ ~replayed THEN 0 ELSE log
+    /\ replayed \/ durable = "narrowed" \/ (SnapshotWhileRowsAreAway /\ srow >= log)
+    /\ drow' = IF durable = "narrowed" THEN 0
+                ELSE IF ~replayed THEN IF bst = "logged" THEN bver ELSE 0
+                ELSE IF HandsOnWhileOpening /\ given = "told" /\ chainDur THEN 0
+                ELSE log
     /\ wst' = CASE wst = "admitted" -> "idle"
                 [] wst = "forward" /\ durable # "narrowed" -> "orphan"
                 [] OTHER -> wst
@@ -686,7 +709,7 @@ Crash(replayed) ==
     /\ IF bst' = "done" /\ ~dheld' /\ ~sheld /\ ~(marked /\ dec = "committed" /\ srow < bver)
        THEN bver' = 0 /\ marked' = FALSE /\ dec' = "none" /\ masked' = FALSE
        ELSE UNCHANGED <<bver, marked, dec, masked>>
-    /\ UNCHANGED <<durable, born, chainDur, linked, log, srow>>
+    /\ UNCHANGED <<durable, born, chainDur, linked, log, srow, given>>
     /\ UNCHANGED <<clock, reader, ghosts>>
 
 Stutter == UNCHANGED vars

@@ -8,24 +8,24 @@ PERTURBS: Copy, Remove
 --- FIND
     /\ srow' = Max2(srow, drow)
     /\ copied' = drow
-    /\ UNCHANGED <<drow, log>>
+    /\ UNCHANGED <<drow, log, given>>
 
 --- REPLACE
     \* MUTATION: the row is removed first
     /\ drow' = 0
     /\ copied' = drow
-    /\ UNCHANGED <<srow, log>>
+    /\ UNCHANGED <<srow, log, given>>
 
 --- END
 
 --- FIND
     /\ drow' = IF drow = copied THEN 0 ELSE drow
     /\ copied' = 0
-    /\ UNCHANGED <<log, srow>>
+    /\ UNCHANGED <<log, srow, given>>
 
 --- REPLACE
     /\ srow' = Max2(srow, copied)
     /\ copied' = 0
-    /\ UNCHANGED <<log, drow>>
+    /\ UNCHANGED <<log, drow, given>>
 
 --- END
