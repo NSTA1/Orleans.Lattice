@@ -197,6 +197,14 @@ with the new leaf's birth.
 - **A write ends within two minutes.** The model forgets a delete only when no older write is under
   way. Production forgets it after two minutes, well past the time an append may take.
   Production symbols: `BPlusLeafGrain.RememberDelete`.
+- **The clean-up is left out.** Compaction removes a tombstone, or an expired row, and logs that. An opening reads
+  this record before the end of a batch that came before it, and the batch's value then met no row and was back
+  (#7159). So while a batch has a value of the key, the record leaves a tombstone, which the next clean-up takes,
+  and compaction leaves a key alone that a batch waits on. Pinned by
+  `BPlusLeafGrainTests.A_cleaned_up_key_of_a_batch_stays_gone_when_its_leaf_reads_the_log_again` and
+  `BPlusLeafGrainTests.A_deleted_key_is_cleaned_up_once_no_batch_waits_on_it`.
+  Production symbols: `BPlusLeafGrain.ApplyTombstoneReap`, `SnapshotProjectionFolder.ApplyTombstoneReap` and
+  `BPlusLeafGrain.CompactTombstonesCoreAsync`.
 - **Caches, expiry and the digest are left out.** A caller that reads through a cache needs every
   change of a row to raise its stamp.
   No production symbol: the gap bounds what the model observes.

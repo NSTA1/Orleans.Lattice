@@ -1864,6 +1864,9 @@ internal sealed partial class BPlusLeafGrain
         // Rebuild the delta watermark with the committed row, not a fresh HLC
         // tick. Prepared rows never enter this seam before their terminal.
         PublishVersionAdvance(incoming.Timestamp);
+        // A clean-up before this opening may have found nothing left to do up to here.
+        if (incoming.IsTombstone && !state.State.LastCompactionVersion.IsBottom)
+            state.State.LastCompactionVersion = new();
     }
 
     /// <summary>
@@ -1899,7 +1902,19 @@ internal sealed partial class BPlusLeafGrain
         if (!existing.IsTombstone && !existing.IsExpired(nowTicks)
             && (existing.Timestamp == mutation.Timestamp || !(existing.IsMigrated || IsCrdtRow(mutation.Key))))
             return;
-        RemoveEntry(mutation.Key);
+
+        // An opening applies a batch's commit after this record, also if the batch ended before the key was deleted or
+        // expired. Its value has to meet a tombstone, or it comes back. The next clean-up takes the tombstone away.
+        if (IsKeyPending(mutation.Key))
+        {
+            ReplaceWithDelete(mutation.Key, mutation.Timestamp);
+            CancelChangesPreparedBefore(mutation.Key, mutation.Timestamp);
+        }
+        else
+        {
+            RemoveEntry(mutation.Key);
+        }
+
         AdvanceProjectionClock(mutation.Timestamp);
     }
 

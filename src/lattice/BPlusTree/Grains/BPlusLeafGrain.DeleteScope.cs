@@ -168,6 +168,19 @@ internal sealed partial class BPlusLeafGrain
     private bool IsCrdtChange(Guid batch, string key) =>
         _pendingTxDeltas?.TryGetValue(batch, out var deltas) == true && deltas.ContainsKey(key);
 
+    /// <summary>Removes the open CRDT changes of <paramref name="key"/> whose prepare is older than <paramref name="stamp"/>, the stamp of the tombstone in its row.</summary>
+    private void CancelChangesPreparedBefore(string key, HybridLogicalClock stamp)
+    {
+        if (_pendingTxDeltas is not { Count: > 0 } || !Cache.TryGetRow(key, out var tombstone))
+            return;
+        foreach (var batch in _pendingTxDeltas.Keys)
+        {
+            if (IsCrdtChange(batch, key) && _pendingTx?.TryGetValue(batch, out var prepared) == true
+                && prepared.TryGetValue(key, out var change) && change.Timestamp < stamp)
+                CancelPrepare(batch, key, tombstone);
+        }
+    }
+
     private void CancelPrepare(Guid batch, string key, in LwwValue<byte[]> tombstone)
     {
         // The row takes the delete's stamp, so a plain value loses to it at the commit. A CRDT

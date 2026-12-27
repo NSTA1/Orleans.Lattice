@@ -92,6 +92,8 @@ public partial class BPlusLeafGrainTests
         /// <summary>The writes go through the batch methods of the leaf.</summary>
         internal bool WritesInBatches { get; init; }
 
+        internal Task WriteAsync(string key, int amount, long expiresAtTicks) => Leaf.Grain.ApplyCrdtDeltaAsync(key, mode, Change(amount), expiresAtTicks);
+
         internal Task WriteAsync(string key, int amount) => (mode == LatticeMergeMode.LwwRegister, WritesInBatches) switch
         {
             (false, false) when Leaf.Cuts is not null => Leaf.Grain.ApplyCrdtDeltaStampedAsync(key, mode, Change(amount), 0, LiveAdvanceRig.Routing),
@@ -123,6 +125,8 @@ public partial class BPlusLeafGrainTests
             await Leaf.Grain.SetStampedAsync(key ?? Key, "staged"u8.ToArray(), 0, LiveAdvanceRig.Routing);
             LatticeTransactionContext.Set(Guid.Empty);
         }
+
+        internal void Decide(Guid batch) => _committed.Add(batch);
 
         internal void LogCommit(Guid batch)
         {
