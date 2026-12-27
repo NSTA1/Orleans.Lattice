@@ -3,7 +3,9 @@ using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.Fakes;
+using Orleans.Runtime;
 using Orleans.TestingHost;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
@@ -433,14 +435,18 @@ public sealed class RangeDeleteDuringMigrationIntegrationTests
                     await tree.SetAsync(key, "later"u8.ToArray());
             }
 
+            var closing = new List<IBPlusLeafGrain>();
             for (var next = await Shard(id, 0).GetLeftmostLeafIdAsync(); next is { } leafId;)
             {
                 var leaf = _cluster.Client.GetGrain<IBPlusLeafGrain>(leafId);
                 next = await leaf.GetNextSiblingAsync();
                 await leaf.ForceDeactivateAsync();
+                closing.Add(leaf);
             }
 
-            await Task.Delay(500);
+            var management = _cluster.Client.GetGrain<IManagementGrain>(0);
+            foreach (var leaf in closing)
+                await TestPoll.UntilAsync(async () => await management.GetActivationAddress(leaf) is null, "the leaf to close", timeout: Limit);
             await split.RunSplitPassAsync().WaitAsync(Limit);
         }
         finally

@@ -162,6 +162,11 @@ This version divides no leaf like that, and corrects one that it finds. Before a
 
 The rows from there on are kept with the leaf, but no read, count or copy sees them. Nearly always they are old copies. In rare cases one is the only copy of a counter increase that was confirmed during the second division, and no leaf can tell. The log has a warning with the leaf and the number of these rows, each time the leaf opens. A resize leaves them out and removes them for good. A silo of v10.6.0 still reads such a leaf as before, except that the leaf no longer reads these keys from the log. If it stores the state of a leaf that was corrected before, the mark for these rows is lost. The next silo on this version then drops them without the warning, as it drops rows that a finished division has left behind.
 
+**What to do after such a warning:**
+
+1. **Check the keys in that range first, if you can compare them with another source.** The first warning for a leaf names the range: from where the next leaf begins to where this one had ended. Only a counter increase or a write from the moment of the second division can be missing, and only from before the upgrade. Make it again if it is. The rows set aside cannot be read out.
+2. **Then resize the tree online once, before any step back to v10.6.0.** The copy has no leaf like that, and exactly what reads by key and scans returned before. It does not have the rows set aside. They are gone for good once the old copy is purged.
+
 ## Empty Leaf Reclaim
 
 Splitting is the only direction the tree had for a long time. A leaf was allocated whenever a key range grew past `MaxLeafKeys`, and nothing ever took one back when the range shrank again. A range that grew to a thousand leaves and was then emptied kept all thousand: each an activation to schedule, a state row to store, and a hop in every range scan that crosses it. The cost was paid in proportion to the **high-water mark** of the range rather than to the rows that are actually live, and it never subsided.
