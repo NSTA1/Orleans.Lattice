@@ -198,6 +198,7 @@ public class ShardConsolidationAtomicWriteIntegrationTests
         var (donor, survivor) = (FoldDonor, FoldSurvivor);
         if (sealedByGiveUp)
         {
+            await _fixture.WaitForLongDonorAsync(treeId, donor);
             await Consolidator(treeId, donor).StartAsync(survivor);
             await GiveUpFoldAsync(treeId, donor);
         }
@@ -224,6 +225,7 @@ public class ShardConsolidationAtomicWriteIntegrationTests
                 Throws.InstanceOf<StaleShardRoutingException>(), "precondition: the survivor has the slot sealed");
         }
 
+        await _fixture.WaitForLongDonorAsync(treeId, donor);
         return new SealedFold(treeId, tree, donor, survivor, folding, survivorKey);
     }
 

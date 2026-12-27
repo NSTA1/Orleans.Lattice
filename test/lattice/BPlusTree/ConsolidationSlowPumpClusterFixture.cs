@@ -2,6 +2,7 @@ using Orleans.Hosting;
 using Orleans.Lattice;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.TestingHost;
 using Orleans.Lattice.Tests.Fakes;
 
@@ -27,7 +28,9 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// coincidence. A donor holding N leaves now needs N pump ticks at the
 /// coordinator's two-second cadence before it can reach <c>Swap</c>, so a test
 /// that populates a few hundred keys has tens of seconds in which the fold is
-/// provably still cancellable. Tests using this fixture must still assert the
+/// provably still cancellable. The N is not given for a shard that a split has just
+/// made: its rows arrive in one leaf, which divides in the background, so wait for
+/// <see cref="WaitForLongDonorAsync"/> first. Tests using this fixture must still assert the
 /// phase they observed rather than the phase they assumed - the margin makes the
 /// scenario reachable, the assertion is what makes it proven.
 /// </para>
@@ -50,6 +53,9 @@ public sealed class ConsolidationSlowPumpClusterFixture
 
     /// <summary>Donor leaves the consolidation coordinator drains per background pass.</summary>
     public const int DrainLeavesPerPass = 1;
+
+    /// <summary>Leaves that keep a fold in its drain for well over ten seconds.</summary>
+    private const int LongDonorLeaves = 8;
 
     public TestCluster Cluster { get; private set; } = null!;
 
@@ -84,6 +90,21 @@ public sealed class ConsolidationSlowPumpClusterFixture
         });
         return Cluster.Client.GetGrain<ILattice>(treeId);
     }
+
+    /// <summary>
+    /// Waits until the shard has enough leaves for a fold of it to stay in its drain while a test acts.
+    /// </summary>
+    public Task WaitForLongDonorAsync(string treeId, int shardIndex) => TestPoll.UntilAsync(
+        async () =>
+        {
+            var leaves = 0;
+            var next = await Cluster.GrainFactory.GetGrain<IShardRootGrain>($"{treeId}/{shardIndex}").GetLeftmostLeafIdAsync();
+            for (; next is { } leaf && leaves < LongDonorLeaves; leaves++)
+                next = await Cluster.GrainFactory.GetGrain<IBPlusLeafGrain>(leaf).GetNextSiblingAsync();
+            return leaves >= LongDonorLeaves;
+        },
+        $"shard {shardIndex} of {treeId} to have {LongDonorLeaves} leaves",
+        timeout: TimeSpan.FromMinutes(1));
 
     private sealed class SiloConfigurator : ISiloConfigurator
     {
