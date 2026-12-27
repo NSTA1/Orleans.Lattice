@@ -44,7 +44,7 @@ public sealed class ReplayGateAcquireSiteTests
         "BPlusLeafGrain.Activation.cs | WaitReplayPermitByClassAsync | gate.WaitAsync(cancellationToken)",
         "BPlusLeafGrain.Activation.cs | WaitReplayPermitByClassAsync | gate.WaitAsync(cancellationToken)",
         "BPlusLeafGrain.Activation.cs | TryAcquireStarvationReplayPermit | gate.Wait(0)",
-        "BPlusLeafGrain.ReplayPermitNesting.cs | ResumeReplayPermitAsync | lease.Gate.WaitAsync()",
+        "BPlusLeafGrain.ReplayPermitNesting.cs | ResumeReplayPermitAsync | lease.Gate.WaitAsync(cancellationToken)",
         "BPlusLeafGrain.ReplayRetention.cs | WaitRetainedReplayPermitAsync | gate.WaitAsync(expiry.Token)",
     ];
 
