@@ -252,17 +252,24 @@ internal sealed class SnapshotProjectionFolder(
 
     private RowBelowOpenDelete? OpenDeleteAbove(string key, in LwwValue<byte[]> change, bool isOtherShards)
     {
-        HybridLogicalClock? oldest = null;
+        List<HybridLogicalClock> later = [];
         foreach (var (txId, prepared) in _pendingTx)
         {
             if (prepared.TryGetValue(key, out var delete) && delete.IsTombstone && BPlusLeafGrain.IsBeforeBatchDelete(change, delete)
-                && (isOtherShards || !_preparesOfOtherShards.Contains((txId, key))) && !(oldest <= delete.Timestamp))
-                oldest = delete.Timestamp;
+                && (isOtherShards || !_preparesOfOtherShards.Contains((txId, key))))
+                later.Add(delete.Timestamp);
         }
 
         return RowBelowOpenDelete.After(
-            oldest, _entries.GetValueOrDefault(key), _rowsBelowOpenDeletes.TryGetValue(key, out var known) ? known : null, change.Timestamp);
+            later, _entries.GetValueOrDefault(key), _rowsBelowOpenDeletes.TryGetValue(key, out var known) ? known : null, change.Timestamp);
     }
+
+    /// <summary>As on the live leaf: for a row with a batch's change that was logged under a new stamp.</summary>
+    private RowBelowOpenDelete? OpenDeleteAboveLogged(in LatticeMutation logged) =>
+        (logged.IsBackstop || logged.KnowsDeletes) && _pendingTx.TryGetValue(logged.TransactionId, out var prepared)
+        && prepared.TryGetValue(logged.Key, out var change) && !change.IsTombstone
+            ? OpenDeleteAbove(logged.Key, change, _preparesOfOtherShards.Contains((logged.TransactionId, logged.Key)))
+            : null;
 
     private bool HoldsOnlyWhatIsBelow(string key, HybridLogicalClock delete) =>
         _rowsBelowOpenDeletes.TryGetValue(key, out var below) && below.Delete <= delete;
@@ -371,10 +378,16 @@ internal sealed class SnapshotProjectionFolder(
                 else if ((mutation.JoinedAs is LatticeMergeMode.LwwRegister ? GetMode(mutation.Key) : mutation.JoinedAs) is { } joinedAs)
                 {
                     DropWhatWasDeletedUnder(mutation);
+                    var below = OpenDeleteAboveLogged(mutation);
                     var isJoined = TryBuildJoined(mutation, joinedAs, out var copied);
+                    if (below is null && _rowsBelowOpenDeletes.TryGetValue(mutation.Key, out var known)
+                        && copied.Value is { } value && _entries.TryGetValue(mutation.Key, out var had) && value.AsSpan().SequenceEqual(had.Value))
+                        below = known;
                     MergeIntoEntries(mutation.Key, copied);
                     if (!BPlusLeafGrain.SaysWhatWasDeleted(mutation))
                         NoteUnplacedChange(mutation.Key, mutation.Timestamp);
+                    if (below is { } note)
+                        _rowsBelowOpenDeletes[mutation.Key] = note;
                     if (isJoined)
                         RecordMode(mutation.Key, joinedAs);
                     else if (ReferenceEquals(_entries[mutation.Key].Value, copied.Value))

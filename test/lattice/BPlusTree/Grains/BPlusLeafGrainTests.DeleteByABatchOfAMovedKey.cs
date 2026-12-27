@@ -117,6 +117,33 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// The new leaf does not hear of an abort, and has one more open delete then. The row is newer than that one and older
+    /// than the next, which counts.
+    /// </summary>
+    [Test]
+    public async Task A_batchs_delete_on_a_new_leaf_is_not_hidden_by_an_aborted_one_before_it()
+    {
+        const string key = "m06x";
+        var decided = new HashSet<Guid>();
+        var pair = await PairWithBatchesAsync(decided);
+        var (a, aborted, b) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await StageOnAsync(pair.Donor.Grain, a, 2, key);
+        await StageOnAsync(pair.Donor.Grain, aborted, null, key);
+        await pair.DivideAsync();
+        await pair.Donor.Grain.ApplyTxTerminalAsync(aborted, committed: false);
+        await pair.Born.Grain.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes("r4", 4));
+        await StageOnAsync(pair.Born.Grain, b, null, key);
+
+        decided.UnionWith([a, b]);
+        await pair.Donor.Grain.ApplyTxTerminalAsync(a, committed: true);
+        await pair.Born.Grain.ApplyTxTerminalAsync(b, committed: true);
+        Assert.That(await ReadCounterAsync(pair.Born.Grain, key), Is.Null);
+        pair.Born.Crash();
+        await pair.Born.ActivateAsync();
+        Assert.That(await ReadCounterAsync(pair.Born.Grain, key), Is.Null, "opened again");
+    }
+
+    /// <summary>
     /// A random order of events, with a division in it. What began before it ends through the old leaf. The counter holds what
     /// was added since the last confirmed delete, as in <see cref="A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events"/>.
     /// </summary>

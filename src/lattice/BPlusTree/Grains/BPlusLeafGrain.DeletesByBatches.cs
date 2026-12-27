@@ -106,22 +106,26 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private RowBelowOpenDelete? OpenDeleteAbove(string key, in LwwValue<byte[]> change, bool isOtherShards)
     {
-        HybridLogicalClock? oldest = null;
-        foreach (var (_, delete, isDeleteOtherShards) in OpenDeletesOf(key))
-        {
-            if (IsBeforeBatchDelete(change, delete) && (isOtherShards || !isDeleteOtherShards) && !(oldest <= delete.Timestamp))
-                oldest = delete.Timestamp;
-        }
-
+        if (!IsDeletedByOpenBatch(key))
+            return null;
+        var staged = change;
+        var later = OpenDeletesOf(key).Where(open => IsBeforeBatchDelete(staged, open.Delete) && (isOtherShards || !open.IsOtherShards));
         Cache.TryPeekRow(key, out var row, out _);
-        return RowBelowOpenDelete.After(oldest, row, _rowsBelowOpenDeletes?.TryGetValue(key, out var known) == true ? known : null, change.Timestamp);
+        return RowBelowOpenDelete.After(
+            later.Select(static open => open.Delete.Timestamp), row, _rowsBelowOpenDeletes?.TryGetValue(key, out var known) == true ? known : null, change.Timestamp);
     }
 
-    /// <summary>The same for a batch's value that was logged under a new stamp, as far as this leaf knows when it was prepared.</summary>
-    private RowBelowOpenDelete? OpenDeleteAboveLogged(in LatticeMutation logged) =>
-        logged.IsBackstop && _preparesOpenElsewhere?.TryGetValue((logged.TransactionId, logged.Key), out var told) == true && !told.Deletes
+    /// <summary>The same for a batch's value, or a row with its change, that was logged under a new stamp, if this leaf knows when the batch prepared it.</summary>
+    private RowBelowOpenDelete? OpenDeleteAboveLogged(in LatticeMutation logged)
+    {
+        if (logged.TransactionId == Guid.Empty || !(logged.IsBackstop || logged.KnowsDeletes))
+            return null;
+        if (_pendingTx?.GetValueOrDefault(logged.TransactionId)?.TryGetValue(logged.Key, out var prepared) == true)
+            return prepared.IsTombstone ? null : OpenDeleteAbove(logged.Key, prepared, IsPrepareOfOtherShards(logged.TransactionId, logged.Key));
+        return _preparesOpenElsewhere?.TryGetValue((logged.TransactionId, logged.Key), out var told) == true && !told.Deletes
             ? OpenDeleteAbove(logged.Key, new() { Timestamp = told.At, OriginClusterId = RowOrigin(logged.OriginClusterId) }, isOtherShards: false)
             : null;
+    }
 
     /// <summary>Whether the row has a note, and a batch other than <paramref name="batch"/> deletes the key with a stamp above <paramref name="changedAt"/>.</summary>
     private bool IsBelowOpenDelete(Guid batch, string key, HybridLogicalClock changedAt) =>
@@ -141,12 +145,12 @@ internal sealed partial class BPlusLeafGrain
     /// The note that is still true once a copy or a logged change stamped <paramref name="stamp"/> has been joined into the
     /// row. Call before, and <see cref="NoteRowBelowOpenDelete"/> after, as a row that gets a new stamp loses its note.
     /// </summary>
-    private RowBelowOpenDelete? NoteThatOutlives(string key, HybridLogicalClock stamp) =>
-        _rowsBelowOpenDeletes?.TryGetValue(key, out var below) == true && stamp < below.Delete ? below : null;
+    private RowBelowOpenDelete? NoteThatOutlives(string key, HybridLogicalClock stamp, bool addsNothing = false) =>
+        _rowsBelowOpenDeletes?.TryGetValue(key, out var below) == true && (addsNothing || stamp < below.Delete) ? below : null;
 
     /// <summary>
-    /// A row as another leaf gets it, by a division or in a copy, and as the log does. Whoever reads it there has the delete's
-    /// prepare too, but not the note, so the row goes with a stamp the delete is newer than.
+    /// A row as another leaf gets it, by a division or in a copy. That leaf has the delete's prepare too, but not the note,
+    /// so the row goes with a stamp the delete is newer than.
     /// </summary>
     private LwwValue<byte[]> InItsPlace(string key, in LwwValue<byte[]> row) =>
         !row.IsTombstone && _rowsBelowOpenDeletes?.TryGetValue(key, out var below) == true && row.Timestamp >= below.Delete
