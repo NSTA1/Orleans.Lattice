@@ -23,8 +23,17 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// The stamp each row had before an opening applied a commit to it ahead of the deletes, or the default if there was
-    /// none. The commit gives the row a newer one, and what a delete removed is older than that. Once a delete has taken the
-    /// row's place that stamp says nothing any more, so the next commit replaces it.
+    /// none. The commit gives the row a newer one, and what a delete removed is older than that. It speaks of what is still
+    /// in the row, so it has to go with that:
+    /// <list type="bullet">
+    /// <item>A commit applied early sets it, unless there is one. The default says that nothing was there which a delete could have
+    /// removed, and stays for the commits that follow: one of v10.6.0 does not say if it came after the delete.</item>
+    /// <item>Any delete that takes the row's place ends it: of one key, of a range, of a batch, or one that a change names. A delete that the
+    /// row outlives, being newer, leaves it.</item>
+    /// <item>A plain value that takes the row's place has nothing older in it. The next change on it renews the stamp.</item>
+    /// <item>A copy that is joined into the row leaves it: what the row held stays in there.</item>
+    /// <item>A row that leaves with a division takes it along, and the new leaf reads on its own.</item>
+    /// </list>
     /// </summary>
     private Dictionary<string, HybridLogicalClock>? _stampsBeforeEarlyCommits;
 
@@ -75,7 +84,8 @@ internal sealed partial class BPlusLeafGrain
     }
 
     private bool WasOlderBeforeEarlyCommit(string key, HybridLogicalClock delete) =>
-        _stampsBeforeEarlyCommits?.TryGetValue(key, out var before) == true && before != default && before < delete;
+        _stampsBeforeEarlyCommits?.TryGetValue(key, out var before) == true && before != default && before < delete
+        && !(Cache.TryPeekRow(key, out var row, out _) && HasReplacedWhatIsOlder(key, row));
 
     /// <summary>
     /// Whether a commit was applied to the row ahead of <paramref name="delete"/>, which <paramref name="change"/> names,
@@ -92,7 +102,6 @@ internal sealed partial class BPlusLeafGrain
         var isMigrated = Cache.TryPeekRow(key, out var row, out _) && row.IsMigrated;
         RemoveEntry(key);
         MergeIntoProjection(key, LwwValue<byte[]>.Tombstone(delete) with { IsMigrated = isMigrated });
-        _stampsBeforeEarlyCommits?.Remove(key);
     }
 
     /// <summary>
@@ -128,7 +137,7 @@ internal sealed partial class BPlusLeafGrain
         foreach (var key in changes!.Keys)
         {
             var isLive = Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone;
-            if (!isLive || _stampsBeforeEarlyCommits?.TryGetValue(key, out var before) != true || before == default)
+            if (_stampsBeforeEarlyCommits?.ContainsKey(key) != true)
                 (_stampsBeforeEarlyCommits ??= new(StringComparer.Ordinal))[key] = isLive ? row.Timestamp : default;
         }
     }

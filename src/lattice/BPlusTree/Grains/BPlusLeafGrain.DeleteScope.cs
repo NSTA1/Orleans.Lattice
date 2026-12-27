@@ -385,6 +385,9 @@ internal sealed partial class BPlusLeafGrain
     {
         var commit = recent[0];
         recent.RemoveAt(0);
+        // Before it may have to wait: the batch whose value has replaced a change of this one can end meanwhile.
+        using (LatticeApplyOffsetContext.BeginScope(commit.Partition, commit.Offset))
+            CancelChangesBelowLandedValues(commit.Mutation.TransactionId);
         if (WaitsForDeleteItDoesNotName(commit.Mutation.TransactionId, held))
         {
             held.Add(commit);

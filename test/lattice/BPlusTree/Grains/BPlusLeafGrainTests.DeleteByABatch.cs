@@ -334,24 +334,29 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
-    /// A counter is changed and deleted, and then two batches add to it. The one that was prepared first ends last. An opening with many
-    /// batches to read had noted the stamp from before the delete, and took the change of the other one for something the delete had removed.
+    /// A counter is changed and deleted, and then three batches add to it, one after the other. Their ends can stand in different logs, so an
+    /// opening reads them in any order. One with many batches to read had noted the stamp from before the delete, and took the change of one
+    /// for something the delete had removed when it came to the next.
     /// </summary>
     [Test]
-    public async Task A_change_after_a_delete_stays_although_a_batch_that_was_prepared_before_it_ends_later(
-        [Values("one key", "range", "batch")] string delete, [Values] bool lastIsTheirs, [Values(0, 70)] int batchesAfter, [Values(0, 1)] int readLast,
+    public async Task A_change_after_a_delete_stays_when_the_next_batch_ends(
+        [Values("one key", "range", "batch")] string delete, [Values("012", "120", "210")] string endsAreRead, [Values] bool firstIsTheirs, [Values(0, 70)] int batchesBefore, [Values(0, 70)] int batchesAfter, [Values(0, 1)] int readLast,
         [Values("opens from the log", "opens from the log, which has no ends", "opens from a snapshot that claims less", "is rebuilt")] string how)
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
         await it.OpenAsync();
         await it.WriteAsync(it.Key, 8);
-        var (before, removes, first, second) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
-        await PrepareAsync(before, 2);
+        var (before, removes) = (Guid.NewGuid(), Guid.NewGuid());
+        Guid[] after = [Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid()];
+        await StageOnAsync(it.Leaf.Grain, before, 2, it.Key);
         await EndAsync(before);
+        LogEnd(before);
+        await it.GoOnAsync(batchesBefore);
         if (delete == "batch")
         {
             await StageDeleteAsync(it, removes, it.Key);
             await EndAsync(removes);
+            LogEnd(removes);
         }
         else if (delete == "range")
         {
@@ -363,29 +368,67 @@ public partial class BPlusLeafGrainTests
         }
 
         Assert.That(await it.ReadAsync(it.Key), Is.Null, "precondition");
-        using (LatticeOriginContext.With(lastIsTheirs ? "west" : null))
-            await PrepareAsync(first, 1);
-        await PrepareAsync(second, 4);
-        await EndAsync(second);
-        await EndAsync(first);
+        for (var i = 0; i < after.Length; i++)
+        {
+            using (LatticeOriginContext.With(firstIsTheirs && i == 0 ? "west" : null))
+                await StageOnAsync(it.Leaf.Grain, after[i], 1 << (2 * i), it.Key);
+            await EndAsync(after[i]);
+        }
+
+        foreach (var read in endsAreRead)
+            LogEnd(after[read - '0']);
         await it.GoOnAsync(batchesAfter);
         await it.PadAsync();
-        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(5), "the open leaf");
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(21), "the open leaf");
         if (how == "is rebuilt")
             await RebuildAsync(it);
-        Assert.That(how == "is rebuilt" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(5));
+        Assert.That(how == "is rebuilt" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(21));
 
-        async Task PrepareAsync(Guid batch, int amount)
+        void LogEnd(Guid batch)
         {
-            using var kind = LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter);
-            await it.PrepareAsync(batch, amount);
+            if (!how.EndsWith("no ends"))
+                it.LogEnd(batch, committed: true);
         }
 
         async Task EndAsync(Guid batch)
         {
             it.Decide(batch);
-            if (!how.EndsWith("no ends"))
-                it.LogEnd(batch, committed: true);
+            await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true);
+        }
+    }
+
+    /// <summary>
+    /// A log of v10.6.0: a batch's change that was prepared after a delete does not name it. The opening has applied it ahead of the delete, on
+    /// top of an older change, when it reads a later change that does name the delete. It is not thrown away with the older one.
+    /// </summary>
+    [Test]
+    public async Task A_change_of_v10_6_0_after_a_delete_stays_when_a_later_one_names_the_delete([Values] bool isRebuilt, [Values(0, 1)] int readLast)
+    {
+        var (it, other) = (new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true }, new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true });
+        await it.OpenAsync();
+        await other.OpenAsync();
+        var (older, removes, unnamed, named) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await StageOnAsync(it.Leaf.Grain, older, 1, it.Key);
+        await EndAsync(older);
+        await StageDeleteAsync(it, removes, it.Key);
+        await EndAsync(removes);
+        await StageOnAsync(other.Leaf.Grain, unnamed, 2, it.Key);
+        var prepare = other.Leaf.Wal[1].Records.Single(record => record.TransactionId == unnamed);
+        it.Leaf.Wal[1].GrowTo(it.Leaf.Wal[1].NewestOffset + 1, _ => prepare with { BuildsOnDelete = null });
+        it.Decide(unnamed);
+        await StageOnAsync(it.Leaf.Grain, named, 4, it.Key);
+        await EndAsync(named);
+        foreach (var batch in new[] { older, unnamed, removes, named })
+            it.LogEnd(batch, committed: true);
+        await it.GoOnAsync(70);
+        await it.PadAsync();
+        if (isRebuilt)
+            await RebuildAsync(it);
+        Assert.That((isRebuilt ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, "opens from the log", it.Key)) & 6, Is.EqualTo(6), "both changes after the delete");
+
+        async Task EndAsync(Guid batch)
+        {
+            it.Decide(batch);
             await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true);
         }
     }

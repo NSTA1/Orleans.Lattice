@@ -66,8 +66,10 @@ internal sealed partial class BPlusLeafGrain
     private void ForgetLateChange(string key, bool isDeleted)
     {
         _rowsBeforeLateChanges?.Remove(key);
-        if (isDeleted)
-            _unplacedChanges?.Remove(key);
+        if (!isDeleted)
+            return;
+        _unplacedChanges?.Remove(key);
+        _stampsBeforeEarlyCommits?.Remove(key);
     }
 
     internal static bool SaysWhatWasDeleted(in LatticeMutation change) => change.KnowsDeletes || change.BuildsOnDelete is not null;
