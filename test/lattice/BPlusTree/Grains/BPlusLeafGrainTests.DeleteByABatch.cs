@@ -379,6 +379,66 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// A leaf has to know which batches are confirmed before it changes the key or opens. On a tree that was resized they are on
+    /// record under the tree's own name, and the registry of the leaf's own tree id knows none of them (#7168).
+    /// </summary>
+    [Test]
+    public Task A_batchs_delete_keeps_its_place_in_the_order_on_a_tree_that_was_resized(
+        [Values] bool ofACopy, [Values("a change", "a batch's change", "an ordinary delete", "an opening")] string follows, [Values] bool deleteEndsFirst) => OneTurnAtATimeAsync(async () =>
+    {
+        var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1), CopyOf = ofACopy ? "tree" : null };
+        await shard.OpenRootAsync();
+        await shard.Root.ApplyCrdtDeltaAsync("m", LatticeMergeMode.GCounter, GCounterDeltaBytes("r8", 8));
+        var (change, delete) = (Adds(2), new StoryBatch(2) { Values = { ["m"] = [] }, Deletes = { "m" } });
+        foreach (var batch in new[] { change, delete })
+            Assert.That(await shard.PrepareAsync(batch), Is.True);
+        foreach (var batch in new[] { change, delete })
+            await shard.DecideAsync(batch, committed: true);
+
+        if (follows == "a change")
+        {
+            await shard.Root.ApplyCrdtDeltaAsync("m", LatticeMergeMode.GCounter, GCounterDeltaBytes("r4", 4));
+        }
+        else if (follows == "a batch's change")
+        {
+            var later = Adds(4);
+            Assert.That(await shard.PrepareAsync(later), Is.True);
+            await shard.DecideAsync(later, committed: true);
+            await shard.EndAsync(later, logs: true);
+        }
+        else if (follows == "an ordinary delete")
+        {
+            await shard.Root.DeleteAsync("m");
+        }
+        else
+        {
+            await ReopenAsync();
+        }
+
+        var right = follows.EndsWith("change") ? "4" : null;
+        foreach (var batch in deleteEndsFirst ? new[] { delete, change } : [change, delete])
+            await shard.EndAsync(batch, logs: true);
+        Assert.That(Held(await shard.Root.GetAsync("m"), "new counter"), Is.EqualTo(right), "all have ended");
+        await ReopenAsync();
+        Assert.That(Held(await shard.Root.GetAsync("m"), "new counter"), Is.EqualTo(right), "opened again");
+
+        async Task ReopenAsync()
+        {
+            var leaf = shard.Leaves.Values.Single();
+            leaf.Crash();
+            await shard.ReopenAsync(leaf);
+        }
+
+        static StoryBatch Adds(int amount)
+        {
+            var (shape, delta) = (CrdtShape.ForGCounter(), GCounterDeltaBytes($"r{amount}", amount));
+            var state = shape.CreateEmpty();
+            shape.MergeDelta(state, shape.DeserializeDelta(delta));
+            return new(amount) { Values = { ["m"] = shape.SerializeState(state) }, Changes = { ["m"] = (delta, LatticeMergeMode.GCounter) } };
+        }
+    });
+
+    /// <summary>
     /// The batch that deletes is confirmed, and before its end comes the older change ends over an ordinary delete and the leaf
     /// stops. Many batches have ended in between, so the opening applies the delete's end before it reads the row that the change left.
     /// </summary>
