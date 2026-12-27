@@ -1,0 +1,16 @@
+# Pairs with ConfirmedValueStays.
+MODULE: CommitFromTheLogIsNotLogged
+TARGET: ConfirmedValueStays
+CLASS: Invariant
+SUMMARY: as before #7091: a leaf that has found the prepare confirms the commit without logging the value
+PERTURBS: Deliver
+
+--- FIND
+    /\ values' = values \cup {head}
+    /\ head' = head + 1
+    /\ rp' = head
+--- REPLACE
+    /\ IF ~holds.bucket
+       THEN values' = values \cup {head} /\ head' = head + 1 /\ rp' = head
+       ELSE UNCHANGED <<values, head, rp>>
+--- END

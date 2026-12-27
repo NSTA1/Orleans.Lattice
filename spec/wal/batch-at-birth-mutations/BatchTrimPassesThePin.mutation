@@ -1,0 +1,12 @@
+# Pairs with ConfirmedValueStays.
+MODULE: BatchTrimPassesThePin
+TARGET: ConfirmedValueStays
+CLASS: Invariant
+SUMMARY: the log is trimmed past the pin of the leaf
+PERTURBS: Trim
+
+--- FIND
+    /\ tail <= pin
+--- REPLACE
+    /\ tail < head
+--- END

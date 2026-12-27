@@ -66,6 +66,124 @@ public partial class BPlusLeafGrainTests
         Assert.That(await pair.Born.Grain.GetAsync("m06"), Is.EqualTo(DeferredWorkValue("saga")), "after another restart");
     }
 
+    /// <summary>
+    /// Issue #7091. The new leaf stores a snapshot half way through its opening, and the log is then trimmed to where its
+    /// birth allows. All rows it was given are in the log above that, so nothing is missing and it opens.
+    /// </summary>
+    [Test]
+    public async Task New_leaf_with_an_undecided_batch_opens_after_a_half_snapshot_and_the_trim_its_birth_pin_allows([Values] bool committed)
+    {
+        var pair = await DividedBesideABatchInTheLogAsync();
+        var batch = pair.Batch;
+        await pair.Leaves.ReopenBornAsync(saves: 1);
+        Assert.That(pair.Leaves.Born.Stored, Is.Not.Null, "precondition: one save succeeded on the way");
+        pair.Leaves.TrimTo(pair.Leaves.BirthPins);
+
+        for (var restart = 0; restart < 2; restart++)
+        {
+            await pair.Leaves.ReopenBornAsync();
+            await pair.Leaves.AssertServesMovedRowsAsync();
+        }
+
+        pair.Leaves.Born.Registry.GetStatusAsync(batch).Returns(committed ? TxStatus.Committed : TxStatus.Aborted);
+        await pair.Leaves.Born.Grain.ApplyTxTerminalAsync(
+            batch, committed, committed ? new Dictionary<string, byte[]> { ["m06"] = DeferredWorkValue("saga") } : null);
+        await pair.Leaves.ReopenBornAsync();
+        Assert.That(await pair.Leaves.Born.Grain.GetAsync("m06"), Is.EqualTo(DeferredWorkValue(committed ? "saga" : "v14")));
+    }
+
+    /// <summary>
+    /// The new leaf finds the batch's prepare in the log, below its birth, and applies the commit to it. No pin keeps that
+    /// record, so the value must be in the log once more before the commit is confirmed.
+    /// </summary>
+    [Test]
+    public async Task New_leaf_that_found_the_prepare_in_the_log_keeps_the_committed_value_when_the_prepare_is_trimmed(
+        [Values] bool readsTheCommitItself, [Values] bool committedWhileOpen)
+    {
+        var (pair, batch) = await DividedBesideABatchInTheLogAsync();
+        await pair.ReopenBornAsync();
+        pair.Born.Registry.GetStatusAsync(batch).Returns(TxStatus.Committed);
+        if (readsTheCommitItself)
+            pair.Born.Wal[0].GrowTo(pair.Born.Wal[0].NewestOffset + 1, _ => BuildTerminal(batch, committed: true));
+        if (!committedWhileOpen)
+            await pair.ReopenBornAsync();
+
+        await pair.Born.Grain.ApplyTxTerminalAsync(
+            batch, committed: true, new Dictionary<string, byte[]> { ["m06"] = DeferredWorkValue("saga") });
+        Assert.That(await pair.Born.Grain.GetAsync("m06"), Is.EqualTo(DeferredWorkValue("saga")));
+
+        pair.TrimTo(pair.BirthPins);
+        for (var restart = 0; restart < 2; restart++)
+        {
+            await pair.ReopenBornAsync();
+            Assert.That(await pair.Born.Grain.GetAsync("m06"), Is.EqualTo(DeferredWorkValue("saga")));
+        }
+    }
+
+    /// <summary>
+    /// What it costs: a new leaf logs the value of such a batch once at its end, whether or not it has restarted. Only one that
+    /// has read the commit in the log as well, from a batch without original stamps, logs it twice.
+    /// </summary>
+    [TestCase("open since its birth", 1)]
+    [TestCase("restarted", 1)]
+    [TestCase("restarted, reads the commit", 2)]
+    public async Task New_leaf_logs_the_value_of_an_undecided_batch_at_its_end(string leaf, int records)
+    {
+        var (pair, batch) = await DividedBesideABatchInTheLogAsync();
+        pair.Born.Registry.GetStatusAsync(batch).Returns(TxStatus.Committed);
+        if (leaf.EndsWith("commit"))
+            pair.Born.Wal[0].GrowTo(pair.Born.Wal[0].NewestOffset + 1, _ => BuildTerminal(batch, committed: true));
+        if (leaf.StartsWith("restarted"))
+            await pair.ReopenBornAsync();
+        var wal = pair.Born.Wal[WalPartitionHash.Compute("m06", DeferredWorkPartitions)];
+        var before = wal.NewestOffset;
+        await pair.Born.Grain.ApplyTxTerminalAsync(
+            batch, committed: true, new Dictionary<string, byte[]> { ["m06"] = DeferredWorkValue("saga") });
+
+        Assert.That(wal.NewestOffset - before, Is.EqualTo(records));
+        if (leaf.StartsWith("restarted"))
+        {
+            var last = (await wal.Coordinator.ReadSliceAsync(wal.NewestOffset - 1, wal.Head, 10, CancellationToken.None)).Single().Mutation;
+            Assert.That((last.Key, last.TransactionId, last.IsRowLeftByCommit), Is.EqualTo(("m06", batch, true)), "views, backups and other regions leave it out");
+        }
+    }
+
+    /// <summary>
+    /// A silo of v10.6.0 has confirmed the commit from the prepare it found, and has logged no value. While the log still has
+    /// the prepare, the next opening finds it too.
+    /// </summary>
+    [Test]
+    public async Task New_leaf_reads_what_an_older_silo_committed_from_the_prepare_in_the_log()
+    {
+        var (pair, batch) = await DividedBesideABatchInTheLogAsync();
+        pair.Born.Registry.GetStatusAsync(batch).Returns(TxStatus.Committed);
+        pair.Born.Wal[0].GrowTo(pair.Born.Wal[0].NewestOffset + 1, _ => BuildTerminal(batch, committed: true));
+
+        await pair.ReopenBornAsync();
+
+        Assert.That(await pair.Born.Grain.GetAsync("m06"), Is.EqualTo(DeferredWorkValue("saga")));
+        await pair.AssertServesMovedRowsAsync(except: "m06");
+    }
+
+    /// <summary>
+    /// The batch's prepare is in the log below the new leaf's birth. The old leaf has read past it, because it keeps the
+    /// prepare in its row.
+    /// </summary>
+    private static async Task<(DividingPair Leaves, Guid Batch)> DividedBesideABatchInTheLogAsync()
+    {
+        var pair = new DividingPair();
+        await pair.WriteAsync();
+        var batch = Guid.NewGuid();
+        await PrepareAsync(pair.Donor.Grain, batch, "m06");
+        var partition = WalPartitionHash.Compute("m06", DeferredWorkPartitions);
+        var prepare = pair.Donor.Wal[partition].NewestOffset;
+        await pair.Donor.RestartAsync(cleanly: true);
+        await pair.DivideAsync();
+        Assert.That(string.CompareOrdinal(pair.Born.Row.LowKeyInclusive, "m06"), Is.LessThanOrEqualTo(0), "precondition: the key moved");
+        Assert.That(pair.BirthPins[partition], Is.GreaterThanOrEqualTo(prepare), "precondition: the birth pin lets the prepare be trimmed");
+        return (pair, batch);
+    }
+
     /// <summary>What the leaf stored still names the batch, but the batch has ended here since.</summary>
     [Test]
     public async Task New_leaf_that_restarted_after_the_batch_ended_holds_no_read_back(

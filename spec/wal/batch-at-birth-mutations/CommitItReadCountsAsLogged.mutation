@@ -1,0 +1,16 @@
+# Pairs with ConfirmedValueStays.
+MODULE: CommitItReadCountsAsLogged
+TARGET: ConfirmedValueStays
+CLASS: Invariant
+SUMMARY: a leaf that has read prepare and commit in the log takes the value for logged
+PERTURBS: Deliver
+
+--- FIND
+    /\ values' = values \cup {head}
+    /\ head' = head + 1
+    /\ rp' = head
+--- REPLACE
+    /\ IF ~holds.value
+       THEN values' = values \cup {head} /\ head' = head + 1 /\ rp' = head
+       ELSE UNCHANGED <<values, head, rp>>
+--- END

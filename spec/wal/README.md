@@ -24,6 +24,7 @@ cores in the product assembly, and a Coyote model that executes those cores.
 | [`WalBirthPosition.tla`](WalBirthPosition.tla) | When a leaf may open, and where it reads the log from (#7003, #7009): its birth position, where the log ended when its shard was born, half-saved snapshots, trims up to its pin, past it and while it reads, lost snapshots, operator rebuilds, and silos of an older build. See [below](#walbirthposition). |
 | [`WalDivisionPosition.tla`](WalDivisionPosition.tla) | From where in the log the two halves of a divided leaf read on: a leaf names the end of the log only with a proof that it holds everything, also of its own failed writes (#7042, #7075, #5752). See [below](#waldivisionposition). |
 | [`WalEmptyPin.tla`](WalEmptyPin.tla) | What the trim may take where a leaf holds nothing durable (#7051): the clock in the leaf's empty pin, writes with a new or an old stamp that are under way when it reports, snapshot saves that fail, hard stops, and the clock the leaf opens with after one (#7059, #7060). See [below](#walemptypin). |
+| [`WalBatchAtBirth.tla`](WalBatchAtBirth.tla) | A leaf that a division bears while an atomic batch on one of its keys is undecided (#7091): the batch's prepare below its birth, which no pin of the leaf keeps, trims, half-saved openings, the end of the batch, and a silo of v10.6.0. See [below](#walbatchatbirth). |
 | [`WalPositionBeyondEnd.tla`](WalPositionBeyondEnd.tla) | A leaf whose stored position lies beyond the end of its log (#7037), as an online resize of v10.6.0 could leave it (#7034): how it finds out, the correction of its pin, snapshot and row in three steps, stops between them, trims, and values that only the snapshot has. See [below](#walpositionbeyondend). |
 | [`WalRoutingFloor.tla`](WalRoutingFloor.tla) | The routing floor of the fenced live checkpoint advance (epic #5605): a tree's purge and re-creation keeping every write the purged incarnation admitted below the close the re-created incarnation's first initialisation records, and every live shard root's routing generation above its own floor - the per-initiator floors in the row and at the WAL, the claim where a floor is checked, the seam retry that never re-stamps (#5705), and the re-seed catch-up after a purge that finished on 10.2.0 (#5716). The third module promoted from the design draft. See [below](#walroutingfloor). |
 | [`WalBulkSwitch.tla`](WalBulkSwitch.tla) | The bulk switch of the fenced live checkpoint advance: a bulk append's leaf born from the old rightmost leaf's range - the birth hint stored with the switch's open token, the heads each chunk reads and the fence that folds its completed switches, the drain before the narrow, and the relocation of the rows the range held (copy, deliver, drop) - against a crash of the shard root, a drain past its deadline and a foreign record of the range the old leaf replays, with the hint capped at its read frontier. See [below](#walbulkswitch). |
@@ -73,6 +74,7 @@ and its mutations as the record each module took its own from.
 | `WalBirthPosition` | 7 | 0 | 20 | 44 | 25 | 9,830,984 |
 | `WalDivisionPosition` | 3 | 2 | 10 | 19 | 13 | 1,097,664 |
 | `WalEmptyPin` | 4 | 0 | 11 | 15 | 13 | 18,599,402 |
+| `WalBatchAtBirth` | 4 | 0 | 13 | 15 | 15 | 5,193 |
 | `WalPositionBeyondEnd` | 5 | 0 | 16 | 20 | 19 | 350,122 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 8 | 1 | 23 | 32 | 30 | 4,624,752 |
@@ -226,6 +228,9 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | `WalEmptyPin.tla` / `.cfg` / `.manifest.json` | The empty-pin module, its TLC model and its manifest. |
 | [`mutations-empty-pin/`](mutations-empty-pin/) | One or more deliberate defects per property and per action of `WalEmptyPin`. |
 | [`EmptyPinRefinement.md`](EmptyPinRefinement.md) | `WalEmptyPin` mapped to production. |
+| `WalBatchAtBirth.tla` / `.cfg` / `.manifest.json` | The module of a leaf born beside an undecided batch, its TLC model and its manifest. |
+| [`batch-at-birth-mutations/`](batch-at-birth-mutations/) | One or more deliberate defects per property and per action of `WalBatchAtBirth`. |
+| [`BatchAtBirthRefinement.md`](BatchAtBirthRefinement.md) | `WalBatchAtBirth` mapped to production. |
 | `WalPositionBeyondEnd.tla` / `.cfg` / `.manifest.json` | The module of positions beyond the end of the log, its TLC model and its manifest. |
 | [`position-beyond-end-mutations/`](position-beyond-end-mutations/) | One or more deliberate defects per property and per action of `WalPositionBeyondEnd`. |
 | [`PositionBeyondEndRefinement.md`](PositionBeyondEndRefinement.md) | `WalPositionBeyondEnd` mapped to production. |
@@ -894,6 +899,36 @@ open batches or silos of an older build; the refinement note says more.
 
 ```powershell
 java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalEmptyPin.cfg WalEmptyPin.tla
+```
+
+## WalBatchAtBirth
+
+A leaf divides while an atomic batch on a key that moves is undecided. The batch's prepare can lie below the new
+leaf's birth, where the leaf's pin lets the log be trimmed. `WalBatchAtBirth` checks that the leaf opens all the
+same, and that no confirmed value depends on that prepare (#7091).
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `BatchLeafOpens` | Invariant | The leaf opens, whatever its pin lets be trimmed. |
+| `ConfirmedValueStays` | Invariant | A value whose commit was confirmed is there after every opening. |
+| `OldValueIsNotShown` | Invariant | From the commit on, a read gets the new value or waits for it. |
+
+### Defects on this path
+
+| Issue | Defect | Mutations |
+|-------|--------|-----------|
+| #7091 | A leaf born beside an undecided batch stored no birth position, and refused for good once the log was trimmed to its birth pin after a half-saved opening. **Fixed**: its row says that nothing up to its birth is its own. | `BirthLeavesNoMark` |
+| #7091 | Found by this module's rule before it was built: with that alone, a confirmed value could be in the prepare only, and be trimmed. **Fixed** before release: the leaf logs it again before it confirms. | `CommitFromTheLogIsNotLogged`, `CommitItReadCountsAsLogged` |
+| #7091 | Found in the same way: a leaf that simply starts at its birth would not find what a silo of v10.6.0 has confirmed from the prepare. | `BatchLeafStartsAtItsBirth` |
+
+### What it covers, and what it does not
+
+It covers one key, one partition of six offsets and one batch that commits. What a silo of v10.6.0 has confirmed
+can still be lost once the prepare is trimmed, as on that release. The module sets that apart, and promises nothing for it.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalBatchAtBirth.cfg WalBatchAtBirth.tla
 ```
 
 ## WalPositionBeyondEnd

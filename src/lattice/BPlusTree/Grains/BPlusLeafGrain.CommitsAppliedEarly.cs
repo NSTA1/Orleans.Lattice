@@ -137,26 +137,29 @@ internal sealed partial class BPlusLeafGrain
             || !Cache.TryGetRow(key, out var row) || row.IsTombstone)
             return;
 
-        // As maintenance, since views, backups and other regions get the change from the prepare and the commit.
-        (_rowsToTell ??= []).Add(new WalRecord
-        {
-            TreeId = state.State.TreeId ?? string.Empty,
-            ShardIndex = state.State.ShardIndex ?? 0,
-            Op = MutationKind.Set,
-            Key = key,
-            Value = row.Value,
-            Timestamp = row.Timestamp,
-            ExpiresAtTicks = row.ExpiresAtTicks,
-            OriginClusterId = RowOrigin(row.OriginClusterId) ?? (string.IsNullOrEmpty(LocalOrigin) ? null : LatticeRowOrigin.LeafOnly),
-            VectorClock = row.VectorClock,
-            Category = MutationCategory.Maintenance,
-            Mode = IsCrdtTree ? kind : LatticeMergeMode.LwwRegister,
-            JoinedAs = kind,
-            BuildsOnDelete = delete,
-            KnowsDeletes = true,
-            IsCarriedStamp = true, // Such a stamp is not measured against how far the log partition's clock has gone.
-        });
+        (_rowsToTell ??= []).Add(RowLeftByCommit(key, row, kind, delete));
     }
+
+    /// <summary>The record of a row as a commit has left it. As maintenance, since views, backups and other regions get the change from the prepare and the commit.</summary>
+    private WalRecord RowLeftByCommit(string key, in LwwValue<byte[]> row, LatticeMergeMode kind, HybridLogicalClock? delete) => new()
+    {
+        TreeId = state.State.TreeId ?? string.Empty,
+        ShardIndex = state.State.ShardIndex ?? 0,
+        Op = row.IsTombstone ? MutationKind.Delete : MutationKind.Set,
+        Key = key,
+        Value = row.IsTombstone ? null : row.Value,
+        Timestamp = row.Timestamp,
+        IsTombstone = row.IsTombstone,
+        ExpiresAtTicks = row.IsTombstone ? 0 : row.ExpiresAtTicks,
+        OriginClusterId = RowOrigin(row.OriginClusterId) ?? (string.IsNullOrEmpty(LocalOrigin) ? null : LatticeRowOrigin.LeafOnly),
+        VectorClock = row.VectorClock,
+        Category = MutationCategory.Maintenance,
+        Mode = IsCrdtTree ? kind : LatticeMergeMode.LwwRegister,
+        JoinedAs = kind == LatticeMergeMode.LwwRegister ? null : kind,
+        BuildsOnDelete = delete,
+        KnowsDeletes = true,
+        IsCarriedStamp = true, // Such a stamp is not measured against how far the log partition's clock has gone.
+    };
 
     /// <summary>Logs the rows that commits have left. If that fails they are kept, and logged with the next commit or when this one is sent again.</summary>
     private async ValueTask LogRowsLeftByCommitsAsync()

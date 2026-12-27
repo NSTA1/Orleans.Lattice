@@ -1,0 +1,15 @@
+{
+  "mutations": "batch-at-birth-mutations",
+  "refinement": "BatchAtBirthRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 4,
+    "properties": 0,
+    "actions": 13,
+    "mutations": 15,
+    "behaviourRows": 15,
+    "distinctStates": 5193
+  }
+}

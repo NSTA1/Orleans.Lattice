@@ -1,0 +1,12 @@
+# Pairs with OldValueIsNotShown.
+MODULE: BatchSaveForgetsTheName
+TARGET: OldValueIsNotShown
+CLASS: Invariant
+SUMMARY: a snapshot does not name the batch that is undecided
+PERTURBS: Save
+
+--- FIND
+    /\ snap' = [exists |-> TRUE, claim |-> rp, holds |-> holds]
+--- REPLACE
+    /\ snap' = [exists |-> TRUE, claim |-> rp, holds |-> [holds EXCEPT !.names = FALSE]]
+--- END

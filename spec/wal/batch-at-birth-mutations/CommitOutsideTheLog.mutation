@@ -1,0 +1,12 @@
+# Pairs with TypeOK.
+MODULE: CommitOutsideTheLog
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: the commit is stored at an offset that no log has
+PERTURBS: Commit
+
+--- FIND
+    /\ commit' = head
+--- REPLACE
+    /\ commit' = MaxOff
+--- END
