@@ -82,9 +82,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private bool HidesWhatWasDeleted(in LatticeMutation change, HybridLogicalClock? known, HybridLogicalClock delete) =>
         _stampsBeforeEarlyCommits?.ContainsKey(change.Key) == true && Cache.TryPeekRow(change.Key, out var row, out _) && !row.IsTombstone
-        && (IsLeftByCommit(change) ? !(known >= delete) : WasOlderBeforeEarlyCommit(change.Key, delete));
-
-    private static bool IsLeftByCommit(in LatticeMutation record) => record is { KnowsDeletes: true, IsMerge: false, IsMigrated: false };
+        && (change.IsRowLeftByCommit ? !(known >= delete) : WasOlderBeforeEarlyCommit(change.Key, delete));
 
     /// <summary>Puts the tombstone in the row's place, also if the row is newer.</summary>
     private void ReplaceWithDelete(string key, HybridLogicalClock delete)
@@ -96,17 +94,20 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// Whether an opening has to hold this commit back to the end: a prepare of it does not name the newest delete known
-    /// under its key. That delete, which says whether the batch came before it, may stand further on in the log.
+    /// Whether an opening has to hold this commit back to the end: a prepare of it is older than the newest delete known
+    /// under its key, and does not name it. That delete, which says whether the batch came before it, may stand further
+    /// on in the log. A newer prepare came after the delete, also one of v10.6.0, which names none.
     /// </summary>
     private bool WaitsForDeleteItDoesNotName(Guid batch)
     {
-        if (_deletesUnderRows is not { Count: > 0 } || _pendingTxDeltas?.TryGetValue(batch, out var changes) != true)
+        if (_deletesUnderRows is not { Count: > 0 } || _pendingTxDeltas?.TryGetValue(batch, out var changes) != true
+            || _pendingTx?.TryGetValue(batch, out var prepared) != true)
             return false;
         var named = _deletesUnderPrepares?.GetValueOrDefault(batch);
         foreach (var key in changes!.Keys)
         {
-            if (NotedDeleteUnder(key) is { } delete && !(named is not null && named.TryGetValue(key, out var on) && on >= delete))
+            if (NotedDeleteUnder(key) is { } delete && prepared!.TryGetValue(key, out var prepare) && prepare.Timestamp < delete
+                && !(DeleteNamed(named, key) >= delete))
                 return true;
         }
 

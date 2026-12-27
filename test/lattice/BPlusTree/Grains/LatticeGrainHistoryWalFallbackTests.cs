@@ -126,6 +126,20 @@ public sealed partial class LatticeGrainHistoryWalFallbackTests
         });
     }
 
+    /// <summary>The batch's change is a revision already (issue #7031).</summary>
+    [Test]
+    public async Task ScanEntryHistoryAsync_wal_fallback_shows_no_revision_for_the_row_a_batchs_commit_has_left([Values] bool reverse)
+    {
+        var reader = new FakeCommitLogReader();
+        reader.Append(TreeId, 0, CrdtDelta("k", [1], 10));
+        reader.Append(TreeId, 0, Set("k", [2], 12) with { KnowsDeletes = true, BuildsOnDelete = new HybridLogicalClock { WallClockTicks = 11 } });
+        var grain = CreateGrain(ServicesWith(reader));
+
+        var page = await grain.ScanEntryHistoryAsync("k", null, null, 100, null, reverse);
+
+        Assert.That(page.Revisions.Select(static revision => revision.Hlc.WallClockTicks), Is.EqualTo(new long[] { 10 }));
+    }
+
     [Test]
     public async Task ScanEntryHistoryAsync_wal_fallback_reports_truncation_after_trim()
     {
