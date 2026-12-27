@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees. The late change is read before the delete and gives the row a newer stamp.
+MODULE: LateChangeHidesADelete
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: reproduces production before #7082 was fixed: a delete leaves a counter alone that a late change has made newer
+BOUNDS: LateRecords = TRUE, MaxReopens = 1, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+                 ELSE IF HidesALateChange(s, t) THEN Tomb(t)
+--- REPLACE
+                 ELSE IF FALSE THEN Tomb(t) \* MUTATION
+--- END

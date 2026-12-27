@@ -1,0 +1,15 @@
+# Pairs with SomeOrderExplains.
+MODULE: LateRecordIsNotStored
+TARGET: SomeOrderExplains
+CLASS: Invariant
+SUMMARY: a late change is answered, but is not in the log
+PERTURBS: StoreLateRecord
+BOUNDS: LateRecords = TRUE, MaxCalls = 2, MaxReopens = 2, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+    /\ call' = [call EXCEPT ![i].phase = "unseen"]
+    /\ wal' = Append(wal, i)
+--- REPLACE
+    /\ call' = [call EXCEPT ![i].phase = "unseen"]
+    /\ wal' = wal \* MUTATION
+--- END
