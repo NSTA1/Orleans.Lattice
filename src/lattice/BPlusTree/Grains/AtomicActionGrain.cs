@@ -493,12 +493,16 @@ internal sealed class AtomicActionGrain(
     /// other can come from before it has read its stored result - a refusal, a failed read, a
     /// stopping silo - and says nothing about the batch. Silos of v10.6.0 answer the same.
     /// </para>
+    /// <para>
+    /// If the tree was deleted, its shards refuse to be told of the decision, but the coordinator
+    /// answers once the decision is stored. A v10.6.0 silo passes the refusal on instead. That is
+    /// no answer, so the action waits until the coordinator runs on a newer silo.
+    /// </para>
     /// </summary>
     private static async Task<bool> SettleBatchAsync(
         IAtomicWriteGrain batch, string treeId, List<KeyValuePair<string, byte[]>> entries, List<bool>? deletes)
     {
         const int MaxAttempts = 5;
-        const long LongPassed = 1;
         var maxDuration = TimeSpan.FromSeconds(20);
         var started = Stopwatch.GetTimestamp();
 
@@ -506,7 +510,7 @@ internal sealed class AtomicActionGrain(
         {
             try
             {
-                using (LatticeSagaDecisionDeadlineContext.With(LongPassed))
+                using (LatticeSagaDecisionDeadlineContext.With(LatticeSagaDecisionDeadlineContext.OnlyTheVerdict))
                 {
                     await batch.ExecuteAsync(treeId, entries, deletes);
                 }

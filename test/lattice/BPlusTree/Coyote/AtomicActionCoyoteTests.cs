@@ -52,4 +52,15 @@ public sealed class AtomicActionCoyoteTests
         CoyoteModelHarness.AssertViolationFoundInSomeExploredRun(
             new AtomicActionExecutionModel(useBrokenReverseOrder: false, skipSettling: true));
     }
+
+    /// <summary>
+    /// The guard for a step whose tree was deleted (issue #7154): the refusal of its shards does
+    /// not say that the batch is rolled back. Only a stored decision does.
+    /// </summary>
+    [Test]
+    public void Trusting_the_refusal_of_a_deleted_tree_is_caught()
+    {
+        CoyoteModelHarness.AssertViolationFoundInSomeExploredRun(
+            new AtomicActionExecutionModel(useBrokenReverseOrder: false, trustRefusal: true));
+    }
 }

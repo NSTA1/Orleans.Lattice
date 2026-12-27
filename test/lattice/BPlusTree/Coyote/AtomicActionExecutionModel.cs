@@ -45,6 +45,13 @@ namespace Orleans.Lattice.Tests.BPlusTree.Coyote;
 /// <paramref name="skipSettling"/> the saga trusts the error, as it did before, and Coyote must
 /// find the batch it leaves behind.
 /// </para>
+/// <para>
+/// The faulting step's tree can have been deleted. Its shards then refuse to be told of a
+/// decision, but the decision the coordinator has stored still settles the batch; a committed
+/// one cannot be undone, and the saga parks. With <paramref name="trustRefusal"/> the saga takes
+/// the refusal itself for proof that nothing will be written, and Coyote must find the batch
+/// that is committed once the tree is recovered.
+/// </para>
 /// The <paramref name="useBrokenReverseOrder"/> toggle chooses the compensation
 /// rule:
 /// <list type="bullet">
@@ -62,7 +69,7 @@ namespace Orleans.Lattice.Tests.BPlusTree.Coyote;
 ///   </description></item>
 /// </list>
 /// </summary>
-internal sealed class AtomicActionExecutionModel(bool useBrokenReverseOrder, bool skipSettling = false) : ICoyoteModel
+internal sealed class AtomicActionExecutionModel(bool useBrokenReverseOrder, bool skipSettling = false, bool trustRefusal = false) : ICoyoteModel
 {
     private const int StepCount = 4;
 
@@ -92,6 +99,8 @@ internal sealed class AtomicActionExecutionModel(bool useBrokenReverseOrder, boo
     {
         var batch = FaultedBatch.Open;
 
+        var treeDeleted = false;
+
         // Whether this run of the saga knows what became of the batch. Not persisted, so a
         // crash forgets it and the resumed saga asks again.
         var settled = false;
@@ -119,7 +128,7 @@ internal sealed class AtomicActionExecutionModel(bool useBrokenReverseOrder, boo
                     // The coordinator rolls an open batch back, or says that it was committed.
                     // A committed one is a step like the others, to be undone.
                     var faulted = AtomicActionPlanCore.NextForwardIndex(statuses);
-                    if (faulted >= 0)
+                    if (faulted >= 0 && !(treeDeleted && trustRefusal))
                     {
                         if (batch == FaultedBatch.Open)
                         {
@@ -154,6 +163,7 @@ internal sealed class AtomicActionExecutionModel(bool useBrokenReverseOrder, boo
                         batch = runtime.RandomBoolean() ? FaultedBatch.Committed : FaultedBatch.RolledBack;
                     }
 
+                    treeDeleted = runtime.RandomBoolean();
                     phase = AtomicActionPhase.Compensate;
                     continue;
                 }
@@ -188,6 +198,15 @@ internal sealed class AtomicActionExecutionModel(bool useBrokenReverseOrder, boo
                     $"compensation ran out of reverse order: index {decision.Index} " +
                     $"came after index {lastCompensationIndex}");
                 lastCompensationIndex = decision.Index;
+
+                if (treeDeleted && decision.Index == FaultAtIndex)
+                {
+                    // A deleted tree takes no undoing batch: the saga parks for the operator.
+                    Specification.Assert(
+                        batch == FaultedBatch.Committed,
+                        $"the saga parked on a batch that was never committed: {batch}");
+                    return;
+                }
 
                 // The compensating effect ran. A crash before the mark is
                 // persisted leaves the step ForwardDone, so the resumed saga

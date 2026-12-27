@@ -29,6 +29,14 @@ namespace Orleans.Lattice;
 internal static class LatticeSagaDecisionDeadlineContext
 {
     /// <summary>
+    /// The deadline of a caller that only asks what becomes of a batch it sent before (issue
+    /// #7154). It has long passed, so an undecided batch is rolled back, also by a silo of
+    /// v10.6.0. A coordinator that knows the value answers such a caller as soon as its decision
+    /// is stored, although a deleted tree refuses to be told of it.
+    /// </summary>
+    public const long OnlyTheVerdict = 1;
+
+    /// <summary>
     /// The ambient decide-by deadline in UTC ticks, or <see langword="null"/>
     /// when the current call carries none.
     /// </summary>

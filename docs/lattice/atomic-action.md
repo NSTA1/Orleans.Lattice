@@ -179,6 +179,13 @@ when you send the same plan again. For a custom step the action cannot find out,
 its handler has to allow for an effect whose answer was lost
 ([#7154](https://github.com/NSTA1/Orleans.Lattice/issues/7154)).
 
+**If the tree of a step was deleted,** its shards refuse to be told of the decision, but the
+stored decision is answer enough. An uncommitted batch is never written, even if the tree is
+recovered, and the other steps are undone. A committed batch cannot be undone on a deleted
+tree, so the action ends in `CompensationFailed` at that step. During an upgrade, a batch
+whose coordinator still runs on a v10.6.0 silo gives no such answer; the action waits until
+the coordinator runs on a newer silo, or the tree is recovered.
+
 ### Spanning multiple trees
 
 To mutate more than one tree in a single plan, add one `.TreeWrite` step per tree.

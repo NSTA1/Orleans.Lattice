@@ -68,7 +68,8 @@ that vector, a crash is modelled faithfully as "discard the un-persisted mark an
 re-decide", an at-least-once effect whose safety the core must still guarantee.
 The faulting step writes through a batch with a coordinator of its own. The model lets
 that batch be committed with the answer lost, be rolled back, or stay open and be
-committed later by its coordinator's reminder.
+committed later by its coordinator's reminder. The step's tree can also have been deleted,
+so that a committed batch cannot be undone and the saga parks.
 
 The crash-or-persist choices form a choice space the model walks with
 `runtime.RandomBoolean()`, not a thread schedule: the model runs at a Coyote
@@ -99,6 +100,9 @@ committed step first (forward order) instead of the highest.
 - `Trusting_the_error_of_a_tree_write_is_caught` sets a second flag, `skipSettling`,
   which takes the step's error for proof that nothing was written. Coyote *must* find an
   order that ends as compensated and leaves the batch committed or open.
+- `Trusting_the_refusal_of_a_deleted_tree_is_caught` sets a third flag, `trustRefusal`,
+  which takes a deleted tree's refusal for proof instead of the stored decision. Coyote
+  *must* find the batch that can still be committed once the tree is recovered.
 - `Compensating_in_forward_order_is_caught` runs the broken core and calls
   `CoyoteModelHarness.AssertViolationFoundInSomeExploredRun(...)` - Coyote *must* find an
   order whose compensation indices increase and trips the reverse-order assertion.

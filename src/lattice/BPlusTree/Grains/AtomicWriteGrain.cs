@@ -444,7 +444,17 @@ internal sealed partial class AtomicWriteGrain(
 #endif
         }
 
-        await RunSagaAsync();
+        try
+        {
+            await RunSagaAsync();
+        }
+        catch (Exception undelivered) when (
+            state.State.DecideByUtcTicks == LatticeSagaDecisionDeadlineContext.OnlyTheVerdict
+            && state.State.Phase is AtomicWritePhase.Execute or AtomicWritePhase.Compensate
+            && !_stateConflicted)
+        {
+            await AnswerWithStoredDecisionAsync(undelivered);
+        }
 #if LATTICE_DIAG
             DiagSink.Write($"[DIAG saga-execute-exit] op={OperationKey} tree={treeId} entriesCount={entries.Count} elapsedMs={swExec.Elapsed.TotalMilliseconds:F0} phase={state.State.Phase}");
         }
@@ -454,6 +464,43 @@ internal sealed partial class AtomicWriteGrain(
             throw;
         }
 #endif
+    }
+
+    /// <summary>
+    /// Answers a caller that only asks for the verdict when the saga could not finish, as on a
+    /// deleted tree, whose shards refuse to be told of the decision (issue #7154). Returns if the
+    /// commit is stored, throws the <see cref="RolledBackVerdict"/> if the abort is, and otherwise
+    /// throws <paramref name="undelivered"/>, which is no verdict.
+    /// <para>
+    /// The stored abort alone would not do: once forgotten, it no longer keeps a commit out. The
+    /// saga's own stored <see cref="AtomicWritePhase.Compensate"/> does. It is left only for
+    /// <see cref="AtomicWritePhase.Completed"/> with its failure, so no later call, reminder or
+    /// recovery of the tree can commit the batch, and its row stays until every shard was told.
+    /// </para>
+    /// </summary>
+    private async Task AnswerWithStoredDecisionAsync(Exception undelivered)
+    {
+        var txid = state.State.TransactionId;
+        var decision = txid == Guid.Empty
+            ? TxStatus.InFlight
+            : await RegistryFor(state.State.TreeId, txid).GetRecordedStatusAsync(txid);
+
+        if (decision == TxStatus.Committed)
+        {
+            Logger.LogInformation(undelivered,
+                "Atomic-write saga {OperationKey}: answered that the batch is committed, although not every shard could be told yet.",
+                OperationKey);
+            return;
+        }
+
+        if (decision == TxStatus.Aborted && state.State.Phase == AtomicWritePhase.Compensate)
+        {
+            throw new InvalidOperationException(
+                $"Atomic write saga for tree '{state.State.TreeId}'{RolledBackVerdict}{state.State.FailureMessage ?? "unknown failure"}",
+                undelivered);
+        }
+
+        System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(undelivered);
     }
 
     /// <inheritdoc />

@@ -195,6 +195,122 @@ public sealed class AtomicActionFaultedStepIntegrationTests
         await AssertValuesAsync(tree, Old, "both steps");
     }
 
+    [Test]
+    public async Task A_deleted_tree_does_not_keep_the_other_steps_from_being_undone(
+        [Values(Fault.Refused, Fault.OutcomeUnknown)] Fault fault, [Values] bool purged)
+    {
+        // Until Clear, the coordinator passes the shard's refusal on, as a v10.6.0 silo does.
+        var id = $"deleted-{fault}-{purged}";
+        var (other, plan) = await CreateTwoTreesAsync(id);
+        Inject(id, fault);
+        Faults.LoseAnswers[BatchKey(id)] = 1;
+        Faults.FailLaterCalls[BatchKey(id)] = new(Enumerable.Range(0, 100).Select(static _ => DeletedTree()));
+        Assert.ThrowsAsync<InvalidOperationException>(() => Action(id).ExecuteAsync(plan).WaitAsync(Patience));
+        Assert.That(await Action(id).TryGetOutcomeAsync(), Is.Null, "a refusal is no verdict");
+        Assert.That((await other.GetAsync("first"))![0], Is.EqualTo(Written));
+
+        Faults.Clear();
+        await _cluster.Client.GetGrain<ILattice>(id).DeleteTreeAsync();
+        if (purged) await _cluster.Client.GetGrain<ILattice>(id).PurgeTreeAsync();
+        await RemindActionAsync(id);
+
+        Assert.That((await Action(id).TryGetOutcomeAsync())?.Status, Is.EqualTo(AtomicActionStatus.Compensated));
+        Assert.That((await other.GetAsync("first"))![0], Is.EqualTo(Old));
+    }
+
+    [Test]
+    public async Task A_tree_deleted_while_its_step_runs_does_not_keep_the_other_steps_from_being_undone([Values] bool prepared)
+    {
+        var id = $"deleted-meanwhile-{prepared}";
+        var (other, plan) = await CreateTwoTreesAsync(id);
+        Faults.Before[prepared ? (id, "write") : (BatchKey(id), "batch")] = () => _cluster.Client.GetGrain<ILattice>(id).DeleteTreeAsync();
+
+        var outcome = await Action(id).ExecuteAsync(plan).WaitAsync(Patience);
+
+        Assert.That(Faults.Before, Is.Empty, "the tree was deleted");
+        Assert.That(outcome.Status, Is.EqualTo(AtomicActionStatus.Compensated));
+        Assert.That((await other.GetAsync("first"))![0], Is.EqualTo(Old));
+    }
+
+    [Test]
+    public async Task A_batch_rolled_back_on_a_deleted_tree_is_not_written_once_the_tree_is_back(
+        [Values(Fault.Refused, Fault.OutcomeUnknown)] Fault fault)
+    {
+        var id = $"recovered-{fault}";
+        var (_, plan) = await CreateTwoTreesAsync(id);
+        var tree = _cluster.Client.GetGrain<ILattice>(id);
+        Inject(id, fault);
+        Faults.Before[(BatchKey(id), "verdict")] = () => tree.DeleteTreeAsync();
+        var outcome = await Action(id).ExecuteAsync(plan).WaitAsync(Patience);
+        Assert.That(Faults.Before, Is.Empty, "the tree was deleted");
+        Assert.That(outcome.Status, Is.EqualTo(AtomicActionStatus.Compensated));
+
+        await tree.RecoverTreeAsync();
+        for (var i = 0; i < 2; i++)
+        {
+            var late = Assert.ThrowsAsync<InvalidOperationException>(() => Batch(id).ExecuteAsync(id, [new("late", [Written])]).WaitAsync(Patience));
+            Assert.That(late!.Message, Does.Contain(AtomicWriteGrain.RolledBackVerdict));
+            await RemindAsync(Batch(id));
+            Assert.That((await tree.GetAsync("late"))![0], Is.EqualTo(Old));
+        }
+
+        Assert.That(await Batch(id).IsCompleteAsync(), "the shards of the recovered tree were told");
+        await tree.SetAsync("late", [Newer]);
+        Assert.That((await tree.GetAsync("late"))![0], Is.EqualTo(Newer));
+    }
+
+    [Test]
+    public async Task An_action_ends_when_the_tree_of_a_committed_step_was_deleted([Values] bool shardsWereTold)
+    {
+        // The step was written, so it counts as done, and a deleted tree cannot be undone. As for
+        // any step whose undoing fails, the action stops there and names the step.
+        var id = $"committed-{shardsWereTold}";
+        var (other, plan) = await CreateTwoTreesAsync(id);
+        var tree = _cluster.Client.GetGrain<ILattice>(id);
+        Faults.Before[shardsWereTold ? (BatchKey(id), "verdict") : (id, "commit")] = () => tree.DeleteTreeAsync();
+        if (shardsWereTold) Inject(id, Fault.AnswerLost);
+
+        var failed = Assert.ThrowsAsync<CompensationFailedException>(() => Action(id).ExecuteAsync(plan).WaitAsync(Patience));
+
+        Assert.That(Faults.Before, Is.Empty, "the tree was deleted");
+        Assert.That(failed!.StepIndex, Is.EqualTo(1));
+        Assert.That((await Action(id).TryGetOutcomeAsync())?.Status, Is.EqualTo(AtomicActionStatus.CompensationFailed));
+        Assert.That((await other.GetAsync("first"))![0], Is.EqualTo(Written), "steps before it are left to the operator");
+
+        await tree.RecoverTreeAsync();
+        await RemindAsync(Batch(id));
+        await RemindAsync(_cluster.Client.GetGrain<IAtomicWriteGrain>($"{BatchKey(id)}::comp"));
+        Assert.That((await tree.GetAsync("late"))![0], Is.EqualTo(Written), "the undoing was given up for good");
+    }
+
+    [Test]
+    public async Task A_caller_that_wants_the_batch_written_still_gets_the_refusal_of_a_deleted_tree()
+    {
+        const string Id = "ordinary-caller";
+        var (_, plan) = await CreateTwoTreesAsync(Id);
+        Faults.Before[(Id, "write")] = () => _cluster.Client.GetGrain<ILattice>(Id).DeleteTreeAsync();
+        await Action(Id).ExecuteAsync(plan).WaitAsync(Patience);
+
+        var refusal = Assert.ThrowsAsync<InvalidOperationException>(() => Batch(Id).ExecuteAsync(Id, [new("late", [Written])]).WaitAsync(Patience));
+
+        Assert.That(refusal!.Message, Is.EqualTo(DeletedTree().Message));
+    }
+
+    private static InvalidOperationException DeletedTree() => new("This tree has been deleted and is no longer accessible.");
+
+    private Task RemindActionAsync(string id) =>
+        Action(id).AsReference<IRemindable>().ReceiveReminder("atomic-action-keepalive", default).WaitAsync(Patience);
+
+    /// <summary>The action's first step writes to another tree than the second, which is named by <paramref name="id"/>.</summary>
+    private async Task<(ILattice Other, AtomicActionPlan Plan)> CreateTwoTreesAsync(string id)
+    {
+        await CreateAsync(id);
+        var other = await CreateAsync($"{id}-other");
+        return (other, new AtomicActionPlanBuilder()
+            .TreeWrite($"{id}-other", write => write.Upsert("first", [Written]))
+            .TreeWrite(id, write => write.Upsert("late", [Written]))
+            .Build());
+    }
     private static void Inject(string id, Fault fault)
     {
         if (fault == Fault.AnswerLost) Faults.LoseAnswers[BatchKey(id)] = 1;
@@ -254,6 +370,12 @@ public sealed class AtomicActionFaultedStepIntegrationTests
         /// <summary>The next batch writes of a key that fail; the value picks the action's write or its undoing.</summary>
         public static readonly ConcurrentDictionary<(string Tree, string Key), WriteFault> Writes = new();
 
+        /// <summary>
+        /// What happens once just before a tree's "write" is sent, a batch's first call ("batch") or
+        /// second ("verdict"), or a tree's commit is stored ("commit"). It is waited for.
+        /// </summary>
+        public static readonly ConcurrentDictionary<(string Key, string Call), Func<Task>> Before = new();
+
         /// <summary>How many answers of a batch's coordinator are lost.</summary>
         public static readonly ConcurrentDictionary<string, int> LoseAnswers = new();
 
@@ -271,6 +393,7 @@ public sealed class AtomicActionFaultedStepIntegrationTests
 
         public static void Clear()
         {
+            Before.Clear();
             FailLaterCalls.Clear();
             NeverPrepares.Clear();
             Writes.Clear();
@@ -281,6 +404,7 @@ public sealed class AtomicActionFaultedStepIntegrationTests
 
         public async Task Invoke(IIncomingGrainCallContext context)
         {
+            await RunBeforeAsync(context);
             if (context.Grain is AtomicWriteGrain && context.MethodName == nameof(IAtomicWriteGrain.ExecuteAsync))
             {
                 await CoordinatorAsync(context);
@@ -294,6 +418,21 @@ public sealed class AtomicActionFaultedStepIntegrationTests
             {
                 await context.Invoke();
             }
+        }
+
+        private static async Task RunBeforeAsync(IIncomingGrainCallContext context)
+        {
+            var key = context.TargetId.Key.ToString()!;
+            var call = context.Grain switch
+            {
+                LatticeGrain when context.MethodName.StartsWith("SetMany", StringComparison.Ordinal) => "write",
+                AtomicWriteGrain when context.MethodName == nameof(IAtomicWriteGrain.ExecuteAsync) => RequestContext.Get(LatticeEventConstants.SagaDecisionDeadlineRequestContextKey) is 1L ? "verdict" : "batch",
+                TxRegistryGrain when context.MethodName == nameof(ITxRegistryGrain.MarkCommittedAsync) => "commit",
+                _ => null,
+            };
+            if (call is null) return;
+            if (call == "commit") key = Before.Keys.FirstOrDefault(k => k.Call == call && key.EndsWith(k.Key, StringComparison.Ordinal)).Key ?? key;
+            if (Before.TryRemove((key, call), out var before)) await before();
         }
 
         private static async Task CoordinatorAsync(IIncomingGrainCallContext context)
@@ -332,7 +471,7 @@ public sealed class AtomicActionFaultedStepIntegrationTests
         {
             var tree = context.TargetId.Key.ToString()!.Split('/')[0];
             var entry = ((List<KeyValuePair<string, byte[]>>)context.Request.GetArgument(0)!)[0];
-            if (!Writes.TryGetValue((tree, entry.Key), out var fault) || fault.Times == 0 || entry.Value[0] != fault.Value)
+                        if (!Writes.TryGetValue((tree, entry.Key), out var fault) || fault.Times == 0 || entry.Value[0] != fault.Value)
             {
                 await context.Invoke();
                 return;

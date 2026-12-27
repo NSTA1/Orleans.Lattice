@@ -402,6 +402,8 @@ capabilities:
         source: "docs/lattice/atomic-action.md"
       - statement: "Before anything is undone, the batch of a faulted tree-write step is rolled back for good, or undone too if it had been committed (#7154); while that is not certain, ExecuteAsync throws and TryGetOutcomeAsync returns null."
         source: "docs/lattice/atomic-action.md"
+      - statement: "If a step's tree was deleted, the stored decision of its batch is enough: an uncommitted batch is never written and the other steps are undone; a committed one ends the action in CompensationFailed at that step."
+        source: "docs/lattice/atomic-action.md"
       - statement: "The built-in tree-write step delegates to the verified atomic-write machinery."
         source: "docs/lattice/atomic-action.md"
       - statement: "The operation id is the idempotency key and terminal outcomes are memoized for retry."
