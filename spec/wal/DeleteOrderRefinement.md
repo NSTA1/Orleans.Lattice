@@ -209,6 +209,13 @@ with the new leaf's birth.
   record is the copy and stays one (#7032), and the old shard's record does not change that. Pinned by
   `BPlusLeafGrainTests.Value_of_a_copied_prepare_stays_a_copy_when_the_log_also_holds_the_old_shards_prepare`.
   Production symbols: `BPlusLeafGrain.AddPreparedMutation`, `BPlusLeafGrain.WasSettledBefore`.
+- **A batch prepares a change once.** In production its sender can give a prepare up that lands all the same, and prepare the
+  change again after the key was deleted. The delete removed only the first. An opening takes the second in although the first
+  is among the settled changes, because it names the delete it was made on. That is covered by tests only:
+  `BPlusLeafGrainTests.A_change_that_is_prepared_again_after_a_delete_counts_after_an_opening`,
+  `BPlusLeafGrainTests.A_change_that_is_prepared_again_after_a_delete_counts_after_an_opening_from_a_snapshot_between` and
+  `BPlusLeafGrainTests.A_copy_of_a_deleted_change_behind_the_delete_stays_out`.
+  Production symbols: `BPlusLeafGrain.IsSettledChange`, `BPlusLeafGrain.WasPreparedAfterDelete`.
 - **A tree that does not declare its merge mode.** The model's leaf always knows how to read a batch's change. In
   production it learns that from the tree's declared merge mode, and in a tree without one from the change itself
   (#7094). A change staged by v10.6.0 does not say it, and its value is then stored as a plain one.
