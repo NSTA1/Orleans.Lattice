@@ -25,14 +25,25 @@ public partial class LatticeGrainTests
         List<string> deleted = [];
         List<HybridLogicalClock?> stamps = [];
         var (running, most) = (0, 0);
+        var eightAreRunning = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         rig.DeleteKey = async (shard, key) =>
         {
-            stamps.Add(LatticeHlcOverrideContext.Current);
             Assert.That(shard, Is.Zero);
-            most = Math.Max(most, ++running);
-            await Task.Yield();
-            running--;
-            deleted.Add(key);
+            lock (stamps)
+            {
+                stamps.Add(LatticeHlcOverrideContext.Current);
+                most = Math.Max(most, ++running);
+                if (running == 8)
+                    eightAreRunning.TrySetResult();
+            }
+
+            await eightAreRunning.Task.WaitAsync(TimeSpan.FromSeconds(30));
+            lock (stamps)
+            {
+                running--;
+                deleted.Add(key);
+            }
+
             return key != counters[3];
         };
 
