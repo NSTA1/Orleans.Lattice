@@ -150,6 +150,9 @@ public sealed class ImmutableGrainBoundaryContractTests : ImmutableGrainBoundary
             ["Orleans.Lattice.BPlusTree.ShardCountResult"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.ShardCountWithMovedAwayPage"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.ShardMaterialiserLagPage"] = ReadModel,
+            // Issue #7033: NewerCrdtKeys is a list the shard root fills anew for each page. The tree grain copies
+            // the keys it deletes into its own list and only reads this one.
+            ["Orleans.Lattice.BPlusTree.ShardRangeDeletePage"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.ShardTopologyNode"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.SnapshotBaselineCaptureResult"] = ReadModel,
             // Issue #6991: Targets and SlotTargets are built fresh per call by the shard root, which
