@@ -328,4 +328,21 @@ public enum LatticeSaturationSource
     /// </para>
     /// </summary>
     WalShardRefusal = 9,
+
+    /// <summary>
+    /// The shard already has <see cref="LatticeOptions.MaxConcurrentBatchWritesPerShard"/>
+    /// batch writes open (issue #7068).
+    /// <para>
+    /// <b>The outcome is known: the shard wrote nothing of the refused batch</b>, and holds
+    /// nothing of it. Other shards can have written their part of the batch. Send the keys in
+    /// <see cref="LatticeSaturatedException.UnappliedKeys"/> again after a short pause, or
+    /// the whole batch when that is <see langword="null"/>.
+    /// </para>
+    /// <para>
+    /// The library does not repeat a plain batch by itself, because each waiting batch
+    /// would stay in memory, which the limit is there to prevent. An atomic batch is never
+    /// refused for this reason.
+    /// </para>
+    /// </summary>
+    ShardBatchWrites = 10,
 }

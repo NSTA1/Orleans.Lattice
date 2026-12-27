@@ -667,7 +667,8 @@
         "TxRegistryCapacity",
         "SetManyEnvelope",
         "WalStorageFault",
-        "WalShardRefusal"
+        "WalShardRefusal",
+        "ShardBatchWrites"
       ],
       "source": "src/lattice/LatticeSaturationSource.cs#LatticeSaturationSource"
     },

@@ -1290,6 +1290,7 @@ internal sealed partial class ShardRootGrain(
     {
         EnsureInternalOrigin(LatticeOperation.Write);
         ThrowIfShuttingDown();
+        ThrowIfBatchWriteLimitReached();
         var batchSlot = BeginBatchWrite();
         try
         {
@@ -1858,6 +1859,7 @@ internal sealed partial class ShardRootGrain(
         EnsureInternalOrigin(LatticeOperation.Write);
         ArgumentNullException.ThrowIfNull(entries);
         ThrowIfShuttingDown();
+        ThrowIfBatchWriteLimitReached();
         var batchSlot = BeginBatchWrite();
         try
         {

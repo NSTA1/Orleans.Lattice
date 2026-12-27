@@ -253,6 +253,36 @@ internal sealed partial class ShardRootGrain
     }
 
     /// <summary>
+    /// Refuses a batch write that would exceed
+    /// <see cref="LatticeOptions.MaxConcurrentBatchWritesPerShard"/> (issue #7068). Call it
+    /// directly before <see cref="BeginBatchWrite"/>, with no await in between, so two
+    /// batches cannot both take the last place.
+    /// <para>
+    /// The prepare of an atomic batch is counted but never refused. A refusal would leave its
+    /// batch undecided or roll it back, and some callers cannot start again: a view and a
+    /// grain index repeat a batch whose source is already written under a fixed operation id,
+    /// and a resize passes on a prepare that the old copy has already applied.
+    /// </para>
+    /// </summary>
+    private void ThrowIfBatchWriteLimitReached()
+    {
+        if (_deactivationRequested
+            || LatticePreparedContext.Current
+            || optionsResolver.GetMaxConcurrentBatchWritesPerShard(TreeId) is not { } limit
+            || Volatile.Read(ref _interleavedBatchWritesInFlight) < limit)
+        {
+            return;
+        }
+
+        LatticeMetrics.RecordSaturationRefusal(TreeId, LatticeSaturationSource.ShardBatchWrites);
+        throw new LatticeSaturatedException(
+            $"Shard {ShardIndex} of tree '{TreeId}' has {limit} batch writes open, the most that "
+            + $"{nameof(LatticeOptions.MaxConcurrentBatchWritesPerShard)} allows. It wrote nothing of this batch; send it again after a short pause.",
+            TreeId,
+            LatticeSaturationSource.ShardBatchWrites);
+    }
+
+    /// <summary>
     /// Admits a batch write, returning the epoch slot it counts in; pass it to
     /// <see cref="EndBatchWrite"/>.
     /// </summary>

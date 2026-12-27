@@ -720,6 +720,19 @@ internal sealed class LatticeOptionsResolver(
     }
 
     /// <summary>
+    /// The most batch writes one shard of <paramref name="treeId"/> may have open, or
+    /// <see langword="null"/> for no limit. Resolved synchronously, like
+    /// <see cref="GetScanPageBounds(string)"/>, so the caller can check it and count its
+    /// batch in one turn, and read afresh, so a change applies at once.
+    /// </summary>
+    /// <param name="treeId">The tree whose limit to resolve.</param>
+    public int? GetMaxConcurrentBatchWritesPerShard(string treeId)
+    {
+        ArgumentNullException.ThrowIfNull(treeId);
+        return optionsMonitor.Get(treeId).MaxConcurrentBatchWritesPerShard;
+    }
+
+    /// <summary>
     /// Resolves the effective end-to-end stall ceiling for a page fill: the
     /// explicit <see cref="LatticeOptions.MaxScanPageStallDuration"/> when one
     /// is configured, otherwise one derived from this silo's Orleans response

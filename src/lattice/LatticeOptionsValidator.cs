@@ -170,6 +170,12 @@ internal sealed class LatticeOptionsValidator : IValidateOptions<LatticeOptions>
                 $"{nameof(LatticeOptions.MaxEstimatedBytes)} must be greater than or equal to 1 when set "
                 + "(null leaves estimated storage unbounded; a positive value caps the estimated retained bytes per tree, rejecting further writes with LatticeQuotaExceededException).");
         }
+        if (options.MaxConcurrentBatchWritesPerShard is { } maxBatchWrites && maxBatchWrites < 1)
+        {
+            return ValidateOptionsResult.Fail(
+                $"{nameof(LatticeOptions.MaxConcurrentBatchWritesPerShard)} must be greater than or equal to 1 when set "
+                + "(null disables the limit; a positive value caps the batch writes one shard has open at a time, refusing further ones with LatticeSaturatedException).");
+        }
         if (options.TxRegistryAdmissionBudgetBytes is { } txRegistryBudget && txRegistryBudget < 1)
         {
             return ValidateOptionsResult.Fail(

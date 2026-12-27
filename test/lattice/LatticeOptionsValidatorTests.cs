@@ -168,6 +168,17 @@ public class LatticeOptionsValidatorTests
         Assert.That(result.FailureMessage, Does.Contain("MaxClusterConcurrentAutoSplits"));
     }
 
+    [TestCase(null, true)]
+    [TestCase(1, true)]
+    [TestCase(0, false)]
+    [TestCase(-1, false)]
+    public void MaxConcurrentBatchWritesPerShard_is_null_or_at_least_one(int? value, bool valid)
+    {
+        var result = Validate(o => o.MaxConcurrentBatchWritesPerShard = value);
+        Assert.That(result.Succeeded, Is.EqualTo(valid));
+        if (!valid) Assert.That(result.FailureMessage, Does.Contain("MaxConcurrentBatchWritesPerShard"));
+    }
+
     [Test]
     public void MaxLiveKeys_null_succeeds()
     {

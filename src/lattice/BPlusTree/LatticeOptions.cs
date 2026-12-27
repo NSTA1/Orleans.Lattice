@@ -119,6 +119,36 @@ public class LatticeOptions
     public long? MaxEstimatedBytes { get; set; } = DefaultMaxEstimatedBytes;
 
     /// <summary>
+    /// The most batch writes one shard has open at a time before it refuses further
+    /// <see cref="ILattice.SetManyAsync"/> batches, guarded ones included. Such a batch
+    /// is refused with a <see cref="LatticeSaturatedException"/> whose
+    /// <see cref="LatticeSaturatedException.SaturationSource"/> is
+    /// <see cref="LatticeSaturationSource.ShardBatchWrites"/>, before anything of it is
+    /// logged or kept, so it can be sent again after a short pause. Default
+    /// <see cref="DefaultMaxConcurrentBatchWritesPerShard"/>;
+    /// <see langword="null"/> disables the limit. When set it must be at least <c>1</c>,
+    /// enforced by the options validator.
+    /// <para>
+    /// Batch writes of a shard run side by side, so while its log is slow, every further
+    /// batch is held in memory until its append is confirmed. The limit bounds how many.
+    /// It counts batches, not their size. A silo sends a tree at most 256 calls at a
+    /// time, so the default is reached only when many silos write to a shard that
+    /// hardly makes progress. Point writes, typed CRDT batches, bulk loads,
+    /// replication, and the copies of a split, merge or resize are neither counted nor
+    /// refused. The writes of an atomic batch are counted but never refused, so they can
+    /// exceed the limit.
+    /// </para>
+    /// <para>
+    /// Read on every batch write, so a change applies at once. Resolved per tree via
+    /// <c>IOptionsMonitor&lt;LatticeOptions&gt;.Get(treeName)</c>.
+    /// </para>
+    /// </summary>
+    public int? MaxConcurrentBatchWritesPerShard { get; set; } = DefaultMaxConcurrentBatchWritesPerShard;
+
+    /// <summary>Default value for <see cref="MaxConcurrentBatchWritesPerShard"/> (4,096).</summary>
+    public const int DefaultMaxConcurrentBatchWritesPerShard = 4096;
+
+    /// <summary>
     /// Optional non-enforcing advisory ceiling on the live (non-tombstone) key
     /// count, used to right-size <see cref="MaxLiveKeys"/> before turning
     /// enforcement on. A tree at or above this ceiling is flagged by the

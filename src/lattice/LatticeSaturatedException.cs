@@ -132,6 +132,10 @@ namespace Orleans.Lattice;
 ///   deadline (the WAL shard call outlived the same deadline, outcome unknown)
 ///   as <see cref="LatticeSaturationSource.WalStorageFault"/>, each with the
 ///   deadline's <see cref="TimeoutException"/> inside.</description></item>
+///   <item><description>The limit of open batch writes per shard
+///   (<see cref="LatticeOptions.MaxConcurrentBatchWritesPerShard"/>, issue #7068).
+///   The shard refuses the batch before it logs or keeps anything of it. Reported as
+///   <see cref="LatticeSaturationSource.ShardBatchWrites"/>.</description></item>
 /// </list>
 /// <para>
 /// The typed slot lets callers that care about the saturation
