@@ -1,0 +1,12 @@
+# Pairs with OpeningIsRight.
+MODULE: BatchDeleteSnapshotForgetsTheNote
+TARGET: OpeningIsRight
+CLASS: Invariant
+SUMMARY: a snapshot does not say which open delete a row is older than
+PERTURBS: Save
+
+--- FIND
+snap' = [leaf |-> leaf, read |-> p]
+--- REPLACE
+snap' = [leaf |-> [leaf EXCEPT !.below = 0], read |-> p]
+--- END

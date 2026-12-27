@@ -1,0 +1,16 @@
+# Pairs with LeafIsRight.
+MODULE: BatchDeleteBeforeAPrepareIsNotApplied
+TARGET: LeafIsRight
+CLASS: Invariant
+SUMMARY: a prepare does not apply a confirmed delete whose end has not come
+PERTURBS: Stage
+
+--- FIND
+    /\ LET r == SettledIfDeleted(Now)
+           t == Next8(r.clock)
+       IN  /\ Begin("staged"
+--- REPLACE
+    /\ LET r == Now
+           t == Next8(r.clock)
+       IN  /\ Begin("staged"
+--- END

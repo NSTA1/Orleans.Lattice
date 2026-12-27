@@ -1,0 +1,14 @@
+# Pairs with LeafIsRight.
+MODULE: BatchDeleteOrdinaryDoesNotSettle
+TARGET: LeafIsRight
+CLASS: Invariant
+SUMMARY: an ordinary delete does not apply the confirmed batches first (#7136)
+PERTURBS: Delete
+
+--- FIND
+    /\ LET r == Settled(Now)
+
+--- REPLACE
+    /\ LET r == Now
+
+--- END

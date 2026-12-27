@@ -1,0 +1,12 @@
+# Pairs with OpeningIsRight.
+MODULE: BatchDeletePrepareNamesNothing
+TARGET: OpeningIsRight
+CLASS: Invariant
+SUMMARY: a prepare does not name the delete it was made on
+PERTURBS: Stage
+
+--- FIND
+Begin("staged", "open", t, Under(r.leaf))
+--- REPLACE
+Begin("staged", "open", t, 0)
+--- END

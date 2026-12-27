@@ -25,6 +25,7 @@ cores in the product assembly, and a Coyote model that executes those cores.
 | [`WalDivisionPosition.tla`](WalDivisionPosition.tla) | From where in the log the two halves of a divided leaf read on: a leaf names the end of the log only with a proof that it holds everything, also of its own failed writes (#7042, #7075, #5752). See [below](#waldivisionposition). |
 | [`WalEmptyPin.tla`](WalEmptyPin.tla) | What the trim may take where a leaf holds nothing durable (#7051): the clock in the leaf's empty pin, writes with a new or an old stamp that are under way when it reports, snapshot saves that fail, hard stops, and the clock the leaf opens with after one (#7059, #7060). See [below](#walemptypin). |
 | [`WalBatchAtBirth.tla`](WalBatchAtBirth.tla) | A leaf that a division bears while an atomic batch on one of its keys is undecided (#7091): the batch's prepare below its birth, which no pin of the leaf keeps, trims, half-saved openings, the end of the batch, and a silo of v10.6.0. See [below](#walbatchatbirth). |
+| [`WalBatchDeletes.tla`](WalBatchDeletes.tla) | Atomic batches that delete a counter, set or map which other batches change (#7162): their ends in any order, writes and ordinary deletes between them, snapshots, openings, a leaf that reads its log again, and a key that moves to another leaf. See [below](#walbatchdeletes). |
 | [`WalPositionBeyondEnd.tla`](WalPositionBeyondEnd.tla) | A leaf whose stored position lies beyond the end of its log (#7037), as an online resize of v10.6.0 could leave it (#7034): how it finds out, the correction of its pin, snapshot and row in three steps, stops between them, trims, and values that only the snapshot has. See [below](#walpositionbeyondend). |
 | [`WalRoutingFloor.tla`](WalRoutingFloor.tla) | The routing floor of the fenced live checkpoint advance (epic #5605): a tree's purge and re-creation keeping every write the purged incarnation admitted below the close the re-created incarnation's first initialisation records, and every live shard root's routing generation above its own floor - the per-initiator floors in the row and at the WAL, the claim where a floor is checked, the seam retry that never re-stamps (#5705), and the re-seed catch-up after a purge that finished on 10.2.0 (#5716). The third module promoted from the design draft. See [below](#walroutingfloor). |
 | [`WalBulkSwitch.tla`](WalBulkSwitch.tla) | The bulk switch of the fenced live checkpoint advance: a bulk append's leaf born from the old rightmost leaf's range - the birth hint stored with the switch's open token, the heads each chunk reads and the fence that folds its completed switches, the drain before the narrow, and the relocation of the rows the range held (copy, deliver, drop) - against a crash of the shard root, a drain past its deadline and a foreign record of the range the old leaf replays, with the hint capped at its read frontier. See [below](#walbulkswitch). |
@@ -75,6 +76,7 @@ and its mutations as the record each module took its own from.
 | `WalDivisionPosition` | 3 | 2 | 10 | 19 | 13 | 1,097,664 |
 | `WalEmptyPin` | 4 | 0 | 11 | 15 | 13 | 18,599,402 |
 | `WalBatchAtBirth` | 4 | 0 | 15 | 19 | 17 | 6,189 |
+| `WalBatchDeletes` | 3 | 0 | 12 | 20 | 13 | 56,511 |
 | `WalPositionBeyondEnd` | 5 | 0 | 16 | 20 | 19 | 350,122 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 9 | 1 | 23 | 34 | 31 | 6,925,482 |
@@ -110,7 +112,8 @@ find 4,680,662 (`Free`), 2,386,428 (`FreeKeyMove`), 3,562,343 (`FreeSplitHint`),
 `WalDeleteOrder`'s variants find 1,610,766 (`BatchSnapshot`), 1,276,521 (`Batches`), 70,480 (`Copies`), 1,223,411
 (`EarlyCommits`), 1,148,847 (`Elsewhere`), 57,479 (`LateEnds`), 2,609,706 (`LateRecord`), 954,899 (`LateSnapshot`), 93,368 (`OldRecord`), 330,914 (`OldSnapshot`), 628,010
 (`OnTheWay`) and 1,695,141 (`RouterStamp`) distinct states.
-`WalCarriedPrepares`'s `Two` variant finds 1,756,108.
+`WalCarriedPrepares`'s `Two` variant finds 1,756,108. `WalBatchDeletes`'s variants find 120,884 (`FourCalls`),
+1,193,507 (`FourCallsSnapshot`), 424,462 (`LaggingSnapshot`) and 394,161 (`MovedRow`).
 `WalBulkSwitch` searches to depth 31, and its `Skip` variant finds 650,328 distinct
 states to depth 32.
 `WalLiveAdvanceComposite`'s actions are non-behavioural interface steps, which the five
@@ -231,6 +234,9 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | `WalBatchAtBirth.tla` / `.cfg` / `.manifest.json` | The module of a leaf born beside an undecided batch, its TLC model and its manifest. |
 | [`batch-at-birth-mutations/`](batch-at-birth-mutations/) | One or more deliberate defects per property and per action of `WalBatchAtBirth`. |
 | [`BatchAtBirthRefinement.md`](BatchAtBirthRefinement.md) | `WalBatchAtBirth` mapped to production. |
+| `WalBatchDeletes.tla` / `.cfg` / `.manifest.json` | The module of atomic batches that delete, its TLC model with four variant configurations, and its manifest. |
+| [`batch-deletes-mutations/`](batch-deletes-mutations/) | One or more deliberate defects per property and per action of `WalBatchDeletes`. |
+| [`BatchDeletesRefinement.md`](BatchDeletesRefinement.md) | `WalBatchDeletes` mapped to production. |
 | `WalPositionBeyondEnd.tla` / `.cfg` / `.manifest.json` | The module of positions beyond the end of the log, its TLC model and its manifest. |
 | [`position-beyond-end-mutations/`](position-beyond-end-mutations/) | One or more deliberate defects per property and per action of `WalPositionBeyondEnd`. |
 | [`PositionBeyondEndRefinement.md`](PositionBeyondEndRefinement.md) | `WalPositionBeyondEnd` mapped to production. |
@@ -931,6 +937,37 @@ can still be lost once the prepare is trimmed, as on that release. The module se
 
 ```powershell
 java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalBatchAtBirth.cfg WalBatchAtBirth.tla
+```
+
+## WalBatchDeletes
+
+One atomic batch deletes a counter, set or map while another changes it. Their ends reach the leaf in any order, and an
+opening applies them in another. `WalBatchDeletes` checks that the prepares decide: a change that was prepared before a
+confirmed delete is gone, and everything else is there (#7162).
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `LeafIsRight` | Invariant | An open leaf shows what it has to, in whatever order the ends still come. |
+| `OpeningIsRight` | Invariant | So does a leaf that opens at any moment, from its snapshot and the log. |
+
+### Defects on this path
+
+| Issue | Defect | Mutations |
+|-------|--------|-----------|
+| #7162 | A change whose end came after a batch's delete was added to it, and a delete whose end came after a change did nothing. In v10.6.0 too. **Fixed**: the prepares decide. | `BatchDeleteKeepsOpenChanges`, `BatchDeleteGoesByTheEnds` |
+| #7162 | Found by random orders of events in the first version of that repair: an ordinary delete and a write hid from an opening that the leaf had applied the batch's delete. **Fixed** before release: the opening asks. | `BatchDeleteOpeningDoesNotAsk` |
+| #7162, #7044 | An open leaf that caught up on its log added a change again, on top of a delete that it had not read yet, if the change was in the row that another leaf had given it. After an ordinary delete too. **Fixed**: it goes by where the row's own record stands. | `BatchDeleteGivenRowIsNotPlaced` |
+| #7162 | Found by this module: an ordinary delete between a batch's delete and its decision made the row that a change's end leaves in the log look newer than the batch's delete. **Fixed** before release: the record names its batch. | `BatchDeleteLoggedRowSaysNothing` |
+
+### What it covers, and what it does not
+
+It covers one key, up to four calls, and one opening, one snapshot, one move to another leaf or one repeated read. A change that begins
+while a batch's delete is undecided has no certain place in the order and is left out. So is the move of a row that is older than an
+open delete: one order is wrong there, see the refinement note.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalBatchDeletes.cfg WalBatchDeletes.tla
 ```
 
 ## WalPositionBeyondEnd

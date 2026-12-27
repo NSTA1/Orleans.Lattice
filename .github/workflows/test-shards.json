@@ -434,7 +434,7 @@
         "tlc": true,
         "tiers": ["deterministic"],
         "includeCategories": ["TlcShardWalTwoPhaseCommit"],
-        "note": "Every base, variant and mutation of WalTwoPhaseCommit and WalRangeDeleteWindow (epic #6938)."
+        "note": "Every base, variant and mutation of WalTwoPhaseCommit, WalRangeDeleteWindow (epic #6938) and WalBatchDeletes (epic #7131)."
       },
       {
         "shard": "formal-tlc-atomic",

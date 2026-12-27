@@ -1,0 +1,13 @@
+# Pairs with LeafIsRight.
+MODULE: BatchDeleteCatchUpForgetsWhatIsSettled
+TARGET: LeafIsRight
+CLASS: Invariant
+SUMMARY: an open leaf that reads its log again does not remember which changes it has settled (#7044)
+PERTURBS: ReadOn
+BOUNDS: MaxSaves = 0, MaxOpens = 0, MaxReads = 1
+
+--- FIND
+leaf' \in Opened(ReadThrough(leaf, snap.read + 1, p))
+--- REPLACE
+leaf' \in Opened(ReadThrough([leaf EXCEPT !.ended = {}], snap.read + 1, p))
+--- END

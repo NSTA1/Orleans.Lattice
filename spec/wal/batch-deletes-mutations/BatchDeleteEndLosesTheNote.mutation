@@ -1,0 +1,14 @@
+# Pairs with LeafIsRight.
+MODULE: BatchDeleteEndLosesTheNote
+TARGET: LeafIsRight
+CLASS: Invariant
+SUMMARY: the end of a change does not note the open delete that the row is older than
+PERTURBS: End
+
+--- FIND
+leaf' = r.leaf /\ clock' = r.clock /\ log' = r.log
+    /\ UNCHANGED <<n, call, snap, truth
+--- REPLACE
+leaf' = [r.leaf EXCEPT !.below = 0] /\ clock' = r.clock /\ log' = r.log
+    /\ UNCHANGED <<n, call, snap, truth
+--- END

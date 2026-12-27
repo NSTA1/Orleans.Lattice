@@ -1,0 +1,12 @@
+# Pairs with LeafIsRight.
+MODULE: BatchDeleteOpeningStopsAtTheSnapshot
+TARGET: LeafIsRight
+CLASS: Invariant
+SUMMARY: an opening does not read the log above its snapshot
+PERTURBS: Open
+
+--- FIND
+leaf' \in Opened(HasRead)
+--- REPLACE
+leaf' = snap.leaf
+--- END

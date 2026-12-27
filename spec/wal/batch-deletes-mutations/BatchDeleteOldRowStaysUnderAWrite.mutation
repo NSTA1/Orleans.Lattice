@@ -1,0 +1,11 @@
+# Pairs with OpeningIsRight.
+MODULE: BatchDeleteOldRowStaysUnderAWrite
+TARGET: OpeningIsRight
+CLASS: Invariant
+SUMMARY: an opening does not drop what is older than the delete a change was made on
+
+--- FIND
+MadeOn(s, on) == IF on # 0 /\ s.ts < on THEN Tombstone(s, on) ELSE s
+--- REPLACE
+MadeOn(s, on) == s
+--- END

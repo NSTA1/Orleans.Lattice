@@ -1,0 +1,17 @@
+# Pairs with LeafIsRight.
+MODULE: BatchDeleteConfirmDropsThePrepare
+TARGET: LeafIsRight
+CLASS: Invariant
+SUMMARY: the leaf forgets a prepare when its batch is confirmed, before the end has come
+PERTURBS: Confirm
+
+--- FIND
+       ELSE /\ truth' = IF b \in gone THEN truth ELSE truth \cup {b}
+            /\ UNCHANGED gone
+    /\ UNCHANGED <<n, clock, leaf, log, snap, counts>>
+--- REPLACE
+       ELSE /\ truth' = IF b \in gone THEN truth ELSE truth \cup {b}
+            /\ UNCHANGED gone
+    /\ leaf' = [leaf EXCEPT !.held = @ \ {b}]
+    /\ UNCHANGED <<n, clock, log, snap, counts>>
+--- END
