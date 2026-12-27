@@ -40,6 +40,79 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private bool[]? _belowOldestRecord;
 
+    /// <summary>The partitions this activation reads, or has read, from the log's start with nothing missing.</summary>
+    private bool[]? _readWholeLog;
+
+    /// <summary>
+    /// Whether the row says that the leaf held nothing in <paramref name="partition"/>. It counts no longer once a snapshot
+    /// has covered the partition: that is stored without this, and the pin then lets the log be trimmed past the leaf's own.
+    /// </summary>
+    private bool HeldNothingAt(int partition) =>
+        !WasEverCovered(partition) && state.State.HeldNothingAtPosition is { } flags && partition < flags.Length && flags[partition];
+
+    /// <summary>
+    /// Whether the leaf can still tell that it holds nothing in <paramref name="partition"/>: its row says so, or nothing
+    /// was ever stored there, or this activation reads the log from the start. Asked before a new position is noted. A
+    /// rebuilt leaf cannot tell, because it has accepted a loss, and neither can one that ever had a snapshot.
+    /// </summary>
+    private bool MayHoldNothing(int partition) =>
+        HeldNothingAt(partition)
+        || (!WasEverCovered(partition)
+            && !state.State.BirthReadPositionsRebuilt
+            && (GetPersistedCheckpointForPartition(partition) < 0 || (_readWholeLog is { } read && partition < read.Length && read[partition])));
+
+    /// <summary>
+    /// Notes with the positions just set whether the leaf holds nothing in their partitions
+    /// (<see cref="State.LeafNodeState.HeldNothingAtPosition"/>). A row or a batch that is not decided counts even above the
+    /// position; the leaf then only refuses more often than it has to.
+    /// </summary>
+    /// <param name="candidates">The partitions for which <see cref="MayHoldNothing"/> was true before.</param>
+    /// <param name="partitions">The partitions whose position was set.</param>
+    /// <param name="partitionCount">How many partitions the log has, or 0 if that is not known; then none is said to hold nothing.</param>
+    private void NoteHeldNothing(List<int>? candidates, IEnumerable<int> partitions, int partitionCount)
+    {
+        bool[]? live = null;
+        foreach (var partition in partitions)
+        {
+            var nothing = candidates?.Contains(partition) == true && partition < partitionCount;
+            if (nothing)
+            {
+                live ??= ComputePartitionsWithLiveData(partitionCount);
+                nothing = !live[partition]
+                    && MinUnresolvedPrepareOffsetForPartition(partition) is null
+                    && state.State.UnresolvedReplayWork?.Exists(work => work.Partition == partition) != true;
+            }
+
+            if (nothing == HeldNothingAt(partition))
+                continue;
+
+            var flags = new bool[Math.Max(partition + 1, state.State.HeldNothingAtPosition?.Length ?? 0)];
+            state.State.HeldNothingAtPosition?.CopyTo(flags, 0);
+            flags[partition] = nothing;
+            state.State.HeldNothingAtPosition = flags.Contains(true) ? flags : null;
+        }
+    }
+
+    /// <summary>
+    /// How many partitions the log has, for <see cref="NoteHeldNothing"/>. 0 when no position is about to be stored, and when
+    /// the tree's options cannot be read: that must not keep the position from being stored.
+    /// </summary>
+    private async ValueTask<int> PartitionsToNoteAsync()
+    {
+        if (_pendingCheckpointOffsetsByPartition is not { Count: > 0 })
+            return 0;
+
+        try
+        {
+            return Math.Max(1, (await GetOptionsAsync()).WalPartitions);
+        }
+        catch (Exception fault)
+        {
+            ResolveLogger()?.LogDebug(fault, "Leaf {Leaf} stores its position without noting where it holds nothing: it could not read the tree's options.", context.GrainId);
+            return 0;
+        }
+    }
+
     private bool WasEverCovered(int partition) =>
         state.State.SnapshotCoveredPartitions is { } flags && partition < flags.Length && flags[partition];
 
@@ -57,8 +130,11 @@ internal sealed partial class BPlusLeafGrain
         {
             if (_readFromLogStart is null || _readFromLogStart.Length != partitionCount)
                 (_readFromLogStart, _belowOldestRecord) = (new bool[partitionCount], new bool[partitionCount]);
+            if (_readWholeLog is null || _readWholeLog.Length != partitionCount)
+                _readWholeLog = new bool[partitionCount];
 
             _readFromLogStart[partition] = true;
+            _readWholeLog[partition] = true;
         }
     }
 
@@ -78,7 +154,8 @@ internal sealed partial class BPlusLeafGrain
     /// caller stores nothing, and the replay refuses once it has read everything. Also finds the
     /// partitions whose position is too low to be stored (<see cref="NoteBelowOldestRecordAsync"/>).
     /// </summary>
-    private async Task<bool> MayStoreReplayProgressAsync()
+    /// <param name="forSnapshot">Whether a snapshot is about to be saved.</param>
+    private async Task<bool> MayStoreReplayProgressAsync(bool forSnapshot = false)
     {
         try
         {
@@ -89,8 +166,17 @@ internal sealed partial class BPlusLeafGrain
             return false;
         }
 
+        if (forSnapshot && state.State.HeldNothingAtPosition is { } heldNothing)
+        {
+            var length = Math.Max(heldNothing.Length, _readFromLogStart?.Length ?? 0);
+            Array.Resize(ref _readFromLogStart, length);
+            Array.Resize(ref _belowOldestRecord, length);
+            for (var partition = 0; partition < heldNothing.Length; partition++)
+                _readFromLogStart[partition] |= heldNothing[partition];
+        }
+
         if (_readFromLogStart is { } readFromStart && _belowOldestRecord is { } below)
-            await NoteBelowOldestRecordAsync(readFromStart, below);
+            await NoteBelowOldestRecordAsync(readFromStart, below, forSnapshot);
 
         return true;
     }
@@ -101,9 +187,10 @@ internal sealed partial class BPlusLeafGrain
     /// records above it. They are gone, so its next opening would refuse, although it has lost nothing.
     /// Such a partition is left out and the rest is stored; the next opening reads it from the start.
     /// Asked only of a partition read from the log's start, until its row has a position and the read
-    /// has passed it.
+    /// has passed it. Before a snapshot also while the leaf holds nothing in the partition: the log can
+    /// have passed its position, and the snapshot's claim would outlive what the row says about that (#7029).
     /// </summary>
-    private async Task NoteBelowOldestRecordAsync(bool[] readFromStart, bool[] below)
+    private async Task NoteBelowOldestRecordAsync(bool[] readFromStart, bool[] below, bool forSnapshot)
     {
         if (_projectionDiscarded || state.State.TreeId is not { } treeId)
         {
@@ -118,7 +205,8 @@ internal sealed partial class BPlusLeafGrain
 
             below[partition] = false;
             var persisted = GetPersistedCheckpointForPartition(partition);
-            if (WasEverCovered(partition) || (!_cacheUnanchored && persisted >= 0))
+            var claimsForNothing = forSnapshot && HeldNothingAt(partition);
+            if (WasEverCovered(partition) || (!_cacheUnanchored && persisted >= 0 && !claimsForNothing))
             {
                 readFromStart[partition] = false;
                 continue;
@@ -127,7 +215,7 @@ internal sealed partial class BPlusLeafGrain
             // Until a cold read has passed the row's position, a snapshot claims what was read so far.
             // The row's own position is stored already.
             var position = _cacheUnanchored ? UnanchoredCoverageFor(partition) : GetCurrentCheckpointForPartition(partition);
-            if (position < 0 || position == persisted)
+            if (position < 0 || (position == persisted && !claimsForNothing))
                 continue;
 
             try
@@ -229,6 +317,15 @@ internal sealed partial class BPlusLeafGrain
                     context.GrainId, treeId, partition, held, oldest, ends[partition]);
             }
 
+            return oldest - 1;
+        }
+
+        if (HeldNothingAt(partition))
+        {
+            ResolveLogger()?.LogInformation(
+                "Leaf {Leaf} of tree '{TreeId}' has read partition {Partition} of the log up to offset {Held}, but the oldest record left is "
+                + "{Oldest}. It held nothing there, so none of the records that are gone was its own. It opens from the oldest record.",
+                context.GrainId, treeId, partition, held, oldest);
             return oldest - 1;
         }
 

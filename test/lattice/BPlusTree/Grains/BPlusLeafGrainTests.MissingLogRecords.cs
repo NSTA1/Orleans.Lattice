@@ -86,9 +86,11 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
-    public async Task Leaf_refuses_when_a_snapshot_once_covered_what_the_stored_one_does_not_claim()
+    public async Task Leaf_refuses_when_a_snapshot_once_covered_what_the_stored_one_does_not_claim([Values] bool heldNothingBefore)
     {
         var leaf = await CoveredLeafAsync();
+        if (heldNothingBefore)
+            leaf.EditRow(row => row.HeldNothingAtPosition = [true, true]);
         leaf.Wal[0].TrimThrough(leaf.Stored!.SnapshotOffsetsByPartition![0]);
         ForgetPartition(leaf, 0);
 
@@ -666,6 +668,108 @@ public partial class BPlusLeafGrainTests
         await AssertServesAsync(leaf, partition: 0, count: 4, "new");
         wal.OnRead = null;
         await AssertServesAsync(leaf, partition: 0, count: 4, "new");
+    }
+
+    /// <summary>
+    /// A leaf whose row names position 20 in partition 0, where it holds nothing, and that has rows in partition 1. No snapshot
+    /// was ever stored. With <paramref name="ownRecord"/> the last record it read in partition 0 is its own.
+    /// </summary>
+    private static async Task<DeferredWorkLeaf> LeafWithAPositionAndNoSnapshotAsync(LatticeMutation? ownRecord = null, bool rowIsStored = true)
+    {
+        var leaf = new DeferredWorkLeaf { WritesLog = true, DetectsTrim = true, FailRowWrites = !rowIsStored };
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        leaf.Map = new ShardMap { Slots = [.. Enumerable.Range(0, LatticeConstants.DefaultVirtualShardCount).Select(_ => 0)] };
+        leaf.EditRow(row => (row.LowKeyInclusive, row.HighKeyExclusive) = ("key", "kez"));
+        leaf.Wal[0].GrowTo(19, OtherLeafsRecord);
+        leaf.Wal[0].GrowTo(20, o => ownRecord ?? OtherLeafsRecord(o));
+        leaf.Wal[1].GrowTo(1, OtherLeafsRecord);
+        AppendUnsaved(leaf, 1, 4);
+        if (rowIsStored)
+        {
+            await leaf.ActivateAsync();
+            Assert.That(leaf.Row.ProjectionCheckpointOffset, Is.EqualTo(20), "precondition: the row names a position");
+        }
+        else
+        {
+            await Assert.ThatAsync(leaf.ActivateAsync, Throws.InstanceOf<IOException>(), "precondition: the row write fails");
+        }
+
+        Assert.That(leaf.Stored, Is.Null, "precondition: no snapshot is stored");
+        return leaf;
+    }
+
+    private static LatticeMutation OtherLeafsRecord(long o) =>
+        BuildCommittedSet($"other{o}", DeferredWorkValue("another leaf's"), hlcPhysical: 100);
+
+    /// <summary>
+    /// Issue #7029: a leaf that holds nothing in a partition lets the log be trimmed there, and that stays so after it has stored
+    /// a position and before it has stored its first snapshot. What is trimmed then was never its own.
+    /// </summary>
+    [Test]
+    public async Task Leaf_that_holds_nothing_in_a_partition_opens_when_the_log_is_trimmed_past_its_position()
+    {
+        var leaf = await LeafWithAPositionAndNoSnapshotAsync();
+
+        for (var end = 40; end <= 80; end += 40)
+        {
+            leaf.Wal[0].GrowTo(end, OtherLeafsRecord);
+            leaf.Wal[0].TrimThrough(end - 5);
+            await AssertServesAsync(leaf, partition: 1, count: 4, "new");
+        }
+    }
+
+    /// <summary>A record the leaf holds below its position can be what is missing, whatever its form.</summary>
+    [TestCase("row")]
+    [TestCase("delete")]
+    [TestCase("undecided batch")]
+    public async Task Leaf_that_holds_something_below_its_position_still_refuses(string held)
+    {
+        var key = DeferredWorkKey(0);
+        var stamp = DateTimeOffset.UtcNow.Ticks;
+        var leaf = await LeafWithAPositionAndNoSnapshotAsync(held switch
+        {
+            "row" => BuildCommittedSet(key, DeferredWorkValue("own"), stamp),
+            "delete" => new() { TreeId = MaterialiserTreeId, Kind = MutationKind.Delete, Key = key, IsTombstone = true, Timestamp = new() { WallClockTicks = stamp } },
+            _ => BuildPreparedSet(Guid.NewGuid(), key, DeferredWorkValue("own"), stamp),
+        });
+
+        Assert.That(leaf.Row.HeldNothingAtPosition, Is.Null);
+        leaf.Wal[0].GrowTo(40, OtherLeafsRecord);
+        leaf.Wal[0].TrimThrough(35);
+        await AssertRefusesToOpenAsync(leaf, "the leaf's own record may be among those that are gone");
+    }
+
+    /// <summary>
+    /// The log has passed the position of an open leaf that holds nothing there. A snapshot stored for another partition would
+    /// name that position, and would still do so when the row no longer says that the leaf held nothing.
+    /// </summary>
+    [Test]
+    public async Task Snapshot_claims_no_position_below_the_oldest_record_where_the_leaf_holds_nothing()
+    {
+        var leaf = await LeafWithAPositionAndNoSnapshotAsync();
+        leaf.Wal[0].GrowTo(40, OtherLeafsRecord);
+        leaf.Wal[0].TrimThrough(35);
+        leaf.OnSave = null;
+
+        await leaf.Grain.SetAsync(DeferredWorkKey(1), DeferredWorkValue("new"));
+        await ((IGrainBase)leaf.Grain).OnDeactivateAsync(
+            new DeactivationReason(DeactivationReasonCode.ShuttingDown, "restart"), CancellationToken.None);
+
+        Assert.That(leaf.Stored?.SnapshotOffsetsByPartition, Is.Not.Null.And.ItemAt(0).EqualTo(-1L).And.ItemAt(1).GreaterThanOrEqualTo(0L));
+        for (var restart = 0; restart < 2; restart++)
+            await AssertServesAsync(leaf, partition: 1, count: 4, "new");
+    }
+
+    [Test]
+    public async Task Rebuild_and_a_failed_row_write_leave_no_word_that_the_leaf_held_nothing()
+    {
+        var leaf = await LeafWithAPositionAndNoSnapshotAsync();
+        Assert.That(leaf.Row.HeldNothingAtPosition, Is.EqualTo(new[] { true }), "precondition");
+        await leaf.Grain.RebuildProjectionFromWalAsync();
+        Assert.That(leaf.Row.HeldNothingAtPosition, Is.Null);
+
+        var unsaved = await LeafWithAPositionAndNoSnapshotAsync(rowIsStored: false);
+        Assert.That(unsaved.State.State.HeldNothingAtPosition, Is.Null);
     }
 
     /// <summary>The question for the oldest record costs a read of the log's store, so a birth must not ask it.</summary>

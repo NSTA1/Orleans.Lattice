@@ -1,0 +1,11 @@
+# Pairs with OpenLeafIsWhole. The first version of the fix for #7029 did this.
+MODULE: CoveredLeafHeldNothing
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: what the row said about an empty leaf still counts after a snapshot has covered the partition
+
+--- FIND
+HeldSomething(h) == row.covered \/ (~row.nothing /\ (h >= 0 \/ row.b = WholeLog))
+--- REPLACE
+HeldSomething(h) == ~row.nothing /\ (row.covered \/ h >= 0 \/ row.b = WholeLog) \* MUTATION
+--- END

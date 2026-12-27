@@ -10,6 +10,10 @@ model has the rule that ends both: the leaf knows the position b it was born at 
 where the log ended when the first leaf of its shard was born; it asks before, during and after
 its reading whether records it needs are gone; and an operator's rebuild accepts what is gone.
 
+A leaf that holds nothing in a partition does not hold the log back there before its first snapshot,
+also after it has stored a position (#7029). It stores with the position that it held nothing, and
+then opens from the oldest record left. Once a snapshot has covered the partition, this counts no longer.
+
 An earlier version of the model compared this rule with the one before #7003. It now states the
 promises themselves, for every leaf and whatever a silo of v10.6.0 has done to its pin. Rules
 that were tried or shipped before are mutations that fail:
@@ -21,6 +25,7 @@ that were tried or shipped before are mutations that fail:
 - `FirstPositionBelowTheLog` and `SnapshotTrustsTheCheckpoint`: a leaf that holds nothing stored a
   position from records that were trimmed already, was interrupted, and refused. The second is the
   first fix of that, which this model found to be incomplete.
+- `PositionOfAnEmptyLeafCounts` is production before #7029.
 - `StartsAtThePin` and `ComparesWithTheCheckpoint` were tried for #7003.
 
 ## Variable mapping
@@ -31,7 +36,7 @@ that were tried or shipped before are mutations that fail:
 | `pin` | The leaf's pin: the log may be trimmed up to it. | The materialiser pin that `BPlusLeafGrain.SeedDurableMaterialiserBlockPinAsync` seeds at birth. |
 | `late` | A trim that read its pins before the division is under way. | A pass of the WAL garbage collector. |
 | `mine`, `waived` | The leaf's acknowledged records, and those an operator has given up. | No counterpart: the promise to the callers. |
-| `row` | The stored row: checkpoint, covered flag, b, whether a rebuild has set b, and the mark. | `LeafNodeState`, with `LeafNodeState.SnapshotCoveredPartitions`, `LeafNodeState.BirthReadPositions`, `LeafNodeState.BirthReadPositionsRebuilt` and `LeafNodeState.LogEndsAtBirth`. |
+| `row` | The stored row: checkpoint, covered flag, b, whether a rebuild has set b, the mark, and whether the leaf held nothing up to the checkpoint. | `LeafNodeState`, with `LeafNodeState.SnapshotCoveredPartitions`, `LeafNodeState.BirthReadPositions`, `LeafNodeState.BirthReadPositionsRebuilt`, `LeafNodeState.LogEndsAtBirth` and `LeafNodeState.HeldNothingAtPosition`. |
 | `snap` | The stored snapshot: its claim and its rows. | `LeafSnapshotBlob`. |
 | `up`, `cache`, `rp`, `cp` | Whether the leaf is down, reading, open or refuses; its rows; its read position; the checkpoint in its memory. | The replay barrier, the row cache, `BPlusLeafGrain.GetCurrentCheckpointForPartition` and `BPlusLeafGrain.GetPersistedCheckpointForPartition`. |
 | `cov` | The highest claim it believes to be stored. | `BPlusLeafGrain.DurableSnapshotCoverageForPartition`. |
@@ -46,10 +51,10 @@ that were tried or shipped before are mutations that fail:
 | `Write` | An open leaf appends a record and applies it. | The leaf's write path. | Yes: `BPlusLeafGrainTests.Leaf_whose_first_saves_failed_opens_after_a_half_snapshot_and_the_trim_its_birth_pin_allows`. |
 | `OtherLeafWrites` | Another leaf appends to the same partition. | The same, in another leaf. **Environment action.** | Yes: `BPlusLeafGrainTests.Record_of_another_author_that_the_donor_never_read_is_still_found_by_the_born_leaf`. |
 | `Trim` | The log is trimmed up to the pin. | The WAL garbage collector. **Environment action.** | Yes: `BPlusLeafGrainTests.Leaf_whose_first_saves_failed_opens_after_a_half_snapshot_and_the_trim_its_birth_pin_allows`. |
-| `TrimUnderAnEmptyLeaf` | The log is trimmed freely while a leaf has stored nothing and has no records in it. | The WAL garbage collector, for a pin that holds nothing. **Environment action.** | Yes: `BPlusLeafGrainTests.Leaf_that_holds_nothing_opens_when_the_log_is_trimmed_while_it_reads`. |
+| `TrimUnderAnEmptyLeaf` | Before the first snapshot of a leaf the log is trimmed freely up to its first own record, also past the position in its row. | The WAL garbage collector, for a pin that holds nothing. **Environment action.** | Yes: `BPlusLeafGrainTests.Leaf_that_holds_nothing_opens_when_the_log_is_trimmed_while_it_reads` and `BPlusLeafGrainTests.Leaf_that_holds_nothing_in_a_partition_opens_when_the_log_is_trimmed_past_its_position`. |
 | `LateTrim(t)` | A trim that never saw the new pin passes it (#7008). Production asks for new pins before each delete, which leaves a small window. It stops at the head it had read. | The same, when it read the pins before the birth. **Environment action.** | Yes: `BPlusLeafGrainTests.Birth_position_the_log_is_trimmed_past_is_ignored_and_never_claimed` and `BPlusLeafGrainTests.Leaf_born_inside_a_trim_step_opens_and_says_so`. |
-| `PersistCheckpoint` | The row stores the read position, once the leaf has asked whether anything it read is gone. | `BPlusLeafGrain.FlushPendingCheckpointAsync`, after `BPlusLeafGrain.MayStoreReplayProgressAsync`. | Yes: `BPlusLeafGrainTests.Leaf_whose_opening_was_interrupted_before_the_trim_was_noticed_still_refuses`. |
-| `Save` | A snapshot is stored, at any position, also half way through an opening. The leaf asks first, and claims nothing for a first position below the oldest record. | `BPlusLeafGrain.CaptureSnapshotCoreAsync`, after `BPlusLeafGrain.MayStoreReplayProgressAsync`, with `BPlusLeafGrain.WithdrawClaimsBelowOldestRecord`. | Yes: `BPlusLeafGrainTests.Leaf_refuses_when_its_log_is_trimmed_past_it_while_it_opens` and `BPlusLeafGrainTests.Leaf_below_the_oldest_record_of_one_partition_still_stores_the_others`. |
+| `PersistCheckpoint` | The row stores the read position, once the leaf has asked whether anything it read is gone, and with it whether the leaf holds nothing up to there. | `BPlusLeafGrain.FlushPendingCheckpointAsync`, after `BPlusLeafGrain.MayStoreReplayProgressAsync`, with `BPlusLeafGrain.MayHoldNothing` and `BPlusLeafGrain.NoteHeldNothing`. | Yes: `BPlusLeafGrainTests.Leaf_whose_opening_was_interrupted_before_the_trim_was_noticed_still_refuses` and `BPlusLeafGrainTests.Leaf_that_holds_something_below_its_position_still_refuses`. |
+| `Save` | A snapshot is stored, at any position, also half way through an opening. The leaf asks first, and claims nothing for a position below the oldest record if it is the first, or if the leaf holds nothing there. | `BPlusLeafGrain.CaptureSnapshotCoreAsync`, after `BPlusLeafGrain.MayStoreReplayProgressAsync`, with `BPlusLeafGrain.WithdrawClaimsBelowOldestRecord`. | Yes: `BPlusLeafGrainTests.Leaf_refuses_when_its_log_is_trimmed_past_it_while_it_opens`, `BPlusLeafGrainTests.Leaf_below_the_oldest_record_of_one_partition_still_stores_the_others` and `BPlusLeafGrainTests.Snapshot_claims_no_position_below_the_oldest_record_where_the_leaf_holds_nothing`. |
 | `SaveForAnotherPartition` | A snapshot is stored for the progress of other partitions while this one waits to be read. It claims nothing here. | `BPlusLeafGrain.CaptureSnapshotCoreAsync`. | Yes: `BPlusLeafGrainTests.Second_rebuild_opens_a_leaf_whose_snapshot_claims_nothing_yet`. |
 | `FalseSave` | A silo of v10.6.0 takes a failed save for a stored one (#6999). | `BPlusLeafGrain.RecordDurableSnapshotCoverage` after a save that was not stored. **Environment action.** | Yes: `LeafSnapshotStorageGrainTests.Advancing_capture_replaces_the_unapplied_records`. |
 | `PublishPin` | The covered flag is stored, and then the pin rises. | `BPlusLeafGrain.PersistKeptSnapshotCoverageMarkerAsync` and `BPlusLeafGrain.ResolveDurablePinForPartition`. | Yes: `BPlusLeafGrainTests.Rebuilt_leaf_serves_what_the_log_holds_and_refuses_once_more_of_it_is_trimmed`. |
@@ -60,8 +65,8 @@ that were tried or shipped before are mutations that fail:
 | `ReadFromMemory` | The replay is given a record that is trimmed already. | A page that `LeafReplayCoordinatorGrain` still has in memory. **Environment action.** | Yes: `BPlusLeafGrainTests.Leaf_that_was_given_trimmed_records_opens_after_an_interrupted_read` and `BPlusLeafGrainTests.Leaf_with_a_position_stores_no_snapshot_that_claims_trimmed_records`. |
 | `OpeningEnds` | The replay has reached the head. The leaf asks once more, and opens or refuses. | `BPlusLeafGrain.FinishReplayReadsAsync`. | Yes: `BPlusLeafGrainTests.Leaf_refuses_when_its_log_is_trimmed_past_it_while_it_opens` and `BPlusLeafGrainTests.Rebuilt_leaf_with_a_position_but_no_snapshot_refuses_when_the_log_is_trimmed_while_it_reads`. |
 | `LoseSnapshot` | The stored snapshot is lost. | Lost storage. **Environment action.** | Yes: `BPlusLeafGrainTests.Rebuilt_leaf_serves_what_the_log_holds_and_refuses_once_more_of_it_is_trimmed`. |
-| `Rebuild` | An operator rebuilds the leaf. Without a snapshot the covered flag goes, and b becomes the position just below the oldest record, or says that the whole log is needed. With one, b rises the same way if the log no longer reaches down to it. | `BPlusLeafGrain.RebuildProjectionFromWalAsync` with `BPlusLeafGrain.RaiseBirthReadPositionsToTailAsync`, `BPlusLeafGrain.ForgetKeptSnapshotCoverage` and `BPlusLeafGrain.AcceptGapAboveSnapshotAsync`. | Yes: `BPlusLeafGrainTests.Rebuilt_leaf_that_had_a_snapshot_refuses_once_more_of_its_log_is_trimmed`, `BPlusLeafGrainTests.Leaf_rebuilt_from_an_untrimmed_log_refuses_once_it_is_trimmed`, `BPlusLeafGrainTests.Second_rebuild_opens_a_leaf_whose_snapshot_claims_nothing_yet` and `BPlusLeafGrainTests.Rebuild_leaves_an_unknown_birth_position_unknown`. |
-| `OlderSiloDropsB` | A silo of an older build rewrites the row and drops b and the mark. | A row write by v10.6.0. **Environment action.** | Yes: `BPlusLeafGrainTests.Rebuild_leaves_an_unknown_birth_position_unknown`. |
+| `Rebuild` | An operator rebuilds the leaf. Without a snapshot the covered flag goes, and b becomes the position just below the oldest record, or says that the whole log is needed. With one, b rises the same way if the log no longer reaches down to it. The word that the leaf held nothing goes. | `BPlusLeafGrain.RebuildProjectionFromWalAsync` with `BPlusLeafGrain.RaiseBirthReadPositionsToTailAsync`, `BPlusLeafGrain.ForgetKeptSnapshotCoverage` and `BPlusLeafGrain.AcceptGapAboveSnapshotAsync`. | Yes: `BPlusLeafGrainTests.Rebuilt_leaf_that_had_a_snapshot_refuses_once_more_of_its_log_is_trimmed`, `BPlusLeafGrainTests.Leaf_rebuilt_from_an_untrimmed_log_refuses_once_it_is_trimmed`, `BPlusLeafGrainTests.Second_rebuild_opens_a_leaf_whose_snapshot_claims_nothing_yet`, `BPlusLeafGrainTests.Rebuild_leaves_an_unknown_birth_position_unknown` and `BPlusLeafGrainTests.Rebuild_and_a_failed_row_write_leave_no_word_that_the_leaf_held_nothing`. |
+| `OlderSiloDropsB` | A silo of an older build rewrites the row and drops b, the mark, and that the leaf held nothing. | A row write by v10.6.0. **Environment action.** | Yes: `BPlusLeafGrainTests.Rebuild_leaves_an_unknown_birth_position_unknown`. |
 | `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock. | Not applicable: a modelling device with no production step. | Not applicable |
 
 ## Property mapping
@@ -70,7 +75,7 @@ that were tried or shipped before are mutations that fail:
 |---------------|----------------------------------|----------|
 | `OpenLeafIsWhole` | An open leaf holds every record it has acknowledged, but for what a rebuild has accepted as lost. | Yes: `BPlusLeafGrainTests.Leaf_refuses_when_its_log_is_trimmed_past_it_while_it_opens`, `BPlusLeafGrainTests.Leaf_refuses_when_a_snapshot_once_covered_what_the_stored_one_does_not_claim` and `BPlusLeafGrainTests.First_leaf_of_a_shard_holds_every_row_after_a_trim_up_to_its_birth`. |
 | `ClaimIsWhole` | A stored snapshot holds every record it claims. | Yes: `BPlusLeafGrainTests.Leaf_refuses_when_its_log_is_trimmed_past_it_while_it_opens` and `BPlusLeafGrainTests.Leaf_whose_opening_was_interrupted_before_the_trim_was_noticed_still_refuses`. |
-| `BirthLeafOpens` | A leaf born by a division opens again, whatever snapshot saves failed or stopped half way. It refuses only when a stored snapshot is gone. | Yes: `BPlusLeafGrainTests.Leaf_whose_first_saves_failed_opens_after_a_half_snapshot_and_the_trim_its_birth_pin_allows`. |
+| `BirthLeafOpens` | A leaf born by a division opens again, whatever snapshot saves failed or stopped half way. It refuses only when a stored snapshot is gone. | Yes: `BPlusLeafGrainTests.Leaf_whose_first_saves_failed_opens_after_a_half_snapshot_and_the_trim_its_birth_pin_allows` and `BPlusLeafGrainTests.Leaf_that_holds_nothing_in_a_partition_opens_when_the_log_is_trimmed_past_its_position`. |
 | `OlderRecordsAreNotMissed` | A leaf that knows where the log ended at the birth of its shard's first leaf does not refuse while only older records are gone. | Yes: `BPlusLeafGrainTests.Leaf_born_inside_a_trim_step_opens_and_says_so`, `BPlusLeafGrainTests.Leaf_that_a_trim_passed_before_its_first_snapshot_opens_again` and `BPlusLeafGrainTests.Leaf_born_by_a_division_takes_over_what_its_donor_knows`. |
 | `UntouchedLeafOpens` | A leaf that has stored nothing since its birth opens, whatever was trimmed. | Yes: `BPlusLeafGrainTests.Birth_position_the_log_is_trimmed_past_is_ignored_and_never_claimed` and `BPlusLeafGrainTests.New_leaf_on_a_trimmed_log_opens`. |
 | `RebuildRepairs` | After an operator's rebuild a leaf opens, unless the log is trimmed again or the snapshot is lost. | Yes: `BPlusLeafGrainTests.Second_rebuild_opens_a_leaf_whose_snapshot_claims_nothing_yet` and `BPlusLeafGrainTests.Rebuilt_leaf_serves_what_the_log_holds_and_refuses_once_more_of_it_is_trimmed`. |
@@ -95,11 +100,20 @@ that were tried or shipped before are mutations that fail:
   opening only the replay stores, and it waits for its own writes; the pin bank and the live
   advance stand down while a replay or a drive runs. This was checked by reading.
   Production symbols: `BPlusLeafGrain.MayStoreReplayProgressAsync`, `BPlusLeafGrain.BankDurablePinCoreAsync`, `BPlusLeafGrain.TryAdvanceLiveCheckpointAsync`.
-- **A log that stays free after the first position.** In the model the log is no longer trimmed freely
-  once an empty leaf has stored a position. In production the pin that says it holds nothing stays in
-  force until a snapshot is stored, and a trim can come between the question for the oldest record
-  and the write. Such a leaf refuses although nothing is missing, a known issue (#7029).
-  Production symbols: `BPlusLeafGrain.NoteBelowOldestRecordAsync`, `BPlusLeafGrain.ResolveDurablePinForPartition`.
+- **What counts as holding something.** The model asks for records up to the position. Production sees rows and undecided
+  batches, not where in the log they stand, so one above the position counts too. Such a leaf can still refuse although
+  nothing is missing, unless the mark says that only older records are gone.
+  Production symbols: `BPlusLeafGrain.NoteHeldNothing`, `BPlusLeafGrain.ComputePartitionsWithLiveData`.
+- **A trim takes none of a leaf's own records before its first snapshot.** [`WalEmptyPin`](EmptyPinRefinement.md) checks that. So a
+  leaf that says it holds nothing although it has records loses nothing here, and no mutation removes that condition of
+  `HoldsNothing`. Production keeps it, because a trim by a silo of v10.6.0 can take such a record (#7051): a leaf that had stored
+  a position with the record below it then refuses. One that had not opens without the record, as it always did if it had stored
+  no position.
+  Production symbols: `BPlusLeafGrain.NoteHeldNothing`.
+- **A trim between the question and the write.** It can come after the leaf has asked for the oldest record and before its row or
+  snapshot is stored. For a leaf that holds nothing the row then says so. A snapshot of it can claim the position, and
+  the leaf still opens as long as its row says that it held nothing.
+  Production symbols: `BPlusLeafGrain.NoteBelowOldestRecordAsync`, `BPlusLeafGrain.ThrowIfRecordsAreMissingAsync`.
 - **A leaf whose snapshot is gone always refuses.** `SnapshotGone` is more careful than it has to be here. Without it a
   leaf still refuses when the log lacks a record it needs, and opens when the log has them all. So no mutation removes it.
   Production symbols: `BPlusLeafGrain.ThrowIfRecordsAreMissingAsync`.

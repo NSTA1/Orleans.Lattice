@@ -1,0 +1,11 @@
+# Pairs with BirthLeafOpens.
+MODULE: PositionOfAnEmptyLeafCounts
+TARGET: BirthLeafOpens
+CLASS: Invariant
+SUMMARY: a leaf needs what lies above its position although it held nothing, as before #7029
+
+--- FIND
+HeldSomething(h) == row.covered \/ (~row.nothing /\ (h >= 0 \/ row.b = WholeLog))
+--- REPLACE
+HeldSomething(h) == row.covered \/ h >= 0 \/ row.b = WholeLog \* MUTATION
+--- END

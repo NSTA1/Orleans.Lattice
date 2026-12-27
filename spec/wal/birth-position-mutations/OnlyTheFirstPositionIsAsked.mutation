@@ -1,0 +1,11 @@
+# Pairs with BirthLeafOpens.
+MODULE: OnlyTheFirstPositionIsAsked
+TARGET: BirthLeafOpens
+CLASS: Invariant
+SUMMARY: a snapshot claims a later position of an empty leaf although the log has passed it
+
+--- FIND
+ClaimBelowTheLog(p) == ~HeldSomething(StoredSoFar)
+--- REPLACE
+ClaimBelowTheLog(p) == StoredSoFar = -1 /\ ~HeldSomething(StoredSoFar)
+--- END

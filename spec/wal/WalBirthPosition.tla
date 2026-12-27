@@ -21,6 +21,10 @@ EXTENDS Integers, FiniteSets
 \* record: it would refuse for that one later. An operator's rebuild accepts what is gone: it stores as
 \* b where the log begins now, or that the whole log is needed, and marks it.
 \*
+\* A leaf that holds nothing here does not hold the log back, also after it has stored a position. So the
+\* log can pass that position at any time (#7029). The leaf stores with the position that it held nothing
+\* up to there, and then opens from what is left.
+\*
 \* One log partition, one leaf. See BirthPositionRefinement.md.
 CONSTANTS MaxOff, MaxFaults
 
@@ -40,7 +44,8 @@ VARIABLES
     mine,     \* the leaf's own acknowledged records
     waived,   \* those an operator has given up by a rebuild
     row,      \* the leaf's row: checkpoint, whether a stored snapshot ever covered the
-              \* partition, b, whether a rebuild has set b, and the mark
+              \* partition, b, whether a rebuild has set b, the mark, and whether the leaf
+              \* held nothing up to the checkpoint
     snap,     \* the stored snapshot: whether there is one, its claim and its rows
     up,       \* the leaf: "down", "reading", "open" or "refused"
     cache,    \* the records its rows hold
@@ -49,7 +54,8 @@ VARIABLES
     cov,      \* the highest claim it believes to be stored
     from,     \* the position this opening started from
     cpFrom,   \* the checkpoint this opening started with
-    spoiled,  \* ghost: a pin was raised from an unsaved snapshot, or a rebuild found none
+    spoiled,  \* ghost: a pin was raised from an unsaved snapshot, or a rebuild found none, or
+              \* a snapshot was lost before the row said that there was one
     odd,      \* ghost: a trim passed both pin and mark, or an older silo has dropped b
     rebuiltAt,\* ghost: the oldest offset at the last rebuild that still holds, or -1
     faults    \* environment faults spent
@@ -73,7 +79,7 @@ TypeOK ==
     /\ late \in BOOLEAN
     /\ mine \subseteq Offs
     /\ waived \subseteq mine
-    /\ row \in [cp : Pos, covered : BOOLEAN, b : Pos \cup {WholeLog}, marked : BOOLEAN, ends : Marks]
+    /\ row \in [cp : Pos, covered : BOOLEAN, b : Pos \cup {WholeLog}, marked : BOOLEAN, ends : Marks, nothing : BOOLEAN]
     /\ snap \in [exists : BOOLEAN, claim : Pos, rows : SUBSET Offs]
     /\ up \in {"down", "reading", "open", "refused"}
     /\ cache \subseteq Offs
@@ -91,7 +97,7 @@ TypeOK ==
 \* The question every rule asks: are records above h, which the leaf needs, gone?
 
 Trimmed(h) == tail > h + 1
-HeldSomething(h) == h >= 0 \/ row.covered \/ row.b = WholeLog
+HeldSomething(h) == row.covered \/ (~row.nothing /\ (h >= 0 \/ row.b = WholeLog))
 Gone(h) == HeldSomething(h) /\ Trimmed(h)
 OnlyOlderGone == row.ends # NoMark /\ tail <= row.ends + 1
 Missing(h) == Gone(h) /\ ~OnlyOlderGone
@@ -122,7 +128,7 @@ UntouchedLeafOpens ==
 RebuildRepairs == (up = "refused" /\ rebuiltAt # -1) => tail > rebuiltAt
 
 Init ==
-    /\ row \in {[cp |-> -1, covered |-> FALSE, b |-> x, marked |-> FALSE, ends |-> y] :
+    /\ row \in {[cp |-> -1, covered |-> FALSE, b |-> x, marked |-> FALSE, ends |-> y, nothing |-> FALSE] :
                    x \in Births, y \in Marks}
     /\ head = HeadAtBirth
     /\ tail = 0
@@ -167,12 +173,14 @@ Trim ==
     /\ tail' = pin + 1
     /\ UNCHANGED <<head, pin, late, mine, waived, stored, memory, ghosts, faults>>
 
-\* A leaf that has stored nothing and has no records here says so, and holds nothing back.
+\* A leaf that has no records here says so, and holds nothing back until its first snapshot is stored,
+\* also after its first position. What it logs itself then is held, because its clock is above.
+FirstOwn == IF mine = {} THEN head ELSE CHOOSE o \in mine : \A other \in mine : o <= other
 TrimUnderAnEmptyLeaf ==
-    /\ pin = -1 /\ mine = {}
-    /\ snap.claim = -1 /\ row.cp = -1 /\ row.b = -1
-    /\ tail < head
-    /\ tail' = head
+    /\ pin = -1 /\ row.b = -1
+    /\ snap.claim = -1 /\ ~row.covered
+    /\ tail < FirstOwn
+    /\ tail' = FirstOwn
     /\ UNCHANGED <<head, pin, late, mine, waived, stored, memory, ghosts, faults>>
 
 \* A trim that read the pins before the division (#7008). It stops at the head it read then.
@@ -198,17 +206,26 @@ FirstBelowTheLog(p) == StoredSoFar = -1 /\ ~HeldSomething(-1) /\ Trimmed(p)
 ReadsAreWhole(p) == up = "open" \/ p <= StoredSoFar \/ ~Missing(StoredSoFar)
 MayStore(p) == ReadsAreWhole(p) /\ ~FirstBelowTheLog(p)
 
+\* Whether the leaf holds nothing up to p. It can tell when its row says so already, or when nothing was
+\* ever stored here, or it has read the log from the start. A rebuilt leaf cannot: it has accepted a loss.
+\* The covered flag is stored without this, and then what the row says here counts no longer.
+HoldsNothing(p) ==
+    /\ row.nothing \/ ((row.cp = -1 \/ from = -1) /\ ~row.marked)
+    /\ \A o \in cache : o > p
+
 PersistCheckpoint ==
     /\ Live
     /\ MayStore(Reached)
-    /\ row' = [row EXCEPT !.cp = Reached]
+    /\ row' = [row EXCEPT !.cp = Reached, !.nothing = HoldsNothing(Reached)]
     /\ cp' = Reached
     /\ UNCHANGED <<log, snap, up, cache, rp, cov, from, cpFrom, ghosts, faults>>
 
 \* A save that succeeds, at any position: half way through an opening too. The store keeps
 \* the higher claim. A save that fails changes nothing and has no step. A first position below
-\* the oldest record is left out of the claim: the other partitions are stored all the same.
-Claim == IF FirstBelowTheLog(rp) THEN -1 ELSE rp
+\* the oldest record is left out of the claim: the other partitions are stored all the same. So is a
+\* later one while the leaf holds nothing here: the claim would outlive what the row says about that.
+ClaimBelowTheLog(p) == ~HeldSomething(StoredSoFar) /\ Trimmed(p)
+Claim == IF ClaimBelowTheLog(rp) THEN -1 ELSE rp
 Save ==
     /\ Live
     /\ ReadsAreWhole(rp)
@@ -352,7 +369,8 @@ LoseSnapshot ==
     /\ faults' = faults + 1
     /\ snap' = NoSnapshot
     /\ rebuiltAt' = -1
-    /\ UNCHANGED <<log, row, memory, spoiled, odd>>
+    /\ spoiled' = (spoiled \/ ~row.covered)
+    /\ UNCHANGED <<log, row, memory, odd>>
 
 \* An operator rebuilds the leaf from its snapshot and the log, and accepts what neither holds.
 \* The pin cannot come down.
@@ -369,26 +387,28 @@ Rebuild ==
     /\ IF snap.exists
        THEN /\ row' = [row EXCEPT !.cp = -1,
                                   !.b = IF GapAbove THEN tail - 1 ELSE row.b,
-                                  !.marked = row.marked \/ GapAbove]
+                                  !.marked = row.marked \/ GapAbove,
+                                  !.nothing = FALSE]
             /\ waived' = waived \cup {o \in mine : GapAbove /\ o > snap.claim /\ o < tail}
             /\ UNCHANGED spoiled
        ELSE /\ row' = [row EXCEPT !.cp = -1,
                                   !.covered = FALSE,
                                   !.b = IF Raises THEN RaisedB ELSE row.b,
-                                  !.marked = row.marked \/ Raises]
+                                  !.marked = row.marked \/ Raises,
+                                  !.nothing = FALSE]
             /\ waived' = waived \cup {o \in mine : o < tail}
             /\ spoiled' = TRUE
     /\ rebuiltAt' = tail
     /\ Down
     /\ UNCHANGED <<head, tail, pin, late, mine, snap, odd>>
 
-\* A silo of an older build rewrites the row and drops b and the mark. Not a b that a rebuild has
+\* A silo of an older build rewrites the row and drops b, the mark, and that the leaf held nothing. Not a b that a rebuild has
 \* set: that build forgets what the rebuild accepted, as it always did.
 OlderSiloDropsB ==
     /\ ~row.marked
-    /\ row.b # -1 \/ row.ends # NoMark
+    /\ row.b # -1 \/ row.ends # NoMark \/ row.nothing
     /\ up = "down"
-    /\ row' = [row EXCEPT !.b = -1, !.ends = NoMark]
+    /\ row' = [row EXCEPT !.b = -1, !.ends = NoMark, !.nothing = FALSE]
     /\ odd' = TRUE
     /\ rebuiltAt' = -1
     /\ UNCHANGED <<log, snap, memory, spoiled, faults>>

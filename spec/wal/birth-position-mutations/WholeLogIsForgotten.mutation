@@ -5,7 +5,7 @@ CLASS: Invariant
 SUMMARY: a leaf rebuilt from an untrimmed log does not know that it needs all of it
 
 --- FIND
-HeldSomething(h) == h >= 0 \/ row.covered \/ row.b = WholeLog
+HeldSomething(h) == row.covered \/ (~row.nothing /\ (h >= 0 \/ row.b = WholeLog))
 --- REPLACE
-HeldSomething(h) == h >= 0 \/ row.covered \* MUTATION
+HeldSomething(h) == row.covered \/ (~row.nothing /\ h >= 0) \* MUTATION
 --- END

@@ -6,7 +6,9 @@ SUMMARY: a leaf that has records says that it holds nothing
 PERTURBS: TrimUnderAnEmptyLeaf
 
 --- FIND
-    /\ pin = -1 /\ mine = {}
+    /\ tail < FirstOwn
+    /\ tail' = FirstOwn
 --- REPLACE
-    /\ pin = -1 \* MUTATION
+    /\ tail < head
+    /\ tail' = head \* MUTATION
 --- END
