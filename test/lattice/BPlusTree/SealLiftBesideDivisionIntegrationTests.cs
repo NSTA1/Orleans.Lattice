@@ -55,7 +55,7 @@ public sealed class SealLiftBesideDivisionIntegrationTests
         // A leaf of the shard that takes the slots back, whose last key is one of them.
         var (dividing, low) = await FindLeafAsync(id, keys, last => map.Resolve(last) == donor);
         SplitResult? division = null;
-        MergeHook.Arm(async () =>
+        MergeHook.Arm(dividing, async () =>
         {
             for (var i = 0; division is null && i < 200; i++)
             {
@@ -94,11 +94,11 @@ public sealed class SealLiftBesideDivisionIntegrationTests
         var (dividing, low) = await FindLeafAsync(id, keys, last => map.Resolve(last) == donor);
         var own = Enumerable.Range(0, 200).Select(i => $"{low}-{i:D3}").Where(key => map.Resolve(key) == 0).ToArray();
         var written = 0;
-        MergeHook.Arm(async () =>
+        MergeHook.Arm(dividing, async () =>
         {
             try
             {
-                while (true)
+                while (MergeHook.Interruptions == 0)
                 {
                     var key = own[written++];
                     keys.Add(key);
@@ -394,6 +394,8 @@ public sealed class SealLiftBesideDivisionIntegrationTests
     /// <summary>
     /// Starts a division when the merge asks the shard to take the slots back. Holds it between the
     /// birth of the new leaf and the write that names it in the chain, until the shard has listed its leaves.
+    /// Only the division of the leaf it is armed for: a shard also divides leaves by itself, and the merge waits for
+    /// such a division before it lists them.
     /// </summary>
     private sealed class MergeHook : IOutgoingGrainCallFilter
     {
@@ -401,6 +403,7 @@ public sealed class SealLiftBesideDivisionIntegrationTests
         private static TaskCompletionSource _born = new();
         private static TaskCompletionSource _listed = new();
 
+        private static GrainId _dividing;
         private static bool _interrupts;
         private static int _interruptions;
         private static int _mapReads;
@@ -413,8 +416,9 @@ public sealed class SealLiftBesideDivisionIntegrationTests
         public static int MapReads => Volatile.Read(ref _mapReads);
 
         /// <summary>With <paramref name="interrupts"/> the division stops after the birth, and stays so until the merge has lifted the seals.</summary>
-        public static void Arm(Func<Task> divide, bool interrupts = false)
+        public static void Arm(GrainId dividing, Func<Task> divide, bool interrupts = false)
         {
+            _dividing = dividing;
             _interrupts = interrupts;
             _interruptions = 0;
             _born = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -426,7 +430,9 @@ public sealed class SealLiftBesideDivisionIntegrationTests
         public static void Disarm()
         {
             _divide = null;
+            _dividing = default;
             _interrupts = false;
+            Division = null;
             _listed.TrySetResult();
         }
 
@@ -450,12 +456,12 @@ public sealed class SealLiftBesideDivisionIntegrationTests
                     await context.Invoke();
                     break;
 
-                case nameof(IBPlusLeafGrain.InitializeSiblingAsync) when _interrupts:
+                case nameof(IBPlusLeafGrain.InitializeSiblingAsync) when _interrupts && context.SourceId == _dividing:
                     await context.Invoke();
                     Interlocked.Increment(ref _interruptions);
                     throw new TimeoutException("The test stops the division behind the birth of the new leaf.");
 
-                case nameof(IBPlusLeafGrain.InitializeSiblingAsync) when Division is not null:
+                case nameof(IBPlusLeafGrain.InitializeSiblingAsync) when Division is not null && context.SourceId == _dividing:
                     await context.Invoke();
                     _born.TrySetResult();
                     await _listed.Task.WaitAsync(Limit);
