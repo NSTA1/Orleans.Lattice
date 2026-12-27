@@ -167,6 +167,18 @@ write rides the WAL and replication transport - that commit is visible atomicall
 across **every cluster the tree replicates to**, never as a partial set. A single
 step never targets more than one tree.
 
+**When a tree-write step fails, the action first finds out what became of its batch.**
+The error alone does not say: the batch can have been committed with only the answer
+lost, or still be open. So before anything is undone, the action has the batch's
+coordinator decide. An open batch is rolled back for good. A batch that had been
+committed is undone like the steps before it. The batch that undoes a step is settled
+in the same way before the action ends in `CompensationFailed`. While there is no
+certain answer, `ExecuteAsync` throws the coordinator's error and
+`TryGetOutcomeAsync` returns `null`; the action goes on when its reminder comes or
+when you send the same plan again. For a custom step the action cannot find out, so
+its handler has to allow for an effect whose answer was lost
+([#7154](https://github.com/NSTA1/Orleans.Lattice/issues/7154)).
+
 ### Spanning multiple trees
 
 To mutate more than one tree in a single plan, add one `.TreeWrite` step per tree.

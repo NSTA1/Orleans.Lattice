@@ -32,7 +32,9 @@ internal enum AtomicActionStepStatus : byte
     /// <summary>
     /// The step's forward effect has not committed. During the forward phase this
     /// is the next step to run; during the compensation phase a
-    /// <see cref="Pending"/> step needs no rollback (its effect never landed).
+    /// <see cref="Pending"/> step needs no rollback (its effect never landed). The
+    /// coordinator makes sure of that for a tree write that faulted, and marks it
+    /// <see cref="ForwardDone"/> if it had landed after all.
     /// </summary>
     Pending = 0,
 

@@ -41,4 +41,15 @@ public sealed class AtomicActionCoyoteTests
         CoyoteModelHarness.AssertViolationFoundInSomeExploredRun(
             new AtomicActionExecutionModel(useBrokenReverseOrder: true));
     }
+
+    /// <summary>
+    /// The guard for issue #7154: a saga that takes the error of its faulted step for proof
+    /// that nothing was written leaves a batch that was, or still will be, committed.
+    /// </summary>
+    [Test]
+    public void Trusting_the_error_of_a_tree_write_is_caught()
+    {
+        CoyoteModelHarness.AssertViolationFoundInSomeExploredRun(
+            new AtomicActionExecutionModel(useBrokenReverseOrder: false, skipSettling: true));
+    }
 }

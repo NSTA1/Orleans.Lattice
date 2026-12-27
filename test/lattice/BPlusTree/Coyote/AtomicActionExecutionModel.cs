@@ -36,6 +36,15 @@ namespace Orleans.Lattice.Tests.BPlusTree.Coyote;
 ///     compensated terminal when every committed step has been compensated.
 ///   </description></item>
 /// </list>
+/// <para>
+/// The faulting step writes to a tree through a batch with a coordinator of its own, so an
+/// error does not say what became of it (issue #7154): the batch can have been committed with
+/// only the answer lost, it can still be open and be committed later by the coordinator's
+/// reminder, or it can have been rolled back. The model asserts that a saga which settled as
+/// compensated leaves no batch that is, or can still become, committed and not undone. With
+/// <paramref name="skipSettling"/> the saga trusts the error, as it did before, and Coyote must
+/// find the batch it leaves behind.
+/// </para>
 /// The <paramref name="useBrokenReverseOrder"/> toggle chooses the compensation
 /// rule:
 /// <list type="bullet">
@@ -53,7 +62,7 @@ namespace Orleans.Lattice.Tests.BPlusTree.Coyote;
 ///   </description></item>
 /// </list>
 /// </summary>
-internal sealed class AtomicActionExecutionModel(bool useBrokenReverseOrder) : ICoyoteModel
+internal sealed class AtomicActionExecutionModel(bool useBrokenReverseOrder, bool skipSettling = false) : ICoyoteModel
 {
     private const int StepCount = 4;
 
@@ -66,8 +75,27 @@ internal sealed class AtomicActionExecutionModel(bool useBrokenReverseOrder) : I
     // asserting liveness (only safety is under test here).
     private const int MaxLoopIterations = 128;
 
+    /// <summary>What has become of the batch the faulting step sent.</summary>
+    private enum FaultedBatch
+    {
+        /// <summary>Undecided: its coordinator's reminder can still commit it.</summary>
+        Open,
+
+        /// <summary>Written.</summary>
+        Committed,
+
+        /// <summary>Decided against; it can never be written.</summary>
+        RolledBack,
+    }
+
     public void Run(ICoyoteRuntime runtime)
     {
+        var batch = FaultedBatch.Open;
+
+        // Whether this run of the saga knows what became of the batch. Not persisted, so a
+        // crash forgets it and the resumed saga asks again.
+        var settled = false;
+
         var statuses = new AtomicActionStepStatus[StepCount];
         var persistedCompensated = new bool[StepCount];
         var phase = AtomicActionPhase.Forward;
@@ -78,13 +106,54 @@ internal sealed class AtomicActionExecutionModel(bool useBrokenReverseOrder) : I
 
         for (var iteration = 0; iteration < MaxLoopIterations; iteration++)
         {
+            if (phase == AtomicActionPhase.Compensate)
+            {
+                // The coordinator's reminder can come between any two steps of the saga.
+                if (batch == FaultedBatch.Open && runtime.RandomBoolean())
+                {
+                    batch = FaultedBatch.Committed;
+                }
+
+                if (!settled && !skipSettling)
+                {
+                    // The coordinator rolls an open batch back, or says that it was committed.
+                    // A committed one is a step like the others, to be undone.
+                    var faulted = AtomicActionPlanCore.NextForwardIndex(statuses);
+                    if (faulted >= 0)
+                    {
+                        if (batch == FaultedBatch.Open)
+                        {
+                            batch = FaultedBatch.RolledBack;
+                        }
+
+                        if (runtime.RandomBoolean())
+                        {
+                            continue; // A crash before the answer is persisted.
+                        }
+
+                        if (batch == FaultedBatch.Committed)
+                        {
+                            statuses[faulted] = AtomicActionStepStatus.ForwardDone;
+                        }
+                    }
+
+                    settled = true;
+                }
+            }
+
             var decision = Decide(statuses, phase, useBrokenReverseOrder);
 
             if (decision.Kind == AtomicActionActionKind.RunForward)
             {
                 if (decision.Index == FaultAtIndex)
                 {
-                    // The forward effect faults; the grain pivots to compensation.
+                    // The forward effect faults; the grain pivots to compensation. The
+                    // error does not say what became of the batch.
+                    if (runtime.RandomBoolean())
+                    {
+                        batch = runtime.RandomBoolean() ? FaultedBatch.Committed : FaultedBatch.RolledBack;
+                    }
+
                     phase = AtomicActionPhase.Compensate;
                     continue;
                 }
@@ -144,6 +213,10 @@ internal sealed class AtomicActionExecutionModel(bool useBrokenReverseOrder) : I
                         $"the saga settled Compensated but step {i} was never compensated");
                 }
 
+                Specification.Assert(
+                    batch == FaultedBatch.RolledBack
+                        || (batch == FaultedBatch.Committed && persistedCompensated[FaultAtIndex]),
+                    $"the saga settled Compensated but left the batch of its faulted step {batch}");
                 return;
             }
 

@@ -400,6 +400,8 @@ capabilities:
         source: "docs/lattice/atomic-action.md"
       - statement: "If a forward step faults, completed steps are compensated in strict reverse order."
         source: "docs/lattice/atomic-action.md"
+      - statement: "Before anything is undone, the batch of a faulted tree-write step is rolled back for good, or undone too if it had been committed (#7154); while that is not certain, ExecuteAsync throws and TryGetOutcomeAsync returns null."
+        source: "docs/lattice/atomic-action.md"
       - statement: "The built-in tree-write step delegates to the verified atomic-write machinery."
         source: "docs/lattice/atomic-action.md"
       - statement: "The operation id is the idempotency key and terminal outcomes are memoized for retry."

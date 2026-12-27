@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using Microsoft.Extensions.Logging;
@@ -217,8 +218,15 @@ internal sealed class AtomicActionGrain(
     /// </summary>
     private async Task RunSagaAsync()
     {
+        var faultedStepSettled = false;
         while (true)
         {
+            if (state.State.Phase == AtomicActionPhase.Compensate && !faultedStepSettled)
+            {
+                await SettleFaultedStepAsync();
+                faultedStepSettled = true;
+            }
+
             var statuses = System.Runtime.InteropServices.CollectionsMarshal.AsSpan(state.State.StepStatuses);
             var decision = AtomicActionPlanCore.Decide(statuses, state.State.Phase);
 
@@ -352,6 +360,16 @@ internal sealed class AtomicActionGrain(
 
             if (state.State.CompensationRetries >= MaxCompensationRetries)
             {
+                // The undoing batch must not be written once the action has given up on it,
+                // over what an operator has put right (issue #7154).
+                if (step.Kind == AtomicActionStepKind.TreeWrite && await WasUndoneAfterAllAsync(index, step))
+                {
+                    state.State.StepStatuses[index] = AtomicActionStepStatus.Compensated;
+                    state.State.CompensationRetries = 0;
+                    await state.WriteStateAsync();
+                    return;
+                }
+
                 Logger.LogError(ex,
                     "Atomic-action saga {OperationId}: compensation of step {Index} faulted past its retry budget; parking in CompensationFailed.",
                     OperationId, index);
@@ -413,8 +431,102 @@ internal sealed class AtomicActionGrain(
         }
 
         var (kvEntries, deletes) = ToWriteBatch(entries);
-        var saga = grainFactory.GetGrain<IAtomicWriteGrain>($"{step.TreeId}/{OperationId}::aa::{index}");
-        await saga.ExecuteAsync(step.TreeId, kvEntries, deletes);
+        await ForwardBatch(index, step).ExecuteAsync(step.TreeId, kvEntries, deletes);
+    }
+
+    private IAtomicWriteGrain ForwardBatch(int index, AtomicActionStep step) =>
+        grainFactory.GetGrain<IAtomicWriteGrain>($"{step.TreeId}/{OperationId}::aa::{index}");
+
+    private IAtomicWriteGrain UndoingBatch(int index, AtomicActionStep step) =>
+        grainFactory.GetGrain<IAtomicWriteGrain>($"{step.TreeId}/{OperationId}::aa::{index}::comp");
+
+    /// <summary>
+    /// Makes sure, before anything is undone, that the batch of the step that faulted can no
+    /// longer be written, or finds that it was (issue #7154). The step's error does not say:
+    /// the batch may have been committed with only the answer lost, or still be open, to be
+    /// committed by its coordinator's reminder after this action has said that it is undone. A
+    /// committed step is marked done, so that it is undone like the others.
+    /// <para>
+    /// While there is no certain answer this throws. The action then stays in its compensation
+    /// phase and asks again when it is resumed.
+    /// </para>
+    /// </summary>
+    private async Task SettleFaultedStepAsync()
+    {
+        // Steps run in order, so the one that faulted is the first that is not done.
+        var index = AtomicActionPlanCore.NextForwardIndex(
+            System.Runtime.InteropServices.CollectionsMarshal.AsSpan(state.State.StepStatuses));
+        if (index < 0) return;
+
+        // The old values are saved before the batch is sent; without them none was sent.
+        var step = state.State.Steps[index];
+        if (step.Kind != AtomicActionStepKind.TreeWrite
+            || !state.State.TreeWritePreImages.Exists(p => p.StepIndex == index))
+        {
+            return;
+        }
+
+        var (entries, deletes) = ToWriteBatch(step.Entries ?? []);
+        if (!await SettleBatchAsync(ForwardBatch(index, step), step.TreeId, entries, deletes)) return;
+
+        Logger.LogInformation(
+            "Atomic-action saga {OperationId}: the batch of faulted step {Index} had been committed; it is undone too.",
+            OperationId, index);
+        state.State.StepStatuses[index] = AtomicActionStepStatus.ForwardDone;
+        await state.WriteStateAsync();
+    }
+
+    private async Task<bool> WasUndoneAfterAllAsync(int index, AtomicActionStep step)
+    {
+        var (entries, deletes) = ToUndoingBatch(index);
+        return entries.Count > 0
+            && await SettleBatchAsync(UndoingBatch(index, step), step.TreeId, entries, deletes);
+    }
+
+    /// <summary>
+    /// Has a batch's coordinator decide now. Returns whether the batch was committed; if not, it
+    /// never will be. Throws when that is still not certain after some attempts.
+    /// <para>
+    /// The coordinator is called again with a deadline that has passed, which makes it roll back
+    /// a batch it has not decided. It answers normally only for a committed batch. An error
+    /// proves the opposite if the coordinator had no work left before the call: it has then
+    /// rolled the batch back, or never took it. A timeout or a lost connection is no answer at
+    /// all. Silos of v10.6.0 do the same.
+    /// </para>
+    /// </summary>
+    private static async Task<bool> SettleBatchAsync(
+        IAtomicWriteGrain batch, string treeId, List<KeyValuePair<string, byte[]>> entries, List<bool>? deletes)
+    {
+        const int MaxAttempts = 5;
+        const long LongPassed = 1;
+        var maxDuration = TimeSpan.FromSeconds(20);
+        var started = Stopwatch.GetTimestamp();
+
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                var finished = await batch.IsCompleteAsync();
+                try
+                {
+                    using (LatticeSagaDecisionDeadlineContext.With(LongPassed))
+                    {
+                        await batch.ExecuteAsync(treeId, entries, deletes);
+                    }
+
+                    return true;
+                }
+                catch (Exception ex) when (finished && ex is not (TimeoutException or OrleansException))
+                {
+                    return false;
+                }
+            }
+            catch (Exception) when (attempt < MaxAttempts && Stopwatch.GetElapsedTime(started) < maxDuration)
+            {
+                // The first call normally ends the batch, and the second one reads the result.
+                if (attempt > 1) await Task.Delay(TimeSpan.FromMilliseconds(125 << attempt));
+            }
+        }
     }
 
     /// <summary>
@@ -424,10 +536,22 @@ internal sealed class AtomicActionGrain(
     /// </summary>
     private async Task RunTreeWriteCompensateAsync(int index, AtomicActionStep step)
     {
-        var preImage = state.State.TreeWritePreImages.Find(p => p.StepIndex == index);
-        if (preImage is null || preImage.Values.Count == 0)
+        var (entries, deletes) = ToUndoingBatch(index);
+        if (entries.Count == 0)
         {
             return;
+        }
+
+        await UndoingBatch(index, step).ExecuteAsync(step.TreeId, entries, deletes);
+    }
+
+    /// <summary>The batch that writes back the values step <paramref name="index"/> found; empty when it saved none.</summary>
+    private (List<KeyValuePair<string, byte[]>> Entries, List<bool>? Deletes) ToUndoingBatch(int index)
+    {
+        var preImage = state.State.TreeWritePreImages.Find(p => p.StepIndex == index);
+        if (preImage is null)
+        {
+            return ([], null);
         }
 
         var entries = new List<KeyValuePair<string, byte[]>>(preImage.Values.Count);
@@ -448,8 +572,7 @@ internal sealed class AtomicActionGrain(
             }
         }
 
-        var saga = grainFactory.GetGrain<IAtomicWriteGrain>($"{step.TreeId}/{OperationId}::aa::{index}::comp");
-        await saga.ExecuteAsync(step.TreeId, entries, anyDelete ? deletes : null);
+        return (entries, anyDelete ? deletes : null);
     }
 
     /// <summary>

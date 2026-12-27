@@ -66,6 +66,9 @@ persisted** at every forward and every compensating effect. Because the producti
 grain persists the per-step status vector and re-derives its next action purely from
 that vector, a crash is modelled faithfully as "discard the un-persisted mark and
 re-decide", an at-least-once effect whose safety the core must still guarantee.
+The faulting step writes through a batch with a coordinator of its own. The model lets
+that batch be committed with the answer lost, be rolled back, or stay open and be
+committed later by its coordinator's reminder.
 
 The crash-or-persist choices form a choice space the model walks with
 `runtime.RandomBoolean()`, not a thread schedule: the model runs at a Coyote
@@ -88,11 +91,14 @@ A model that asserts nothing an interleaving can break is worthless, so the fixt
 proves the model can fail. `AtomicActionExecutionModel` takes a
 `useBrokenReverseOrder` flag: when set, it compensates the **lowest**-indexed
 committed step first (forward order) instead of the highest.
-`AtomicActionCoyoteTests` has tests for both arms:
+`AtomicActionCoyoteTests` has tests for all arms:
 
 - `Compensation_runs_in_reverse_order_exactly_once_on_any_order` runs the proven
   core and calls `CoyoteModelHarness.AssertNoViolationInAnyExploredRun(...)` - no
   explored order trips an assertion.
+- `Trusting_the_error_of_a_tree_write_is_caught` sets a second flag, `skipSettling`,
+  which takes the step's error for proof that nothing was written. Coyote *must* find an
+  order that ends as compensated and leaves the batch committed or open.
 - `Compensating_in_forward_order_is_caught` runs the broken core and calls
   `CoyoteModelHarness.AssertViolationFoundInSomeExploredRun(...)` - Coyote *must* find an
   order whose compensation indices increase and trips the reverse-order assertion.
@@ -117,6 +123,11 @@ Safety properties (checked by the pure model on every explored crash interleavin
   crash re-attempts a step. Owned by `NextCompensationIndex`; asserted by the model
   after every compensation and pinned by
   `AtomicActionPlanCoreTests.Compensation_visits_every_forward_done_step_exactly_once_in_reverse`.
+- **NothingLeftBehind** - when the saga settles as compensated, the batch of the step
+  that faulted is rolled back for good, or it was committed and has been undone
+  ([#7154](https://github.com/NSTA1/Orleans.Lattice/issues/7154)). Owned by the grain,
+  which settles the batch before it undoes anything; asserted at the terminal and pinned
+  by `AtomicActionFaultedStepIntegrationTests`.
 - **ResumeExactlyOnce** - the next action is a pure function of the persisted status
   vector and phase, so a reminder-driven resume re-derives the unique resume point;
   it neither re-runs a `ForwardDone` effect nor skips a pending compensation, and it
