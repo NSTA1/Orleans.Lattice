@@ -44,6 +44,23 @@ A leaf can meet three kinds of range delete records, also side by side in one lo
 What stays wrong until the log has been trimmed past an old record is a value that arrives after it with
 an older stamp, and a batch that the delete overlapped (#7057, #7006).
 
+## A change that lands late
+
+A change can still be on its way to the log when its leaf opens on another silo (#7082). The leaf does not know of it, and
+if the first silo's clock was ahead, the stamp is newer than that of a delete the leaf makes afterwards. The next opening
+reads the change, then the delete, and the stamps say that the row is newer.
+
+The stamp of a delete is above all that its leaf knew. If the leaf left a newer counter alone, the record says so. So an
+opening takes a newer row that does not know the delete for one with a late change in it, and the delete removes it all. A
+change that names the delete stays, also where it stands before a range delete in the opening's order.
+
+The late change itself had begun before the delete. It is gone if it stands before the delete in the log, and counts if it
+stands behind it. An opening from a snapshot that knows the delete reads the late change on top of it, and takes it away again
+at the delete's record. For a range delete it cannot, because that stands in another partition: there the late
+change can count although it had landed first. The amount that was deleted does not come back in any case.
+
+`LateRecord` and `LateSnapshot` check this. In both the change is late, never a delete, a plain write or a batch.
+
 ## Commits before deletes
 
 An opening reads the deletes before it applies a commit, or a commit of a batch that came after a delete
@@ -83,6 +100,7 @@ with the new leaf's birth.
 | `n`, `call` | The calls begun so far: kind, phase, stamp, and what each has noted. | The calls the leaf is working on; for a delete the entry that `BPlusLeafGrain.BeginLoggingDelete` makes. |
 | `call[i].on` | The delete a change or a prepare was made on. | `WalRecord.BuildsOnDelete`. |
 | `call[i].sum`, `call[i].full`, `call[i].over`, `call[i].end` | The row a commit has logged: its stamp, its content and the delete it names. And where the batch's end stands in the log. | A copy of the row with `WalRecord.BuildsOnDelete` and `WalRecord.KnowsDeletes`, and the batch's terminal record. |
+| `call[i].at` | That a change is late: 1 from the moment the leaf has opened without it. For a range delete how many calls had begun when its caller gave up. | A ghost, with no production counterpart. |
 | `call[i].targets`, `call[i].covers`, `call[i].open` | The keys a delete found, those its record names, and the undecided batches it names. | `WalRecord.MatchedKeys` for a range delete, and `DeleteScope`. |
 | `clock` | The leaf's clock. | `LeafNodeState.Clock`. |
 | `row` | The leaf's rows, named by the calls whose effect they show. | The row cache. |
@@ -116,6 +134,7 @@ with the new leaf's birth.
 | `Decide(i)` | The batch is decided, and its end is on its way to the leaf. A read shows its value already. | The mark in the batch's registry, which a read asks (`BPlusLeafGrain.ApplyTxTerminalAsync` comes later). | Yes: `BPlusLeafGrainTests.A_delete_removes_what_a_batch_had_committed_before_its_end_arrived`. |
 | `Commit(i)` | The batch's end arrives. Its change waits for a delete of its key and is added; its plain value keeps its stamp. Above a delete its prepare does not name, the row it leaves is logged. | `BPlusLeafGrain.AwaitDeletesUnderCommitAsync`, `BPlusLeafGrain.FoldPreparedCrdtDelta` and `BPlusLeafGrain.LogRowsLeftByCommitsAsync`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left`, `BPlusLeafGrainTests.A_commit_logs_its_row_only_above_a_delete_its_prepare_does_not_name` and `BPlusLeafGrainTests.A_change_that_lands_after_a_batch_of_changes_counts_beside_it`. |
 | `Reopen` | The leaf stops at any moment, and opens from its log. | `BPlusLeafGrain.ReplayWalSinceCheckpointAsync`, with `BPlusLeafGrain.ApplySet`, `BPlusLeafGrain.ApplyDeleteRange`, `BPlusLeafGrain.DropWhatWasDeletedUnder` and `BPlusLeafGrain.CancelPreparesSettledBefore`. For commits applied early `BPlusLeafGrain.WaitsForDeleteItDoesNotName` and `BPlusLeafGrain.NoteStampsBeforeEarlyCommit`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left`, `BPlusLeafGrainTests.Two_changes_count_in_either_order_in_the_log` and `BPlusLeafGrainTests.A_batch_that_commits_while_a_range_delete_is_being_logged_opens_with_its_change_alone`. |
+| `StoreLateRecord(i)` | A change that was still being logged when the leaf opened on another silo lands in the log, with a stamp the leaf does not know. | An append of the activation before, which the WAL shard takes until the new one has claimed the partition (`IWalShardGrain.ClaimAppendEpochAsync`). | Yes: `BPlusLeafGrainTests.A_deleted_amount_stays_deleted_beside_a_late_increase_of_a_silo_whose_clock_was_ahead`. |
 | `Snapshot(keyed, ranged, settled)` | A snapshot is stored. Its claim may lag. | `BPlusLeafGrain.CaptureSnapshotCoreAsync`, with `BPlusLeafGrain.CaptureDeletesUnderRows` and `BPlusLeafGrain.CaptureSettledChanges`. | Yes: `BPlusLeafGrainTests.A_deleted_change_stays_deleted_when_the_snapshot_claims_less_than_it_holds`, `BPlusLeafGrainTests.A_deleted_change_of_a_batch_stays_deleted_when_only_the_deletes_partition_was_passed` and `BPlusLeafGrainTests.A_write_with_a_stamp_from_before_a_range_delete_reads_the_same_after_an_opening`. |
 | `Reread(i)` | The running leaf reads a record again that its rows have absorbed. | `BPlusLeafGrain.DriveStarvedCheckpointAsync`, with `BPlusLeafGrain.WasDeletedSince`. | Yes: `BPlusLeafGrainTests.A_deleted_change_a_running_leaf_reads_again_stays_deleted`. |
 | `Forget` | The leaf forgets a delete. | The end of the two minutes that `BPlusLeafGrain.RememberDelete` allows. | Yes: `BPlusLeafGrainTests.A_deleted_change_a_running_leaf_reads_again_stays_deleted`. |
@@ -144,6 +163,13 @@ with the new leaf's birth.
   moves to another shard meanwhile is the subject of
   [`CounterRangeDelete`](../shard-ownership/RefinementCounterRangeDelete.md).
   Production symbols: `BPlusLeafGrain.OutlivesWithOlderAmounts`.
+- **Only a change is late.** A plain write that lands late can also have a newer stamp than a later delete or write of its
+  key. That is not covered. Nor is a late delete, or a late prepare of a batch.
+  Production symbols: `BPlusLeafGrain.ApplySet`.
+- **Two conditions with no mutation.** An opening leaves a newer row alone if a commit was applied early on it, and if it comes
+  from a snapshot that does not say what had been deleted. There it cannot tell a late change from one that came after the
+  delete. The model has no late change together with batches or with such a snapshot.
+  Production symbols: `BPlusLeafGrain.NoteStampsBeforeEarlyCommit`, `BPlusLeafGrain.AdoptDeletesUnderRows`.
 - **One partition, read to its end.** Production reads several partitions and can be interrupted;
   [`DeferredReplayWork`](DeferredReplayWorkRefinement.md) has that. In the partition it reads last it
   applies range deletes where they stand, which is the easier order. It also applies a commit before
@@ -203,7 +229,7 @@ with the new leaf's birth.
   comes to the leaf again, and compaction leaves a key alone that a batch waits on. Pinned by
   `BPlusLeafGrainTests.A_cleaned_up_key_of_a_batch_stays_gone_when_its_leaf_reads_the_log_again` and
   `BPlusLeafGrainTests.A_deleted_key_is_cleaned_up_once_no_batch_waits_on_it`.
-  Production symbols: `BPlusLeafGrain.ApplyTombstoneReap`, `SnapshotProjectionFolder.ApplyTombstoneReap` and
+  Production symbols: `BPlusLeafGrain.ApplyTombstoneReap`, `SnapshotProjectionFolder.ApplyTombstoneReap`,
   `BPlusLeafGrain.CompactTombstonesCoreAsync`.
 - **Caches, expiry and the digest are left out.** A caller that reads through a cache needs every
   change of a row to raise its stamp.
@@ -214,7 +240,7 @@ with the new leaf's birth.
   stamps are. Its properties hold without the raise, so no mutation removes it. Caches need it too.
   Production symbols: `BPlusLeafGrain.ApplyCrdtDeltaCoreAsync`.
 - **The clock after an opening.** `Reopen` raises the clock to the newest stamp it has read. Only `TypeOK` notices when it
-  does not, so no mutation removes it. The model's clock survives a stop, and its next stamp is a multiple of 8, which
+  does not, so no mutation removes it. The model's clock survives a stop, but for `LateRecords`, and its next stamp is a multiple of 8, which
   is above a raised stamp in any case. In production the stored clock can be older than the log.
   Production symbols: `LeafNodeState.Clock`.
 - **The instance is small.** One counter key, one plain key, one restart, one snapshot and one record

@@ -7,9 +7,9 @@
   "counts": {
     "invariants": 4,
     "properties": 0,
-    "actions": 22,
-    "mutations": 46,
-    "behaviourRows": 24,
+    "actions": 23,
+    "mutations": 50,
+    "behaviourRows": 25,
     "distinctStates": 207807
   },
   "variants": {
@@ -30,6 +30,12 @@
     },
     "LateEnds": {
       "distinctStates": 57479
+    },
+    "LateRecord": {
+      "distinctStates": 1
+    },
+    "LateSnapshot": {
+      "distinctStates": 1
     },
     "OnTheWay": {
       "distinctStates": 628010

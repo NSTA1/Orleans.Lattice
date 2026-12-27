@@ -2,7 +2,7 @@
 EXTENDS Integers, FiniteSets, Sequences
 
 \* Writes, deletes and a batch that overlap on one leaf, and what the leaf shows when it opens
-\* again (#7006, #7021, #7022, #7027, #7031, #7033, #7036, #7044, #7046, #7057, #7136).
+\* again (#7006, #7021, #7022, #7027, #7031, #7033, #7036, #7044, #7046, #7057, #7082, #7136).
 \*
 \* A leaf gives a call its stamp, waits until the call's record is in the log, and only then
 \* changes the row. Other calls run in between. The log does not say in which order the calls
@@ -38,6 +38,11 @@ EXTENDS Integers, FiniteSets, Sequences
 \* the place of a row that does not know the delete. And a snapshot says which prepares it has taken in,
 \* since a batch that ended before it must not be added once more.
 \*
+\* A change can still be on its way to the log when the leaf opens on another silo. It lands late, the leaf does
+\* not know of it, and the clock that stamped it may have been ahead: its stamp can be newer than that of a delete
+\* that comes after it (#7082). A delete is newer than all that its leaf knew. So where an opening finds a newer
+\* row that does not know the delete, a late change is in it, and the delete removes the row all the same.
+\*
 \* One counter key and one plain key; up to four calls, each of any kind. A range delete covers
 \* both keys, a single delete the counter. A row is named by the calls whose effect it shows. From
 \* elsewhere, another shard or another region, a plain value can come, and a range delete with the keys
@@ -57,7 +62,8 @@ CONSTANTS
     OnTheWay,       \* TRUE: a range delete gets its stamp first and arrives later
     LateEnds,       \* TRUE: a batch is decided, and reads show it, before its end arrives at the leaf
     OldRecord,      \* TRUE: the log begins with a write and a range delete of v10.6.0
-    EarlyCommits    \* TRUE: an opening applies any of the commits where they stand in the log. No plain writes
+    EarlyCommits,   \* TRUE: an opening applies any of the commits where they stand in the log. No plain writes
+    LateRecords     \* TRUE: a change that is still being logged as the leaf opens again can land in the log later
 
 Calls == 1..MaxCalls
 Keys == {"count", "plain"}
@@ -67,8 +73,8 @@ IsRange(k) == k \in {"range", "listed", "old"}
 Covered(k) == IF k \in {"range", "old"} THEN Keys ELSE {"count"}
 
 \* Stamps. The leaf's clock gives multiples of 8; a stamp that is brought along lies between two
-\* of them, 8x+4 from the router and 8x+2 from elsewhere; and a sum that has to lie just above a row
-\* takes the next number.
+\* of them, 8x+4 from the router, 8x+2 from elsewhere and 8x+6 from a clock that is ahead; and a sum that
+\* has to lie just above a row takes the next number.
 Next8(t) == ((t \div 8) + 1) * 8
 Empty == [ts |-> 0, deleted |-> FALSE, shows |-> {}]
 Live(r) == r.shows # {}
@@ -83,6 +89,7 @@ VARIABLES
               \* those its record names (covers), and the batches it names (open). For a range delete also:
               \* whether it has left a newer counter alone (left), the call that deletes that one (rest;
               \* 0: none), whether its caller has given up (quit), and how many calls had begun by then (at).
+              \* For a change at is 1 once it is late.
               \* For a batch where its end stands in the log (end), and what it logs of the row it leaves
               \* above a delete it did not know: the row's stamp and calls (sum, full), and the delete (over)
     clock,    \* the leaf's clock
@@ -114,7 +121,8 @@ TypeOK ==
     /\ n \in 0..MaxCalls
     /\ \A i \in Calls :
           /\ call[i].kind \in Kinds \cup {"none"}
-          /\ call[i].phase \in {"new", "pinned", "stamped", "logged", "prepared", "decided", "done", "lost"}
+          /\ call[i].phase \in {"new", "pinned", "stamped", "logged", "prepared", "decided", "done", "lost",
+                               "late", "unseen"}
           /\ call[i].covers \subseteq Keys /\ call[i].targets \subseteq Keys
           /\ call[i].left \in BOOLEAN /\ call[i].quit \in BOOLEAN
           /\ call[i].rest \in 0..n /\ call[i].at \in 0..n
@@ -169,19 +177,30 @@ Settled(mem, k, v) ==
     IF Hits(mem, k, v.ts) = {} THEN v
     ELSE Tomb(Newest(Hits(mem, k, v.ts)))
 
+\* What the counter held before a change was added to it that does not name the delete under it, and that delete.
+NoneBefore == [on |-> 0, row |-> Empty]
+
 \* A state of an opening: the rows, the remembered deletes, the deletes under the counter's row, and
 \* the prepares it holds, per key. The leaf no longer knows whether a change has named the delete, so
 \* the next one names it again. Then how far it has read the range deletes, and the stamp that the
 \* counter's row had before a commit was applied early (0: none was).
 NoneHeld == [k \in Keys |-> {}]
 Start == [row |-> snap.row, recent |-> {}, under |-> snap.below, below |-> snap.below,
-          unsure |-> snap.unsure, held |-> NoneHeld, copies |-> {}, ranged |-> snap.ranged, was |-> 0]
+          unsure |-> snap.unsure, held |-> NoneHeld, copies |-> {}, ranged |-> snap.ranged, was |-> 0,
+          before |-> NoneBefore]
+
+\* Whether the counter has a row that is newer than delete t and does not know it. The leaf that made the delete
+\* found nothing newer, so a late change is in the row. A commit applied early makes a row newer as well, but the
+\* opening has noted that. After an old snapshot it cannot tell.
+HidesALateChange(s, t) ==
+    LET r == s.row["count"]
+    IN  Live(r) /\ r.ts >= t /\ s.below < t /\ s.was = 0 /\ r.ts > s.unsure
 
 \* What a record that names delete t removes: a live row that is older. A commit applied early has given
 \* the row a newer stamp than what lies in it, so the one it had before decides.
 IsUnderNamed(s, t) ==
     /\ t # 0 /\ Live(s.row["count"])
-    /\ s.row["count"].ts < t \/ (s.was # 0 /\ s.was < t)
+    /\ s.row["count"].ts < t \/ (s.was # 0 /\ s.was < t) \/ HidesALateChange(s, t)
 
 \* A change that is older than the newest delete under the row, and does not name it, was removed by
 \* it. If the leaf does not know of a delete because an old snapshot did not say, an older change
@@ -202,11 +221,15 @@ ReplayChange(s, i) ==
                          deleted |-> FALSE, shows |-> base.shows \cup {i}]
                  mem == IF c.on # 0 THEN s.recent \cup {[ts |-> c.on, covers |-> {"count"}]} ELSE s.recent
                  left == DeleteUnder(base, mem, s.under)
+                 over == Under(base, mem, Max(s.below, c.on))
              IN  [s EXCEPT !.row["count"] = Merge(base, now),
                            !.recent = mem,
                            !.under = IF c.on # 0 /\ left = c.on THEN 0 ELSE left,
-                           !.below = Under(base, mem, Max(@, c.on)),
-                           !.was = IF base = was THEN @ ELSE 0]
+                           !.below = over,
+                           !.was = IF base = was THEN @ ELSE 0,
+                           !.before = IF c.on >= over THEN NoneBefore
+                                      ELSE IF @.on = 0 THEN [on |-> over, row |-> base]
+                                      ELSE @]
 
 \* The row that a commit left above a delete its prepare did not name. It takes the place of a row that
 \* does not know this delete, and is joined with one that does. It adds nothing to a newer delete.
@@ -245,9 +268,17 @@ ReplayOld(s, d) ==
 ReplayDelete(s, d) ==
     IF call[d].kind = "old" THEN ReplayOld(s, d) ELSE
     LET gone(k) == SettledBefore(s, d, k)
-        left == [k \in Keys |-> IF k \in call[d].covers THEN Merge(s.row[k], Tomb(call[d].ts)) ELSE s.row[k]]
+        t == call[d].ts
+        \* A single delete stands behind the late change in the log, so what is noted before it is what the delete left.
+        count == IF call[d].kind = "delete" /\ s.before.on = t THEN s.before.row
+                 ELSE IF HidesALateChange(s, t) THEN Tomb(t)
+                 ELSE Merge(s.row["count"], Tomb(t))
+        left == [k \in Keys |-> IF k \notin call[d].covers THEN s.row[k]
+                                ELSE IF k = "count" THEN count
+                                ELSE Merge(s.row[k], Tomb(t))]
     IN  [s EXCEPT !.row = left,
                   !.was = IF left["count"].deleted THEN 0 ELSE @,
+                  !.before = IF "count" \in call[d].covers THEN NoneBefore ELSE @,
                   !.held = [k \in Keys |-> s.held[k] \ gone(k)],
                   !.recent = IF call[d].kind = "range"
                              THEN @ \cup {[ts |-> call[d].ts, covers |-> call[d].covers]} ELSE @]
@@ -341,22 +372,31 @@ Opened == OpenedIn([early |-> {}, readAll |-> FALSE])
 ---------------------------------------------------------------------------
 \* The properties.
 
+\* The late changes that an opening may show although the leaf does not. The leaf has not read them yet. Or there is
+\* a snapshot and a range delete: that stands in another partition of the log, so an opening that knows the delete from
+\* the snapshot cannot say whether the change had landed before it. What the delete removed never comes back.
+Loose == {i \in Calls : /\ call[i].kind = "change" /\ call[i].at = 1
+                        /\ \/ call[i].phase = "unseen"
+                           \/ snapshots > 0 /\ \E d \in Calls : call[d].kind = "range"}
+
 \* While no call is under way, an opening shows what the leaf shows.
 OpeningAgrees ==
-    (Quiet /\ ~OldSnapshots) => \A way \in Ways : \A k \in Keys : OpenedIn(way).row[k].shows = row[k].shows
+    (Quiet /\ ~OldSnapshots) =>
+        \A way \in Ways : \A k \in Keys : OpenedIn(way).row[k].shows \ Loose = row[k].shows \ Loose
 
 \* With a snapshot that does not say which deletes lie under its rows, an opening may miss a change,
 \* but it brings nothing back.
 NothingComesBack ==
-    Quiet => \A way \in Ways : \A k \in Keys : OpenedIn(way).row[k].shows \subseteq row[k].shows
+    Quiet => \A way \in Ways : \A k \in Keys : OpenedIn(way).row[k].shows \ Loose \subseteq row[k].shows
 
 \* What a key shows is what some order of the calls gives that puts each call before those that
 \* began after it had ended. A range delete that has left a counter alone is there for the plain key only:
 \* the call that follows it removes the counter. If its caller had given up, what began later comes later.
-Answered == {i \in Calls : call[i].phase \in {"decided", "done"}}
+Answered == {i \in Calls : call[i].phase \in {"decided", "done", "unseen"}}
 Orders == {f \in [Answered -> 1..Cardinality(Answered)] :
               /\ \A i, j \in Answered : f[i] = f[j] => i = j
-              /\ \A i, j \in Answered : <<i, j>> \in ended => f[i] < f[j]}
+              /\ \A i, j \in Answered :
+                    (<<i, j>> \in ended /\ ~(i \in Loose /\ call[j].kind = "range")) => f[i] < f[j]}
 Adds(k) == {i \in Answered : call[i].kind \in {"batch", IF k = "count" THEN "change" ELSE "put"}}
 Removes(k) == {i \in Answered : /\ call[i].kind \in Deletes \cup {"old"} /\ k \in Covered(call[i].kind)
                                /\ ~(k = "count" /\ call[i].left)}
@@ -364,7 +404,8 @@ Result(k, f) ==
     LET left == {i \in Adds(k) : \A d \in Removes(k) : f[d] < f[i]}
     IN  IF k = "count" THEN left ELSE {i \in left : \A j \in left : f[j] <= f[i]}
 SomeOrderExplains ==
-    (Quiet /\ ~RouterStamps /\ ~OldSnapshots /\ ~Elsewhere /\ \A i \in Calls : ~Owed(i)) =>
+    (Quiet /\ ~RouterStamps /\ ~OldSnapshots /\ ~Elsewhere
+        /\ \A i \in Calls : ~Owed(i) /\ call[i].phase # "unseen") =>
         \A k \in Keys : \E f \in Orders : Result(k, f) = row[k].shows
 
 \* What v10.6.0 has left: a change or a plain write, and a range delete, in either order in the log. If
@@ -412,16 +453,21 @@ Begin(c) ==
     /\ ended' = ended \cup {<<i, n + 1>> : i \in Ended}
     /\ UNCHANGED <<row, known, wal, commits, reopens, extra>>
 
+\* The clock of the first silo can be ahead of the next one's.
+ChangeStamps ==
+    {Next8(clock)} \cup (IF LateRecords /\ reopens = 0 THEN {Next8(clock) + 6, Next8(clock) + 14} ELSE {})
+
 \* A change waits while a delete of its key is being logged.
 BeginChange ==
     /\ n < MaxCalls
     /\ BeingLogged("count") = {}
-    /\ LET was == row["count"]
-           left == DeleteUnder(was, recent, under)
-       IN  /\ Begin([NoCall EXCEPT !.kind = "change", !.phase = "stamped", !.ts = Next8(clock),
+    /\ \E t \in ChangeStamps :
+          LET was == row["count"]
+              left == DeleteUnder(was, recent, under)
+          IN  /\ Begin([NoCall EXCEPT !.kind = "change", !.phase = "stamped", !.ts = t,
                                    !.on = left, !.read = was.shows])
-           /\ under' = left
-    /\ clock' = Next8(clock)
+              /\ under' = left
+              /\ clock' = t
     /\ UNCHANGED recent
 
 BeginPut ==
@@ -613,8 +659,18 @@ Commit(i) ==
     /\ UNCHANGED <<n, recent, unsure, ended, reopens, extra>>
 
 ---------------------------------------------------------------------------
+\* The clock after an opening. With late records the leaf is on another silo, and knows what it finds stored.
+Highest(s) == CHOOSE t \in s : \A u \in s : u <= t
+ClockFound ==
+    IF LateRecords
+    THEN Highest({0} \cup {call[Logged(i)].ts : i \in 1..Len(wal)} \cup {snap.row[k].ts : k \in Keys})
+    ELSE clock
+
+\* A change whose append still hangs. Only one with a stamp that no later call can get.
+IsLate(i) == LateRecords /\ call[i].kind = "change" /\ call[i].phase = "stamped" /\ call[i].ts % 8 = 6
+
 \* The leaf stops at any moment and opens again. A call whose record is stored takes effect; one
-\* without is gone.
+\* without is gone, or is late.
 Reopen ==
     /\ reopens < MaxReopens
     /\ reopens' = reopens + 1
@@ -625,13 +681,23 @@ Reopen ==
               /\ under' = s.under
               /\ below' = s.below
               /\ unsure' = s.unsure
-              /\ clock' = Max(clock, s.row["count"].ts)
+              /\ clock' = Max(ClockFound, s.row["count"].ts)
     /\ call' = [i \in Calls |->
-                  CASE call[i].phase = "stamped" -> [call[i] EXCEPT !.phase = "lost"]
+                  CASE IsLate(i) -> [call[i] EXCEPT !.phase = "late", !.at = 1]
+                    [] call[i].phase = "stamped" /\ ~IsLate(i) -> [call[i] EXCEPT !.phase = "lost"]
+                    [] call[i].phase = "unseen" -> [call[i] EXCEPT !.phase = "done"]
                     [] call[i].phase = "logged" ->
                           [call[i] EXCEPT !.phase = IF call[i].kind = "batch" THEN "prepared" ELSE "done"]
                     [] OTHER -> call[i]]
     /\ UNCHANGED <<n, wal, commits, ended, extra>>
+
+\* A late change lands in the log, and its caller has the answer. The leaf does not know of it before it opens
+\* once more.
+StoreLateRecord(i) ==
+    /\ call[i].phase = "late"
+    /\ call' = [call EXCEPT ![i].phase = "unseen"]
+    /\ wal' = Append(wal, i)
+    /\ UNCHANGED <<n, clock, row, recent, under, known, commits, ended, reopens, extra>>
 
 \* A snapshot is stored. What it claims may lag behind its rows. It never claims a record that is
 \* still on its way to them, nor the prepare of an undecided batch. It says up to where the leaf has taken
@@ -657,7 +723,7 @@ Reread(i) ==
     /\ \E j \in 1..Len(wal) : wal[j] = (IF call[i].kind = "batch" THEN i + 2 * MaxCalls ELSE i)
     /\ Absorbed(i)
     /\ LET s == [row |-> row, recent |-> recent, under |-> under, below |-> below, unsure |-> unsure,
-                 held |-> NoneHeld, copies |-> {}, ranged |-> 0, was |-> 0]
+                 held |-> NoneHeld, copies |-> {}, ranged |-> 0, was |-> 0, before |-> NoneBefore]
            r == IF call[i].kind = "change" THEN ReplayChange(s, i)
                 ELSE IF call[i].kind = "batch" THEN ReplayRow(s, i)
                 ELSE IF call[i].kind \in {"put", "sent"} THEN ReplayPut(s, i) ELSE ReplayDelete(s, i)
@@ -696,6 +762,7 @@ Next ==
     \/ \E i \in Calls : Decide(i)
     \/ \E i \in Calls : Commit(i)
     \/ Reopen
+    \/ \E i \in Calls : StoreLateRecord(i)
     \/ \E k \in Reads(FALSE), r \in Reads(TRUE), s \in 0..Len(commits) : Snapshot(k, r, s)
     \/ \E i \in Calls : Reread(i)
     \/ Forget
