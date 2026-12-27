@@ -24,9 +24,16 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private Dictionary<(Guid Batch, string Key), (long Offset, HybridLogicalClock HeldAt)>? _settledChanges;
 
+    /// <summary>
+    /// By key, the offset and stamp of the record of the newest row that came here from another leaf. One for each such key,
+    /// until the leaf's position has passed the record. They are apart from the changes, so that many rows push out none of those.
+    /// </summary>
+    private Dictionary<string, (long Offset, HybridLogicalClock HeldAt)>? _copiesTakenIn;
+
     private const int FirstSweepOfSettledChanges = 1_000;
     private const int MaxSettledChanges = 20_000;
     private int _sweepSettledChangesAt = FirstSweepOfSettledChanges;
+    private int _sweepCopiesAt = FirstSweepOfSettledChanges;
 
     /// <summary>Those the snapshot has named that the leaf opens from, until it has read its log.</summary>
     private HashSet<(Guid Batch, string Key)>? _settledBySnapshot;
@@ -54,31 +61,35 @@ internal sealed partial class BPlusLeafGrain
             !removed && Cache.TryPeekRow(key, out var row, out _) ? row.Timestamp : default);
 
     /// <summary>Drops those the leaf's position has passed when many have come together. If the limit is reached all the same it begins anew: what it forgets can come back once deleted, as before.</summary>
-    private void KeepSettledChange(Guid batch, string key, long offset, HybridLogicalClock heldAt = default)
+    private void KeepSettledChange(Guid batch, string key, long offset, HybridLogicalClock heldAt = default) =>
+        Keep(_settledChanges ??= [], (batch, key), static ((Guid, string Key) change) => change.Key, offset, heldAt, ref _sweepSettledChangesAt);
+
+    private void Keep<TKey>(
+        Dictionary<TKey, (long Offset, HybridLogicalClock HeldAt)> settled, TKey entry, Func<TKey, string> keyOf, long offset, HybridLogicalClock heldAt, ref int sweepAt)
+        where TKey : notnull
     {
-        var settled = _settledChanges ??= [];
-        if (settled.TryGetValue((batch, key), out var known) || settled.Count < _sweepSettledChangesAt)
+        if (settled.TryGetValue(entry, out var known) || settled.Count < sweepAt)
         {
-            settled[(batch, key)] = (Math.Max(known.Offset, offset), known.HeldAt > heldAt ? known.HeldAt : heldAt);
+            settled[entry] = (Math.Max(known.Offset, offset), known.HeldAt > heldAt ? known.HeldAt : heldAt);
             return;
         }
 
-        foreach (var ((claimedBatch, claimedKey), (at, _)) in settled)
+        foreach (var (claimed, (at, _)) in settled)
         {
-            if (at <= GetCurrentCheckpointForPartition(PartitionOfKey(claimedKey, _options?.WalPartitions ?? 1)))
-                settled.Remove((claimedBatch, claimedKey));
+            if (at <= GetCurrentCheckpointForPartition(PartitionOfKey(keyOf(claimed), _options?.WalPartitions ?? 1)))
+                settled.Remove(claimed);
         }
 
         if (settled.Count >= MaxSettledChanges)
             settled.Clear();
-        _sweepSettledChangesAt = Math.Clamp(settled.Count * 2, FirstSweepOfSettledChanges, MaxSettledChanges);
-        settled[(batch, key)] = (offset, heldAt);
+        sweepAt = Math.Clamp(settled.Count * 2, FirstSweepOfSettledChanges, MaxSettledChanges);
+        settled[entry] = (offset, heldAt);
     }
 
     /// <summary>Whether a delete has removed what this prepare's batch did to its key, so that it is not taken in again.</summary>
     private bool IsSettledChange(in LatticeMutation prepare, long? offset)
     {
-        if (!prepare.IsPrepared || prepare.Delta is null || (_settledBySnapshot is null && _settledChanges is null))
+        if (!prepare.IsPrepared || prepare.Delta is null || (_settledBySnapshot is null && _settledChanges is null && _copiesTakenIn is null))
             return false;
         var change = (prepare.TransactionId, prepare.Key);
         return _settledBySnapshot?.Contains(change) == true
@@ -88,16 +99,17 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// A row came here from another leaf. The changes of the batches that had ended there are in it, but the row does not
-    /// name them, and their prepares stand below it in the same log partition. So one entry without a batch stands for all of them.
+    /// name them, and their prepares stand below it in the same log partition.
     /// </summary>
-    private void NoteCopyTakenIn(string key, long offset, HybridLogicalClock stamp) => KeepSettledChange(Guid.Empty, key, offset, stamp);
+    private void NoteCopyTakenIn(string key, long offset, HybridLogicalClock stamp) =>
+        Keep(_copiesTakenIn ??= new(StringComparer.Ordinal), key, static copied => copied, offset, stamp, ref _sweepCopiesAt);
 
     /// <summary>
     /// Whether this prepare's change was in such a row, which a delete has removed since (issue #7162). A batch that was
     /// still open there has a marker here, and one that is open here is not over.
     /// </summary>
     private bool WasInRemovedCopy(in LatticeMutation prepare, long offset) =>
-        _settledChanges?.TryGetValue((Guid.Empty, prepare.Key), out var copy) == true
+        _copiesTakenIn?.TryGetValue(prepare.Key, out var copy) == true
         && offset < copy.Offset && prepare.Timestamp <= copy.HeldAt && WasRemovedSince(prepare.Key, copy.HeldAt)
         && _pendingTx?.GetValueOrDefault(prepare.TransactionId)?.ContainsKey(prepare.Key) != true
         && !AwaitsValueOfOpenBatch(prepare.TransactionId, prepare.Key);
@@ -138,7 +150,7 @@ internal sealed partial class BPlusLeafGrain
     private Dictionary<string, Guid[]>? SettledChangesFrom(string? splitKey)
     {
         Dictionary<string, HashSet<Guid>>? named = null;
-        var removed = (_settledChanges ?? []).Where(change => change.Key.Batch != Guid.Empty && WasRemovedSince(change.Key.Key, change.Value.HeldAt)).Select(static change => change.Key);
+        var removed = (_settledChanges ?? []).Where(change => WasRemovedSince(change.Key.Key, change.Value.HeldAt)).Select(static change => change.Key);
         foreach (var (batch, key) in removed.Concat(_settledBySnapshot ?? []))
         {
             if (string.CompareOrdinal(key, splitKey) < 0 || !DeclaresKey(key))
