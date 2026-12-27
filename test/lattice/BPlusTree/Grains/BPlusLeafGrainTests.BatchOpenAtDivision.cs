@@ -166,6 +166,40 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// While the new leaf logs the value of one key, the old leaf hands on another key of the same batch. That one is not in the
+    /// record under way, so the leaf still has to log it when the end comes again, and its row names the batch until then.
+    /// </summary>
+    [Test]
+    public Task New_leaf_still_logs_a_key_of_the_batch_that_came_while_it_logged_another() => OneTurnAtATimeAsync(async () =>
+    {
+        const string one = "m06";
+        var (pair, batch) = await DividedBesideABatchInTheLogAsync(stamped: false, "m04", "m05");
+        static int PartitionOf(string key) => WalPartitionHash.Compute(key, DeferredWorkPartitions);
+        string[] others = [.. pair.Born.Row.BatchesOpenAtBirth!.Select(static open => open.Key).Where(key => PartitionOf(key) != PartitionOf(one))];
+        Assert.That(others, Is.Not.Empty, "precondition: another key of the batch moved, and is in the other partition");
+        pair.Born.Registry.GetStatusAsync(batch).Returns(TxStatus.Committed);
+        pair.Born.Wal[PartitionOf(others[0])].TrimThrough(pair.BirthPins[PartitionOf(others[0])]);
+        await pair.ReopenBornAsync();
+
+        var writer = pair.Born.Writer!;
+        var held = writer.HoldAppends = new();
+        var ending = pair.Born.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [one] = DeferredWorkValue("saga") });
+        Assert.That(ending.IsCompleted, Is.False, "precondition: the append is under way");
+        writer.HoldAppends = null;
+        var stamp = HybridLogicalClock.Tick(await pair.Born.Grain.GetClockAsync());
+        await pair.Born.Grain.ApplyPreparedReplayCommitAsync(
+            batch, [.. others.Select(key => new PendingMutationSnapshot { TransactionId = batch, Key = key, Value = DeferredWorkValue("saga"), Timestamp = stamp })], stamp);
+        held.SetResult();
+        await ending;
+
+        Assert.That(pair.Born.State.State.BatchesOpenAtBirth?.Select(static open => open.Key), Is.EquivalentTo(others), "those that were not in the append");
+        writer.Appended.Clear();
+        await pair.Born.Grain.ApplyTxTerminalAsync(batch, committed: true);
+        Assert.That(writer.Appended.Where(static record => record.IsBackstop).Select(static record => record.Key), Is.EquivalentTo(others));
+        Assert.That(pair.Born.State.State.BatchesOpenAtBirth, Is.Null);
+    });
+
+    /// <summary>
     /// What it costs: a new leaf logs the value of such a batch once at its end, whether or not it has restarted. Only one that
     /// has read the commit in the log as well, from a batch without original stamps, logs it twice.
     /// </summary>
@@ -214,7 +248,7 @@ public partial class BPlusLeafGrainTests
     /// The batch's prepare is in the log below the new leaf's birth. The old leaf has read past it, because it keeps the
     /// prepare in its row.
     /// </summary>
-    private static async Task<(DividingPair Leaves, Guid Batch)> DividedBesideABatchInTheLogAsync(bool stamped = false)
+    private static async Task<(DividingPair Leaves, Guid Batch)> DividedBesideABatchInTheLogAsync(bool stamped = false, params string[] alsoPrepared)
     {
         var pair = new DividingPair();
         if (stamped)
@@ -225,7 +259,8 @@ public partial class BPlusLeafGrainTests
         {
             if (stamped)
                 LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
-            await PrepareAsync(pair.Donor.Grain, batch, "m06");
+            foreach (var key in alsoPrepared.Append("m06"))
+                await PrepareAsync(pair.Donor.Grain, batch, key);
         }
 
         Assert.That(pair.Donor.Writer!.Appended[^1].PrepareStampOriginal, Is.EqualTo(stamped), "precondition: the prepare says so");

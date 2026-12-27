@@ -99,11 +99,14 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private async ValueTask LogRowsOfOldPreparesAsync(Guid batch)
     {
-        if (_valuesOfOldPrepares?.TryGetValue(batch, out var keys) != true)
+        if (_valuesOfOldPrepares?.TryGetValue(batch, out var noted) != true)
             return;
 
+        // A copy: while the append is under way another call can bring one more key of the batch.
+        string[] keys = [.. noted!];
+
         Dictionary<string, LwwValue<byte[]>> rows = new(StringComparer.Ordinal);
-        foreach (var key in keys!)
+        foreach (var key in keys)
         {
             if (DeclaresKey(key) && Cache.TryGetRow(key, out var row))
                 rows[key] = row;
@@ -133,12 +136,21 @@ internal sealed partial class BPlusLeafGrain
             throw;
         }
 
-        _valuesOfOldPrepares?.Remove(batch);
         foreach (var key in keys)
+        {
+            noted!.Remove(key);
             _witnessesHeldBack?.Remove((batch, key));
+        }
+
+        if (noted!.Count == 0)
+            _valuesOfOldPrepares?.Remove(batch);
         if (state.State.BatchesOpenAtBirth is { } named)
             state.State.BatchesOpenAtBirth = Array.FindAll(named, open => open.Batch != batch || !keys.Contains(open.Key)) is { Length: > 0 } left ? left : null;
     }
+
+    /// <summary>Whether the row still has to name the batch for this key: this activation has the value, and has not logged it.</summary>
+    private bool HasValueToLog(Guid batch, string key) =>
+        _valuesOfOldPrepares?.TryGetValue(batch, out var keys) == true && keys.Contains(key);
 
     /// <summary>Call with what was held back in the turn in which a snapshot copied the rows, once the store has kept it.</summary>
     private void LetWitnessesBeStored((Guid Batch, string Key)[]? copied)

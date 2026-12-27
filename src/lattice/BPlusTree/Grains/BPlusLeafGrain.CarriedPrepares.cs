@@ -206,7 +206,7 @@ internal sealed partial class BPlusLeafGrain
         foreach (var key in _openElsewhere?.Keys ?? Enumerable.Empty<string>())
             ForgetBatchOpenElsewhere(batch, key);
         if (state.State.BatchesOpenAtBirth is { } atBirth && Array.Exists(atBirth, open => open.Batch == batch))
-            state.State.BatchesOpenAtBirth = Array.FindAll(atBirth, open => open.Batch != batch) is { Length: > 0 } left ? left : null;
+            state.State.BatchesOpenAtBirth = Array.FindAll(atBirth, open => open.Batch != batch || HasValueToLog(batch, open.Key)) is { Length: > 0 } left ? left : null;
     }
 
     /// <summary>What the batch wrote to the key is here, or a later write or delete has taken its place: no read waits for it.</summary>
