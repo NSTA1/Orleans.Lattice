@@ -77,7 +77,7 @@ internal sealed partial class LatticeGrain
             var capturedShardIdx = shardIdx;
             var capturedBucket = bucket;
             tasks.Add(ShardActivationRetry.RunAsync(
-                () => shard.BulkLoadAsync($"{operationId}-{capturedShardIdx}", capturedBucket),
+                () => shard.BulkLoadAsync(BulkPartId.For(operationId, capturedShardIdx, capturedBucket), capturedBucket),
                 cancellationToken));
         }
 
@@ -135,7 +135,7 @@ internal sealed partial class LatticeGrain
             ShardFanout.BucketCapacity(effectiveEntries.Count, physicalShards.Count));
 
         // Each shard's graft is idempotent under the deterministic per-shard
-        // operation id "{operationId}-{shardIndex}": re-driving the same chunk
+        // operation id of BulkPartId: re-driving the same chunk
         // reissues the same ids, which the shard's LastCompletedBulkOperationId
         // dedup short-circuits. Each shard's RPC is wrapped in its own
         // ShardActivationRetry envelope so a single shard's seed timeout retries
@@ -149,7 +149,7 @@ internal sealed partial class LatticeGrain
             var capturedShardIdx = shardIdx;
             var capturedBucket = bucket;
             tasks.Add(ShardActivationRetry.RunAsync(
-                () => shard.BulkAppendAsync($"{operationId}-{capturedShardIdx}", capturedBucket),
+                () => shard.BulkAppendAsync(BulkPartId.For(operationId, capturedShardIdx, capturedBucket), capturedBucket),
                 cancellationToken));
         }
 

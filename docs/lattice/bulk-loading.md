@@ -181,9 +181,11 @@ call.
 Two caller obligations make it safe to re-drive:
 
 - **`operationId` must be stable per chunk.** The implementation derives a
-  per-shard operation id of the form `"{operationId}-{shardIndex}"`, and each
-  shard records the last completed id, so re-driving the *same* chunk after a
-  dropped connection reapplies nothing. Re-driving an *older* chunk - one a
+  per-shard operation id of the form `"{operationId}-{shardIndex}-{hash of the keys}"`,
+  and each shard records the last completed id, so re-driving the *same* chunk after a
+  dropped connection reapplies nothing, even if its values are different this time. The
+  hash of the keys is there because keys can move to another shard between two attempts:
+  a shard that gets other keys than before stores them (issue #7153). Re-driving an *older* chunk - one a
   later chunk has already superseded on a shard, which is what a resumed
   stream does when it re-sends its whole unacknowledged window - is a no-op
   as well: when a shard already holds every entry at or below its highest

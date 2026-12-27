@@ -700,7 +700,7 @@ public interface ILattice : IGrainWithStringKey
     /// <para>
     /// <paramref name="operationId"/> must be <b>stable per chunk</b>: the
     /// implementation derives a per-shard operation id of the form
-    /// <c>"{operationId}-{shardIndex}"</c>, and each shard records the last
+    /// <c>"{operationId}-{shardIndex}-{hash of the keys}"</c>, and each shard records the last
     /// completed id, so re-driving the <b>same</b> chunk after a dropped
     /// connection reapplies nothing. Re-driving an <b>older</b> chunk - one a
     /// later chunk has already superseded on a shard, as a resumed stream that

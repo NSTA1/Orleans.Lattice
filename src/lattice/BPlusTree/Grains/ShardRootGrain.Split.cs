@@ -262,7 +262,11 @@ internal sealed partial class ShardRootGrain
     private void ThrowIfRejectedForKey(string key)
     {
         ThrowIfWriteFenced();
+        ThrowIfMovedForKey(key);
+    }
 
+    private void ThrowIfMovedForKey(string key)
+    {
         var sip = state.State.SplitInProgress;
         if (sip is not null && sip.Phase == ShardSplitPhase.Reject)
         {

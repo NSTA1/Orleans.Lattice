@@ -160,6 +160,7 @@ internal sealed partial class ShardRootGrain
         }
 
         var seededRoot = await EnsureEmptyForBulkLoadAsync(nameof(BulkLoadAsync), operationId);
+        ThrowIfBulkKeysMoved(sortedEntries, static entry => entry.Key);
 
         if (sortedEntries.Count == 0) return;
 
@@ -207,6 +208,7 @@ internal sealed partial class ShardRootGrain
         }
 
         var seededRoot = await EnsureEmptyForBulkLoadAsync(nameof(BulkLoadRawAsync), operationId);
+        ThrowIfBulkKeysMoved(sortedEntries, static entry => entry.Key);
 
         if (sortedEntries.Count == 0) return;
 
@@ -1001,6 +1003,22 @@ internal sealed partial class ShardRootGrain
         return replaced;
     }
 
+    /// <summary>
+    /// Refuses a bulk load or append with a key that this shard no longer owns, or has given up its copy of the tree for,
+    /// as every other write does (issue #7153). Call before anything is stored. No step of a move runs between the steps
+    /// of a bulk call, so what holds here holds until its end.
+    /// </summary>
+    private void ThrowIfBulkKeysMoved<T>(List<T> entries, Func<T, string> keyOf)
+    {
+        ThrowIfTreeRejecting();
+        ThrowIfRetainedRedirect();
+        if (state.State.SplitInProgress is null && state.State.MovedAwaySlots.Count == 0)
+            return;
+
+        foreach (var entry in entries)
+            ThrowIfMovedForKey(keyOf(entry));
+    }
+
     public async Task BulkAppendAsync(string operationId, List<KeyValuePair<string, byte[]>> sortedEntries)
     {
         EnsureInternalOrigin(LatticeOperation.BulkLoad);
@@ -1024,9 +1042,11 @@ internal sealed partial class ShardRootGrain
         RecordWrite(sortedEntries.Count);
         var phase = BulkPhaseStart();
 
-        if (state.State.PendingBulkGraft is { } pending)
+        var pending = state.State.PendingBulkGraft;
+        var attached = pending is not null && await CompleteBulkGraftAsync(pending);
+        ThrowIfBulkKeysMoved(sortedEntries, static entry => entry.Key);
+        if (pending is not null)
         {
-            var attached = await CompleteBulkGraftAsync(pending);
             if (pending.OperationId == operationId)
             {
                 // Attached and still not complete: a rebuild has opened one of its leaves, which may lack entries (issue #7122).
@@ -1599,9 +1619,7 @@ internal sealed partial class ShardRootGrain
         // A row stored for a split's moved slot reaches the split destination
         // before the merge returns, as MergeManyAsync forwards it (issue #4522).
         // MergeManyAsync's other check, refusing a slot this shard is handing off,
-        // is deliberately not made: BulkAppendChunkAsync does not re-route a
-        // refused shard, so the caller would see a refusal for a chunk 10.2.0
-        // accepted; the above-edge graft checks no slot ownership either.
+        // was made before the append began (ThrowIfBulkKeysMoved).
         // Epic #5605: no phase check, so no routing generation; appended unstamped (S3).
         await MergeRoutedAsync(batch, isCrossShardMigration: false, WalRoutingStamp.Unstamped);
         await ForwardMergedRowsToSplitShadowIfNeededAsync(batch.Keys);
