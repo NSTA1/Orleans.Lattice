@@ -170,6 +170,10 @@ internal sealed partial class BPlusLeafGrain
         }
     }
 
+    /// <summary>The read itself, for a test that needs it at a certain moment.</summary>
+    internal Task ReadLogForADeleteForTestAsync() =>
+        DriveStarvedCheckpointAsync(StarvationDriveOrigin.WalGcSweep, new ReplayReadCap(null) { ReadsAboveGap = true });
+
     /// <summary>It carries no <see cref="TimeoutException"/>: the shard root would repeat the call at once.</summary>
     private LatticeSaturatedException CreateOwedReadRefusal(string why) =>
         new(

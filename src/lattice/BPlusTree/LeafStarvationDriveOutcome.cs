@@ -93,7 +93,8 @@ internal enum LeafStarvationDriveOutcome
     /// <summary>
     /// A drive was already in flight on this activation, so this call did
     /// nothing rather than stacking a second concurrent whole-window replay on
-    /// the same leaf. The sweep retries after its cooldown.
+    /// the same leaf. The sweep retries after its cooldown. Also while a division
+    /// of the leaf may have moved rows (issue #7047): it goes on first.
     /// </summary>
     AlreadyDriving = 4,
 

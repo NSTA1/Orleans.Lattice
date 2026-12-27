@@ -1693,6 +1693,7 @@ internal sealed partial class BPlusLeafGrain
         // gate correctly fails it closed. Persist the link before removing
         // any donor rows, so a crash cannot strand a transferred batch.
         _rowsMayBeAway = true;
+        StopDriveBeforeRowsLeave();
         if (state.State.NextSibling != siblingId)
         {
             if (walHeadsAtSplit is null)

@@ -49,7 +49,8 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// no further write. An activation that finds an unfinished or unlinked division
 /// arms the watchdog too, and so does a batch write that fails with a division it has
 /// yet to report (<see cref="WatchUnreportedDivision"/>), and a division that has to wait
-/// for the log or for writes under way (<see cref="PutDivisionOff"/>). This is the
+/// for the log or for writes under way (<see cref="PutDivisionOff"/>), and whoever wants the
+/// log of a leaf whose division has broken off (<see cref="HaveDivisionGoOn"/>). This is the
 /// <c>SplitCompletesWithoutWrite</c> property of <c>spec/bplustree/SplitLink.tla</c>.
 /// </para>
 /// </remarks>
@@ -64,7 +65,8 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// Re-requests the watchdog makes without the division completing before it
     /// leaves the leaf to its next write. Bounds a leaf whose division keeps
-    /// declining, or whose tree has gone, from re-requesting forever.
+    /// declining, or whose tree has gone, from re-requesting forever. Not while rows may
+    /// have moved (issue #7047).
     /// </summary>
     internal const int MaxDivisionWatchdogRequests = 12;
 
@@ -290,6 +292,17 @@ internal sealed partial class BPlusLeafGrain
         }
     }
 
+    /// <summary>
+    /// A division has begun and is not over by the stored row, and until then this leaf keeps its part of the log
+    /// (issue #7047). Has it go on if nothing else does: whoever wants a snapshot or the log calls this. The watchdog then
+    /// asks without an end, with a growing pause, also with <see cref="LatticeOptions.AsyncLeafSplitCompletion"/> off.
+    /// </summary>
+    private void HaveDivisionGoOn()
+    {
+        if (_divisionWatchdog is null)
+            TryArmDivisionWatchdog(TimeSpan.Zero);
+    }
+
     private bool HasDivisionWork(ResolvedLatticeOptions options)
         => NeedsSplitRecovery || IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes);
 
@@ -345,10 +358,19 @@ internal sealed partial class BPlusLeafGrain
                 return;
             }
 
+            if (_rowsMayBeAway && !NeedsSplitRecovery && state.State.TreeId is not null)
+            {
+                // In memory the division is over, but that has not been stored.
+                _divisionWatchdogRequests++;
+                rearm = true;
+                await PersistAsync();
+                rearm = false;
+            }
+
             var options = await GetOptionsAsync();
             if (!HasDivisionWork(options)
                 || state.State.TreeId is null
-                || (!_divisionWaits
+                || (!_divisionWaits && !_rowsMayBeAway
                     && (!options.AsyncLeafSplitCompletion || _divisionWatchdogRequests >= MaxDivisionWatchdogRequests)))
             {
                 // Done, or left to the next write, which requests it afresh.

@@ -2913,6 +2913,14 @@ internal sealed partial class BPlusLeafGrain
     private bool _starvationDriveInFlight;
 
     /// <summary>
+    /// Stops the drive under way. A row that has left for the new leaf would come back here with its record, and hide what is
+    /// written there until the division ends (issue #7047). Null for a read that a delete waits for.
+    /// </summary>
+    private CancellationTokenSource? _driveToStop;
+
+    private void StopDriveBeforeRowsLeave() => _driveToStop?.Cancel();
+
+    /// <summary>
     /// The stale-projection verdict a starvation drive on this activation last
     /// reached, or <see langword="null"/> when no drive has found the projection
     /// stale (issue #3450).
@@ -3719,6 +3727,13 @@ internal sealed partial class BPlusLeafGrain
             return LeafStarvationDriveOutcome.AlreadyDriving;
         }
 
+        // Nor beside a division that may have rows away. It has to end first, and holds the log until then.
+        if (_rowsMayBeAway && !readCap.ReadsAboveGap)
+        {
+            HaveDivisionGoOn();
+            return LeafStarvationDriveOutcome.AlreadyDriving;
+        }
+
         _starvationDriveInFlight = true;
         _lastStaleReplayPartition = -1;
 
@@ -3736,6 +3751,7 @@ internal sealed partial class BPlusLeafGrain
         var checkpointAtStart = SumCheckpointOffsets(partitionCount, persistedOnly: false);
         var persistedCheckpointAtStart = SumCheckpointOffsets(partitionCount, persistedOnly: true);
         var driveCts = new CancellationTokenSource(budget);
+        _driveToStop = readCap.ReadsAboveGap ? null : driveCts;
         SemaphoreSlim? replayPermit = null;
         Task<LeafStarvationDriveOutcome>? driveTask = null;
         try
@@ -3792,6 +3808,10 @@ internal sealed partial class BPlusLeafGrain
             // and it is safe because replay application is idempotent.
             driveTask = DriveStarvedCheckpointCoreAsync(partitionCount, origin, readCap, driveCts.Token);
             return await driveTask.WaitAsync(driveCts.Token);
+        }
+        catch (OperationCanceledException) when (driveCts.IsCancellationRequested && _rowsMayBeAway && _driveToStop is not null)
+        {
+            return LeafStarvationDriveOutcome.AlreadyDriving;
         }
         catch (OperationCanceledException) when (driveCts.IsCancellationRequested)
         {
@@ -3917,6 +3937,7 @@ internal sealed partial class BPlusLeafGrain
                 }
             }
             _starvationDriveInFlight = false;
+            _driveToStop = null;
 
             // Disposing the source while detached work can still read its token
             // would fault that work on its next registration, so disposal

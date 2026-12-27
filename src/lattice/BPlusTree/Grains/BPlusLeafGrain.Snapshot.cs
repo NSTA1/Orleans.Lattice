@@ -1930,7 +1930,12 @@ internal sealed partial class BPlusLeafGrain
             // before the deadline would leave a half-migrated split behind; the
             // next activation re-enters this seam and divides then.
             // It also has a broken-off division go on, and that can throw.
-            _snapshotOwed |= _rowsMayBeAway;
+            if (_rowsMayBeAway)
+            {
+                _snapshotOwed = true;
+                HaveDivisionGoOn();
+            }
+
             if (coverageOverride is null && !_comparesItsEnd && !cancellationToken.IsCancellationRequested)
             {
                 await TrySplitForByteOverflowAsync(resolved.MaxLeafKeys, resolved.MaxLeafBytes);
@@ -2261,6 +2266,7 @@ internal sealed partial class BPlusLeafGrain
             LetWitnessesBeStored(witnessesHeldBack);
             _handOnsStored = Math.Max(_handOnsStored, handOnsHeld);
             _snapshotKeptRevision++;
+            _snapshotOwed = false;
             captureSucceeded = true;
             if (_storeKeepsUnappliedReplayRecords != true
                 && (unappliedRecords.Length > 0 || HasReplayWorkAwaitingSnapshot))
@@ -3420,10 +3426,7 @@ internal sealed partial class BPlusLeafGrain
         // backed off rather than thrown out of this callback (issue #3575).
         var starvationPartitionCount = Math.Max(1, resolved.WalPartitions);
         if (_snapshotOwed && !_rowsMayBeAway)
-        {
-            _snapshotOwed = false;
             await TryCaptureSnapshotForAdvisoryAsync();
-        }
 
         RearmHintCapture();
 

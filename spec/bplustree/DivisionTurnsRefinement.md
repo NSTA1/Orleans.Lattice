@@ -118,7 +118,8 @@ arrive without end.
   write, snapshot capture or activation surfaces the division again. Until then turns
   that are not reads can run beside it. With a request outstanding the watchdog
   repeats the link, which is what `DivisionEventuallyCompletes` states. With
-  asynchronous completion off the watchdog makes no request.
+  asynchronous completion off the watchdog makes no request, except for a division
+  that has moved rows once the leaf's log is wanted (#7047).
   Production symbols: `BPlusLeafGrain.WatchUnreportedDivision`,
   `BPlusLeafGrain.RecoverSplitForWriteAsync`,
   `BPlusLeafGrain.RequestDivisionOnActivation`.
@@ -133,7 +134,8 @@ arrive without end.
 - **The watchdog gives up on a division that keeps failing.** The model's watchdog
   repeats for ever. Production stops after a fixed number of requests and leaves the
   leaf to its next write. A refusal for want of room does not count towards that
-  number, so a busy shard root alone never reaches it.
+  number, so a busy shard root alone never reaches it. Nor does it stop while rows
+  may have moved and the leaf's stored row does not say that the division is over.
   Production symbols: `BPlusLeafGrain.MaxDivisionWatchdogRequests`,
   `BPlusLeafGrain.RunDivisionWatchdogAsync`.
 - **A division that waits for undecided prepares.** A leaf also declines to divide while

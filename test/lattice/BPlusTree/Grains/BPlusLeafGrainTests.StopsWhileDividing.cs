@@ -111,10 +111,10 @@ public partial class BPlusLeafGrainTests
     /// <summary>
     /// The division cannot store its end, so the new leaf takes calls although the old one still divides by what it has
     /// stored. The key is deleted there and the delete is compacted. Then the old leaf opens again, and what it reads and
-    /// hands over must not bring the key back.
+    /// passes on must not bring the key back.
     /// </summary>
     [Test]
-    public Task A_deleted_key_stays_deleted_when_the_old_leaf_hands_over_what_it_reads(
+    public Task A_deleted_key_stays_deleted_when_the_old_leaf_reads_the_batch_again(
         [Values("new counter", "new value", "new set")] string what,
         [Values] bool byRange,
         [Values(1, 2)] int stops) => OneTurnAtATimeAsync(async () =>
@@ -183,7 +183,7 @@ public partial class BPlusLeafGrainTests
     /// leaf opens, only a call that was already on its way reaches the new one, since the parent does not name it yet.
     /// </summary>
     [Test]
-    public Task A_later_change_does_not_stand_in_for_what_the_old_leaf_hands_over(
+    public Task A_later_change_does_not_stand_in_for_what_the_old_leaf_reads_back(
         [Values("new counter", "new value", "new set")] string what,
         [Values("on the new leaf, before", "after", "by a batch, after", "by a batch, while it divides on")] string later) => OneTurnAtATimeAsync(async () =>
     {
@@ -305,8 +305,9 @@ public partial class BPlusLeafGrainTests
             Assert.That(await shard.PrepareAsync(batch), Is.True);
             var leaf = shard.Leaves.Values.Single();
 
-            // The leaf reads what the new one has logged just before it drops the rows, so a snapshot can claim that.
-            shard.OnHandedOver = async () => await leaf.Grain.DriveStarvedCheckpointAsync();
+            // The leaf reads what the new one has logged just before it drops the rows, so a snapshot can claim that. Only a
+            // read that a delete waits for is made beside a division.
+            shard.OnHandedOver = leaf.Grain.ReadLogForADeleteForTestAsync;
             var failed = false;
 
             // The old leaf can store nothing from the cut on. In memory it gets to the end of its division then, unless no
@@ -511,6 +512,297 @@ public partial class BPlusLeafGrainTests
         }
 
         Assert.That(wasRefused, Is.True);
+    });
+
+    /// <summary>
+    /// A division breaks off after rows have moved, and nobody writes to the leaf any more. It keeps its part of the log
+    /// for as long, so whoever wants a snapshot or the log has the division go on, also after the shard root was out of
+    /// reach for long, and also if it is over but for the stored row.
+    /// </summary>
+    [Test]
+    public Task An_idle_leaf_ends_its_division_once_its_log_is_wanted([Values] bool byTheDrive, [Values] bool onlyItsRow, [Values] bool asyncSplits) => OneTurnAtATimeAsync(async () =>
+    {
+        var brokenOff = 0;
+        for (var (calls, struck) = (0, true); struck; calls++)
+        {
+            var shard = new StoryShard(maxLeafKeys: 6) { AsyncSplits = asyncSplits };
+            await shard.OpenRootAsync();
+            foreach (var key in new[] { "a10", "a20", "a30", "a40", "z10", "z20" })
+                await shard.Root.SetAsync(key, Encoding.UTF8.GetBytes(key));
+            var leaf = shard.Leaves.Values.Single();
+            // A leaf that has no position in the log would read that before it divides, and a timer would have to start that.
+            await leaf.Grain.DriveStarvedCheckpointAsync();
+            var failed = false;
+            void Fail()
+            {
+                failed = leaf.FailRowWrites = true;
+                if (!onlyItsRow)
+                    shard.Cut(0, Fail);
+            }
+
+            shard.Cut(calls, Fail);
+            try
+            {
+                for (var more = 0; more < 4 && leaf.Row.HighKeyExclusive is null; more++)
+                    await shard.Root.SetAsync($"a0{more}", [5]);
+            }
+            catch (IOException)
+            {
+            }
+
+            struck = failed;
+            shard.Heal();
+            leaf.FailRowWrites = false;
+            if (leaf.Row is not { SplitInFlight: true, NextSibling: not null })
+                continue;
+            brokenOff++;
+            var logged = shard.Wal.Select(static wal => wal.NewestOffset).ToArray();
+            var stored = leaf.Stored;
+            shard.IsRootSilent = true;
+            await WantAsync();
+            for (var turn = 0; turn < BPlusLeafGrain.MaxDivisionWatchdogRequests + 3 && leaf.Row.SplitInFlight; turn++)
+                await ArmedDivisionWatchdog(leaf)!.Turn(CancellationToken.None);
+
+            shard.IsRootSilent = false;
+            await TestPoll.UntilAsync(async () =>
+            {
+                if (ArmedDivisionWatchdog(leaf) is { } armed)
+                    await armed.Turn(CancellationToken.None);
+                return leaf.Row is { SplitInFlight: false, UnlinkedSplitSiblingId: null };
+            }, "the division to end");
+            await leaf.Grain.OnCoverageLagTimerTickAsync(CancellationToken.None);
+            Assert.That(byTheDrive || !ReferenceEquals(leaf.Stored, stored), Is.True, $"cut after {calls} calls: the snapshot was owed");
+            await leaf.Grain.DriveStarvedCheckpointAsync();
+
+            Assert.That(leaf.Stored, Is.Not.SameAs(stored), $"cut after {calls} calls");
+            var id = shard.Leaves.Single(known => known.Value == leaf).Key;
+            Assert.That(shard.Pins[id].Zip(logged).All(static p => p.First >= p.Second), Is.True, $"cut after {calls} calls: {string.Join(',', shard.Pins[id])} of {string.Join(',', logged)}");
+
+            async Task WantAsync()
+            {
+                try
+                {
+                    if (byTheDrive)
+                        await leaf.Grain.DriveStarvedCheckpointAsync();
+                    else
+                        await leaf.Grain.CaptureSnapshotAsync();
+                }
+                catch (IOException)
+                {
+                    // It has the division go on itself, and does not reach the shard root.
+                }
+            }
+        }
+
+        Assert.That(brokenOff, Is.GreaterThan(1));
+    });
+
+    /// <summary>
+    /// The division is over in the leaf's memory, but neither its last row write nor the one after the shard root has linked
+    /// the new leaf was stored. Nothing is left to do for the division then, and nobody writes to the leaf. It stores its row
+    /// all the same once its log is wanted.
+    /// </summary>
+    [Test]
+    public Task A_division_that_is_over_but_not_stored_is_stored_once_the_log_is_wanted() => OneTurnAtATimeAsync(async () =>
+    {
+        var overInMemory = 0;
+        for (var (calls, struck) = (0, true); struck; calls++)
+        {
+            var shard = new StoryShard(maxLeafKeys: 6) { AsyncSplits = true };
+            await shard.OpenRootAsync();
+            foreach (var key in new[] { "a10", "a20", "a30", "a40", "z10", "z20" })
+                await shard.Root.SetAsync(key, Encoding.UTF8.GetBytes(key));
+            var leaf = shard.Leaves.Values.Single();
+            await leaf.Grain.DriveStarvedCheckpointAsync();
+
+            // The first division makes the parent node, and tells the leaf of it. The second one stores the leaf's row no more
+            // than it has to.
+            await shard.Root.SetAsync("z30", [5]);
+            await TestPoll.UntilAsync(() => leaf.Row is { HighKeyExclusive: not null, SplitInFlight: false, UnlinkedSplitSiblingId: null }, "the first division to end");
+            var high = leaf.Row.HighKeyExclusive;
+            var failed = false;
+            shard.Cut(calls, () => failed = leaf.FailRowWrites = true);
+            try
+            {
+                for (var more = 0; more < 8 && leaf.Row.HighKeyExclusive == high; more++)
+                    await shard.Root.SetAsync($"a0{more}", [5]);
+            }
+            catch (IOException)
+            {
+            }
+
+            struck = failed;
+            shard.Heal();
+            var held = leaf.State.State;
+            if (!leaf.Row.SplitInFlight || held.SplitInFlight)
+                continue;
+            overInMemory++;
+            var id = shard.Leaves.Single(known => known.Value == leaf).Key;
+            await shard.Root.RequestLeafDivisionAsync(id, requestedByWrite: false);
+            await TestPoll.UntilAsync(() => held.UnlinkedSplitSiblingId is null, "the shard root to link the new leaf");
+            Assert.That(leaf.Row.SplitInFlight, Is.True, "precondition: the leaf could not store that");
+            leaf.FailRowWrites = false;
+
+            await leaf.Grain.DriveStarvedCheckpointAsync();
+            await ArmedDivisionWatchdog(leaf)!.Turn(CancellationToken.None);
+            Assert.That(leaf.Row.SplitInFlight, Is.False, $"cut after {calls} calls");
+        }
+
+        Assert.That(overInMemory, Is.GreaterThan(0));
+    });
+
+    /// <summary>
+    /// A batch has ended for its key, but that is not in the log yet, and the leaf begins to divide: the new leaf is told at its
+    /// birth that the batch has ended. The old leaf stops, and the registry does not answer while it opens again. It must not
+    /// go on without the batch's value then, because the new leaf would not take that later.
+    /// </summary>
+    [Test]
+    public Task A_batchs_value_survives_a_registry_that_is_silent_while_the_leaf_opens(
+        [Values("new counter", "new set", "new value", "known counter", "known value", "delete")] string what) => OneTurnAtATimeAsync(async () =>
+    {
+        var stops = 0;
+        for (var (calls, struck) = (0, true); struck; calls++)
+        {
+            var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1) };
+            await shard.OpenRootAsync();
+            foreach (var key in new[] { "a10", "a20", "a30", "a40", "z10", "z20" })
+                await shard.Root.SetAsync(key, Encoding.UTF8.GetBytes(key));
+            var (batch, right) = await StageAsync(shard, what);
+            Assert.That(await shard.PrepareAsync(batch), Is.True);
+            await shard.DecideAsync(batch, committed: true);
+            await shard.EndAsync(batch, logs: false);
+            var leaf = shard.Leaves.Values.Single();
+            var stopped = false;
+            void Stop()
+            {
+                stopped = true;
+                leaf.Crash();
+                shard.Cut(0, Stop);
+            }
+
+            shard.Cut(calls, Stop);
+            await WriteOnAsync(0);
+            struck = stopped;
+            shard.Heal();
+            if (!leaf.IsGone)
+                break;
+            stops++;
+
+            shard.IsRegistrySilent = true;
+            await ReadAsync(mayRefuse: true);
+            await WriteOnAsync(4);
+            await ReadAsync(mayRefuse: true);
+            shard.IsRegistrySilent = false;
+            await shard.EndAsync(batch, logs: true);
+            await ReadAsync(mayRefuse: false);
+            await WriteOnAsync(8);
+            await ReadAsync(mayRefuse: false);
+            foreach (var each in shard.Leaves.Values.ToArray())
+            {
+                each.Crash();
+                await shard.ReopenAsync(each);
+            }
+
+            await ReadAsync(mayRefuse: false);
+
+            async Task ReadAsync(bool mayRefuse)
+            {
+                try
+                {
+                    Assert.That(await HeldAsync(shard, what), Is.EqualTo(right), $"stopped after {calls} calls");
+                }
+                catch (Exception ex) when (mayRefuse && ex is LatticeTransactionOutcomeUnavailableException or IOException)
+                {
+                }
+            }
+
+            async Task WriteOnAsync(int from)
+            {
+                try
+                {
+                    for (var more = from; more < from + 4; more++)
+                        await shard.Root.SetAsync($"a0{more}", [5]);
+                }
+                catch (Exception ex) when (ex is LatticeTransactionOutcomeUnavailableException or IOException)
+                {
+                }
+            }
+        }
+
+        Assert.That(stops, Is.GreaterThan(3));
+    });
+
+    /// <summary>
+    /// The row has moved, and the leaf that had it reads the log for its position, begun before the division or after it.
+    /// The new leaf has a newer value then, and a read must not find the older one where it was.
+    /// </summary>
+    [Test]
+    public Task A_read_of_the_log_brings_no_row_back_that_has_moved([Values] bool begunBefore) => OneTurnAtATimeAsync(async () =>
+    {
+        var wasAway = false;
+        for (var (calls, struck) = (0, true); struck; calls++)
+        {
+            var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1), AsyncSplits = false };
+            await shard.OpenRootAsync();
+            foreach (var key in new[] { "a10", "a20", "a30", "a40", "z20" })
+                await shard.Root.SetAsync(key, Encoding.UTF8.GetBytes(key));
+            var leaf = shard.Leaves.Values.Single();
+            await leaf.Grain.DriveStarvedCheckpointAsync();
+            await shard.Root.SetAsync(KeyThatMoves, [1]);
+            Task? drive = null;
+            var hold = new TaskCompletionSource();
+            if (begunBefore)
+                Drive();
+
+            var failed = false;
+            void Fail()
+            {
+                failed = true;
+                shard.Cut(0, Fail);
+            }
+
+            shard.Cut(calls, Fail);
+            try
+            {
+                for (var more = 0; more < 4 && leaf.Row.HighKeyExclusive is null; more++)
+                    await shard.Root.SetAsync($"a0{more}", [5]);
+            }
+            catch (IOException)
+            {
+            }
+
+            struck = failed;
+            shard.Heal();
+            var newLeaf = shard.Leaves.Values.FirstOrDefault(other => other != leaf);
+            if (newLeaf is not null && !leaf.Grain.EntriesForTest.ContainsKey(KeyThatMoves) && leaf.Row.SplitInFlight)
+            {
+                wasAway = true;
+                if (!begunBefore)
+                    Drive();
+                await newLeaf.Grain.SetAsync(KeyThatMoves, [9]);
+                hold.SetResult();
+                await drive!;
+                Assert.That(leaf.Grain.EntriesForTest.ContainsKey(KeyThatMoves), Is.False, $"cut after {calls} calls");
+                Assert.That((await leaf.Grain.GetAsync(KeyThatMoves))![0], Is.EqualTo(9), $"cut after {calls} calls");
+                Assert.That((await shard.Root.GetAsync(KeyThatMoves))![0], Is.EqualTo(9), $"cut after {calls} calls");
+            }
+
+            hold.TrySetResult();
+            if (drive is not null)
+                await drive;
+
+            // It has read the log, and waits before it does anything with that.
+            void Drive()
+            {
+                foreach (var wal in shard.Wal)
+                    wal.OnRead = () => hold.Task;
+                drive = leaf.Grain.DriveStarvedCheckpointAsync();
+                foreach (var wal in shard.Wal)
+                    wal.OnRead = null;
+            }
+        }
+
+        Assert.That(wasAway, Is.True);
     });
 
     /// <summary>The batch's one key, and what it has to hold once the batch has committed.</summary>

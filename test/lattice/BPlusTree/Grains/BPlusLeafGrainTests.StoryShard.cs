@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using Castle.DynamicProxy;
 using Microsoft.Extensions.DependencyInjection;
@@ -80,6 +81,9 @@ public partial class BPlusLeafGrainTests
 
         /// <summary>Whether the shard root leaves the calls of leaves unanswered.</summary>
         internal bool IsRootSilent { get; set; }
+
+        /// <summary>Whether the registry leaves the questions of leaves unanswered.</summary>
+        internal bool IsRegistrySilent { get; set; }
         internal int NodeCount => _nodes.Count;
 
         /// <summary>The shard root's own writer, for the ends of batches.</summary>
@@ -97,6 +101,9 @@ public partial class BPlusLeafGrainTests
         internal Func<LeafSnapshotSaveOutcome> OnSave { get; init; } = static () => LeafSnapshotSaveOutcome.Kept;
         internal Func<TimeSpan> RowInterval { get; init; } = static () => TimeSpan.Zero;
         internal int Cap { get; init; } = LatticeOptions.DefaultMaxDurableUnresolvedReplayWork;
+
+        /// <summary>When set, leaves can arm timers, and divide beside a write or not as this says.</summary>
+        internal bool? AsyncSplits { get; init; }
 
         internal StoryShard(int maxLeafKeys)
         {
@@ -155,12 +162,15 @@ public partial class BPlusLeafGrainTests
         /// <summary>A stopped activation (<paramref name="isGone"/>) reaches nobody any more.</summary>
         private void Connect(IGrainFactory factory, Func<bool>? isGone = null)
         {
+            var registry = isGone is null ? Registry
+                : StoryReference.To<ITxRegistryGrain>(GrainId.Create("tx-registry", MaterialiserTreeId), (method, args) =>
+                    IsRegistrySilent ? Failed(method.ReturnType) : method.Invoke(Registry, BindingFlags.DoNotWrapExceptions, null, args, null));
             factory.GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>()).Returns(call => From(LeafReference(call.ArgAt<GrainId>(0))));
             factory.GetGrain<IBPlusLeafGrain>(Arg.Any<Guid>()).Returns(call => From(LeafReference(GrainId.Create("leaf", call.ArgAt<Guid>(0).ToString("N")))));
             factory.GetGrain<IBPlusInternalGrain>(Arg.Any<GrainId>()).Returns(call => From(NodeReference(call.ArgAt<GrainId>(0))));
             factory.GetGrain<IBPlusInternalGrain>(Arg.Any<Guid>()).Returns(call => From(NodeReference(GrainId.Create("node", call.ArgAt<Guid>(0).ToString("N")))));
             factory.GetGrain<IShardRootGrain>(Arg.Any<string>()).Returns(_ => From(_rootReference));
-            factory.GetGrain<ITxRegistryGrain>(Arg.Any<string>()).Returns(Registry);
+            factory.GetGrain<ITxRegistryGrain>(Arg.Any<string>()).Returns(registry);
             factory.GetGrain<ILeafCacheGrain>(Arg.Any<string>()).Returns(call => CacheReference(call.ArgAt<string>(0)));
 
             T From<T>(T called) where T : class => isGone is null ? called
@@ -180,9 +190,22 @@ public partial class BPlusLeafGrainTests
             var factory = Substitute.For<IGrainFactory>();
             var options = TestOptionsResolver.Create(new LatticeOptions { WalPartitions = Wal.Length }, _maxLeafKeys, maxInternalChildren: 4, shardCount: 1, factory: factory);
             Connect(factory);
-            var cache = new LeafCacheGrain(context, factory, monitor, options, TestOriginClusterIdResolver.Default());
-            var opening = ((IGrainBase)cache).OnActivateAsync(CancellationToken.None);
-            return _caches[leaf] = StoryReference.To<ILeafCacheGrain>(context.GrainId, (method, args) => Call(method, args, () => cache, opening));
+            LeafCacheGrain cache;
+            Task opening;
+            Open();
+            return _caches[leaf] = StoryReference.To<ILeafCacheGrain>(context.GrainId, (method, args) =>
+            {
+                if (opening.IsFaulted)
+                    Open();
+                return Call(method, args, () => cache, opening);
+            });
+
+            [MemberNotNull(nameof(cache), nameof(opening))]
+            void Open()
+            {
+                cache = new LeafCacheGrain(context, factory, monitor, options, TestOriginClusterIdResolver.Default());
+                opening = ((IGrainBase)cache).OnActivateAsync(CancellationToken.None);
+            }
         }
 
         private IBPlusLeafGrain LeafReference(GrainId id) => _leafReferences.TryGetValue(id, out var known) ? known
@@ -191,7 +214,7 @@ public partial class BPlusLeafGrainTests
                 if (method.Name == nameof(IBPlusLeafGrain.InitializeSiblingAsync) && ((SiblingInitialization)args[0]!).WalHeadsAtBirth is { } heads)
                     RaisePins(id, (long[])heads.Clone());
                 var leaf = LeafOf(id);
-                if (leaf.IsGone)
+                if (leaf.IsGone || _openings[id].IsFaulted)
                     _openings[id] = leaf.ActivateAsync();
                 return Call(method, args, () =>
                 {
@@ -277,6 +300,8 @@ public partial class BPlusLeafGrainTests
                 PersistInterval = RowInterval(),
                 Connect = Connect,
                 HasNoRow = true,
+                Timers = AsyncSplits is null ? null : [],
+                AsyncSplits = AsyncSplits ?? true,
             };
             Leaves[id] = leaf;
             leaf.OnSave = _ => OnSave();

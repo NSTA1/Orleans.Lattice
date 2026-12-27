@@ -1559,7 +1559,8 @@ internal sealed partial class BPlusLeafGrain
     /// exists to clear. The containment covers only the resolution: a fault from
     /// the <see cref="ApplyTxCommit"/> / <see cref="ApplyTxAbort"/> effect is a
     /// genuine projection-correctness failure and still propagates, and
-    /// cooperative cancellation is never swallowed.
+    /// cooperative cancellation is never swallowed. One case is not contained:
+    /// <see cref="MayLoseUnansweredValueAsync"/>.
     /// </para>
     /// </summary>
     private async Task SelfTerminaliseResolvedPreparesAsync(CancellationToken cancellationToken)
@@ -1614,6 +1615,8 @@ internal sealed partial class BPlusLeafGrain
                         state.State.TreeId);
                 }
 
+                if (await MayLoseUnansweredValueAsync(txid))
+                    throw LatticeTransactionOutcomeUnavailableException.Create(state.State.TreeId ?? string.Empty, key: null, 1, [txid], ex);
                 continue;
             }
 
@@ -1628,6 +1631,22 @@ internal sealed partial class BPlusLeafGrain
                     break;
             }
         }
+    }
+
+    /// <summary>
+    /// Whether this leaf opens with a prepare of a batch that has ended here before, or may have: it has the note of that, or
+    /// it is in the middle of a division that moves the key. The value was not stored and is known by the prepare alone. A
+    /// new leaf that is told at its birth of the end passes the value over that comes later, and no row moves for it
+    /// (issue #7047). So the leaf does not open before it knows how the batch has ended.
+    /// </summary>
+    private async ValueTask<bool> MayLoseUnansweredValueAsync(Guid txid)
+    {
+        if (_replayBarrierSatisfied)
+            return false;
+        await EnsureTerminalWitnessHydratedAsync();
+        return _pendingTx?.TryGetValue(txid, out var bucket) == true
+            && bucket.Keys.Any(key => IsTerminalWitnessed(txid, key)
+                || (HasInterruptedSplit && string.CompareOrdinal(key, state.State.SplitKey) >= 0));
     }
 
     /// <summary>
