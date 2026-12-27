@@ -1,0 +1,16 @@
+# Pairs with TypeOK. It shows that the states are checked against their domain.
+MODULE: LeafIsInNoState
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a leaf that has stopped is in a state that does not exist
+PERTURBS: Crash
+
+--- FIND
+    /\ here' = 0 /\ aside' = 0
+    /\ moved' = FALSE
+    /\ UNCHANGED <<kind, first, twin, end, stored, owner, taken>>
+--- REPLACE
+    /\ here' = 9 /\ aside' = 0 \* MUTATION
+    /\ moved' = FALSE
+    /\ UNCHANGED <<kind, first, twin, end, stored, owner, taken>>
+--- END

@@ -47,6 +47,27 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// The clean-up asks the shard root first. A leaf that has just opened starts it on a timer, and a scan or a count can
+    /// come while it waits for the answer.
+    /// </summary>
+    [Test]
+    public async Task Read_beside_a_running_clean_up_waits_for_it([Values("count", "keys", "entries", "copy")] string read)
+    {
+        var leaf = await LeafWithRowsAboveItsRangeAsync();
+        leaf.State.State.NextLeafBegan = "";
+        var answer = new TaskCompletionSource<ShardSamplingStatus>(TaskCreationOptions.RunContinuationsAsynchronously);
+        leaf.ShardRoot.GetSamplingStatusAsync().Returns(answer.Task);
+        var cleansUp = leaf.Grain.GetLiveRawEntriesAndNextSiblingAsync();
+
+        var beside = KeysReadAsync(leaf, read);
+        answer.SetResult(new ShardSamplingStatus());
+
+        Assert.That(await beside, Has.Length.EqualTo(3), "only the leaf's own keys");
+        await cleansUp;
+        await leaf.ShardRoot.Received(1).GetSamplingStatusAsync();
+    }
+
+    /// <summary>
     /// The shard root waits for a leaf it has asked to divide or to read, so it must answer meanwhile.
     /// </summary>
     [Test]
@@ -54,7 +75,7 @@ public partial class BPlusLeafGrainTests
     {
         var leaf = await LeafWithRowsAboveItsRangeAsync();
         leaf.ShardRoot.ClearReceivedCalls();
-        leaf.State.State.HighKeyExclusive = "z";
+        (leaf.State.State.HighKeyExclusive, leaf.State.State.NextLeafBegan) = ("z", "");
         await leaf.Grain.GetLiveRawEntriesAndNextSiblingAsync();
         await leaf.ShardRoot.DidNotReceive().GetSamplingStatusAsync();
 

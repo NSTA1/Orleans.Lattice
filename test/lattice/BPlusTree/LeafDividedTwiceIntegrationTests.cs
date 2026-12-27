@@ -27,6 +27,7 @@ public sealed class LeafDividedTwiceIntegrationTests
     private const int MaxLeafKeys = 16;
     private static readonly InMemoryWalStorageProvider SharedWal = new();
     private static readonly ConcurrentDictionary<GrainId, Action<LeafNodeState>> s_rowEdits = new();
+    private static readonly ConcurrentDictionary<GrainId, int> s_openings = new();
     private static readonly ConcurrentDictionary<Guid, LeafSnapshotBlob> s_lastSnapshots = new();
     private static readonly ConcurrentDictionary<Guid, LeafSnapshotBlob> s_snapshotRows = new();
     private TestCluster _cluster = null!;
@@ -61,6 +62,10 @@ public sealed class LeafDividedTwiceIntegrationTests
         Compact,
         Copy,
         Resize,
+        DeleteAndResize,
+        DeleteRange,
+        DeleteRangeWhere,
+        DeleteRangeWithKey,
     }
 
     [OneTimeSetUp]
@@ -124,13 +129,48 @@ public sealed class LeafDividedTwiceIntegrationTests
     public Task Tree_with_an_empty_twin_leaf_keeps_every_key([Values] Stray stray, [Values] Use use) =>
         AssertKeepsEveryKeyAsync(Second.SameKey, stray, use);
 
-    /// <summary>The other shape. After the leaf that divided has opened again, scans of it can still miss keys.</summary>
+    /// <summary>The other shape: the leaf that divided claims keys of the last one, and has old rows of them once it has opened again (issue #7087).</summary>
     [TestCase(Stray.InTheSnapshots, Use.Read)]
     [TestCase(Stray.InTheSnapshots, Use.Copy)]
     [TestCase(Stray.InTheSnapshots, Use.Resize)]
+    [TestCase(Stray.None, Use.Write)]
+    [TestCase(Stray.None, Use.Compact)]
+    [TestCase(Stray.None, Use.Divide)]
+    [TestCase(Stray.None, Use.Copy)]
+    [TestCase(Stray.None, Use.Resize)]
+    [TestCase(Stray.None, Use.DeleteAndResize)]
+    [TestCase(Stray.None, Use.DeleteRange)]
+    [TestCase(Stray.None, Use.DeleteRangeWhere)]
+    [TestCase(Stray.None, Use.DeleteRangeWithKey)]
+    [TestCase(Stray.InTheSnapshots, Use.Compact)]
+    [TestCase(Stray.InTheSnapshots, Use.Write)]
     [TestCase(Stray.BehindALaterDivision, Use.Read)]
     public Task Tree_whose_twin_leaf_begins_at_a_higher_key_keeps_every_key(Stray stray, Use use) =>
         AssertKeepsEveryKeyAsync(Second.HigherKey, stray, use);
+
+    /// <summary>
+    /// Before a leaf answers a count it asks its next leaf where that begins (issue #7087). Each of these waits for its
+    /// answer while the one it has asked waits for its own, so an answer that had to wait for that would never come.
+    /// </summary>
+    [Test]
+    public async Task Leaves_that_are_counted_together_answer_each_other_at_once()
+    {
+        var (_, tree, shard) = await NewTreeAsync(partitions: 1);
+        for (var i = 0; i < 60; i++)
+            await tree.SetAsync(Key(i), Value(i));
+        await TestPoll.UntilAsync(async () => (await LeafChainTiling.FindBreaksAsync(_cluster.Client, shard)).Count == 0, "the divisions to link", timeout: TimeSpan.FromSeconds(30));
+        var chain = await ChainAsync(shard);
+        Assert.That(chain, Has.Count.GreaterThanOrEqualTo(4), "precondition: three leaves in a row ask, and one more answers");
+        foreach (var leaf in chain)
+            s_rowEdits[leaf] = static row => row.NextLeafBegan = null;
+
+        HoldFilter.HoldQuestions(chain.Take(3));
+        await ReopenAsync([.. chain]);
+        var reads = Task.WhenAll(chain.Select(leaf => Leaf(leaf).CountAsync()));
+        await HoldFilter.ThreeAnswers.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.That((await reads.WaitAsync(TimeSpan.FromSeconds(30))).Sum(), Is.EqualTo(60));
+    }
 
     private async Task AssertKeepsEveryKeyAsync(Second second, Stray stray, Use use)
     {
@@ -235,7 +275,10 @@ public sealed class LeafDividedTwiceIntegrationTests
 
         Assert.That(await Leaf(emptyId).GetReclaimProbeAsync(), Has.Property("HighKeyExclusive").EqualTo(first), "precondition: the empty range");
         Assert.That(await Leaf(oldId).GetNextSiblingAsync(), Is.EqualTo(emptyId), "precondition: the chain");
-        var state = await DescribeAsync(shard);
+
+        // The first scan or count corrects a leaf that claims keys of the last one. What is tested has to meet it before that.
+        var walksFirst = second == Second.SameKey || use == Use.Read;
+        var state = walksFirst ? await DescribeAsync(shard) : "";
 
         var wrong = new List<string>();
         Assert.That((await _cluster.Client.GetGrain<IBPlusInternalGrain>(parent.NodeId).RouteWithMetadataAsync("k38c")).ChildId, stray == Stray.BehindALaterDivision ? Is.Not.EqualTo(emptyId) : Is.EqualTo(emptyId), "precondition: where the parent sends the counter");
@@ -249,12 +292,31 @@ public sealed class LeafDividedTwiceIntegrationTests
             Assert.That((await Leaf(emptyId).GetReclaimProbeAsync()).LiveRowCount, Is.Zero, "opened once more");
         }
 
-        await CheckAsync(tree, "opened", plain, counters, wrong);
+        if (walksFirst)
+            await CheckAsync(tree, "opened", plain, counters, wrong);
+        else if (use is Use.Copy or Use.Resize or Use.DeleteAndResize or Use.DeleteRange or Use.DeleteRangeWhere or Use.DeleteRangeWithKey)
+            await WriteAsync();
+
+        // Both keys go to the last leaf. The one that divided reads them from the log as well when it opens.
+        var (late, afterLate) = ($"{first}x", plain.Keys.First(key => string.CompareOrdinal(key, first) > 0));
+        if (use is not (Use.Read or Use.Compact or Use.Divide))
+        {
+            await tree.SetAsync(late, Encoding.UTF8.GetBytes(plain[late] = "{\"n\":1}"));
+            await tree.SetAsync(afterLate, Encoding.UTF8.GetBytes(plain[afterLate] = "end"));
+            await ReopenAsync([.. await ChainAsync(shard)]);
+            if (!walksFirst)
+                Assert.That((await Leaf(oldId).GetAsync(afterLate) is not null, (await Leaf(oldId).GetKeyRangeAndNextSiblingAsync()).KeyRange.HighKeyExclusive), Is.EqualTo((true, picked)), "precondition: the leaf that divided has the key and claims it");
+
+            // Opened only after a delete, the last leaf would read that from the log.
+            Assert.That(await tree.GetAsync(late), Is.Not.Null, "precondition: the last leaf is open and has the key");
+        }
+
         switch (use)
         {
             case Use.Write:
                 await WriteAsync();
-                await CheckAsync(tree, "written", plain, counters, wrong);
+                if (walksFirst)
+                    await CheckAsync(tree, "written", plain, counters, wrong);
                 await ReopenAsync([.. await ChainAsync(shard)]);
                 await CheckAsync(tree, "written and opened again", plain, counters, wrong);
                 break;
@@ -288,6 +350,33 @@ public sealed class LeafDividedTwiceIntegrationTests
                 await ReopenAsync([.. await ChainAsync(shard)]);
                 await CheckAsync(tree, "copied and opened again", plain, counters, wrong);
                 break;
+            case Use.DeleteRange:
+            case Use.DeleteRangeWhere:
+            case Use.DeleteRangeWithKey:
+                var (from, to) = (Key(29), afterLate);
+                int deleted;
+                if (use == Use.DeleteRangeWhere)
+                {
+                    deleted = await tree.DeleteRangeWherePredicateAsync(LatticePredicateTranslator.Translate<Row>(row => row.n == 1), from, to);
+                }
+                else
+                {
+                    using var once = use == Use.DeleteRangeWithKey ? LatticeIdempotencyContext.With(LatticeIdempotencyKey.Fresh()) : null;
+                    deleted = await tree.DeleteRangeAsync(from, to);
+                }
+
+                bool Deletes(string key) => use == Use.DeleteRangeWhere ? key == late : string.CompareOrdinal(key, from) >= 0 && string.CompareOrdinal(key, to) < 0;
+                var expected = plain.Keys.Concat(counters.Keys).Where(Deletes).ToList();
+                foreach (var key in expected)
+                    _ = plain.Remove(key) || counters.Remove(key);
+                if (deleted != expected.Count)
+                    wrong.Add($"deleted {deleted}, {expected.Count} is right");
+                await CheckAsync(tree, "deleted a range", plain, counters, wrong);
+                break;
+            case Use.DeleteAndResize:
+                await tree.DeleteAsync(late);
+                plain.Remove(late);
+                goto case Use.Resize;
             case Use.Resize:
                 await tree.ResizeAsync(32, 32);
                 await TestPoll.UntilAsync(async () => await tree.IsResizeCompleteAsync(), "the resize", timeout: TimeSpan.FromSeconds(60));
@@ -411,11 +500,21 @@ public sealed class LeafDividedTwiceIntegrationTests
     private async Task<long> AmountOnAsync(GrainId leaf, string counter) =>
         ((GCounter)CrdtShape.ForGCounter().DeserializeState((await Leaf(leaf).GetAsync(counter))!)).Value;
 
+    /// <summary>Returns once each leaf has closed. Something may have opened it again already.</summary>
     private async Task ReopenAsync(params GrainId[] leaves)
     {
+        var management = _cluster.Client.GetGrain<IManagementGrain>(0);
+        var opened = leaves.Select(static leaf => s_openings.GetValueOrDefault(leaf)).ToArray();
         foreach (var leaf in leaves)
             await Leaf(leaf).ForceDeactivateAsync();
-        await Task.Delay(700);
+        for (var i = 0; i < leaves.Length; i++)
+        {
+            var (leaf, before) = (leaves[i], opened[i]);
+            await TestPoll.UntilAsync(
+                async () => s_openings.GetValueOrDefault(leaf) > before || await management.GetActivationAddress(Leaf(leaf)) is null,
+                $"leaf {leaf} to close",
+                timeout: TimeSpan.FromSeconds(30));
+        }
     }
 
     private sealed class Configurator : ISiloConfigurator
@@ -429,6 +528,8 @@ public sealed class LeafDividedTwiceIntegrationTests
         }
     }
 
+    private sealed record Row(int n);
+
     /// <summary>Changes a leaf's stored row when the leaf next opens, as an older build left it.</summary>
     private sealed class Storage : IGrainStorage
     {
@@ -437,6 +538,8 @@ public sealed class LeafDividedTwiceIntegrationTests
         public async Task ReadStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
         {
             await _inner.ReadStateAsync(stateName, grainId, grainState);
+            if (grainState.State is LeafNodeState)
+                s_openings.AddOrUpdate(grainId, 1, static (_, count) => count + 1);
             if (grainState.State is LeafNodeState row && s_rowEdits.TryRemove(grainId, out var edit))
             {
                 edit(row);
@@ -532,6 +635,28 @@ public sealed class LeafDividedTwiceIntegrationTests
     private sealed class HoldFilter : IOutgoingGrainCallFilter
     {
         internal static volatile bool AnswersForTheEmptyLeaf;
+        private static HashSet<GrainId> s_asking = [];
+        private static int s_asked, s_answered;
+        private static TaskCompletionSource s_allAsk = new(), s_allAnswered = new();
+
+        internal static Task ThreeAnswers => s_allAnswered.Task;
+
+        /// <summary>The first question of each of these leaves goes out only once all of them ask.</summary>
+        internal static void HoldQuestions(IEnumerable<GrainId> leaves)
+        {
+            (s_asked, s_answered) = (0, 0);
+            (s_allAsk, s_allAnswered) = (new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously));
+            Volatile.Write(ref s_asking, [.. leaves]);
+        }
+
+        private static bool TakeQuestion(IOutgoingGrainCallContext context)
+        {
+            if (context.MethodName != nameof(IBPlusLeafGrain.GetKeyRangeAndNextSiblingAsync) || context.SourceId is not { } source)
+                return false;
+            var asking = Volatile.Read(ref s_asking);
+            lock (asking)
+                return asking.Remove(source);
+        }
 
         public async Task Invoke(IOutgoingGrainCallContext context)
         {
@@ -542,7 +667,18 @@ public sealed class LeafDividedTwiceIntegrationTests
                 return;
             }
 
+            if (!TakeQuestion(context))
+            {
+                await context.Invoke();
+                return;
+            }
+
+            if (Interlocked.Increment(ref s_asked) == 3)
+                s_allAsk.TrySetResult();
+            await s_allAsk.Task;
             await context.Invoke();
+            if (Interlocked.Increment(ref s_answered) == 3)
+                s_allAnswered.TrySetResult();
         }
     }
 }

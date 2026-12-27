@@ -119,7 +119,7 @@ matter. So a batch that the snapshot did not see cannot commit before all its sh
 - **An older value beside a newer row that has moved.** A committed value can reach the old leaf after a newer row or delete
   has gone to the new one. Production sends it on to the new leaf (`BPlusLeafGrain.HasLeftDuringDivision`, #7047), which
   keeps the newer one. The model lets no value land there at that moment. In a tree that v10.6.0 has divided twice at
-  different keys, the old leaf does not know that the key has moved (#7087).
+  different keys, the old leaf does not know that the key has moved until a scan, a count or a copy has asked it (#7087).
   Production symbols: `BPlusLeafGrain.HasLeftDuringDivision`.
 - **All shards are locked in one step, and asked in one.** In production the calls go to all shards at the same time. A batch that
   one shard lets in and another refuses has failed there, and has to repeat. A prepare cannot be missed because it moves: it

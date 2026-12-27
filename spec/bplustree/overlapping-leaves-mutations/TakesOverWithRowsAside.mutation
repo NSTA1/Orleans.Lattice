@@ -1,0 +1,13 @@
+# Pairs with TheOwnerIsCurrent. The deleted key is back when the leaf opens again.
+MODULE: TakesOverWithRowsAside
+TARGET: TheOwnerIsCurrent
+CLASS: Invariant
+SUMMARY: a leaf with rows set aside takes over the range they are in
+PERTURBS: TakeNext
+
+--- FIND
+    /\ gone /\ owned = 0
+    /\ aside = 0
+--- REPLACE
+    /\ gone /\ owned = 0 \* MUTATION
+--- END

@@ -4797,6 +4797,7 @@ internal sealed partial class BPlusLeafGrain
             _coldRebuildEntryCheckpoints = null;
             _cacheUnanchored = false;
             _cacheAnchored = true;
+            SetAsideRowsPastTheEnd();
 
             // The reset half of the cold-replay-loop streak (issue #2280). This
             // site is the exact complement of the catch below: the guarded

@@ -830,6 +830,10 @@ internal sealed partial class ShardRootGrain
         if (prevProbe.HighKeyExclusive is not { } prevHigh) return;
         if (currentProbe.LowKeyInclusive is not { } currentLow) return;
 
+        // Not a gap: v10.6.0 had divided the predecessor twice at once, and gave the second new leaf a range that begins
+        // above its end. The predecessor ends where that range ends (issue #7087).
+        if (currentProbe.HighKeyExclusive is { } currentHigh && string.CompareOrdinal(currentLow, currentHigh) > 0) return;
+
         // The healthy invariant is equality. Only a strictly narrower
         // predecessor is a gap; a wider one is the transient overlap a reclaim
         // creates on purpose and repairs itself by retiring the successor.

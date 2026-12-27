@@ -1,0 +1,11 @@
+# Pairs with SoundTreesAreLeftAlone.
+MODULE: SoundLeafIsNarrowed
+TARGET: SoundTreesAreLeftAlone
+CLASS: Invariant
+SUMMARY: a leaf ends lower although its next leaf begins where it ends
+
+--- FIND
+NextBegins == IF kind = "sound" \/ taken THEN "high" ELSE "right"
+--- REPLACE
+NextBegins == "right" \* MUTATION
+--- END
