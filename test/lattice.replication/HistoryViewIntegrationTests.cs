@@ -1,6 +1,8 @@
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.Primitives;
 using Orleans.Lattice.Views;
 using Orleans.TestingHost;
 
@@ -190,7 +192,7 @@ public sealed class HistoryViewIntegrationTests
     }
 
     [Test]
-    public async Task Unconstrained_range_delete_records_marker_and_keeps_prior_revisions()
+    public async Task Range_delete_is_recorded_as_a_delete_of_each_key_it_removed()
     {
         const string tree = "hist-range-src";
         const string view = "hist-range-view";
@@ -204,15 +206,42 @@ public sealed class HistoryViewIntegrationTests
         await source.DeleteRangeAsync("a", "z");
         await DrainToZeroAsync(view);
 
+        // The two original revisions survive: an accumulative view never wipes.
         var rows = await ReadHistoryAsync(view);
+        Assert.That(
+            rows.Select(static row => (row.SourceKey, row.Kind)),
+            Is.EquivalentTo(new[]
+            {
+                ("a", HistoryRowKind.Set), ("b", HistoryRowKind.Set), ("a", HistoryRowKind.Delete), ("b", HistoryRowKind.Delete),
+            }));
+    }
 
-        // The two original Set revisions survive (an accumulative view never wipes)
-        // and a range-tombstone marker is appended.
-        Assert.That(rows.Count(r => r.Kind == HistoryRowKind.Set), Is.EqualTo(2));
-        Assert.That(rows.Count(r => r.Kind == HistoryRowKind.RangeTombstone), Is.EqualTo(1));
-        var marker = rows.Single(r => r.Kind == HistoryRowKind.RangeTombstone);
-        Assert.That(marker.SourceKey, Is.EqualTo("a"));
-        Assert.That(marker.EndKey, Is.EqualTo("z"));
+    /// <summary>v10.6.0 logs an unconstrained range delete without the keys it removed.</summary>
+    [Test]
+    public async Task Range_delete_that_lists_no_keys_is_recorded_as_a_marker_and_keeps_prior_revisions()
+    {
+        const string tree = "hist-old-range-src";
+        const string view = "hist-old-range-view";
+        var source = _cluster.Client.GetGrain<ILattice>(tree);
+        await CreateHistoryViewAsync(tree, view);
+        await source.SetAsync("a", new byte[] { 1 });
+        await source.SetAsync("b", new byte[] { 2 });
+        await DrainToZeroAsync(view);
+
+        await _cluster.Client.GetGrain<IWalShardGrain>($"{tree}/0").AppendAsync(new WalRecord
+        {
+            TreeId = tree,
+            Op = MutationKind.DeleteRange,
+            Key = "a",
+            EndExclusiveKey = "z",
+            Timestamp = new HybridLogicalClock { WallClockTicks = DateTime.UtcNow.Ticks },
+        }, CancellationToken.None);
+        await DrainToZeroAsync(view);
+
+        var rows = await ReadHistoryAsync(view);
+        Assert.That(rows.Count(static row => row.Kind == HistoryRowKind.Set), Is.EqualTo(2));
+        var marker = rows.Single(static row => row.Kind == HistoryRowKind.RangeTombstone);
+        Assert.That((marker.SourceKey, marker.EndKey), Is.EqualTo(("a", "z")));
     }
 
     [Test]
