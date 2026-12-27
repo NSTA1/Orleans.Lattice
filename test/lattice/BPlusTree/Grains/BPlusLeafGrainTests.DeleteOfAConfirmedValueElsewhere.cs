@@ -38,7 +38,7 @@ public partial class BPlusLeafGrainTests
                 Assert.That(await born.Grain.DeleteAsync(key), Is.True, "the value was confirmed, so there was one to delete");
                 break;
             case "range":
-                Assert.That((await born.Grain.DeleteRangeAsync("m06w", "m06y")).Deleted, Is.EqualTo(1));
+                Assert.That((await DeleteRangeAsTheTreeAsync(born.Grain, "m06w", "m06y")).Deleted, Is.EqualTo(1));
                 break;
             default:
                 await StageOnAsync(born.Grain, b, null, key);
@@ -99,7 +99,7 @@ public partial class BPlusLeafGrainTests
         await pair.DivideAsync();
 
         if (range)
-            await pair.Born.Grain.DeleteRangeAsync("m06w", "m06y");
+            await DeleteRangeAsTheTreeAsync(pair.Born.Grain, "m06w", "m06y");
         else
             await pair.Born.Grain.DeleteAsync(key);
         decided.Add(a);
@@ -159,7 +159,7 @@ public partial class BPlusLeafGrainTests
         async Task DeleteAsync()
         {
             if (range)
-                Assert.That((await pair.Born.Grain.DeleteRangeAsync("m06w", "m06y")).Deleted, Is.EqualTo(1));
+                Assert.That((await DeleteRangeAsTheTreeAsync(pair.Born.Grain, "m06w", "m06y")).Deleted, Is.EqualTo(1));
             else
                 Assert.That(await pair.Born.Grain.DeleteAsync(key), Is.True);
         }
@@ -179,9 +179,51 @@ public partial class BPlusLeafGrainTests
 
         var condition = LatticePredicateNode.Compare(
             LatticeComparisonOperator.Equal, LatticePredicateNode.Member("Score"), LatticePredicateNode.Const(LatticeConstant.Integer(1)));
-        await Assert.ThatAsync(() => pair.Born.Grain.DeleteRangeAsync("m06w", "m06y", condition), Throws.InstanceOf<StaleShardRoutingException>());
+        await Assert.ThatAsync(() => DeleteRangeAsTheTreeAsync(pair.Born.Grain, "m06w", "m06y", condition), Throws.InstanceOf<StaleShardRoutingException>());
         await pair.Donor.Grain.ApplyTxTerminalAsync(a, committed: true);
-        Assert.That((await pair.Born.Grain.DeleteRangeAsync("m06w", "m06y", condition)).Deleted, Is.EqualTo(1));
+        Assert.That((await DeleteRangeAsTheTreeAsync(pair.Born.Grain, "m06w", "m06y", condition)).Deleted, Is.EqualTo(1));
+    }
+
+    /// <summary>A delete that is repeated under its idempotency key has its old stamp, and leaves what was prepared after that.</summary>
+    [Test]
+    public async Task A_delete_with_an_older_stamp_leaves_a_confirmed_value_that_was_prepared_after_it([Values] bool range)
+    {
+        const string key = "m06x";
+        var decided = new HashSet<Guid>();
+        var pair = await PairWithBatchesAsync(decided);
+        var stamp = HybridLogicalClock.Tick(await pair.Donor.Grain.GetClockAsync());
+        await pair.Donor.Grain.SetAsync("m05", DeferredWorkValue("later"));
+        var a = Guid.NewGuid();
+        await StageOnAsync(pair.Donor.Grain, a, 2, key);
+        await pair.DivideAsync();
+        decided.Add(a);
+        using (LatticeHlcOverrideContext.With(stamp))
+        using (LatticeFreshStampContext.Begin())
+        {
+            if (range)
+                await pair.Born.Grain.DeleteRangeAsync("m06w", "m06y");
+            else
+                await pair.Born.Grain.DeleteAsync(key);
+        }
+
+        await pair.Donor.Grain.ApplyTxTerminalAsync(a, committed: true);
+        Assert.That(await ReadCounterAsync(pair.Born.Grain, key), Is.EqualTo(2));
+    }
+
+    /// <summary>
+    /// A range delete as the tree sends it to a leaf: with a stamp above the clocks of all leaves it reaches, made for this
+    /// call. Counters that were changed since are deleted one by one, with stamps of their own.
+    /// </summary>
+    private static async Task<RangeDeleteResult> DeleteRangeAsTheTreeAsync(
+        BPlusLeafGrain leaf, string startInclusive, string endExclusive, LatticePredicateNode? predicate = null, HybridLogicalClock? stamp = null)
+    {
+        RangeDeleteResult result;
+        using (LatticeHlcOverrideContext.With(stamp ?? HybridLogicalClock.Tick(await leaf.GetClockAsync())))
+        using (LatticeFreshStampContext.Begin())
+            result = await leaf.DeleteRangeAsync(startInclusive, endExclusive, predicate);
+        foreach (var key in predicate is null ? result.NewerCrdtKeys ?? [] : [])
+            await leaf.DeleteAsync(key);
+        return result;
     }
 
     /// <summary>A batch prepares a plain value, with its stamp marked as every build since v10.0.0 does.</summary>

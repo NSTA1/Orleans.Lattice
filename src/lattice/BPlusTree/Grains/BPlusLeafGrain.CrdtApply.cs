@@ -784,7 +784,7 @@ internal sealed partial class BPlusLeafGrain
 
         EnsureInternalOrigin(LatticeOperation.CrdtApply);
         ArgumentNullException.ThrowIfNull(deltas);
-        if (_pendingTx is { Count: > 0 })
+        if (KnowsOpenBatches)
         {
             foreach (var (key, _) in deltas)
                 await ApplyDecidedDeletesBeforeAsync(key);

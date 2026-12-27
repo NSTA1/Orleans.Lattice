@@ -20,6 +20,8 @@ internal sealed partial class BPlusLeafGrain
     {
         if (offset < 0)
             return;
+        if (entry.IsMerge && (entry.IsTombstone || HoldsWhatItsOldLeafTookIn(entry.IsMerge, entry.JoinedAs)))
+            NoteCopyTakenIn(entry.Key, offset, entry.Timestamp);
         if (CarriedPrepareRecord.Is(entry))
             NoteCarriedPrepare(entry.TransactionId, entry.Key, new(entry.ShardIndex, OverrideHoldPartitionOf(entry, Math.Max(1, _options?.WalPartitions ?? 1)), offset));
         else if (HoldsWhatItsOldLeafTookIn(entry.IsMerge, entry.JoinedAs))
@@ -39,8 +41,10 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Notes a row that moved here and is read from the log.</summary>
     private void NoteMovedRowRead(in LatticeMutation row)
     {
-        if (LatticeApplyOffsetContext.Current is { } offset && !IsOtherShards(row) && HoldsWhatItsOldLeafTookIn(row.IsMerge, row.JoinedAs))
-            RaiseCarriedPreparesUpTo(LatticeApplyOffsetContext.CurrentPartition ?? 0, offset);
+        if (LatticeApplyOffsetContext.Current is not { } offset || IsOtherShards(row) || !HoldsWhatItsOldLeafTookIn(row.IsMerge, row.JoinedAs))
+            return;
+        NoteCopyTakenIn(row.Key, offset, row.Timestamp);
+        RaiseCarriedPreparesUpTo(LatticeApplyOffsetContext.CurrentPartition ?? 0, offset);
     }
 
     /// <summary>Notes a prepare that is read from the log.</summary>

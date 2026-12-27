@@ -3193,6 +3193,7 @@ internal sealed partial class BPlusLeafGrain
                 {
                     Cache.SetMergeMode(kvp.Key, backstopMode);
                     NoteRowBelowOpenDelete(kvp.Key, above);
+                    NoteBroughtChangeSettled(transactionId, kvp.Key, backstopOffset);
                 }
 
                 // The backstop's append is applied (issue #5572).
