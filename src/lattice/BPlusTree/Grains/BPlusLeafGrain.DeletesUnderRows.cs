@@ -92,6 +92,21 @@ internal sealed partial class BPlusLeafGrain
         return _deletesUnderRows?.TryGetValue(key, out var delete) == true ? delete : null;
     }
 
+    /// <summary>
+    /// Whether <paramref name="row"/> is a plain value that was written here, or that replaced a CRDT value. It replaced all
+    /// that is older, so a change older than the plain value a row began with is not in the row, and is never added to it
+    /// (issue #7169). Of a copy the leaf does not know what it stands for.
+    /// </summary>
+    private bool HasReplacedWhatIsOlder(string key, in LwwValue<byte[]> row) =>
+        !row.IsTombstone && row.Timestamp != default && (Cache.HasReplacedCrdtRow(key) || (!row.IsMigrated && Cache.GetMergeMode(key) is null));
+
+    /// <summary>Call before a CRDT change is added to <paramref name="row"/>, and before it is logged, so that it names the plain value like a delete.</summary>
+    private void NotePlainValueUnder(string key, in LwwValue<byte[]> row)
+    {
+        if (HasReplacedWhatIsOlder(key, row))
+            NoteDeleteUnder(key, row.Timestamp);
+    }
+
     /// <summary>Whether the CRDT row of <paramref name="key"/> lives on a delete that is newer than <paramref name="stamp"/>.</summary>
     private bool IsBelowDeleteUnder(string key, HybridLogicalClock stamp) =>
         _deletesUnderRows?.TryGetValue(key, out var delete) == true && stamp < delete;
@@ -145,7 +160,7 @@ internal sealed partial class BPlusLeafGrain
             return Cache.TryPeekRow(change.Key, out var copied, out _) && !copied.IsTombstone && copied.Timestamp > change.Timestamp;
 
         // A plain value has replaced all that is older (issue #7146).
-        if (Cache.HasReplacedCrdtRow(change.Key) && Cache.TryPeekRow(change.Key, out var plain, out _) && !plain.IsTombstone && plain.Timestamp > change.Timestamp)
+        if (Cache.TryPeekRow(change.Key, out var plain, out _) && plain.Timestamp > change.Timestamp && HasReplacedWhatIsOlder(change.Key, plain))
             return true;
 
         if (_deletesUnderRows?.TryGetValue(change.Key, out var delete) == true)
@@ -215,7 +230,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         if (!Cache.TryPeekRow(change.Key, out var row, out _) || row.IsTombstone || row.Timestamp > delete
-            || (row.Timestamp == delete && (ownDelete == delete || !IsCrdtRow(change.Key) || HoldsUntoldCopy(change.Key, row))))
+            || (row.Timestamp == delete && (ownDelete == delete || !IsCrdtRow(change.Key) || HasReplacedWhatIsOlder(change.Key, row) || HoldsUntoldCopy(change.Key, row))))
             return;
 
         // It stays marked as copied, or a later copy of the key would be refused (issue #7032).

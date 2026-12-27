@@ -208,7 +208,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private bool IsDeletedWhileLogged(string key, in LwwValue<byte[]> change)
     {
-        if (Cache.TryPeekRow(key, out var row, out _) && row.IsTombstone && row.Timestamp > change.Timestamp)
+        if (Cache.TryPeekRow(key, out var row, out _) && row.Timestamp > change.Timestamp && (row.IsTombstone || HasReplacedWhatIsOlder(key, row)))
             return true;
 
         var settled = SettledAgainstDeletes(key, change);

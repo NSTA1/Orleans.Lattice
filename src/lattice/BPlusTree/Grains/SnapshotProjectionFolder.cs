@@ -148,6 +148,8 @@ internal sealed class SnapshotProjectionFolder(
             return;
         _copiesUnderRows[key] = row.Timestamp;
         NoteUnplacedChange(key, row.Timestamp);
+        if (HasReplacedWhatIsOlder(key, row) && !(_deletesUnderRows.TryGetValue(key, out var held) && held >= row.Timestamp))
+            _deletesUnderRows[key] = row.Timestamp;
     }
 
     private void NoteCopyUnder(string key, HybridLogicalClock stamp)
@@ -395,8 +397,7 @@ internal sealed class SnapshotProjectionFolder(
                 }
                 else
                 {
-                    MergeIntoEntries(mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone));
-                    _modes.Remove(mutation.Key);
+                    StorePlainValue(mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone));
                 }
                 break;
             case MutationKind.Delete:
@@ -490,6 +491,14 @@ internal sealed class SnapshotProjectionFolder(
             ? envelopeCodec.StripForFold(bytes)
             : bytes;
 
+    /// <summary>Stores a plain value or a tombstone. A newer CRDT row that it loses to stays one.</summary>
+    private void StorePlainValue(string key, LwwValue<byte[]> value)
+    {
+        MergeIntoEntries(key, value);
+        if (_entries[key].Timestamp == value.Timestamp)
+            _modes.Remove(key);
+    }
+
     /// <summary>As on the live leaf (issue #7021): what a change was not added to is gone before it.</summary>
     private void DropWhatWasDeletedUnder(in LatticeMutation change)
     {
@@ -514,11 +523,18 @@ internal sealed class SnapshotProjectionFolder(
             _deletesUnderRows[change.Key] = delete;
     }
 
+    /// <summary>As on the live leaf (issue #7169).</summary>
+    private bool HasReplacedWhatIsOlder(string key, in LwwValue<byte[]> row) =>
+        !row.IsTombstone && !row.IsMigrated && !_copiedRows.Contains(key) && GetMode(key) is null;
+
     /// <summary>As on the live leaf: the rows can hold a change already, or its deletion.</summary>
     private bool WasDeletedSince(in LatticeMutation change)
     {
         if (_seededFromShard is { } shard && change.ShardIndex != shard)
             return _entries.TryGetValue(change.Key, out var copied) && !copied.IsTombstone && copied.Timestamp > change.Timestamp;
+
+        if (_entries.TryGetValue(change.Key, out var plain) && plain.Timestamp > change.Timestamp && HasReplacedWhatIsOlder(change.Key, plain))
+            return true;
 
         if (_deletesUnderRows.TryGetValue(change.Key, out var delete))
             return BPlusLeafGrain.IsRemovedBy(change, delete);
@@ -721,8 +737,7 @@ internal sealed class SnapshotProjectionFolder(
                     || (IsOtherShards(delete) && !_preparesOfOtherShards.Contains((txId, key))))
                     continue;
                 deltas?.Remove(key);
-                MergeIntoEntries(key, BuildLww(delete, isTombstone: true));
-                _modes.Remove(key);
+                StorePlainValue(key, BuildLww(delete, isTombstone: true));
             }
         }
     }
@@ -778,8 +793,7 @@ internal sealed class SnapshotProjectionFolder(
             else
             {
                 var isBelow = value.IsTombstone && HoldsOnlyWhatIsBelow(key, value.Timestamp) && _entries.TryGetValue(key, out var newer) && newer.Timestamp >= value.Timestamp;
-                MergeIntoEntries(key, isBelow ? value with { Timestamp = TreeShardConsolidationGrain.JustAbove(_entries[key].Timestamp) } : value);
-                _modes.Remove(key);
+                StorePlainValue(key, isBelow ? value with { Timestamp = TreeShardConsolidationGrain.JustAbove(_entries[key].Timestamp) } : value);
                 if (value.IsTombstone)
                     CancelChangesBeforeBatchDelete(key, value, isOtherShards);
             }

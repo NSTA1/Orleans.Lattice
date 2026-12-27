@@ -35,7 +35,7 @@ internal sealed partial class BPlusLeafGrain
     {
         var known = NotedDeleteUnder(key);
         if (Cache.TryPeekRow(key, out var row, out _))
-            return row.IsTombstone && !(known >= row.Timestamp) ? row.Timestamp : known;
+            return (row.IsTombstone || HasReplacedWhatIsOlder(key, row)) && !(known >= row.Timestamp) ? row.Timestamp : known;
 
         foreach (var (passed, tombstone) in _recentDeletes ?? [])
         {

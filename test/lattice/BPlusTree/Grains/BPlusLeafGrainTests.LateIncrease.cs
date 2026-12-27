@@ -226,9 +226,8 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(5), "precondition: the open leaf");
         await it.PadAsync();
 
-        // The deleted 2 can come back beside it (#7169): a snapshot does not say that the plain value had replaced the counter.
-        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(5).Or.EqualTo(7));
-        Assert.That(await FoldFromStartAsync(it), Is.EqualTo(5).Or.EqualTo(7), "folded from the start");
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(5));
+        Assert.That(await FoldFromStartAsync(it), Is.EqualTo(5), "folded from the start");
     }
 
     /// <summary>A leaf that stores a snapshot while it opens, and stops then, has not read the range delete yet. The next opening starts from that snapshot.</summary>

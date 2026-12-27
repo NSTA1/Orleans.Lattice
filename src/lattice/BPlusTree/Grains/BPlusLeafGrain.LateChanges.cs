@@ -102,7 +102,7 @@ internal sealed partial class BPlusLeafGrain
         && !(_unplacedChanges?.TryGetValue(key, out var unplaced) == true && unplaced >= delete);
 
     private bool IsNewerCrdtRow(string key, HybridLogicalClock delete, out LwwValue<byte[]> row) =>
-        Cache.TryPeekRow(key, out row, out _) && !row.IsTombstone && row.Timestamp >= delete && IsCrdtRow(key);
+        Cache.TryPeekRow(key, out row, out _) && !row.IsTombstone && row.Timestamp >= delete && IsCrdtRow(key) && !HasReplacedWhatIsOlder(key, row);
 
     /// <summary>
     /// The same where the place of the <paramref name="delete"/> in the log says nothing: for a range delete, and for one

@@ -35,7 +35,10 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void NoteCopyUnder(string key)
     {
-        if (!Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || IsCrdtRow(key))
+        if (!Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone)
+            return;
+        NotePlainValueUnder(key, row);
+        if (IsCrdtRow(key))
             return;
 
         // It does not say which delete it was stored after (issue #7082).

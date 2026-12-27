@@ -26,14 +26,14 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>The same, by a silo whose clock is ahead: it is newer than all the present activation stamps.</summary>
     private const string LandsNewer = "a newer increase lands";
-    private static readonly string[] WholeRowSteps = ["a adds", "m adds", "z adds", "deleted", "deleted with a range", LandsLate, LandsNewer, "a batch stores"];
-    private static readonly string[] WholeRowDeclaredSteps = ["a adds", "m adds", "z adds", "a batch adds", LandsLate, LandsNewer];
+    private static readonly string[] WholeRowSteps = ["a adds", "m adds", "z adds", "deleted", "deleted with a range", LandsLate, LandsNewer, "a batch stores", "stored whole"];
+    private static readonly string[] WholeRowDeclaredSteps = ["a adds", "m adds", "z adds", "a batch adds", LandsLate, LandsNewer, "stored whole"];
 
     /// <summary>
     /// An increase stamped above a plain value that is stored later hides it, with a division or without. A delete that is
     /// made later removes what it has to all the same (issue #7082).
     /// </summary>
-    private static bool IsStampedAboveALaterWrite(string[] story) => story.Contains(LandsNewer) && story.Contains("a batch stores");
+    private static bool IsStampedAboveALaterWrite(string[] story) => story.Contains(LandsNewer) && (story.Contains("a batch stores") || story.Contains("stored whole"));
 
     /// <summary>Every order of three steps, with the old leaf's read position after each of them.</summary>
     [Test]
@@ -127,7 +127,7 @@ public partial class BPlusLeafGrainTests
                 {
                     case LandsLate or LandsNewer:
                         amounts["x"] = amounts.GetValueOrDefault("x") + amount;
-                        if (story.Any(s => s.StartsWith("deleted", StringComparison.Ordinal)))
+                        if (story.Any(s => s.StartsWith("deleted", StringComparison.Ordinal) || s == "stored whole"))
                             landedAfterDelete = amounts["x"];
                         var total = amounts["x"];
                         var log = leaf.Wal[WalPartitionHash.Compute(WholeRowKey, DeferredWorkPartitions)];
@@ -146,6 +146,11 @@ public partial class BPlusLeafGrainTests
                     case "deleted with a range":
                         await leaf.Grain.DeleteRangeAsync(OtherPartitionStart(), WholeRowKey + "\0");
                         ClearDeleted();
+                        break;
+                    case "stored whole":
+                        await leaf.Grain.SetAsync(WholeRowKey, GCounterState(("w", amount)));
+                        ClearDeleted();
+                        amounts["w"] = amount;
                         break;
                     case "a batch adds" or "a batch stores":
                         // In a tree that declares no kind of value a batch stores the whole counter as a plain value.
