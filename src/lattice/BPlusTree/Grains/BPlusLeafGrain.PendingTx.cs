@@ -3650,8 +3650,8 @@ internal sealed partial class BPlusLeafGrain
         _scansRefusedFor[batch] = ScansGaveUp;
         ResolveLogger()?.LogWarning(
             "Leaf {Leaf} of tree {TreeId} has waited too long for the values of the committed atomic batch {TransactionId} ({Keys} "
-            + "marked keys). Scans and counts no longer wait for them. They may show such a key with its value from before the "
-            + "batch, or not at all, and count it twice.",
+            + "marked keys). Scans and counts no longer wait for them. They show such a key with its value from before the "
+            + "batch, or leave it out if it had none.",
             context.GrainId, state.State.TreeId, batch, Markers().Where(marked => marked.Value.Contains(batch)).DistinctBy(static marked => marked.Key).Count());
         return true;
     }
