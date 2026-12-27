@@ -816,7 +816,7 @@ internal sealed partial class BPlusLeafGrain
                     // (whose byte-row write evicts any prior recorded mode) so a
                     // snapshot capture labels the committed key faithfully.
                     Cache.SetMergeMode(kvp.Key, dmMode.Mode);
-                    NoteRowLeftByCommit(kvp.Key, dmMode.Mode, DeleteNamed(deletesNamed, kvp.Key));
+                    NoteRowLeftByCommit(transactionId, kvp.Key, dmMode.Mode, DeleteNamed(deletesNamed, kvp.Key));
                 }
                 AdvanceProjectionClock(toStore.Timestamp);
             }
@@ -975,7 +975,7 @@ internal sealed partial class BPlusLeafGrain
                     // CRDT commit: record the per-key merge mode after StoreEntry
                     // so a snapshot capture labels the committed key faithfully.
                     Cache.SetMergeMode(kvp.Key, dmFg.Mode);
-                    NoteRowLeftByCommit(kvp.Key, dmFg.Mode, DeleteNamed(deletesNamed, kvp.Key));
+                    NoteRowLeftByCommit(transactionId, kvp.Key, dmFg.Mode, DeleteNamed(deletesNamed, kvp.Key));
                     continue;
                 }
 

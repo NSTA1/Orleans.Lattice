@@ -1615,7 +1615,7 @@ internal sealed partial class BPlusLeafGrain
                 // A batch's value ends the row's expiry, as it does on the open leaf.
                 ExpiresAtTicks = mutation.IsBackstop ? 0 : Math.Max(incoming.ExpiresAtTicks, joinedWith.ExpiresAtTicks),
             };
-            var below = OpenDeleteAboveLogged(mutation) ?? NoteThatOutlives(mutation.Key, mutation.Timestamp);
+            var below = OpenDeleteAboveLogged(mutation) ?? NoteThatOutlives(mutation.Key, mutation.Timestamp, addsNothing: joined.AsSpan().SequenceEqual(heldBytes));
             MergeIntoProjection(mutation.Key, incoming);
             if (!SaysWhatWasDeleted(mutation))
                 NoteUnplacedChange(mutation.Key, mutation.Timestamp);

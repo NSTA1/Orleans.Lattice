@@ -254,7 +254,9 @@ with the new leaf's birth.
   another leaf gets the row with the stamp it would have from the log. An opening asks, before it adds a change, whether
   a delete that was prepared later is confirmed, since a write in between can hide that the leaf had applied it. One
   order is not settled: a change that begins between the delete's prepare and its decision, and lands first. The delete
-  then leaves the row alone. Pinned by
+  then leaves the row alone. Nor is this one: an ordinary delete comes between a batch's delete and its decision, an older
+  change of another batch ends, and only then the key moves to another leaf. The row's stamp has to be above the
+  ordinary delete and cannot say then that the batch's delete comes after the row. Pinned by
   `BPlusLeafGrainTests.A_batchs_delete_removes_what_came_before_it_and_nothing_else` and
   `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events`.
   Production symbols: `BPlusLeafGrain.DeleteWhatCameBefore`, `BPlusLeafGrain.CancelChangesBelowLandedDeletes`,

@@ -22,19 +22,22 @@ internal readonly record struct RowBelowOpenDelete(
     /// The note for a row once a change prepared at <paramref name="change"/> has been added to it, or <see langword="null"/>
     /// if the row holds something that may be newer than the delete.
     /// </summary>
-    /// <param name="oldestDelete">The oldest open delete that was prepared after the change, if any.</param>
+    /// <param name="deletes">The open deletes that were prepared after the change. The note names the oldest that all in the row is older than.</param>
     /// <param name="row">The row before.</param>
     /// <param name="known">Its note before.</param>
     /// <param name="change">The stamp of the change's prepare.</param>
-    internal static RowBelowOpenDelete? After(HybridLogicalClock? oldestDelete, in LwwValue<byte[]> row, RowBelowOpenDelete? known, HybridLogicalClock change)
+    internal static RowBelowOpenDelete? After(IEnumerable<HybridLogicalClock> deletes, LwwValue<byte[]> row, RowBelowOpenDelete? known, HybridLogicalClock change)
     {
-        if (oldestDelete is not { } above)
+        HybridLogicalClock? oldest = null;
+        foreach (var delete in deletes)
+        {
+            if ((known?.Delete <= delete || row.IsTombstone || row.Timestamp < delete) && !(oldest <= delete))
+                oldest = delete;
+        }
+
+        if (oldest is not { } above)
             return null;
-        var before = row.Timestamp;
-        if (known is { } note && note.Delete <= above)
-            before = note.Stamp;
-        else if (!row.IsTombstone && before >= above)
-            return null;
+        var before = known is { } note && note.Delete <= above ? note.Stamp : row.Timestamp;
         return new(above, Grains.TreeShardConsolidationGrain.JustAbove(before > change ? before : change));
     }
 }

@@ -112,10 +112,12 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>
     /// The change ends over an ordinary delete that came after its prepare, while a batch's delete is open. The leaf logs the
-    /// row then, and an opening has to see from that record that the batch's delete comes after it.
+    /// row then, and an opening has to see from that record that the batch's delete comes after the change. The ordinary
+    /// delete can be newer than that one, so the row's stamp cannot say it.
     /// </summary>
     [Test]
-    public async Task A_batchs_delete_removes_a_change_that_ended_over_an_ordinary_delete([Values] bool endsAgain, [Values] bool fromSnapshot)
+    public async Task A_batchs_delete_removes_a_change_that_ended_over_an_ordinary_delete(
+        [Values("after", "before")] string isPrepared, [Values] bool endsAgain, [Values("log", "snapshot", "online snapshot")] string readsFrom)
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
         await it.OpenAsync();
@@ -123,14 +125,28 @@ public partial class BPlusLeafGrainTests
         var (a, b) = (Guid.NewGuid(), Guid.NewGuid());
         var staged = await StageAsync(it, 2);
         await PrepareAsync(it, a, staged);
+        if (isPrepared == "before")
+            await StageDeleteAsync(it, b);
         await it.Leaf.Grain.DeleteAsync(it.Key);
         it.Decide(a);
-        await StageDeleteAsync(it, b);
+        if (isPrepared == "after")
+            await StageDeleteAsync(it, b);
         await it.Leaf.Grain.ApplyTxTerminalAsync(a, committed: true);
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(2), "the open leaf");
 
+        if (readsFrom == "online snapshot")
+        {
+            it.Decide(b);
+            await it.Leaf.Grain.ApplyTxTerminalAsync(b, committed: true);
+            it.LogEnd(a, committed: true);
+            it.LogEnd(b, committed: true);
+            await it.PadAsync();
+            Assert.That(await ReadAfterAsync(it, readsFrom, it.Key), Is.Null);
+            return;
+        }
+
         await OpenAgainAsync();
-        if (fromSnapshot)
+        if (readsFrom == "snapshot")
             await StoreSnapshotAsync(it);
         await OpenAgainAsync();
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(2), "opened again");
