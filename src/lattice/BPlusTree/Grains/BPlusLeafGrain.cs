@@ -1467,6 +1467,7 @@ internal sealed partial class BPlusLeafGrain(
                 PrepareStampOriginal = stampOriginal,
                 StagedAs = isPrepared && LatticeAtomicBatchContext.ChangeOf(key) is not null ? StagedAs(key) : null,
                 BuildsOnDelete = deleteUnder,
+                DeleteScope = isPrepared ? null : ScopeOfPlainWrite(key, stamp, isNewest: stamp == state.State.Clock),
             };
             appendedOffset = await AppendRoutedAsync(writer, entry, routing);
             appendedEntry = entry;
@@ -2070,6 +2071,7 @@ internal sealed partial class BPlusLeafGrain(
                 Principal = principal,
                 StagedAs = isPrepared && atomicBatchDeltaMap?.ContainsKey(key) == true ? StagedAs(key) : null,
                 BuildsOnDelete = isPrepared && atomicBatchDeltaMap?.ContainsKey(key) == true ? DeleteUnderPrepare(key) : null,
+                DeleteScope = isPrepared || lww.IsTombstone ? null : ScopeOfPlainWrite(key, stamp, isNewest: stamp == state.State.Clock),
             };
         }
 

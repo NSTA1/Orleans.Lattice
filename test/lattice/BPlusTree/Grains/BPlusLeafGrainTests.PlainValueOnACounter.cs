@@ -1,4 +1,5 @@
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
@@ -120,14 +121,15 @@ public partial class BPlusLeafGrainTests
     public async Task A_plain_value_replaces_what_came_before_it_and_keeps_what_came_after(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool undeclared, [ValueSource(nameof(WaysToReadTheLog))] string how)
     {
-        var steps = undeclared ? "cpVds" : "cpVs";
+        var steps = undeclared ? "cpBVds" : "cpBVs";
         List<string> stories =
         [
             .. from a in steps from b in steps from c in steps select $"{a}{b}{c}",
-            "cpcc", "Vcc", "Vsc", "VVcc", "pVcc", "mkcq",
+            "cpcc", "BBVc", "VBVc", "BVcc", "Boc", "Bop", "Vsc", "mBk", "Bmc", "BXc", "XVc", "BXVB", "B2k)",
+            "1p(", "1p(o", "1po(", "1pc(", "1pco(", "1m(", "1V(", "1V(c", "1Vc(", "1Vco(", "1c(p", "12)(", "12)c(", "B1p(", "1BXV(",
         ];
         if (undeclared)
-            stories.AddRange(["cdsp", "cdop", "cdpc", "cdVc", "VdVc"]);
+            stories.AddRange(["cdsp", "cdop", "XdXVc", "cdpc", "Bdpc", "1dp(", "1pd(", "DpBo"]);
         List<string> wrong = [];
         foreach (var story in stories)
         {
@@ -136,6 +138,29 @@ public partial class BPlusLeafGrainTests
         }
 
         Assert.That(wrong, Is.Empty, string.Join('\n', wrong));
+    }
+
+    /// <summary>The plain value comes while the batch's change is on its way to the log. The batch ends later, so its change counts.</summary>
+    [Test]
+    public async Task A_batchs_change_that_is_being_logged_at_a_plain_write_counts([ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        var held = it.Leaf.Writer!.HoldAppends = new();
+        Task prepare;
+        using (LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter))
+            prepare = it.PrepareAsync(batch, 1);
+        Assert.That(prepare.IsCompleted, Is.False, "precondition: it is being logged");
+        it.Leaf.Writer.HoldAppends = null;
+        await it.Leaf.Grain.SetAsync(it.Key, await PlainAsync(LatticeMergeMode.GCounter, 4));
+        held.SetResult();
+        await prepare;
+        await it.CommitAsync(batch);
+        await it.PadAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(5));
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(5));
     }
 
     /// <summary>
@@ -160,5 +185,136 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(4));
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(4));
+    }
+
+    /// <summary>A plain value from another region brings its stamp along. An older one loses to the counter, and a newer one replaces it.</summary>
+    [Test]
+    public async Task A_plain_value_from_another_region_goes_by_its_stamp(
+        [Values] bool byABatch, [Values] bool isOlder, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var older = await it.Leaf.Grain.GetClockAsync();
+        if (byABatch)
+        {
+            var batch = Guid.NewGuid();
+            using (LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter))
+                await it.PrepareAsync(batch, 1);
+            await it.CommitAsync(batch);
+        }
+        else
+            await it.WriteAsync(it.Key, 1);
+        var stamp = isOlder ? older with { Counter = older.Counter + 1 } : HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        using (LatticeHlcOverrideContext.With(stamp))
+        using (LatticeOriginContext.With("elsewhere"))
+            await it.Leaf.Grain.SetAsync(it.Key, await PlainAsync(LatticeMergeMode.GCounter, 4));
+        await it.PadAsync();
+
+        var want = isOlder ? 1 : 4;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(want));
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(want));
+    }
+
+    /// <summary>Another shard's copy of the key replaces, or joins, what a batch had added. The leaf has to agree with itself.</summary>
+    [Test]
+    public async Task A_copied_plain_value_over_a_batchs_change_reads_the_same_again([Values] bool increased, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        using (LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter))
+            await it.PrepareAsync(batch, 1);
+        await it.CommitAsync(batch);
+        await it.Leaf.Grain.MergeManyAsync(
+            new() { [it.Key] = LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 4), HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync())) },
+            isCrossShardMigration: true);
+        if (increased)
+            await it.WriteAsync(it.Key, 2);
+        await it.PadAsync();
+
+        var open = await it.ReadAsync(it.Key);
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(open));
+    }
+
+    /// <summary>
+    /// A counter's row can come without its kind: from a snapshot of an older build, or with a restored backup. It is taken for a
+    /// plain value then, and keeps what is added to it.
+    /// </summary>
+    [Test]
+    public async Task A_counter_whose_kind_is_not_known_keeps_what_is_added(
+        [Values("an old snapshot", "a restore")] string from, [Values] bool undeclared, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared);
+        await it.OpenAsync();
+        if (from == "a restore")
+        {
+            await it.Leaf.Grain.MergeManyAsync(
+                new() { [it.Key] = LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 4), HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync())) },
+                isCrossShardMigration: false);
+        }
+        else
+        {
+            await it.WriteAsync(it.Key, 4);
+            await StoreSnapshotAsync(it);
+            var stored = it.Leaf.Stored!;
+            List<LeafSnapshotRow> rows = [];
+            foreach (var row in stored.EnumerateRows())
+                rows.Add(new(row.Key, row.Value, null));
+            stored.Rows = rows;
+            (stored.EncodedRows, stored.DeletesUnderRows, stored.DeletesUnknownUpTo) = (null, null, null);
+            it.Leaf.Crash();
+            it.Leaf.Map = ShardMap.CreateDefault(1, 1);
+            await it.Leaf.ActivateAsync();
+        }
+
+        await it.WriteAsync(it.Key, 1);
+        await it.WriteAsync(it.Key, 2);
+        await it.PadAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(7));
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(7));
+    }
+
+    /// <summary>A plain write of v10.6.0 does not say that a batch was open. An opening leaves its change out, as that build's own does.</summary>
+    [Test]
+    public async Task A_plain_write_of_v10_6_0_replaces_an_open_batchs_change_at_an_opening([Values] bool undeclared)
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared);
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        using (LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter))
+            await it.PrepareAsync(batch, 1);
+        Land(it, new()
+        {
+            TreeId = MaterialiserTreeId, Kind = MutationKind.Set, Key = it.Key, ShardIndex = 0, Value = await PlainAsync(LatticeMergeMode.GCounter, 4),
+            Timestamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()),
+        });
+        it.LogCommit(batch);
+        it.Leaf.Crash();
+
+        await it.Leaf.ActivateAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(4));
+    }
+
+    /// <summary>A plain write says something about batches only if one with a change of its key is open.</summary>
+    [Test]
+    public async Task A_plain_write_names_the_open_batches_and_mostly_nothing([Values("none", "another key", "the key")] string open, [Values] bool many)
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 2);
+        var batch = Guid.NewGuid();
+        var changed = open == "the key" ? it.Key : DeferredWorkKey(1, 30);
+        if (open != "none")
+        {
+            using var kind = LatticeStagedKindContext.With(changed, LatticeMergeMode.GCounter);
+            await it.PrepareAsync(batch, 1, changed);
+        }
+
+        var value = await PlainAsync(LatticeMergeMode.GCounter, 4);
+        await (many ? it.Leaf.Grain.SetManyAsync([new(it.Key, value)]) : it.Leaf.Grain.SetAsync(it.Key, value));
+
+        Assert.That(it.Leaf.Writer!.Appended[^1].DeleteScope?.OpenBatches, open == "the key" ? Is.EqualTo(new[] { batch }) : Is.Null);
     }
 }

@@ -22,6 +22,19 @@ internal sealed partial class BPlusLeafGrain
 
         internal IEnumerable<string> Keys => key is not null ? [key] : entries!.Select(static entry => entry.Key);
 
+        internal bool Has(string prepared)
+        {
+            if (key is not null)
+                return key == prepared;
+            foreach (var entry in entries!)
+            {
+                if (entry.Key == prepared)
+                    return true;
+            }
+
+            return false;
+        }
+
         public void Dispose() => leaf._preparesBeingLogged?.Remove(this);
     }
 
@@ -49,6 +62,82 @@ internal sealed partial class BPlusLeafGrain
         if (!HoldsPrepares && _carriedPreparesUpTo is null)
             return DeleteScope.NoneOpen;
         return WithOpenBatches(new() { CarriedPreparesUpTo = CaptureCarriedPreparesUpTo() }, new HashSet<string> { key }, settled ?? []);
+    }
+
+    /// <summary>
+    /// What a plain write of one key has to record (issue #7173): the changes of batches it did not replace, since they are
+    /// still open, or that it lost to a newer row. Mostly nothing, and then it replaced all that is older. Call as for a delete.
+    /// </summary>
+    /// <param name="isNewest">Whether the stamp is above every row, as one the leaf has just given is. One that the caller brought need not be.</param>
+    private DeleteScope? ScopeOfPlainWrite(string key, HybridLogicalClock stamp, bool isNewest)
+    {
+        // Decided without an allocation: nearly every plain write meets neither.
+        if (!HasOpenChangeOf(key)
+            && ((isNewest && _carriedPreparesUpTo is null) || !IsCrdtRow(key)
+                || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || (row.Timestamp < stamp && _carriedPreparesUpTo is null)))
+            return null;
+
+        var scope = ScopeOfDelete(key, stamp);
+        return scope == DeleteScope.NoneOpen ? null : scope;
+    }
+
+    /// <summary>Whether a batch that has not ended here changes <paramref name="key"/> as a CRDT, or may do so.</summary>
+    private bool HasOpenChangeOf(string key)
+    {
+        if (_batchesByKey.Of(key) is { } batches)
+        {
+            foreach (var batch in batches)
+            {
+                if (IsCrdtChange(batch, key))
+                    return true;
+            }
+        }
+
+        if (_preparesBeingLogged is { Count: > 0 } logged)
+        {
+            foreach (var prepare in logged)
+            {
+                if (prepare.Has(key))
+                    return true;
+            }
+        }
+
+        return HasMarkers && TryGetShadowedSagas(key, out _);
+    }
+
+    /// <summary>
+    /// A plain write is read. It replaced the changes of the batches that had ended before it, but their ends are read later
+    /// and would add them to its value. One that does not say which were open, as of v10.6.0, replaced them all.
+    /// </summary>
+    private void CancelChangesReplacedBy(in LatticeMutation write)
+    {
+        if (_batchesByKey.Of(write.Key) is not { } open)
+            return;
+        var scoped = write.DeleteScope is null ? write with { DeleteScope = DeleteScope.NoneOpen } : write;
+        foreach (var batch in open)
+        {
+            if (IsCrdtChange(batch, write.Key) && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(write.Key, out var change) == true
+                && WasSettledBefore(scoped, batch, write.Key, change))
+                CancelChange(batch, write.Key);
+        }
+    }
+
+    /// <summary>
+    /// The end of <paramref name="batch"/> is read, and the row holds the plain value of another whose end stands behind it in
+    /// the log. That value replaced this batch's changes.
+    /// </summary>
+    private void CancelChangesBelowLandedValues(Guid batch)
+    {
+        if (LatticeApplyOffsetContext.Current is null || _pendingTx is not { Count: > 1 } || _pendingTxDeltas?.TryGetValue(batch, out var changes) != true)
+            return;
+        foreach (var key in changes!.Keys)
+        {
+            var landed = Cache.TryPeekRow(key, out var row, out _) && HasReplacedWhatIsOlder(key, row) ? row.Timestamp : NotedDeleteUnder(key);
+            if (landed is not null && _pendingTx.GetValueOrDefault(batch)?.TryGetValue(key, out var change) == true && change.Timestamp < landed
+                && _batchesByKey.Of(key)!.Exists(other => _pendingTx.GetValueOrDefault(other)?.TryGetValue(key, out var value) == true
+                    && !value.IsTombstone && value.Timestamp == landed && !IsCrdtChange(other, key)))
+                CancelChange(batch, key);
+        }
     }
 
     /// <summary>

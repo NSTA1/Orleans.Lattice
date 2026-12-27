@@ -396,8 +396,10 @@ internal sealed class SnapshotProjectionFolder(
                     else if (ReferenceEquals(_entries[mutation.Key].Value, copied.Value))
                         _modes.Remove(mutation.Key);
                 }
-                else
+                else if (mutation is not { IsTombstone: false, JoinedAs: null } || mutation.DeleteScope?.Covers(mutation, mutation.Key) != false)
                 {
+                    if (mutation is { IsMerge: false, IsTombstone: false, JoinedAs: null })
+                        CancelChangesReplacedBy(mutation);
                     StorePlainValue(mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone));
                 }
                 break;
@@ -761,6 +763,20 @@ internal sealed class SnapshotProjectionFolder(
         }
     }
 
+    /// <summary>As on the live leaf (issue #7173).</summary>
+    private void CancelChangesReplacedBy(in LatticeMutation write)
+    {
+        var (key, scope) = (write.Key, write.DeleteScope ?? DeleteScope.NoneOpen);
+        foreach (var txId in _batchesByKey.Of(key) ?? [])
+        {
+            if (_pendingTxDeltas.GetValueOrDefault(txId) is { } deltas && deltas.ContainsKey(key)
+                && _pendingTx.GetValueOrDefault(txId)?.TryGetValue(key, out var change) == true && change.Timestamp < write.Timestamp
+                && (_stampedHere.Contains((txId, key)) || (_carriedPrepares.TryGetValue((txId, key), out var at) && scope.HadTakenIn(write, at)))
+                && scope.OpenBatches?.AsSpan().Contains(txId) != true && (!IsOtherShards(write) || _preparesOfOtherShards.Contains((txId, key))))
+                deltas.Remove(key);
+        }
+    }
+
     /// <summary>
     /// The order the deferred records are applied in: range deletes that say which batches were open
     /// first, then the rest as read. See <see cref="DeleteScope"/>.
@@ -785,6 +801,13 @@ internal sealed class SnapshotProjectionFolder(
                 && _pendingTx.Any(other => other.Value.TryGetValue(key, out var delete) && delete.IsTombstone
                     && delete.Timestamp == known && BPlusLeafGrain.IsBeforeBatchDelete(change, delete)
                     && !(isOwn && _preparesOfOtherShards.Contains((other.Key, key)))))
+                deltaBucket!.Remove(key);
+
+            // Nor does it count below the plain value of another batch that is in the row already and ends later.
+            var landed = HasReplacedWhatIsOlder(key, held) ? held.Timestamp : known;
+            if (landed != default && bucket.TryGetValue(key, out var staged) && staged.Timestamp < landed && _batchesByKey.Of(key)?.Exists(other =>
+                _pendingTx.GetValueOrDefault(other)?.TryGetValue(key, out var value) == true && !value.IsTombstone
+                && value.Timestamp == landed && _pendingTxDeltas.GetValueOrDefault(other)?.ContainsKey(key) != true) == true)
                 deltaBucket!.Remove(key);
         }
 

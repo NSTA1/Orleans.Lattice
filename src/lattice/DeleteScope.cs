@@ -59,9 +59,10 @@ internal sealed record DeleteScope
 
     /// <summary>
     /// Whether <paramref name="delete"/>, which carries this scope, removed <paramref name="key"/>
-    /// if it had a value. A range delete removed the keys it lists, and says nothing about another.
+    /// if it had a value. A range delete removed the keys it lists, and says nothing about another. A plain write that
+    /// carries a scope replaced its key.
     /// </summary>
-    public bool Covers(in LatticeMutation delete, string key) => delete.Kind == MutationKind.Delete
+    public bool Covers(in LatticeMutation delete, string key) => delete.Kind is MutationKind.Delete or MutationKind.Set
         ? key == delete.Key && SparedKeys is null
         : delete.MatchedKeys?.Contains(key) == true;
 }

@@ -1582,6 +1582,18 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
+        if (mutation is { IsMerge: false, IsTombstone: false, JoinedAs: null })
+        {
+            // It had an older stamp than the counter's row and changed nothing.
+            if (mutation.DeleteScope?.Covers(mutation, mutation.Key) == false)
+            {
+                AdvanceProjectionClock(mutation.Timestamp);
+                return;
+            }
+
+            CancelChangesReplacedBy(mutation);
+        }
+
         var incoming = new LwwValue<byte[]>
         {
             Value = mutation.IsTombstone ? null : mutation.Value,

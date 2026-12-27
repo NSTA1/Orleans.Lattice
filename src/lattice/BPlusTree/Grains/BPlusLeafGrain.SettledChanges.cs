@@ -135,7 +135,8 @@ internal sealed partial class BPlusLeafGrain
         KeepSettledChange(batch, key, offset < 0 ? long.MaxValue : offset, Cache.TryPeekRow(key, out var row, out _) ? row.Timestamp : default);
 
     private bool WasRemovedSince(string key, HybridLogicalClock heldAt) =>
-        heldAt == default || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || NotedDeleteUnder(key) >= heldAt;
+        heldAt == default || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || NotedDeleteUnder(key) >= heldAt
+        || (row.Timestamp > heldAt && HasReplacedWhatIsOlder(key, row));
 
     /// <summary>
     /// A prepare that <see cref="IsSettledChange"/> was read, and is passed over. The next snapshot may not claim it either. One that was
