@@ -600,7 +600,18 @@ internal sealed partial class ShardRootGrain
 
         // One write says that the rows have moved and which leaves are to be cleared. No leaf is cleared before it: whoever
         // finds the note reads them again.
-        var links = DropLinksOfReplacedRoot(leafIds);
+        List<PendingChildLink> links = [];
+        List<PendingChildLink> linksInUse = [];
+        while (NextLinkOfReplacedRoot(leafIds, links, linksInUse) is { } link)
+        {
+            var isInUse = await IsInUseAsync(link.PromotedKey, link.ChildId);
+            (isInUse ? linksInUse : links).Add(link);
+            if (!isInUse && !leafIds.Contains(link.ChildId))
+                leafIds.Add(link.ChildId);
+        }
+
+        // Nothing is awaited from the last look at the links to the write, so none can be added in between.
+        state.State.PendingChildLinks.RemoveAll(link => links.Exists(other => ReferenceEquals(other, link)));
         List<GrainId> owed = [.. leafIds.Except(state.State.PendingLeafClears)];
         state.State.ReplacedRoot = null;
         state.State.PendingLeafClears.AddRange(owed);

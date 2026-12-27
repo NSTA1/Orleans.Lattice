@@ -57,13 +57,18 @@ internal sealed partial class ShardRootGrain
         (_replacedRootIsQuiet, _replacedRootFailures, _replacedRootTryFrom, _replacedRootRefusesUntil) = (false, 0, 0, 0);
     }
 
-    /// <summary>Set in what the move itself does. It uses the shard's own methods, and they must not wait for it.</summary>
-    private static readonly AsyncLocal<bool> IsMovingReplacedRoot = new();
+    /// <summary>In what a move does, that move. It uses the shard's own methods, and they must not wait for it.</summary>
+    private static readonly AsyncLocal<object?> CallingMove = new();
+
+    private object? _moveUnderWay;
+
+    /// <summary>Whether the move under way makes this call. Work that it has begun and that outlives it is not taken for it.</summary>
+    private bool IsMovingReplacedRoot => CallingMove.Value is { } move && move == _moveUnderWay;
 
     /// <summary>Whether a call that reads has to wait for the move, or to begin it.</summary>
     private bool AwaitsReplacedRoot =>
         state.State.ReplacedRoot is not null
-        && !IsMovingReplacedRoot.Value
+        && !IsMovingReplacedRoot
         && (_replacedRootMove is { IsCompleted: false } ? !_replacedRootWaitSpent : Environment.TickCount64 >= _replacedRootTryFrom);
 
     /// <summary>Moves the rows if any are noted, or waits for the one that does. Never throws, and waits no longer than <see cref="ReplacedRootWait"/>.</summary>
@@ -90,7 +95,7 @@ internal sealed partial class ShardRootGrain
     /// <exception cref="LatticeSaturatedException">The rows of the replaced root are not here yet. Nothing was applied.</exception>
     private async ValueTask EnsureNoRowIsOnReplacedRootAsync(bool forAsLongAsItTakes = false)
     {
-        if (state.State.ReplacedRoot is null || IsMovingReplacedRoot.Value)
+        if (state.State.ReplacedRoot is null || IsMovingReplacedRoot)
             return;
         await TryMoveReplacedRootAsync();
         if (state.State.ReplacedRoot is { } owed
@@ -154,7 +159,7 @@ internal sealed partial class ShardRootGrain
     /// </para>
     /// <para>
     /// So a new leaf is linked only if the tree leads to the leaf that made it. Any other link stays owed until the rows have
-    /// moved, and then it is known which leaves were the old root's (<see cref="DropLinksOfReplacedRoot"/>).
+    /// moved, and then it is known which leaves were the old root's (<see cref="NextLinkOfReplacedRoot"/>).
     /// </para>
     /// </summary>
     private async Task<bool> IsLeftToTheReplacedRootAsync(LinkWork item)
@@ -163,8 +168,9 @@ internal sealed partial class ShardRootGrain
             return false;
         if (state.State.ReplacedRoot is null)
         {
-            // Its rows had been read when it divided, and it is about to be cleared.
-            if (item.Split.Donor is not { } cleared || !state.State.PendingLeafClears.Contains(cleared))
+            // It is about to be cleared, since all it held is elsewhere. So is what it gave to the new leaf.
+            if (item.Split.Donor is not { } cleared || !state.State.PendingLeafClears.Contains(cleared)
+                || await IsInUseAsync(item.Split.PromotedKey, item.Split.NewSiblingId))
                 return false;
             state.State.PendingLeafClears.Add(item.Split.NewSiblingId);
             await ClearPendingChildLinkAsync(item.Intent);
@@ -190,24 +196,25 @@ internal sealed partial class ShardRootGrain
     }
 
     /// <summary>
-    /// Takes out the owed links to leaves that <paramref name="oldLeaves"/> made, and adds those leaves. Returns the links, in case
-    /// the write fails that stores this.
+    /// An owed link to a leaf that one of <paramref name="oldLeaves"/> made and that is in neither list, or <see langword="null"/>.
     /// </summary>
-    private List<PendingChildLink> DropLinksOfReplacedRoot(List<GrainId> oldLeaves)
+    private PendingChildLink? NextLinkOfReplacedRoot(List<GrainId> oldLeaves, List<PendingChildLink> found, List<PendingChildLink> kept) =>
+        state.State.PendingChildLinks.Find(link => link.ChildIsLeaf
+            && (oldLeaves.Contains(link.ChildId) || (_donorsBesideReplacedRoot?.TryGetValue(link, out var donor) == true && oldLeaves.Contains(donor)))
+            && !found.Exists(other => ReferenceEquals(other, link)) && !kept.Exists(other => ReferenceEquals(other, link)));
+
+    /// <summary>
+    /// Whether the shard's tree leads to <paramref name="leaf"/>. Such a leaf is never cleared because of a link, whatever that
+    /// link says. It cannot happen, so it is logged as an error.
+    /// </summary>
+    private async Task<bool> IsInUseAsync(string key, GrainId leaf)
     {
-        List<PendingChildLink> dropped = [];
-        while (state.State.PendingChildLinks.Find(IsOld) is { } link)
-        {
-            state.State.PendingChildLinks.Remove(link);
-            dropped.Add(link);
-            if (!oldLeaves.Contains(link.ChildId))
-                oldLeaves.Add(link.ChildId);
-        }
-
-        return dropped;
-
-        bool IsOld(PendingChildLink link) => link.ChildIsLeaf
-            && (oldLeaves.Contains(link.ChildId) || (_donorsBesideReplacedRoot?.TryGetValue(link, out var donor) == true && oldLeaves.Contains(donor)));
+        if ((RootIsLeafTyped ? state.State.RootNodeId : await FindLeafForLinkAsync(key)) != leaf)
+            return false;
+        logger.LogError(
+            "Leaf {LeafId} of shard {ShardIndex} of tree '{TreeId}' was reported as made by a leaf that is no longer used, but the shard's tree leads to it at key '{Key}'. It stays in use and is not cleared (issue #7149).",
+            leaf, MyShardIndex, TreeId, key);
+        return true;
     }
 
     private LatticeSaturatedException CreateReplacedRootRefusal(ReplacedRoot owed) => new(
@@ -234,7 +241,7 @@ internal sealed partial class ShardRootGrain
             // Not under what the caller has set for its own writes, such as the batch it prepares.
             RequestContext.Clear();
             using var system = LatticeAccessGateContext.EnterSystemOrigin();
-            IsMovingReplacedRoot.Value = true;
+            CallingMove.Value = _moveUnderWay = new object();
             BeginRoutingMutation();
             try
             {
@@ -261,6 +268,7 @@ internal sealed partial class ShardRootGrain
             }
             finally
             {
+                _moveUnderWay = null;
                 EndRoutingMutation();
             }
         }

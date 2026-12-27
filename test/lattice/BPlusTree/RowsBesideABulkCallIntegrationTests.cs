@@ -534,6 +534,56 @@ public sealed class RowsBesideABulkCallIntegrationTests
             await tree.SetAsync(key, [5]);
         expected.AddRange(later);
 
+        await AssertHasExactlyAsync(tree, shard, oldRoot, expected);
+    }
+
+    /// <summary>
+    /// A loaded leaf divides while the old root does, and the shard stops before it has linked either's new leaves. The next one
+    /// finds only the links. It clears what is the old root's and links what is the loaded tree's.
+    /// </summary>
+    [Test]
+    public async Task A_loaded_leaf_that_divides_beside_a_replaced_root_keeps_its_new_leaf([Values] bool oldRootDividesFirst, [Values] bool shardStops)
+    {
+        var (tree, shard) = await StartAsync();
+        var oldRoot = await BreakOffAsync(tree, shard);
+        Calls.FailsToRead = oldRoot;
+        await CollectAsync();
+        var expected = Entries.Select(static entry => entry.Key).Append(Late).ToList();
+        async Task DivideOldRootAsync()
+        {
+            var before = s_storage.LeavesOf(tree.GetPrimaryKeyString()).Count;
+            await _cluster.Client.GetGrain<IBPlusLeafGrain>(oldRoot).DriveStarvedCheckpointAsync();
+            await TestPoll.UntilAsync(() => s_storage.LeavesOf(tree.GetPrimaryKeyString()).Count >= before + 4, "the old root has divided", TimeSpan.FromSeconds(20));
+        }
+
+        if (oldRootDividesFirst)
+            await DivideOldRootAsync();
+        Calls.FailsToLink = true;
+        var many = Enumerable.Range(0, 8).Select(static i => KeyValuePair.Create($"m0015-more{i}", new byte[] { 5 })).ToList();
+        try
+        {
+            await tree.SetManyAsync(many);
+        }
+        catch (Exception ex) when (ex.ToString().Contains("not linked"))
+        {
+        }
+
+        Assert.That(Calls.FailedLinks, Is.GreaterThan(0), "precondition: a loaded leaf has divided");
+        if (!oldRootDividesFirst)
+            await DivideOldRootAsync();
+        if (shardStops)
+            await CollectAsync();
+        Calls.FailsToLink = false;
+        Calls.FailsToRead = null;
+        await tree.SetManyAsync(many);
+        expected.AddRange(many.Select(static entry => entry.Key));
+
+        await AssertHasExactlyAsync(tree, shard, oldRoot, expected);
+    }
+
+    /// <summary>By key, count and scan, now and after an opening, and with no leaf that the chain does not reach.</summary>
+    private async Task AssertHasExactlyAsync(ILattice tree, IShardRootGrain shard, GrainId oldRoot, List<string> expected)
+    {
         for (var opened = 0; opened < 2; opened++)
         {
             Assert.That(await tree.ScanKeysAsync().ToListAsync(), Is.EqualTo(expected.Order(StringComparer.Ordinal)), $"opened {opened}");
@@ -703,6 +753,10 @@ public sealed class RowsBesideABulkCallIntegrationTests
         private static bool s_isPassedOn;
         private static bool s_isNarrowed;
         internal static GrainId? FailsToRead;
+
+        /// <summary>No inner node takes a new leaf.</summary>
+        internal static bool FailsToLink;
+        internal static int FailedLinks;
         internal static int FailedReads;
         internal static string? HoldsAppendsOf;
         internal static TaskCompletionSource Holding = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -713,6 +767,7 @@ public sealed class RowsBesideABulkCallIntegrationTests
         internal static void Reset()
         {
             LetAppendsGo();
+            (FailsToLink, FailedLinks) = (false, 0);
             (FailedReads, OnceLeavesAreBorn, OncePassedOn, s_isPassedOn) = (0, null, null, false);
             (BeforeFirstLeaf, BeforeRowsAreGiven, s_isNarrowed, FailsToRead, HoldsAppendsOf) = (null, null, false, null, null);
             Holding = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -733,6 +788,12 @@ public sealed class RowsBesideABulkCallIntegrationTests
             {
                 Interlocked.Increment(ref FailedReads);
                 throw new IOException("the old root does not answer");
+            }
+
+            if (FailsToLink && context.MethodName == nameof(IBPlusInternalGrain.AcceptSplitAsync))
+            {
+                Interlocked.Increment(ref FailedLinks);
+                throw new IOException("the new leaf is not linked");
             }
 
             if (HoldsAppendsOf is { } key && context.InterfaceMethod.DeclaringType == typeof(IWalShardGrain) && Appends(context.Request, key))
