@@ -129,15 +129,16 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Call once a commit has added its change to the row of <paramref name="key"/>. If the row stands on a delete that
-    /// the prepare did not name, it has to be logged, with <see cref="LogRowsLeftByCommitsAsync"/>.
+    /// the prepare did not name, it has to be logged, with <see cref="LogRowsLeftByCommitsAsync"/>. The record names the
+    /// <paramref name="batch"/>, so that a reader can tell as well which open deletes come after the change.
     /// </summary>
-    private void NoteRowLeftByCommit(string key, LatticeMergeMode kind, HybridLogicalClock? named)
+    private void NoteRowLeftByCommit(Guid batch, string key, LatticeMergeMode kind, HybridLogicalClock? named)
     {
         if (!_replayBarrierSatisfied || NotedDeleteUnder(key) is not { } delete || named >= delete
             || !Cache.TryGetRow(key, out var row) || row.IsTombstone)
             return;
 
-        (_rowsToTell ??= []).Add(RowLeftByCommit(key, InItsPlace(key, row), kind, delete));
+        (_rowsToTell ??= []).Add(RowLeftByCommit(key, row, kind, delete) with { TransactionId = batch });
     }
 
     /// <summary>The record of a row as a commit has left it. As maintenance, since views, backups and other regions get the change from the prepare and the commit.</summary>
