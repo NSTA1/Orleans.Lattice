@@ -30,6 +30,8 @@ public sealed class CounterInDividedLeafIntegrationTests
 
     [OneTimeSetUp] public void Up() => ProcessScopeMemoryGrainStorage.Reset();
 
+    [OneTimeTearDown] public void Down() => ProcessScopeMemoryGrainStorage.Reset();
+
     [Test]
     public async Task Counter_keeps_both_writers_amounts([Values("a", "z")] string firstWriter, [Values] bool oldLeafReadBetween, [Values] bool olderBuildWroteBetween, [Values] bool logTrimmed)
     {

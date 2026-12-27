@@ -325,7 +325,7 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
     {
         for (var leaf = await _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{id}/0").GetLeftmostLeafIdAsync(); leaf is { } at; leaf = await Leaf(at).GetNextSiblingAsync())
         {
-            if ((await Leaf(at).GetKeysAsync()).Count > LeafKeys)
+            if ((await Leaf(at).GetKeysAsync()).Count > LeafKeys || (await Leaf(at).GetReclaimProbeAsync()).SplitTargetSiblingId is not null)
             {
                 return false;
             }

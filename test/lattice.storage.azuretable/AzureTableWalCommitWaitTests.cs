@@ -21,6 +21,7 @@ public sealed class AzureTableWalCommitWaitTests
     private InMemoryWalTable _table = null!;
     private ManualResetEventSlim _release = null!;
     private ManualResetEventSlim _writing = null!;
+    private ManualResetEventSlim _firstIsWriting = null!;
     private List<long[]> _commits = null!;
 
     [SetUp]
@@ -30,6 +31,7 @@ public sealed class AzureTableWalCommitWaitTests
         _table = new InMemoryWalTable();
         _release = new ManualResetEventSlim();
         _writing = new ManualResetEventSlim();
+        _firstIsWriting = new ManualResetEventSlim();
         _commits = [];
     }
 
@@ -61,6 +63,7 @@ public sealed class AzureTableWalCommitWaitTests
         var second = Task.Run(() => provider.AppendBatchAsync(Tree, 0, Entry(2), CancellationToken.None));
         Assert.That(_writing.Wait(Limit), Is.True, "precondition: batch 2 is writing its rows");
         var first = provider.AppendBatchAsync(Tree, 0, Entry(1), CancellationToken.None);
+        Assert.That(_firstIsWriting.Wait(Limit), Is.True, "precondition: batch 1 is writing its rows, or batch 2 would not wait for it");
         _release.Set();
         await Task.WhenAll(first, second).WaitAsync(Limit);
 
@@ -86,7 +89,10 @@ public sealed class AzureTableWalCommitWaitTests
 
     private void HoldRowsOf(long offset, Exception? fault) => _table.BeforeTransaction = actions =>
     {
-        if (actions[0].Entity.PartitionKey.EndsWith(AzureTableWalStorageProvider.BuildBatchPartitionKey(Tree, 0, offset), StringComparison.Ordinal))
+        bool AreRowsOf(long batch) => actions[0].Entity.PartitionKey.EndsWith(AzureTableWalStorageProvider.BuildBatchPartitionKey(Tree, 0, batch), StringComparison.Ordinal);
+        if (AreRowsOf(1))
+            _firstIsWriting.Set();
+        if (AreRowsOf(offset))
         {
             _writing.Set();
             _release.Wait(Limit);

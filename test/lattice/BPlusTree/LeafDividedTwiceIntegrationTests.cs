@@ -85,6 +85,7 @@ public sealed class LeafDividedTwiceIntegrationTests
         Hold.Disarm();
         await _cluster.StopAllSilosAsync();
         await _cluster.DisposeAsync();
+        ProcessScopeMemoryGrainStorage.Reset();
     }
 
     [Test]
