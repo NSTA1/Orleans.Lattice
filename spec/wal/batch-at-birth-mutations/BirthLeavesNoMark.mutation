@@ -1,0 +1,11 @@
+# Pairs with BatchLeafOpens.
+MODULE: BirthLeavesNoMark
+TARGET: BatchLeafOpens
+CLASS: Invariant
+SUMMARY: reproduces production before #7091: the birth of a leaf with an undecided batch does not say where its own records begin
+
+--- FIND
+row = [mark |-> TRUE,
+--- REPLACE
+row = [mark |-> FALSE,
+--- END

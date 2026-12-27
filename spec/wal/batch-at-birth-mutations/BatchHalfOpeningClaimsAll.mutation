@@ -1,0 +1,12 @@
+# Pairs with ConfirmedValueStays.
+MODULE: BatchHalfOpeningClaimsAll
+TARGET: ConfirmedValueStays
+CLASS: Invariant
+SUMMARY: an opening that breaks off claims the whole log
+PERTURBS: OpeningStopsHalfWay
+
+--- FIND
+claim |-> to, holds
+--- REPLACE
+claim |-> head - 1, holds
+--- END

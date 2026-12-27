@@ -1606,6 +1606,7 @@ internal sealed partial class BPlusLeafGrain
             await EnsureTerminalWitnessHydratedAsync();
         }
         var spanRouting = SpanRoutingForSibling();
+        var besideABatch = HoldsUndecidedWorkFrom(splitKey);
         var siblingInit = new SiblingInitialization
         {
             SplitBirth = true,
@@ -1642,8 +1643,8 @@ internal sealed partial class BPlusLeafGrain
             // sibling's projection checkpoint start life in agreement.
             WalHeadsAtBirth = resolvedHeads,
             AwaitsBirthHint = resolvedHeads is not null,
-            ReadPositionsAtBirth = HoldsUndecidedWorkFrom(splitKey) ? null : readFrom,
-            LogEndsAtBirth = state.State.LogEndsAtBirth,
+            ReadPositionsAtBirth = besideABatch ? null : readFrom,
+            LogEndsAtBirth = besideABatch ? LogEndsBesideABatch(readFrom) : state.State.LogEndsAtBirth,
 
             // The donor's applied-terminal witnesses for the moved keys (issue
             // #4545), adopted before any migrated row or shadow marker reaches the

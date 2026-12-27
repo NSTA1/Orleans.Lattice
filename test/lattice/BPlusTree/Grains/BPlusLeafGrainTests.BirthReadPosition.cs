@@ -98,11 +98,11 @@ public partial class BPlusLeafGrainTests
                 Born.Wal[p].TrimThrough(Math.Min(pins[p], Born.Wal[p].NewestOffset));
         }
 
-        internal async Task AssertServesMovedRowsAsync()
+        internal async Task AssertServesMovedRowsAsync(string? except = null)
         {
             var moved = MovedRows();
             Assert.That(moved, Has.Count.GreaterThan(2), "precondition: rows moved");
-            foreach (var (key, value) in moved)
+            foreach (var (key, value) in moved.Where(row => row.Key != except))
                 Assert.That(await Born.Grain.GetAsync(key), Is.EqualTo(value is null ? null : DeferredWorkValue(value)), key);
         }
 
@@ -168,6 +168,7 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(pair.Births[0].ReadPositionsAtBirth, moved ? Is.Null : Is.Not.Null);
         Assert.That(pair.Born.Row.BirthReadPositions, moved ? Is.Null : Is.Not.Null);
+        Assert.That(pair.Born.Row.LogEndsAtBirth, moved ? Is.EqualTo(pair.BirthPins) : Is.Null, "it says instead that nothing below is its own (#7091)");
     }
 
     [Test]

@@ -1,0 +1,12 @@
+# Pairs with OldValueIsNotShown.
+MODULE: RowForgetsTheBatchEarly
+TARGET: OldValueIsNotShown
+CLASS: Invariant
+SUMMARY: the row forgets the batch as soon as the value is in memory
+PERTURBS: StoreRow
+
+--- FIND
+!.names = row.names /\ ~ended]
+--- REPLACE
+!.names = row.names /\ ~holds.value]
+--- END

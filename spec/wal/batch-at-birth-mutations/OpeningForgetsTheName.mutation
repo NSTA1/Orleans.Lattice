@@ -1,0 +1,12 @@
+# Pairs with OldValueIsNotShown.
+MODULE: OpeningForgetsTheName
+TARGET: OldValueIsNotShown
+CLASS: Invariant
+SUMMARY: a leaf that opens does not take over which batch its row or its snapshot names
+PERTURBS: Open
+
+--- FIND
+    /\ holds' = AfterReading(StartAt, head - 1, OpensWith)
+--- REPLACE
+    /\ holds' = [AfterReading(StartAt, head - 1, OpensWith) EXCEPT !.names = FALSE]
+--- END

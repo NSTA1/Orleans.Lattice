@@ -1,0 +1,13 @@
+# Pairs with BatchLeafOpens.
+MODULE: OlderSiloDropsTheMark
+TARGET: BatchLeafOpens
+CLASS: Invariant
+SUMMARY: what a silo of v10.6.0 drops from the row is not set apart: the leaf refuses again
+PERTURBS: OlderSiloWritesRow
+
+--- FIND
+    /\ odd' = TRUE
+    /\ UNCHANGED <<log, snap, memory, told, older>>
+--- REPLACE
+    /\ UNCHANGED <<log, snap, memory, ghosts>>
+--- END

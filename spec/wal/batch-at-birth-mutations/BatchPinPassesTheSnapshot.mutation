@@ -1,0 +1,12 @@
+# Pairs with BatchLeafOpens.
+MODULE: BatchPinPassesTheSnapshot
+TARGET: BatchLeafOpens
+CLASS: Invariant
+SUMMARY: the pin goes to the end of the log instead of the claim
+PERTURBS: PublishPin
+
+--- FIND
+    /\ pin' = Max(pin, snap.claim)
+--- REPLACE
+    /\ pin' = head - 1
+--- END

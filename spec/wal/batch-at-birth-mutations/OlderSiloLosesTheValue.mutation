@@ -1,0 +1,13 @@
+# Pairs with ConfirmedValueStays.
+MODULE: OlderSiloLosesTheValue
+TARGET: ConfirmedValueStays
+CLASS: Invariant
+SUMMARY: what a silo of v10.6.0 has confirmed without logging it is not set apart: it can be lost
+PERTURBS: OlderSiloDelivers
+
+--- FIND
+    /\ older' = TRUE
+    /\ UNCHANGED <<log, stored, memory, odd>>
+--- REPLACE
+    /\ UNCHANGED <<log, stored, memory, odd, older>>
+--- END

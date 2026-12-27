@@ -133,6 +133,42 @@ public partial class BPlusLeafGrainTests
         Assert.That(it.Leaf.Witnesses, Has.Count.EqualTo(BPlusLeafGrain.MaxWitnessKeysInSnapshot + 10), "all are stored beside the row");
     }
 
+    /// <summary>
+    /// Issue #7091. A new leaf has a counter's change from a prepare that is older than its birth. The counter is logged once
+    /// more when the batch ends, and that must neither add the change twice nor bring back what is deleted later.
+    /// </summary>
+    [Test]
+    public async Task Counter_changed_by_a_prepare_older_than_the_leaf_is_logged_again_when_the_batch_ends(
+        [Values] bool undeclared, [Values("", "trimmed", "deleted", "increased")] string then, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 1, 1) { Undeclared = undeclared };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        var batch = Guid.NewGuid();
+        var staged = await StageAsync(it, 2);
+        await PrepareAsync(it, batch, staged);
+        var wal = it.Leaf.Wal[WalPartitionHash.Compute(it.Key, it.Leaf.Wal.Length)];
+        var prepare = wal.NewestOffset;
+        it.Leaf.EditRow(row => (row.BatchesOpenAtBirth, row.LogEndsAtBirth) = ([new(it.Key, batch, null)], [.. it.Leaf.Wal.Select(static log => log.NewestOffset)]));
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+
+        await EndAsync(it, batch, staged);
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(10), "the open leaf");
+        Assert.That(wal.NewestOffset, Is.EqualTo(prepare + 1), "the counter is logged once more");
+        Assert.That(it.Leaf.State.State.BatchesOpenAtBirth, Is.Null, "and the batch is forgotten");
+        if (then == "trimmed")
+            wal.TrimThrough(prepare);
+        else if (then == "deleted")
+            await it.DeleteAsync();
+        else if (then == "increased")
+            await it.WriteAsync(it.Key, 4);
+        int? expected = then switch { "deleted" => null, "increased" => 14, _ => 10 };
+        await it.PadAsync();
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected), how);
+    }
+
     [Test]
     public async Task The_end_of_a_batch_that_says_no_change_keeps_what_was_written_since([Values] bool deleted)
     {

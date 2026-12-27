@@ -1,0 +1,15 @@
+# Pairs with OldValueIsNotShown.
+MODULE: BatchStopLosesTheName
+TARGET: OldValueIsNotShown
+CLASS: Invariant
+SUMMARY: the name of the batch is only in memory
+PERTURBS: Stop
+
+--- FIND
+    /\ ended' = FALSE
+    /\ UNCHANGED <<log, stored, ghosts>>
+--- REPLACE
+    /\ ended' = FALSE
+    /\ row' = [row EXCEPT !.names = FALSE]
+    /\ UNCHANGED <<log, snap, ghosts>>
+--- END

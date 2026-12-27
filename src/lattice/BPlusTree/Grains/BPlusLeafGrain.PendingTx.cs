@@ -1091,10 +1091,12 @@ internal sealed partial class BPlusLeafGrain
             key => preserveTimestamps || !IsMarkedLwwPrepare(transactionId, key, deltaBucket));
         foreach (var key in bucket.Keys)
         {
+            NoteValueOfOldPrepare(transactionId, key);
             NoteBatchSettledKey(transactionId, key);
             if (deltaBucket?.ContainsKey(key) == true)
                 NoteChangeSettled(transactionId, key);
         }
+
         ForgetPrepareStampClassification(transactionId);
         (_recentlyTerminal ??= new HashSet<Guid>()).Add(transactionId);
         RecordTerminalLanded(transactionId);
@@ -2721,6 +2723,7 @@ internal sealed partial class BPlusLeafGrain
         // alreadyFlipped path - or in the per-key backstopped set).
         if (MigrationTerminalCore.IsNoOpRedelivery(alreadyFlipped, hadPending, missingKeys is not null))
         {
+            NoteRowsOfOldPrepares(transactionId);
             await LogRowsLeftByCommitsAsync();
             return;
         }
@@ -3220,7 +3223,16 @@ internal sealed partial class BPlusLeafGrain
         // on the (committed, aborted) axis - both terminate the saga's
         // visibility window for this leaf, and any shadow marker
         // installed for a different saga's txid is untouched.
-        ClearSagaShadow(transactionId);
+        // Not before a value from an old prepare is logged, as the row then no longer names the batch (issue #7091).
+        try
+        {
+            if (NoteRowsOfOldPrepares(transactionId))
+                await LogRowsLeftByCommitsAsync();
+        }
+        finally
+        {
+            ClearSagaShadow(transactionId);
+        }
 
         await LogRowsLeftByCommitsAsync();
 
