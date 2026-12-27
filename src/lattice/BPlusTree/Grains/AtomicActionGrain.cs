@@ -488,10 +488,10 @@ internal sealed class AtomicActionGrain(
     /// never will be. Throws when that is still not certain after some attempts.
     /// <para>
     /// The coordinator is called again with a deadline that has passed, which makes it roll back
-    /// a batch it has not decided. It answers normally only for a committed batch. An error
-    /// proves the opposite if the coordinator had no work left before the call: it has then
-    /// rolled the batch back, or never took it. A timeout or a lost connection is no answer at
-    /// all. Silos of v10.6.0 do the same.
+    /// a batch it has not decided. It answers normally only for a committed batch. Of the errors
+    /// only its own verdict counts: that it rolled the batch back, or that it never took one. Any
+    /// other can come from before it has read its stored result - a refusal, a failed read, a
+    /// stopping silo - and says nothing about the batch. Silos of v10.6.0 answer the same.
     /// </para>
     /// </summary>
     private static async Task<bool> SettleBatchAsync(
@@ -506,28 +506,57 @@ internal sealed class AtomicActionGrain(
         {
             try
             {
-                var finished = await batch.IsCompleteAsync();
-                try
+                using (LatticeSagaDecisionDeadlineContext.With(LongPassed))
                 {
-                    using (LatticeSagaDecisionDeadlineContext.With(LongPassed))
-                    {
-                        await batch.ExecuteAsync(treeId, entries, deletes);
-                    }
-
-                    return true;
+                    await batch.ExecuteAsync(treeId, entries, deletes);
                 }
-                catch (Exception ex) when (finished && ex is not (TimeoutException or OrleansException))
+
+                return true;
+            }
+            catch (Exception ex) when (IsNeverCommittedVerdict(ex))
+            {
+                return false;
+            }
+            catch (Exception ex)
+            {
+                // A batch that fails before it starts, as on a deleted tree, gets no verdict.
+                if (ex is not (TimeoutException or OrleansException) && await NeverStartedAsync(batch, treeId, entries))
                 {
                     return false;
                 }
+
+                if (attempt >= MaxAttempts || Stopwatch.GetElapsedTime(started) >= maxDuration) throw;
             }
-            catch (Exception) when (attempt < MaxAttempts && Stopwatch.GetElapsedTime(started) < maxDuration)
-            {
-                // The first call normally ends the batch, and the second one reads the result.
-                if (attempt > 1) await Task.Delay(TimeSpan.FromMilliseconds(125 << attempt));
-            }
+
+            await Task.Delay(TimeSpan.FromMilliseconds(125 << attempt));
         }
     }
+
+    /// <summary>
+    /// Whether the coordinator says that it never took a batch. It is sent one with the same key
+    /// twice, which it can never accept: without a batch it says so, and with one it says that the
+    /// keys are not those of its batch. Neither changes anything.
+    /// </summary>
+    private static async Task<bool> NeverStartedAsync(
+        IAtomicWriteGrain batch, string treeId, List<KeyValuePair<string, byte[]>> entries)
+    {
+        try
+        {
+            await batch.ExecuteAsync(treeId, [.. entries, entries[0]]);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            return IsInvalidBatchVerdict(ex);
+        }
+    }
+
+    private static bool IsNeverCommittedVerdict(Exception ex) =>
+        IsInvalidBatchVerdict(ex)
+        || (ex is InvalidOperationException && ex.Message.Contains(AtomicWriteGrain.RolledBackVerdict, StringComparison.Ordinal));
+
+    private static bool IsInvalidBatchVerdict(Exception ex) =>
+        ex is ArgumentException && ex.Message.StartsWith(AtomicWriteGrain.InvalidBatchVerdict, StringComparison.Ordinal);
 
     /// <summary>
     /// Compensates a built-in tree-write step by restoring the captured pre-images:

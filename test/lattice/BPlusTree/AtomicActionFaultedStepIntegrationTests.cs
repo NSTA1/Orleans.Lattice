@@ -113,6 +113,42 @@ public sealed class AtomicActionFaultedStepIntegrationTests
     }
 
     [Test]
+    public async Task An_error_from_before_the_coordinator_looked_is_no_proof()
+    {
+        // The batch was committed and has ended. The next calls fail before the coordinator has
+        // read its stored result, so they say nothing about the batch.
+        const string Id = "not-a-verdict";
+        var tree = await CreateAsync(Id);
+        Inject(Id, Fault.AnswerLost);
+        Faults.FailLaterCalls[BatchKey(Id)] = new(
+        [
+            new LatticeSaturatedException("busy", Id, LatticeSaturationSource.WalAdmission),
+            new InvalidOperationException("The stored state could not be read."),
+            new OperationCanceledException("The silo is stopping."),
+        ]);
+
+        var outcome = await Action(Id).ExecuteAsync(Plan(Id)).WaitAsync(Patience);
+
+        Assert.That(Faults.FailLaterCalls[BatchKey(Id)], Is.Empty, "all three were met");
+        Assert.That(outcome.Status, Is.EqualTo(AtomicActionStatus.Compensated));
+        await AssertValuesAsync(tree, Old, "the committed batch was undone");
+    }
+
+    [Test]
+    public async Task A_batch_that_fails_before_it_starts_still_ends_the_action()
+    {
+        // As when the tree is deleted after the action has read the old values.
+        const string Id = "fails-before-start";
+        var tree = await CreateAsync(Id);
+        Faults.NeverPrepares[BatchKey(Id)] = 1;
+
+        var outcome = await Action(Id).ExecuteAsync(Plan(Id)).WaitAsync(Patience);
+
+        Assert.That(outcome.Status, Is.EqualTo(AtomicActionStatus.Compensated));
+        await AssertValuesAsync(tree, Old, "nothing was sent");
+    }
+
+    [Test]
     public async Task A_step_whose_batch_can_never_start_still_ends_the_action()
     {
         const string Id = "never-starts";
@@ -227,8 +263,16 @@ public sealed class AtomicActionFaultedStepIntegrationTests
         /// <summary>The call of a batch's coordinator which its reminder comes just before.</summary>
         public static readonly ConcurrentDictionary<string, int> RemindBeforeCall = new();
 
+        /// <summary>The errors of the calls after the first, raised before the coordinator sees them.</summary>
+        public static readonly ConcurrentDictionary<string, ConcurrentQueue<Exception>> FailLaterCalls = new();
+
+        /// <summary>The coordinators that cannot start their batch, whatever is wrong with it.</summary>
+        public static readonly ConcurrentDictionary<string, int> NeverPrepares = new();
+
         public static void Clear()
         {
+            FailLaterCalls.Clear();
+            NeverPrepares.Clear();
             Writes.Clear();
             LoseAnswers.Clear();
             SkipLosses.Clear();
@@ -255,6 +299,17 @@ public sealed class AtomicActionFaultedStepIntegrationTests
         private static async Task CoordinatorAsync(IIncomingGrainCallContext context)
         {
             var key = context.TargetId.Key.ToString()!;
+            if (!LoseAnswers.TryGetValue(key, out var toLose) || toLose == 0)
+            {
+                if (FailLaterCalls.TryGetValue(key, out var errors) && errors.TryDequeue(out var error)) throw error;
+            }
+
+            if (NeverPrepares.ContainsKey(key)
+                && ((List<KeyValuePair<string, byte[]>>)context.Request.GetArgument(1)!).Count == 1)
+            {
+                throw new InvalidOperationException("The tree was deleted.");
+            }
+
             if (Take(RemindBeforeCall, key) == 1)
             {
                 await ((IRemindable)context.Grain).ReceiveReminder(Keepalive, default);

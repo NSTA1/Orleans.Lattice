@@ -61,6 +61,20 @@ internal sealed partial class AtomicWriteGrain(
     }
 
     private const string KeepaliveReminderName = "atomic-write-keepalive";
+
+    /// <summary>
+    /// The part of an error's text that says the batch was rolled back and will never be written.
+    /// <see cref="AtomicActionGrain"/> relies on it (issue #7154), also from a silo of v10.6.0,
+    /// so it must not change.
+    /// </summary>
+    internal const string RolledBackVerdict = " failed and was rolled back: ";
+
+    /// <summary>
+    /// The start of the error for a batch no coordinator accepts. It is checked only while the
+    /// coordinator has not taken a batch, so it also says that. It must not change, as
+    /// <see cref="RolledBackVerdict"/>.
+    /// </summary>
+    internal const string InvalidBatchVerdict = "Atomic write batch contains ";
     private const string RetentionReminderName = "atomic-write-retention";
     private const int MaxRetriesPerStep = 1;
 
@@ -789,13 +803,13 @@ internal sealed partial class AtomicWriteGrain(
             var entry = entries[i];
             var isDelete = entryDeletes is not null && i < entryDeletes.Count && entryDeletes[i];
             if (entry.Key is null)
-                throw new ArgumentException("Atomic write batch contains a null key.", nameof(entries));
+                throw new ArgumentException($"{InvalidBatchVerdict}a null key.", nameof(entries));
             if (!isDelete && entry.Value is null)
                 throw new ArgumentException(
-                    $"Atomic write batch contains a null value for key '{entry.Key}'.", nameof(entries));
+                    $"{InvalidBatchVerdict}a null value for key '{entry.Key}'.", nameof(entries));
             if (!seen.Add(entry.Key))
                 throw new ArgumentException(
-                    $"Atomic write batch contains duplicate key '{entry.Key}'.", nameof(entries));
+                    $"{InvalidBatchVerdict}duplicate key '{entry.Key}'.", nameof(entries));
         }
     }
 
@@ -2909,7 +2923,7 @@ internal sealed partial class AtomicWriteGrain(
             // historical caller contract for non-shutdown failures.
             var failureMessage = state.State.FailureMessage;
             var rollbackSummary =
-                $"Atomic write saga for tree '{state.State.TreeId}' failed and was rolled back: " +
+                $"Atomic write saga for tree '{state.State.TreeId}'{RolledBackVerdict}" +
                 (failureMessage ?? "unknown failure");
             if (failureMessage is not null
                 && failureMessage.StartsWith(ShutdownRefusedFailurePrefix, StringComparison.Ordinal))
@@ -4720,7 +4734,7 @@ internal sealed partial class AtomicWriteGrain(
         if (failureMessage is not null)
         {
             var summary =
-                $"Atomic write saga for tree '{state.State.TreeId}' previously failed and was rolled back: " +
+                $"Atomic write saga for tree '{state.State.TreeId}' previously{RolledBackVerdict}" +
                 failureMessage;
             if (failureMessage.StartsWith(ShutdownRefusedFailurePrefix, StringComparison.Ordinal))
             {
