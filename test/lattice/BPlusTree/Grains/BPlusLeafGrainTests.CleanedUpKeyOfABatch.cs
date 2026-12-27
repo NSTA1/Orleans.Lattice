@@ -1,3 +1,4 @@
+using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
@@ -180,4 +181,47 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(await ReadAfterAsync(it, "opens from the log", it.Key), Is.EqualTo(2));
     });
+
+    /// <summary>
+    /// A batch from another region is open on the key, and the newer delete was copied from another shard. The commit keeps
+    /// the batch's own stamp, so the delete wins, whether it has been cleaned up by then or not.
+    /// </summary>
+    [Test]
+    public async Task A_batch_of_another_region_loses_to_a_newer_delete_that_a_copy_brought(
+        [Values] bool isCopy, [Values] bool isCleanedUp, [Values] bool opensAgain, [Values] bool readsBeforeTheEnd)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, false, 1, 0);
+        await it.OpenAsync();
+        if (!isCopy)
+            await it.WriteAsync(it.Key, 8);
+        var batch = Guid.NewGuid();
+        var at = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        await PrepareReplicatedAsync(it, batch, at, passedOn: false);
+        if (isCopy)
+            await CopyFromOldShardAsync(it, HybridLogicalClock.Tick(at), null);
+        else
+            await it.DeleteAsync();
+        Assert.That(await it.Leaf.Grain.GetRawEntryAsync(it.Key), Is.Not.Null, "precondition: the delete is here");
+        if (isCleanedUp)
+        {
+            await it.Leaf.Grain.CompactTombstonesAsync(TimeSpan.Zero);
+            Assert.That(await it.Leaf.Grain.GetRawEntryAsync(it.Key), Is.Null, "precondition: cleaned up");
+        }
+
+        if (opensAgain)
+        {
+            await it.PadAsync();
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+        }
+
+        if (readsBeforeTheEnd)
+        {
+            it.Leaf.Registry.GetStatusAsync(batch).Returns(TxStatus.Committed);
+            Assert.That(await it.ReadAsync(it.Key), Is.Null, "confirmed, and its end is on its way");
+        }
+
+        await it.CommitAsync(batch);
+        Assert.That(await it.ReadAsync(it.Key), Is.Null);
+    }
 }

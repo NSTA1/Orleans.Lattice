@@ -1852,7 +1852,8 @@ internal sealed partial class BPlusLeafGrain
     /// migrated or not.
     /// </description></item>
     /// <item><description>
-    /// An unmarked prepare keeps the pre-#4522 drain: a newer, non-migrated row
+    /// An unmarked prepare keeps the pre-#4522 drain: a newer row that is not migrated, or any
+    /// newer row if the prepare came from another region,
     /// means the drain skips the prepare, so the prepare can never become the
     /// key's visible value whatever its saga's outcome. It is also superseded,
     /// migrated row or not, once a later saga's marked drain settled the key
@@ -1878,7 +1879,8 @@ internal sealed partial class BPlusLeafGrain
         if (IsUnmarkedPrepareSupersededByMarkedDrain(txid, key))
             return true;
 
-        if (row.IsMigrated)
+        // The commit keeps the stamp of a prepare from another region, so it loses to a newer row, copied or not.
+        if (row.IsMigrated && string.IsNullOrEmpty(value.OriginClusterId))
             return false;
 
         return row.Timestamp.CompareTo(value.Timestamp) > 0;
