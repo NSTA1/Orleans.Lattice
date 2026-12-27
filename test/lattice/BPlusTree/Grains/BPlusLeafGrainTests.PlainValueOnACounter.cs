@@ -1,3 +1,4 @@
+using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
@@ -126,10 +127,10 @@ public partial class BPlusLeafGrainTests
         [
             .. from a in steps from b in steps from c in steps select $"{a}{b}{c}",
             "cpcc", "BBVc", "VBVc", "BVcc", "Boc", "Bop", "Vsc", "mBk", "Bmc", "BXc", "XVc", "BXVB", "B2k)",
-            "1p(", "1p(o", "1po(", "1pc(", "1pco(", "1m(", "1V(", "1V(c", "1Vc(", "1Vco(", "1c(p", "12)(", "12)c(", "B1p(", "1BXV(",
+            "1p(", "1p(o", "1po(", "1pc(", "1pco(", "1m(", "1V(", "1V(c", "1Vc(", "1Vco(", "1c(p", "12()", "12()c", "12(c)", "12()o", "12)(", "12)c(", "B1p(", "1BXV(", "12p()",
         ];
         if (undeclared)
-            stories.AddRange(["cdsp", "cdop", "XdXVc", "cdpc", "Bdpc", "1dp(", "1pd(", "DpBo"]);
+            stories.AddRange(["cdsp", "cdop", "XdXVc", "cdpc", "Bdpc", "1dp(", "1pd(", "DpBo", "1Xe(", "1Xe(o", "1Vd(", "1Vd(s"]);
         List<string> wrong = [];
         foreach (var story in stories)
         {
@@ -234,6 +235,137 @@ public partial class BPlusLeafGrainTests
 
         var open = await it.ReadAsync(it.Key);
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(open));
+    }
+
+    /// <summary>
+    /// One batch changes the key and another writes it plain, and the change was prepared first (issue #7175). The plain value
+    /// replaces what has ended before it. A change that is made after its prepare stands, as beside any batch.
+    /// </summary>
+    [Test]
+    public async Task Two_batches_on_a_counter_count_in_the_order_of_their_ends(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool undeclared,
+        [Values("change first", "value first", "changed in between")] string order, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var (it, change, value) = await TwoBatchesAsync(mode, undeclared);
+        if (order == "changed in between")
+            await it.WriteAsync(it.Key, 8);
+        await it.CommitAsync(order == "value first" ? value : change);
+        await it.CommitAsync(order == "value first" ? change : value);
+        await it.PadAsync();
+
+        var want = order switch { "change first" => 4, "value first" => 5, _ => 9 };
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(want));
+        Assert.That(it.Leaf.Writer!.Appended.Count(static record => record.IsRowLeftByCommit && record.JoinedAs is null), Is.EqualTo(order == "change first" ? 1 : 0),
+            "for this cluster's leaves only: the feed has the value from the prepare");
+        Assert.That(await FoldFromStartAsync(it), Is.EqualTo(want), "folded from the start");
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(want));
+    }
+
+    /// <summary>The leaf stops before the row it left is in the log.</summary>
+    [Test]
+    public async Task A_batchs_value_above_an_older_change_is_there_without_the_row_in_the_log()
+    {
+        var (it, change, value) = await TwoBatchesAsync(LatticeMergeMode.GCounter, undeclared: true);
+        await it.CommitAsync(change);
+        var refused = it.Leaf.Writer!.HoldAppends = new();
+        refused.SetException(new TimeoutException("no answer from the log"));
+        Assert.That(async () => await it.CommitAsync(value), Throws.InstanceOf<TimeoutException>());
+        it.Leaf.Writer.HoldAppends = null;
+
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(4));
+    }
+
+    private static async Task<(DeletedBatchLeaf It, Guid Change, Guid Value)> TwoBatchesAsync(LatticeMergeMode mode, bool undeclared)
+    {
+        var it = CounterLeaf(mode, undeclared);
+        await it.OpenAsync();
+        var (change, value) = (Guid.NewGuid(), Guid.NewGuid());
+        using (LatticeStagedKindContext.With(it.Key, mode))
+            await it.PrepareAsync(change, 1);
+        await StagePlainAsync(it, value, mode, 4);
+        return (it, change, value);
+    }
+
+    private static async Task StagePlainAsync(DeletedBatchLeaf it, Guid batch, LatticeMergeMode mode, int amount)
+    {
+        using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
+        LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
+        await PrepareAsync(it.Leaf.Grain, batch, await PlainAsync(mode, amount), it.Key);
+    }
+
+    /// <summary>A batch is confirmed, and the end of it is still on its way here when the key is changed. The change is made on its value.</summary>
+    [Test]
+    public async Task A_change_after_a_confirmed_plain_value_is_added_to_it_although_the_batchs_end_comes_later(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values("one", "many", "a batch")] string by,
+        [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = CounterLeaf(mode, undeclared: true);
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 2);
+        var batch = Guid.NewGuid();
+        await StagePlainAsync(it, batch, mode, 4);
+        it.Decide(batch);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(4), "precondition: readers see it");
+        if (by == "one")
+            await it.WriteAsync(it.Key, 8);
+        else if (by == "many")
+            await it.Leaf.Grain.ApplyCrdtDeltaManyAsync([new(it.Key, mode == LatticeMergeMode.GCounter ? GCounterDeltaBytes("r8", 8) : SingleAddOrSetDelta("8"))], mode);
+        else
+            await WriteByBatchAsync(it, mode, 8);
+        await it.CommitAsync(batch);
+        await it.PadAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(12));
+        Assert.That(await FoldFromStartAsync(it), Is.EqualTo(12), "folded from the start");
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(12));
+    }
+
+    private static async Task WriteByBatchAsync(DeletedBatchLeaf it, LatticeMergeMode mode, int amount)
+    {
+        var batch = Guid.NewGuid();
+        using (LatticeStagedKindContext.With(it.Key, mode))
+            await it.PrepareAsync(batch, amount);
+        await it.CommitAsync(batch);
+    }
+
+    /// <summary>A conditional write that expects the confirmed value finds it, also above an older change that has ended first.</summary>
+    [Test]
+    public async Task A_conditional_write_sees_a_confirmed_plain_value_before_its_batchs_end([Values] bool aboveAChange)
+    {
+        var (it, change, value) = await TwoBatchesAsync(LatticeMergeMode.GCounter, undeclared: true);
+        if (aboveAChange)
+            await it.CommitAsync(change);
+        it.Decide(value);
+
+        var seen = await it.Leaf.Grain.GetOrSetAsync(it.Key, [1]);
+
+        Assert.That(it.Decode(seen.ExistingValue!), Is.EqualTo(4));
+    }
+
+    /// <summary>The registry is asked only for a change of a key that an open batch writes, and without an answer the change is refused, as beside a batch's delete.</summary>
+    [Test]
+    public async Task A_change_asks_about_a_batch_only_if_that_writes_its_key([Values("nothing", "another key", "the key", "no answer")] string open)
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        if (open != "nothing")
+            await StagePlainAsync(it, Guid.NewGuid(), LatticeMergeMode.GCounter, 4);
+        it.Leaf.Registry.ClearReceivedCalls();
+        if (open == "no answer")
+        {
+            it.Leaf.Registry.GetStatusAsync(Arg.Any<Guid>()).Returns<Task<TxStatus>>(_ => throw new TimeoutException("no answer"));
+            it.Leaf.Registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns<Task<TxStatus>>(_ => throw new TimeoutException("no answer"));
+            Assert.That(async () => await it.WriteAsync(it.Key, 1), Throws.InstanceOf<LatticeTransactionOutcomeUnavailableException>());
+            Assert.That(it.Leaf.Writer!.Appended.Any(record => record.Key == it.Key && record.Delta is not null), Is.False, "nothing was logged");
+            return;
+        }
+
+        await it.WriteAsync(open == "another key" ? it.Neighbour : it.Key, 1);
+
+        Assert.That(it.Leaf.Registry.ReceivedCalls().Count(), open == "the key" ? Is.EqualTo(1) : Is.Zero);
     }
 
     /// <summary>

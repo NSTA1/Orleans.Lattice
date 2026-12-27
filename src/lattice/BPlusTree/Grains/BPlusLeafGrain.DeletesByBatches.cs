@@ -30,7 +30,7 @@ internal sealed partial class BPlusLeafGrain
     /// the batch has deleted. Asks only if such a batch is open here.
     /// </summary>
     private ValueTask ApplyDecidedDeletesBeforeAsync(string key) =>
-        IsDeletedByOpenBatch(key) ? new(ApplyDecidedDeletesAsync(key)) : ValueTask.CompletedTask;
+        IsReplacedByOpenBatch(key) ? new(ApplyDecidedDeletesAsync(key)) : ValueTask.CompletedTask;
 
     private async Task ApplyDecidedDeletesAsync(string key)
     {
@@ -43,7 +43,42 @@ internal sealed partial class BPlusLeafGrain
     private ValueTask ApplyDecidedDeletesBeforeStagingAsync(string key) =>
         LatticeAtomicBatchContext.ChangeOf(key) is null || LatticeAtomicBatchContext.Deletes(key) ? ValueTask.CompletedTask : ApplyDecidedDeletesBeforeAsync(key);
 
-    private bool IsDeletedByOpenBatch(string key) => KnowsOpenBatches && OpenDeletesOf(key).Any();
+    /// <summary>Whether an open batch deletes the key or writes it as a plain value. Either replaces what the row holds.</summary>
+    private bool IsReplacedByOpenBatch(string key) => KnowsOpenBatches && (OpenDeletesOf(key).Any() || OpenValuesOf(key).Any());
+
+    /// <summary>
+    /// The plain values that open batches write to <paramref name="key"/> (issue #7175). Only marked prepares: the others get
+    /// their stamp when the batch ends. A change that was prepared before such a value and ends after it still counts.
+    /// One that a later delete has removed is none: its batch may have ended before that, and an opening reads the end last.
+    /// </summary>
+    private IEnumerable<LwwValue<byte[]>> OpenValuesOf(string key)
+    {
+        foreach (var batch in _batchesByKey.Of(key) ?? [])
+        {
+            if (_pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var value) == true && !value.IsTombstone && !IsCrdtChange(batch, key) && IsPrepareStampOriginal(batch, key)
+                && !IsBelowDeleteInRow(key, value.Timestamp))
+                yield return value;
+        }
+    }
+
+    /// <summary>
+    /// A batch ends whose plain <paramref name="value"/> of <paramref name="key"/> was prepared after all that the row holds,
+    /// although the row has a newer stamp: a change that was prepared before it has ended first. The value goes above it. Its
+    /// prepare has the older stamp, so the row is logged once more, for this cluster's leaves only.
+    /// </summary>
+    private void StoreAboveWhatCameBefore(Guid batch, string key, in LwwValue<byte[]> value)
+    {
+        if (!GoesAboveRow(key, value) || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone)
+            return;
+
+        var raised = value with { Timestamp = TreeShardConsolidationGrain.JustAbove(row.Timestamp) };
+        var scope = ScopeOfPlainWrite(key, raised.Timestamp, isNewest: true);
+        StoreEntry(key, raised);
+        AdvanceProjectionClock(raised.Timestamp);
+        PublishVersionAdvance(raised.Timestamp);
+        if (_replayBarrierSatisfied)
+            (_rowsToTell ??= []).Add(RowLeftByCommit(key, raised, LatticeMergeMode.LwwRegister, delete: null) with { TransactionId = batch, DeleteScope = scope });
+    }
 
     /// <summary>Whether a batch is open here, or on the leaf that some of the keys came from.</summary>
     private bool KnowsOpenBatches => _pendingTx is { Count: > 0 } || _preparesOpenElsewhere is { Count: > 0 };
@@ -109,10 +144,11 @@ internal sealed partial class BPlusLeafGrain
     private RowBelowOpenDelete? OpenDeleteAbove(string key, in LwwValue<byte[]> change, bool isOtherShards)
     {
         var known = _rowsBelowOpenDeletes?.TryGetValue(key, out var below) == true ? below : (RowBelowOpenDelete?)null;
-        if (known is null && !IsDeletedByOpenBatch(key))
+        if (known is null && !IsReplacedByOpenBatch(key))
             return null;
         var staged = change;
         var later = OpenDeletesOf(key).Where(open => IsBeforeBatchDelete(staged, open.Delete) && (isOtherShards || !open.IsOtherShards)).Select(static open => open.Delete.Timestamp);
+        later = later.Concat(OpenValuesOf(key).Where(value => IsBeforeBatchDelete(staged, value)).Select(static value => value.Timestamp));
         // An opening can have the note from its snapshot and not have read that delete yet.
         if (known is { Delete: var noted } && change.Timestamp < noted && string.IsNullOrEmpty(change.OriginClusterId))
             later = later.Append(noted);
@@ -138,6 +174,17 @@ internal sealed partial class BPlusLeafGrain
 
     private bool HoldsOnlyWhatIsBelow(string key, HybridLogicalClock delete) =>
         _rowsBelowOpenDeletes?.TryGetValue(key, out var below) == true && below.Delete <= delete;
+
+    /// <summary>
+    /// Whether a batch's <paramref name="prepared"/> delete or plain value goes above a row with a newer stamp. A value does not
+    /// if a delete, or another value, that is newer lies under the row. Nor does the whole value of a change that was removed.
+    /// </summary>
+    private bool GoesAboveRow(string key, in LwwValue<byte[]> prepared) =>
+        HoldsOnlyWhatIsBelow(key, prepared.Timestamp) && (prepared.IsTombstone || !IsBelowDeleteInRow(key, prepared.Timestamp));
+
+    /// <summary>Whether the row is a delete that is not older than <paramref name="stamp"/>, or stands on one.</summary>
+    private bool IsBelowDeleteInRow(string key, HybridLogicalClock stamp) =>
+        NotedDeleteUnder(key) >= stamp || (Cache.TryPeekRow(key, out var row, out _) && row.IsTombstone && row.Timestamp >= stamp);
 
     /// <summary>Call once the change is in the row, with what <see cref="OpenDeleteAbove"/> said before.</summary>
     private void NoteRowBelowOpenDelete(string key, RowBelowOpenDelete? note)
@@ -296,7 +343,7 @@ internal sealed partial class BPlusLeafGrain
         foreach (var key in _rowsBelowOpenDeletes?.Keys ?? Enumerable.Empty<string>())
         {
             // A leaf stores snapshots while it opens too, and need not have read the delete's prepare by then.
-            if ((_replayBarrierSatisfied && !IsDeletedByOpenBatch(key)) || !DeclaresKey(key))
+            if ((_replayBarrierSatisfied && !IsReplacedByOpenBatch(key)) || !DeclaresKey(key))
                 _rowsBelowOpenDeletes!.Remove(key);
         }
 

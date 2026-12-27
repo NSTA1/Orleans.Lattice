@@ -993,6 +993,8 @@ internal sealed partial class BPlusLeafGrain
                 {
                     if (!IsRowAtOrAboveOriginalStamp(kvp.Key, kvp.Value.Timestamp))
                         StoreAtOriginalStamp(kvp.Key, kvp.Value);
+                    else if (!kvp.Value.IsTombstone)
+                        StoreAboveWhatCameBefore(transactionId, kvp.Key, kvp.Value);
                     if (kvp.Value.IsTombstone)
                         DeleteWhatCameBefore(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true);
                     RecordUnmarkedPreparesSupersededBy(transactionId, kvp.Key, kvp.Value.Timestamp);
@@ -1906,7 +1908,7 @@ internal sealed partial class BPlusLeafGrain
             && deltas.ContainsKey(key))
             return false;
 
-        if (value.IsTombstone && !row.IsTombstone && HoldsOnlyWhatIsBelow(key, value.Timestamp))
+        if ((value.IsTombstone || IsPrepareStampOriginal(txid, key)) && !row.IsTombstone && GoesAboveRow(key, value))
             return false;
 
         if (IsPrepareStampOriginal(txid, key))

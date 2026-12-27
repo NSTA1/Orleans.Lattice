@@ -67,6 +67,7 @@ internal sealed partial class BPlusLeafGrain
     {
         if (delete is not { } named)
             return;
+        TakeBatchValueItWasMadeOn(key, named);
         if (Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && (row.Timestamp < named || WasOlderBeforeEarlyCommit(key, named)))
             ReplaceWithDelete(key, named);
         NoteDeleteUnder(key, named);

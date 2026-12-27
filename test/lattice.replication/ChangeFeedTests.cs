@@ -467,6 +467,22 @@ public partial class ChangeFeedTests
         Assert.That(entries.Select(e => e.Key), Is.EqualTo(new[] { "change", "staged" }));
     }
 
+    /// <summary>A leaf can log a batch's plain value a second time, above an older change (issue #7175). A subscriber gets it once.</summary>
+    [Test]
+    public async Task Subscribe_delivers_a_batchs_value_once_although_its_leaf_logs_the_row_again()
+    {
+        var batch = Guid.NewGuid();
+        var (feed, factory) = CreateFeed(partitions: 1);
+        var grain = Grain(
+            Entry("value", Hlc(1)) with { IsPrepared = true, TransactionId = batch, PrepareStampOriginal = true },
+            Entry("value", Hlc(3)) with { TransactionId = batch, KnowsDeletes = true, Category = MutationCategory.Maintenance, IsCarriedStamp = true });
+        factory.GetGrain<IWalShardGrain>($"{Tree}/0").Returns(grain);
+
+        var entries = await CollectAsync(feed.Subscribe(Tree, HybridLogicalClock.Zero));
+
+        Assert.That(entries.Select(entry => (entry.Key, entry.IsPrepared)), Is.EqualTo(new[] { ("value", true) }));
+    }
+
     /// <summary>The feed of v10.6.0 goes by the origin alone.</summary>
     [Test]
     public async Task Subscribe_leaves_out_a_record_for_this_clusters_leaves_only([Values] bool includeLocalOrigin)

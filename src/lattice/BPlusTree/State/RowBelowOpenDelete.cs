@@ -4,7 +4,7 @@ namespace Orleans.Lattice.BPlusTree.State;
 
 /// <summary>
 /// Says of a row that all in it is older than an open atomic batch's delete, although the row has a newer stamp, because a
-/// batch that was prepared before the delete has ended first (issue #7162).
+/// batch that was prepared before the delete has ended first (issue #7162). The same for an open batch's plain value (issue #7175).
 /// </summary>
 /// <param name="Delete">The stamp of the delete's prepare.</param>
 /// <param name="Stamp">
