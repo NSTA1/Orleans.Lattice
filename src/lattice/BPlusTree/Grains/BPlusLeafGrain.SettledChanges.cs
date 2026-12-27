@@ -92,10 +92,22 @@ internal sealed partial class BPlusLeafGrain
         if (!prepare.IsPrepared || prepare.Delta is null || (_settledBySnapshot is null && _settledChanges is null && _copiesTakenIn is null))
             return false;
         var change = (prepare.TransactionId, prepare.Key);
-        return _settledBySnapshot?.Contains(change) == true
-            || (_settledChanges?.TryGetValue(change, out var settled) == true && WasRemovedSince(prepare.Key, settled.HeldAt))
-            || (offset is { } at && WasInRemovedCopy(prepare, at));
+        (long Offset, HybridLogicalClock HeldAt)? removed =
+            _settledChanges?.TryGetValue(change, out var settled) == true && WasRemovedSince(prepare.Key, settled.HeldAt) ? settled : null;
+        if (removed is not null || _settledBySnapshot?.Contains(change) == true)
+            return !WasPreparedAfterDelete(prepare, isBehindFirst: removed is { } first && first.HeldAt == default && offset > first.Offset);
+        return offset is { } at && WasInRemovedCopy(prepare, at);
     }
+
+    /// <summary>
+    /// Whether a batch prepared this change again after the key was deleted, because the first prepare was given up. The
+    /// delete removed only the first. The second names the delete, whatever its clock says. One that a silo of v10.6.0
+    /// logged does not: it is told by its place behind the first and by its stamp. A leaf that the batch was handed on by can
+    /// have logged the first once more behind the delete, and that copy has the first one's stamp.
+    /// </summary>
+    private bool WasPreparedAfterDelete(in LatticeMutation prepare, bool isBehindFirst) =>
+        DeleteUnderPrepare(prepare.Key) is { } delete
+        && (prepare.BuildsOnDelete >= delete || (isBehindFirst && prepare.BuildsOnDelete is null && prepare.Timestamp > delete));
 
     /// <summary>
     /// A row came here from another leaf. The changes of the batches that had ended there are in it, but the row does not

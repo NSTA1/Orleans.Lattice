@@ -86,6 +86,13 @@ public partial class BPlusLeafGrainTests
             ServesCut = true;
         }
 
+        /// <summary>Changes the records that are in the log already.</summary>
+        internal void Rewrite(Func<LatticeMutation, LatticeMutation> change)
+        {
+            for (var i = 0; i < _entries.Count; i++)
+                _entries[i] = new CommitLogSliceEntry(_entries[i].Offset, change(_entries[i].Mutation));
+        }
+
         /// <summary>The append held open at <paramref name="offset"/> lands.</summary>
         internal void Land(long offset, LatticeMutation mutation)
         {
