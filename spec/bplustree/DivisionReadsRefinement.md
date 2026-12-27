@@ -260,11 +260,14 @@ is shared and replay looks at the key and never at who appended the record.
   a committed value is missing, and so does the old one while it still holds such a value of a key it has
   given away. The caller asks for the page again (`BPlusLeafGrain.SnapshotForRangeReadAsync`). A caller on an older build is not
   refused (`LatticeMissingValueContext`), and gets the page without the value. And one scan
-  waits ten seconds in all, as long as a leaf refuses scans for one batch: after that they answer as
-  v10.6.0 did (`BPlusLeafGrain.ScansGiveUpOn`). Reads of one key have no such limit. Pinned by
-  `BatchBesideALeafDivisionIntegrationTests.Scan_or_count_of_an_older_caller_is_not_refused_while_a_committed_value_is_on_its_way` and
-  `BatchBesideALeafDivisionIntegrationTests.Scans_and_counts_answer_when_the_end_of_a_committed_batch_never_comes`.
-  Production symbols: `LatticeMissingValueContext`, `BPlusLeafGrain.ScansGiveUpOn`, `BPlusLeafGrain.SnapshotForRangeReadAsync`.
+  waits ten seconds in all, as long as a leaf refuses scans for one batch: after that they answer without
+  the value (`BPlusLeafGrain.ScansGiveUpOn`). Only the new leaf answers for the key then, and for a caller on an
+  older build. If the old one named it too, a scan would leave out the keys between, because it takes rising keys
+  only (`BPlusLeafGrain.LeaveOutMovedKeys`, #7117). Reads of one key have no such limit. Pinned by
+  `BatchBesideALeafDivisionIntegrationTests.Scan_or_count_of_an_older_caller_is_not_refused_while_a_committed_value_is_on_its_way`,
+  `BatchBesideALeafDivisionIntegrationTests.Scans_and_counts_answer_when_the_end_of_a_committed_batch_never_comes`,
+  and `BatchBesideALeafDivisionIntegrationTests.Scans_and_counts_leave_out_no_other_key_when_they_give_up_on_one`.
+  Production symbols: `LatticeMissingValueContext`, `BPlusLeafGrain.ScansGiveUpOn`, `BPlusLeafGrain.LeaveOutMovedKeys`, `BPlusLeafGrain.SnapshotForRangeReadAsync`.
 - **A batch that deletes a key without a row.** Production does not mark such a key at the new leaf, because it is
   absent whether or not the batch commits, unless another batch holds the key as well
   (`BPlusLeafGrain.DeletesOfAbsentKeys`, `BPlusLeafGrain.CollectShadowMarkers`). The model has one batch, and that one writes a value, so it does

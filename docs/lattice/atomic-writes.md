@@ -858,11 +858,11 @@ the leaf with the prepare on a silo of this version. An older one does not know
 the question, and the key waits for the coordinator.
 
 A scan or a count waits for such values for ten seconds in all. If one does not
-come by then, it answers without it and logs a warning: the key then shows its
-value from before the saga, or not at all, or a count counts it twice. This can
-happen while a cluster is being upgraded, because a leaf of an older build does
-not pass on a delete whose key has moved. A read of the key itself does not give
-up like that; it fails with `StaleShardRoutingException`.
+come by then, it answers without it and logs a warning. The key then shows its
+value from before the saga, or is left out if it had none. All other keys are
+right. This can happen while a cluster is being upgraded, because a leaf of an
+older build does not pass on a delete whose key has moved. A read of the key
+itself does not give up like that; it fails with `StaleShardRoutingException`.
 
 The same holds for the typed writes that read the key first, such as
 `GCounter(key).IncrementAsync` and `OrSet(key).RemoveAsync`. They build their
@@ -874,6 +874,12 @@ change still does not come, such a write fails with
 `StaleShardRoutingException` after about 25 seconds. It has changed nothing then
 and can be repeated. A delta sent with `ApplyCrdtDeltaAsync` does not read first
 and does not wait.
+
+Up to v10.6.0 a leaf went on naming a key that a leaf split had taken from it, for
+as long as it held the saga's value for it. A scan or a count that met such a key
+left out the keys between it and the next leaves, or counted the key twice. During
+an upgrade that can still happen, for the moment after a commit, at leaves on silos
+of v10.6.0.
 
 A saga that commits while a scan runs is another matter: later pages can show it
 although earlier ones did not

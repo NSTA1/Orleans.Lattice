@@ -3041,6 +3041,7 @@ internal sealed partial class BPlusLeafGrain(
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
         var (outcomes, pendingKeys) = await SnapshotPendingForReadAsync();
+        LeaveOutMovedKeys(pendingKeys);
 
         // Issue #3918: no clip at an in-flight division's SplitKey. The reason
         // is the transfer invariant CountAsync documents above - a row this leaf

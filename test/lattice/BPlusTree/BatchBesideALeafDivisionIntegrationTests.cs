@@ -246,6 +246,45 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
     }
 
     /// <summary>
+    /// Neither the batch's end nor the old leaf's help comes. Once scans and counts give up on the key, they show its old
+    /// value, or leave it out if it had none, and they leave out no other key.
+    /// </summary>
+    [Test]
+    public async Task Scans_and_counts_leave_out_no_other_key_when_they_give_up_on_one([Values] bool existed, [Values] bool resized)
+    {
+        using var origin = LatticeAccessGateContext.EnterSystemOrigin();
+        using var lost = HeldCall.Drop(typeof(IBPlusLeafGrain), nameof(IBPlusLeafGrain.CarryOutCommittedBatchAsync), static _ => true);
+        var (tree, shard, batch, end) = await CommitOnADividedLeafAsync(existed, resized: resized);
+        string[] others = ["a", "b", "c", "d", "e", "f", "g", "h"];
+        string[] all = existed ? [.. others, Key] : others;
+
+        List<string> scanned = [], entries = [], backwards = [];
+        await foreach (var key in tree.ScanKeysAsync())
+            scanned.Add(key);
+        await foreach (var entry in tree.ScanEntriesAsync())
+            entries.Add($"{entry.Key}={Text(entry.Value)}");
+        await foreach (var key in tree.ScanKeysAsync(reverse: true))
+            backwards.Insert(0, key);
+        var count = await tree.CountAsync();
+        var ofOldCaller = (await shard.GetSortedKeysBatchAsync(null, null, 100, null, null, null)).Keys;
+        var rows = (await shard.GetDiagnosticsAsync(deep: true)).LiveKeys;
+        Assert.That(batch.IsCompleted, Is.False, "precondition: the end has not come");
+        end.LetGo();
+        await batch.WaitAsync(Limit);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(scanned, Is.EqualTo(all), "keys");
+            Assert.That(entries.Select(entry => entry.Split('=')[0]), Is.EqualTo(all), "entries");
+            Assert.That(entries.Contains(Key + "=old"), Is.EqualTo(existed), "the key's old value");
+            Assert.That(backwards, Is.EqualTo(all), "backwards");
+            Assert.That(ofOldCaller, Is.EqualTo(all), "a caller of an older build");
+            Assert.That(count, Is.EqualTo(all.Length), "count");
+            Assert.That(rows, Is.EqualTo(all.Length), "the shard's row count");
+        });
+    }
+
+    /// <summary>
     /// The same marker holds back reads by key, which do not give up. Once the key is written again, or deleted again, they
     /// answer.
     /// </summary>

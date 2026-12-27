@@ -3683,7 +3683,10 @@ internal sealed partial class BPlusLeafGrain
             if (hasMarkers)
                 PublishLeafTransactionalRead(context.GrainId);
             if (!LatticeMissingValueContext.IsActive)
+            {
+                LeaveOutMovedKeys(read.pendingKeys);
                 return read;
+            }
 
             if (UnaskedMarkersInRange(from, to, values, read.outcomes, asked) is { } unasked)
             {
@@ -3712,8 +3715,27 @@ internal sealed partial class BPlusLeafGrain
                 }
             }
 
+            LeaveOutMovedKeys(read.pendingKeys);
             return read;
         }
+    }
+
+    /// <summary>
+    /// Takes the keys that a division has given away out of <paramref name="pendingKeys"/> (issue #7117). A scan or count goes
+    /// from leaf to leaf and takes rising keys only. Such a key is above all that the next leaves hold, so they would add
+    /// nothing any more, and the keys between would be missing. The leaf that has the key now answers for it.
+    /// </summary>
+    private void LeaveOutMovedKeys(Dictionary<string, (Guid txid, LwwValue<byte[]> value)> pendingKeys)
+    {
+        var any = false;
+        foreach (var key in pendingKeys.Keys)
+        {
+            if (!DeclaresKey(key))
+                any |= pendingKeys.Remove(key);
+        }
+
+        if (any)
+            PublishLeafTransactionalRead(context.GrainId);
     }
 
     /// <summary>
