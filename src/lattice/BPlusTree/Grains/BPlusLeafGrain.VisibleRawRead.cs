@@ -25,6 +25,8 @@ internal sealed partial class BPlusLeafGrain
                 // Metadata readers need committed tombstones and expired rows too.
                 var visibility = AtomicVisibilityGate.ResolveKey(
                     status, IsRecentlyTerminal(pending.txid), preparedHiddenByTombstoneOrExpiry: false);
+                if (visibility != PendingReadOutcome.FallThroughToPreSaga)
+                    await ThrowIfOtherValueIsMissingAsync(key, pending.txid, pending.value, isShown: true);
                 if (visibility == PendingReadOutcome.SurfacePrepared)
                 {
                     result.Add(new LwwEntry(key, pending.value));

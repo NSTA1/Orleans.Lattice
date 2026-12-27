@@ -116,6 +116,151 @@ public partial class BPlusLeafGrainTests
         Task<int?> ReadAsync() => ReadCounterAsync(pair.Born.Grain, key);
     }
 
+    /// <summary>
+    /// A random order of events, with a division in it. What began before it ends through the old leaf. The counter holds what
+    /// was added since the last confirmed delete, as in <see cref="A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events"/>.
+    /// </summary>
+    [Test]
+    public async Task A_counter_holds_what_was_added_since_a_batch_deleted_it_when_its_leaf_divides_at_any_point([Range(1, 40)] int seed)
+    {
+        const string key = "m06x";
+        var random = new Random(seed * 7919);
+        var decided = new HashSet<Guid>();
+        var pair = await PairWithBatchesAsync(decided);
+        var story = new List<string>();
+        var holds = new HashSet<int>();
+        var open = new List<(BatchInAStory Batch, bool IsOfTheOldLeaf)>();
+        var ending = new List<(BatchInAStory Batch, bool IsOfTheOldLeaf)>();
+        var awaited = new HashSet<Guid>();
+        var (divides, hasDivided, next) = (random.Next(2, 9), false, 1);
+        for (var step = 0; step < 16; step++)
+        {
+            if (step == divides)
+            {
+                story.Add("divides");
+                await pair.DivideAsync();
+                Assert.That(string.CompareOrdinal(key, pair.Born.Row.LowKeyInclusive), Is.GreaterThanOrEqualTo(0), "precondition: the counter has moved");
+                hasDivided = true;
+                await CheckAsync();
+            }
+
+            var leaf = hasDivided ? pair.Born : pair.Donor;
+            var isDeleteOpen = open.Exists(static of => of.Batch.Amount == 0);
+            switch (random.Next(12))
+            {
+                case <= 3 when isDeleteOpen:
+                    continue;
+                case 0 or 1:
+                    story.Add($"change {next}");
+                    await leaf.Grain.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes($"r{next}", next));
+                    holds.Add(next);
+                    next *= 2;
+                    break;
+                case 2 or 3:
+                    story.Add($"prepare {next}");
+                    open.Add((new(Guid.NewGuid(), next, null), !hasDivided));
+                    await StageOnAsync(leaf.Grain, open[^1].Batch.Id, next, key);
+                    next *= 2;
+                    break;
+                case 4 or 5 when open.Count > 0:
+                    Confirm(open[random.Next(open.Count)]);
+                    break;
+                case 6 or 7 when !isDeleteOpen:
+                    story.Add("a batch prepares a delete");
+                    open.Add((new(Guid.NewGuid(), 0, null), !hasDivided));
+                    await StageOnAsync(leaf.Grain, open[^1].Batch.Id, null, key);
+                    break;
+                case 8 or 9 when ending.Count > 0:
+                    await EndAsync(ending[random.Next(ending.Count)]);
+                    break;
+                case 10:
+                    var what = new[] { "snapshot", "opens", "snapshot, opens" }[random.Next(3)];
+                    story.Add(what);
+                    if (what.StartsWith('s'))
+                    {
+                        leaf.OnSave = null;
+                        await leaf.Grain.DriveStarvedCheckpointAsync();
+                        leaf.OnSave = static _ => LeafSnapshotSaveOutcome.Declined;
+                    }
+
+                    if (what.EndsWith("opens"))
+                    {
+                        leaf.Crash();
+                        await leaf.ActivateAsync();
+                    }
+
+                    break;
+                case 11:
+                    story.Add("delete");
+                    await leaf.Grain.DeleteAsync(key);
+                    holds.Clear();
+                    break;
+                default:
+                    continue;
+            }
+
+            await CheckAsync();
+        }
+
+        foreach (var of in open.ToArray())
+            Confirm(of);
+        foreach (var of in ending)
+            await EndAsync(of);
+        await CheckAsync();
+        pair.Born.Crash();
+        await pair.Born.ActivateAsync();
+        story.Add("opens");
+        await CheckAsync();
+
+        async Task CheckAsync()
+        {
+            int? read;
+            try
+            {
+                read = await ReadCounterAsync((hasDivided ? pair.Born : pair.Donor).Grain, key);
+            }
+            catch (StaleShardRoutingException) when (hasDivided && awaited.Count > 0)
+            {
+                // The new leaf waits for a confirmed value that the old one passes on, and the caller asks again.
+                return;
+            }
+            catch (StaleShardRoutingException)
+            {
+                Assert.Fail("refused although nothing is on its way: " + string.Join(", ", story));
+                throw;
+            }
+
+            Assert.That(read, Is.EqualTo(holds.Sum() is > 0 and var sum ? sum : (int?)null), string.Join(", ", story));
+        }
+
+        void Confirm((BatchInAStory Batch, bool IsOfTheOldLeaf) of)
+        {
+            var batch = of.Batch;
+            story.Add(batch.Amount == 0 ? "the delete is confirmed" : $"{batch.Amount} is confirmed");
+            decided.Add(batch.Id);
+            open.Remove(of);
+            ending.Add(of);
+            if (of.IsOfTheOldLeaf)
+                awaited.Add(batch.Id);
+            if (batch.Amount == 0)
+            {
+                holds.Clear();
+                open.ForEach(static earlier => earlier.Batch.IsDeleted = true);
+            }
+            else if (!batch.IsDeleted)
+            {
+                holds.Add(batch.Amount);
+            }
+        }
+
+        async Task EndAsync((BatchInAStory Batch, bool IsOfTheOldLeaf) of)
+        {
+            story.Add($"end of {of.Batch.Amount}");
+            await (of.IsOfTheOldLeaf ? pair.Donor : pair.Born).Grain.ApplyTxTerminalAsync(of.Batch.Id, committed: true);
+            awaited.Remove(of.Batch.Id);
+        }
+    }
+
     /// <summary>Two leaves of a tree in which a batch is decided once <paramref name="decided"/> has it. The old one passes the ends on.</summary>
     private static async Task<DividingPair> PairWithBatchesAsync(HashSet<Guid> decided)
     {

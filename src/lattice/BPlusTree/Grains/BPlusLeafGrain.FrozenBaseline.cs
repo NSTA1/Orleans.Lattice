@@ -334,6 +334,7 @@ internal sealed partial class BPlusLeafGrain
         // Pass 2: drain every deferred saga terminal and range-delete tombstone
         // once every partition's per-key Set/Delete/prepare records have been
         // absorbed into the folder.
+        folder.CancelChangesBeforeDeletesOf(deferred);
         foreach (var mutation in SnapshotProjectionFolder.InApplyOrder(deferred))
         {
             cancellationToken.ThrowIfCancellationRequested();

@@ -149,6 +149,45 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// An ordinary delete lies between the batch's delete and its decision, and a write follows. The row then says nothing of
+    /// the batch's delete, so an opening that reads the older change's end first has to ask.
+    /// </summary>
+    [Test]
+    public async Task A_batchs_delete_removes_an_older_change_although_a_write_hides_it(
+        [Values] bool opensBetween, [Values("in order", "the other way round", "none")] string endsInLog, [Values("opens from the log", "online snapshot", "is rebuilt")] string how)
+    {
+        if (how == "online snapshot" && endsInLog == "none")
+            Assert.Ignore("A fold of the log alone does not ask how a batch ended.");
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        await it.OpenAsync();
+        var (a, b) = (Guid.NewGuid(), Guid.NewGuid());
+        await PrepareAsync(it, a, await StageAsync(it, 2));
+        await it.WriteAsync(it.Key, 1);
+        await StageDeleteAsync(it, b);
+        await it.Leaf.Grain.DeleteAsync(it.Key);
+        it.Decide(b);
+        if (opensBetween)
+        {
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+        }
+
+        await it.WriteAsync(it.Key, 4);
+        it.Decide(a);
+        await it.Leaf.Grain.ApplyTxTerminalAsync(a, committed: true);
+        await it.Leaf.Grain.ApplyTxTerminalAsync(b, committed: true);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(4), "the open leaf");
+
+        foreach (var batch in endsInLog switch { "in order" => new[] { a, b }, "the other way round" => [b, a], _ => [] })
+            it.LogEnd(batch, committed: true);
+        await it.PadAsync();
+        if (how == "is rebuilt")
+            await RebuildAsync(it);
+        var read = how == "is rebuilt" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key);
+        Assert.That(read, Is.EqualTo(4), how);
+    }
+
+    /// <summary>
     /// The same in a random order of events. A batch is confirmed at some point, and its end reaches the leaf and the log
     /// later, or more than once, or never. The leaf always holds what was added since the last confirmed delete, and a batch
     /// that was prepared before a batch's delete adds nothing after it. Without the repair about one seed in eight was wrong.
