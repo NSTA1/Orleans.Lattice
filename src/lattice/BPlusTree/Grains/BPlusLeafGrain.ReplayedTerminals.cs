@@ -59,14 +59,7 @@ internal sealed partial class BPlusLeafGrain
             {
                 foreach (var (target, mutations) in targets)
                 {
-                    var destination = grainFactory.GetGrain<IBPlusLeafGrain>(target);
-                    await WalFenceSeamRetry.RunAsync(
-                        () => WalForwardChain.ForwardAsync(
-                            WalForwardChain.KeyOf(context.GrainId),
-                            WalForwardChain.KeyOf(target),
-                            () => destination.ApplyPreparedReplayCommitAsync(transactionId, mutations, terminalTimestamp, remainingForwards - 1)),
-                        WalFenceSeamRetry.CallerLeaf,
-                        state.State.TreeId);
+                    await HandOnReplayCommitAsync(target, transactionId, mutations, terminalTimestamp, remainingForwards);
                     forwarded ??= new HashSet<string>(StringComparer.Ordinal);
                     foreach (var mutation in mutations)
                         forwarded.Add(mutation.Key);
@@ -83,6 +76,75 @@ internal sealed partial class BPlusLeafGrain
         ApplyReplayTxCommitLocally(transactionId, forwarded);
         AdvanceProjectionClock(terminalTimestamp);
         await LogRowsLeftByCommitsAsync();
+    }
+
+    private Task HandOnReplayCommitAsync(
+        GrainId target, Guid transactionId, List<PendingMutationSnapshot> mutations, HybridLogicalClock terminalTimestamp, int remainingForwards)
+    {
+        var destination = grainFactory.GetGrain<IBPlusLeafGrain>(target);
+        return WalFenceSeamRetry.RunAsync(
+            () => WalForwardChain.ForwardAsync(
+                WalForwardChain.KeyOf(context.GrainId),
+                WalForwardChain.KeyOf(target),
+                () => destination.ApplyPreparedReplayCommitAsync(transactionId, mutations, terminalTimestamp, remainingForwards - 1)),
+            WalFenceSeamRetry.CallerLeaf,
+            state.State.TreeId);
+    }
+
+    /// <summary>
+    /// Hands on, as they came, what other leaves own, and returns what is left for this one (issue #7162). Only the owner of a
+    /// key logs its prepare: it alone knows whether the batch has ended for the key. Logged on the way, the prepare would
+    /// stand once more behind a delete that has removed the change since, and the owner would read it there when it opens
+    /// and add the change again. The leaf that began this keeps the batch until all have answered, so if one stops on the way
+    /// it is sent again.
+    /// </summary>
+    private async Task<List<PendingMutationSnapshot>> HandOnToOwnersAsync(
+        Guid transactionId, List<PendingMutationSnapshot> mutations, HybridLogicalClock terminalTimestamp, int remainingForwards)
+    {
+        // A division can take more of them meanwhile.
+        while (true)
+        {
+            List<PendingMutationSnapshot> own = [];
+            Dictionary<GrainId, List<PendingMutationSnapshot>>? others = null;
+            foreach (var mutation in mutations)
+            {
+                if (!MayStoreElsewhere || (DeclaresKey(mutation.Key) && !HandsOnDuringDivision(mutation.Key))
+                    || !TryResolveStoreTarget(mutation.Key, out var target, out _))
+                {
+                    own.Add(mutation);
+                    continue;
+                }
+
+                others ??= [];
+                if (!others.TryGetValue(target, out var theirs))
+                    others[target] = theirs = [];
+                theirs.Add(mutation);
+            }
+
+            if (others is null)
+                return own;
+            if (remainingForwards == 0)
+                throw new InvalidOperationException("The prepared replay commit exceeded its leaf-forwarding bound.");
+            foreach (var (target, theirs) in others)
+                await HandOnReplayCommitAsync(target, transactionId, theirs, terminalTimestamp, remainingForwards);
+            mutations = own;
+        }
+    }
+
+    /// <summary>
+    /// Whether the batch has ended for this key long ago and the change was deleted since. The list of ended batches forgets one
+    /// once the registry has, and an old leaf can open later than that. A batch that is still open for the key is named here.
+    /// </summary>
+    private async ValueTask<bool> WasEndedAndDeletedLongAgoAsync(Guid transactionId, PendingMutationSnapshot mutation)
+    {
+        return WasDeletedSince() && !IsOpenHere() && await ResolvePendingStatusForTerminalAsync(transactionId) != TxStatus.Committed
+            && WasDeletedSince() && !IsOpenHere();
+
+        bool WasDeletedSince() =>
+            (Cache.TryPeekRow(mutation.Key, out var row, out _) && row.IsTombstone && row.Timestamp > mutation.Timestamp)
+            || NotedDeleteUnder(mutation.Key) > mutation.Timestamp;
+        bool IsOpenHere() =>
+            _pendingTx?.GetValueOrDefault(transactionId)?.ContainsKey(mutation.Key) == true || AwaitsValueOfOpenBatch(transactionId, mutation.Key);
     }
 
     /// <summary>
@@ -153,6 +215,16 @@ internal sealed partial class BPlusLeafGrain
         if (preparedMutations.Any(mutation => mutation.TransactionId != transactionId))
             throw new ArgumentException("Every prepare must belong to the replayed transaction.", nameof(preparedMutations));
         await EnsureTerminalWitnessHydratedAsync();
+        HashSet<string>? overLongAgo = null;
+        foreach (var mutation in preparedMutations)
+        {
+            if (DeclaresKey(mutation.Key) && !IsTerminalWitnessed(transactionId, mutation.Key) && await WasEndedAndDeletedLongAgoAsync(transactionId, mutation))
+                (overLongAgo ??= new(StringComparer.Ordinal)).Add(mutation.Key);
+        }
+
+        if (overLongAgo is not null)
+            preparedMutations = preparedMutations.FindAll(mutation => !overLongAgo.Contains(mutation.Key));
+        preparedMutations = await HandOnToOwnersAsync(transactionId, preparedMutations, terminalTimestamp, remainingForwards);
 
         // Issue #5706 (review S1 of #5702): the prepared records below are data-keyed
         // and applied after their append, so a narrow or a division must wait for

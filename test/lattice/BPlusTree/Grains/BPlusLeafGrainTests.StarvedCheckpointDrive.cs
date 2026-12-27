@@ -58,6 +58,8 @@ public partial class BPlusLeafGrainTests
     {
         private readonly List<CommitLogSliceEntry> _entries = [];
 
+        internal IEnumerable<LatticeMutation> Records => _entries.Select(static entry => entry.Mutation);
+
         /// <summary>Offset of the newest appended entry, or <c>-1</c> for an empty WAL.</summary>
         internal long NewestOffset { get; private set; } = -1L;
 
