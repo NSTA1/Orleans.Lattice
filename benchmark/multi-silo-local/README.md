@@ -281,6 +281,7 @@ silo is then always replaced while keys are moving between shards.
 the last replacement. A v10.6.0 silo repeats a write that meets a shard being closed without a pause
 (#7018); once that took another silo all its memory. Operators are told to upgrade this way, so use it
 where the sequence starts with v10.6.0. `split-during-replacement` is then not asked for.
+`-NoStructural` leaves all of them out, for a sequence that ends on v10.6.0.
 `-SplitWhileMixed` splits one shard of the first tree all the same, after the first replacement and trim,
 and waits up to three minutes for its end before the next silo is replaced. Use it with
 `-PaceUntilTrimmed`: the writes are then still slow, and few of them meet the closed shard.

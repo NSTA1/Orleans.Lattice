@@ -96,6 +96,9 @@ param(
 	# the library's own shard splits and merges off until then. A v10.6.0 silo floods any other silo
 	# with a write that meets a shard being closed (#7018).
 	[switch] $StructuralAfterUpgrade,
+	# No adaptive split, resize or reshard at all, and the library's own shard splits and merges stay off. For a
+	# sequence that ends on v10.6.0, whose silos can flood each other while a shard moves (#7018).
+	[switch] $NoStructural,
 	# After the first replacement and trim, split one shard of the first tree, wait until that is over, and only
 	# then go on. With -PaceUntilTrimmed the writes are still slow meanwhile, so that few meet the closed shard.
 	[switch] $SplitWhileMixed,
@@ -188,6 +191,7 @@ $followers = @()
 $memory = $null
 
 function Start-Silo([int] $slot, [string] $tag, [bool] $autoStructure = $true) {
+	if ($NoStructural) { $autoStructure = $false }
 	$script:generation++
 	# The oracle reads the version of a silo from its name, up to '-s'.
 	$name = "$tag-s$slot-g$script:generation"
@@ -404,12 +408,13 @@ $oldest = $steps[0].Tag
 # Exact enough for the checks, which only ask for none, one or more.
 $replacements = [int](@($steps | Select-Object -Skip 1 | Measure-Object Count -Sum).Sum)
 if ($KillFromStep -ge $steps.Count) { throw "-Sequence has only $($steps.Count - 1) steps after the start." }
+if ($NoStructural) { $StructuralAfterUpgrade = $true }
 if ($DivideOnly) { $Writers = 0; $BatchWriters = 0; $RefillWriters = 0; $SagaWriters = 0; $RacingWriters = 0 }
 $rollsBack = @($steps | Select-Object -Skip 1 | Where-Object Tag -eq $oldest).Count -gt 0
 
 [ordered]@{
 	run = $run; sequence = $Sequence; siloCount = $SiloCount; kill = [bool]$Kill; strictReads = [bool]$StrictReads
-	warmUpSec = $WarmUpSec; soakSec = $SoakSec; holdSec = $HoldSec; structuralDelaySec = $StructuralDelaySec; trimWaitSec = $TrimWaitSec; structuralAfterUpgrade = [bool]$StructuralAfterUpgrade; paceUntilTrimmed = [bool]$PaceUntilTrimmed; splitWhileMixed = [bool]$SplitWhileMixed; killFromStep = $KillFromStep; divisionKills = $DivisionKills; bulkAppends = [bool]$BulkAppends; divideOnly = [bool]$DivideOnly; openParallel = $OpenParallel; settleSec = $SettleSec; minRefills = $MinRefills; minLog = $MinLog; readPatienceSec = $ReadPatienceSec; firstPace = $FirstPace; writers = $Writers; batchWriters = $BatchWriters; refillWriters = $RefillWriters; sagaWriters = $SagaWriters; valueBytes = $ValueBytes; restarts = $Restarts; storageLatencyMs = $StorageLatencyMs; walAccounts = $WalAccounts
+	warmUpSec = $WarmUpSec; soakSec = $SoakSec; holdSec = $HoldSec; structuralDelaySec = $StructuralDelaySec; trimWaitSec = $TrimWaitSec; structuralAfterUpgrade = [bool]$StructuralAfterUpgrade; noStructural = [bool]$NoStructural; paceUntilTrimmed = [bool]$PaceUntilTrimmed; splitWhileMixed = [bool]$SplitWhileMixed; killFromStep = $KillFromStep; divisionKills = $DivisionKills; bulkAppends = [bool]$BulkAppends; divideOnly = [bool]$DivideOnly; openParallel = $OpenParallel; settleSec = $SettleSec; minRefills = $MinRefills; minLog = $MinLog; readPatienceSec = $ReadPatienceSec; firstPace = $FirstPace; writers = $Writers; batchWriters = $BatchWriters; refillWriters = $RefillWriters; sagaWriters = $SagaWriters; valueBytes = $ValueBytes; restarts = $Restarts; storageLatencyMs = $StorageLatencyMs; walAccounts = $WalAccounts
 	revisions = [ordered]@{ oracle = (docker image inspect lattice-upgrade-oracle:local --format '{{ index .Config.Labels "lattice.msl.revision" }}') }
 	silos = @($steps.Tag | Select-Object -Unique | ForEach-Object { "$_=$(docker image inspect "lattice-upgrade-silo:$_" --format '{{ index .Config.Labels "lattice.msl.revision" }}')" })
 } | ConvertTo-Json | Set-Content (Join-Path $outDir 'meta.json')
@@ -550,7 +555,7 @@ try {
 			Invoke-Docker exec "$run-oracle" touch /tmp/races | Out-Null
 			Write-Step 'races from here on'
 		}
-		if ($structural -eq 'due' -and ($replacements -eq 1 -or ($StructuralAfterUpgrade -and $step -eq $steps[-1]))) {
+		if ($structural -eq 'due' -and -not $NoStructural -and ($replacements -eq 1 -or ($StructuralAfterUpgrade -and $step -eq $steps[-1]))) {
 			if ($StructuralAfterUpgrade) {
 				foreach ($silo in $silos.Values) { Invoke-Docker exec $silo.Container touch /tmp/auto-structure | Out-Null }
 				Write-Step 'automatic shard splits and merges are on'
