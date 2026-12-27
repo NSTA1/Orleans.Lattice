@@ -249,6 +249,11 @@ the edge case where a split commits after all live cursors finished -
 reconciled entries from this path are also sorted and injected as a
 cursor, not appended. Bounded by `LatticeOptions.MaxScanRetries`.
 
+Only a slot that moves while the scan runs needs this. The rows that an
+earlier split left on its source are left out as well, but the map the scan
+started with already names their new owner, whose own cursor delivers them, so
+they cost no retry ([#7161](https://github.com/NSTA1/Orleans.Lattice/issues/7161)).
+
 #### Snapshot scans - pinned-map slot ownership in the snapshot leaf
 
 A snapshot-isolated scan (`OpenSnapshotEntryCursorAsync` /

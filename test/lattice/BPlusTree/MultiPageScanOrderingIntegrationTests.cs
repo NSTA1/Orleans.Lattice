@@ -192,6 +192,49 @@ public class MultiPageScanOrderingIntegrationTests
             expectedCount: 400);
     }
 
+    /// <summary>
+    /// Issue #7161: a split leaves the moved rows on the old shard, which leaves them out of every
+    /// page. A scan that knows the new map took each such page for another change of the topology,
+    /// so a tree with more pages than retries could not be listed any more. The second split takes
+    /// slots from the shard that the first one made.
+    /// </summary>
+    [Test]
+    public async Task A_quiet_tree_is_listed_in_full_after_its_shards_were_split()
+    {
+        var treeId = $"mp-quiet-{Guid.NewGuid():N}";
+        await _fixture.RegisterTreeAsync(treeId);
+        var keys = (await SeedAsync(treeId, 400)).Keys.Order(StringComparer.Ordinal).ToArray();
+        var tree = _cluster.GrainFactory.GetGrain<ILattice>(treeId);
+        var registry = _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
+        await SplitAsync(0);
+        await SplitAsync((await registry.GetShardMapAsync(treeId))!.GetPhysicalShardIndices().Max());
+
+        // A read of a moved key makes the routers take the new map. With the old one a scan
+        // compares the two maps, and covers all moved slots in one retry.
+        foreach (var key in keys) Assert.That(await tree.GetAsync(key), Is.Not.Null);
+
+        string[] backwards = [.. keys.Reverse()];
+        foreach (var prefetch in new[] { false, true })
+        {
+            Assert.That(await ListAsync(tree.ScanKeysAsync(prefetch: prefetch)), Is.EqualTo(keys));
+            Assert.That(await ListAsync(tree.ScanKeysAsync(reverse: true, prefetch: prefetch)), Is.EqualTo(backwards));
+            Assert.That(await ListAsync(tree.ScanEntriesAsync(prefetch: prefetch).Select(e => e.Key)), Is.EqualTo(keys));
+            Assert.That(await ListAsync(tree.ScanEntriesAsync(reverse: true, prefetch: prefetch).Select(e => e.Key)), Is.EqualTo(backwards));
+        }
+
+        Assert.That(await ListAsync(tree.ScanKeysAsync(keys[20], keys[380])), Is.EqualTo(keys[20..380]));
+
+        async Task SplitAsync(int shard)
+        {
+            var split = _cluster.GrainFactory.GetGrain<ITreeShardSplitGrain>($"{treeId}/{shard}");
+            await split.SplitAsync(shard);
+            await split.RunSplitPassAsync();
+            Assert.That(await split.IsIdleAsync(), Is.True);
+        }
+
+        static async Task<string[]> ListAsync(IAsyncEnumerable<string> scan) => await scan.ToArrayAsync();
+    }
+
     [Test]
     public async Task KeysAsync_multipage_after_split_completes_yields_strictly_ascending_order()
     {

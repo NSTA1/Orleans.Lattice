@@ -39,7 +39,8 @@ internal sealed partial class LatticeGrain
     /// slots that have been (or are being) moved to another physical shard by
     /// an adaptive split and reports them via
     /// <see cref="KeysPage.MovedAwaySlots"/>. Whenever the orchestrator
-    /// observes (a) new moved slots reported by any cursor, or (b) a change
+    /// observes (a) new moved slots reported by any cursor, other than those
+    /// the start-of-scan map already gives to another shard, or (b) a change
     /// in <see cref="ShardMap.Version"/> since the last reconciliation
     /// snapshot, it runs an <em>in-line reconciliation step</em> before the
     /// next dequeue: it queries the current owners for the newly-affected
@@ -197,7 +198,7 @@ internal sealed partial class LatticeGrain
             for (int i = 0; i < physicalShards.Count; i++)
             {
                 var sc = new ShardCursor(
-                    GetShardGrainByIndex(physicalTreeId, physicalShards[i]),
+                    GetShardGrainByIndex(physicalTreeId, physicalShards[i]), physicalShards[i], shardMap0,
                     startInclusive, endExclusive, pageSize, reverse, usePrefetch, movedReported, predicate, missingValues);
                 cursors.Add(sc);
                 initTasks[i] = ShardActivationRetry.RunAsync(
@@ -489,6 +490,8 @@ internal sealed partial class LatticeGrain
     /// </summary>
     private sealed class ShardCursor(
         IShardRootGrain shard,
+        int shardIndex,
+        ShardMap startMap,
         string? startInclusive,
         string? endExclusive,
         int pageSize,
@@ -554,7 +557,7 @@ internal sealed partial class LatticeGrain
 
                 if (movedSlotSink is not null && result.MovedAwaySlots is { Length: > 0 } moved)
                 {
-                    foreach (var s in moved) movedSlotSink.Add(s);
+                    AddSlotsMovedSince(movedSlotSink, moved, startMap, shardIndex);
                 }
 
                 // Kick off background fetch for the next page.

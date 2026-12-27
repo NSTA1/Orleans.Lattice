@@ -31,6 +31,7 @@ public class LatticeGrainEntriesScanReconciliationTests
         public required LatticeGrain Grain { get; init; }
         public required IShardRootGrain Shard { get; init; }
         public required ILatticeRegistry Registry { get; init; }
+        public required IGrainFactory Factory { get; init; }
     }
 
     private static Harness CreateGrain(
@@ -67,7 +68,7 @@ public class LatticeGrainEntriesScanReconciliationTests
         var grain = new LatticeGrain(
             context, grainFactory, optionsMonitor, optionsResolver, services, NullLogger<LatticeGrain>.Instance);
 
-        return new Harness { Grain = grain, Shard = shard, Registry = registry };
+        return new Harness { Grain = grain, Shard = shard, Registry = registry, Factory = grainFactory };
     }
 
     private static ShardMap SingleShardMap(long version, params int[] slots) =>
@@ -264,6 +265,59 @@ public class LatticeGrainEntriesScanReconciliationTests
         Assert.That(ex!.Message,
             Does.Contain("EntriesAsync exceeded 1 retries").And.Contain("MaxScanRetries"),
             "the entries walk must name itself in the error, not the keys walk");
+    }
+
+    /// <summary>
+    /// Issue #7161: rows of slots that the starting map already gives to another shard are left over
+    /// from an earlier split. That shard's own cursor delivers them, so they cost no retry.
+    /// </summary>
+    [Test]
+    public async Task Rows_left_over_from_an_earlier_split_cost_no_retry()
+    {
+        var h = CreateGrain(
+            new LatticeOptions { PrefetchEntriesScan = false, PrefetchKeysScan = false, MaxScanRetries = 1 },
+            SingleShardMap(version: 2, 0, 1, 1, 1));
+        var owner = OtherShard(h, 1);
+        ScriptPages(h.Shard,
+            Page(["a"], hasMore: true, movedAwaySlots: [1]),
+            Page(["c"], hasMore: true, movedAwaySlots: [2]),
+            Page(["e"], hasMore: false, movedAwaySlots: [3]));
+        ScriptPages(owner, Page(["b", "d", "f"], hasMore: false));
+
+        var keys = await DrainKeysAsync(h.Grain.EntriesAsync());
+
+        Assert.That(keys, Is.EqualTo(new[] { "a", "b", "c", "d", "e", "f" }));
+        Assert.That(owner.ReceivedCalls().Any(c => c.GetMethodInfo().Name == nameof(IShardRootGrain.GetSortedEntriesBatchForSlotsAsync)), Is.False);
+    }
+
+    /// <summary>
+    /// A slot reported by the shard that the starting map names has moved since, however often it
+    /// moved before, and is read again from its present owner.
+    /// </summary>
+    [Test]
+    public async Task A_slot_that_leaves_the_shard_the_starting_map_names_is_read_from_its_new_owner()
+    {
+        var h = CreateGrain(
+            new LatticeOptions { PrefetchEntriesScan = false, PrefetchKeysScan = false, MaxScanRetries = 1 },
+            SingleShardMap(version: 2, 0, 1, 1, 1),
+            SingleShardMap(version: 3, 0, 1, 2, 1));
+        var named = OtherShard(h, 1);
+        var present = OtherShard(h, 2);
+        ScriptPages(h.Shard, Page(["a"], hasMore: false, movedAwaySlots: [1, 2]));
+        ScriptPages(named, Page(["b"], hasMore: false, movedAwaySlots: [2]));
+        ScriptDrain(present, Page(["c"]));
+
+        var keys = await DrainKeysAsync(h.Grain.EntriesAsync());
+
+        Assert.That(keys, Is.EqualTo(new[] { "a", "b", "c" }));
+    }
+
+    private static IShardRootGrain OtherShard(Harness h, int index)
+    {
+        var shard = Substitute.For<IShardRootGrain>();
+        shard.GetSortedEntriesBatchForSlotsAsync(default, default, default, default, default!, default).ReturnsForAnyArgs(Page());
+        h.Factory.GetGrain<IShardRootGrain>(Arg.Is($"{TreeId}/{index}"), Arg.Any<string>()).Returns(shard);
+        return shard;
     }
 
     /// <summary>

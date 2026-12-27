@@ -543,7 +543,10 @@ by `MaxScanRetries` (default 3); exhausting the budget throws an
 `InvalidOperationException` whose message names the operation and tells you to
 raise `MaxScanRetries` or reduce concurrent split activity. If you see it, read [Concurrent split
 activity](#concurrent-split-activity) first - the scan is a symptom of the
-topology churn, not the cause. `GetManyAsync` spends the same budget when a
+topology churn, not the cause. Up to v10.6.0 a key or entry scan could also fail
+this way on a quiet tree, for good, once a shard with a few thousand rows had been
+split ([#7161](https://github.com/NSTA1/Orleans.Lattice/issues/7161)); until you
+upgrade, set `MaxScanRetries` to 1000 for that tree. `GetManyAsync` spends the same budget when a
 shard-map change or a concurrently committing atomic-write saga races its
 batched read, then falls back to one bounded decision-gated read. Sustained saga
 commits alone no longer invalidate every attempt after gate acquisition. An

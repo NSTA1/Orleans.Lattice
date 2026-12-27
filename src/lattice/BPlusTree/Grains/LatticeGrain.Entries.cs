@@ -149,7 +149,7 @@ internal sealed partial class LatticeGrain
             for (int i = 0; i < physicalShards.Count; i++)
             {
                 var sc = new EntriesCursor(
-                    GetShardGrainByIndex(physicalTreeId, physicalShards[i]),
+                    GetShardGrainByIndex(physicalTreeId, physicalShards[i]), physicalShards[i], shardMap0,
                     startInclusive, endExclusive, pageSize, reverse, usePrefetch, movedReported, predicate, missingValues);
                 cursors.Add(sc);
                 initTasks[i] = ShardActivationRetry.RunAsync(
@@ -369,6 +369,25 @@ internal sealed partial class LatticeGrain
         }
     }
 
+    /// <summary>
+    /// Adds the slots that <paramref name="shardIndex"/> left out of a page and that a scan which
+    /// started with <paramref name="startMap"/> must read again.
+    /// <para>
+    /// The rows of a slot that the map already gives to another shard are left over from an earlier
+    /// split, and stay for good. The map names the new owner only once it has every row, so its own
+    /// cursor delivers them, and reports the slot itself if it moves on. Taking such a slot for a
+    /// change of the topology ended every scan of a tree with more pages than retries (issue #7161).
+    /// </para>
+    /// </summary>
+    private static void AddSlotsMovedSince(HashSet<int> sink, int[] reported, ShardMap startMap, int shardIndex)
+    {
+        foreach (var slot in reported)
+        {
+            if ((uint)slot >= (uint)startMap.Slots.Length || startMap.Slots[slot] == shardIndex)
+                sink.Add(slot);
+        }
+    }
+
     private static bool HasNewMovedSlots(
         HashSet<int> movedReported,
         HashSet<int> coveredSlots,
@@ -473,6 +492,8 @@ internal sealed partial class LatticeGrain
     /// </summary>
     private sealed class EntriesCursor(
         IShardRootGrain shard,
+        int shardIndex,
+        ShardMap startMap,
         string? startInclusive,
         string? endExclusive,
         int pageSize,
@@ -538,7 +559,7 @@ internal sealed partial class LatticeGrain
 
                 if (movedSlotSink is not null && result.MovedAwaySlots is { Length: > 0 } moved)
                 {
-                    foreach (var s in moved) movedSlotSink.Add(s);
+                    AddSlotsMovedSince(movedSlotSink, moved, startMap, shardIndex);
                 }
 
                 // Kick off background fetch for the next page.
