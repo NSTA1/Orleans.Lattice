@@ -774,6 +774,29 @@ reads each saga's verdict under the logical tree, where the saga records it,
 so the check also holds for a resized tree whose shards live under a
 physical copy.
 
+A leaf asks the registry under the logical tree too, for every read and when it
+opens. The leaves of a tree that was resized, restored with a cutover or
+remediated belong to a copy with an id of its own, and the registry of that id
+knows no saga ([#7168](https://github.com/NSTA1/Orleans.Lattice/issues/7168)).
+Up to v10.6.0 a leaf asked there. On such a tree a read by key then missed a
+committed batch until its terminal reached the leaf, although a scan showed it.
+During an upgrade that still holds for leaves on silos of v10.6.0. A leaf that
+does not know its tree's name treats that as a registry that does not answer.
+
+A leaf of v10.6.0 does not pass on what a batch deleted if a division has handed
+the key over meanwhile ([#6990](https://github.com/NSTA1/Orleans.Lattice/issues/6990)).
+The key's new leaf then waits for a value that never comes. It refuses reads of
+the key, and `GetManyAsync` fails if the key is among its keys. After a minute it
+logs a warning that names the leaf, the key and the batch. Write the key again to
+end that. Deleting it again helps too, but only until the clean-up removes the
+deleted key. Scans and counts give up by themselves after ten seconds.
+
+A copy that a restore or a remediation made before v10 does not name its tree, so
+its leaves still ask under their own id. Resize such a tree online once: the new
+copy has the name.
+Atomic writes sent to a copy by the copy's own id are not covered either. They are
+on record under that id, which is not meant for callers.
+
 ### After the retention window: `Indeterminate`, not `InFlight`
 
 Once a tombstone outlives `TxDecisionRetention`, the registry stops

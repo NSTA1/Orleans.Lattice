@@ -117,6 +117,59 @@ public sealed class BatchEndCarriesStampsIntegrationTests
     }
 
     /// <summary>
+    /// A batch is decided, and its end has not reached the shard (issue #7168). Every read shows its values from the decision
+    /// on, whichever copy of the tree has the leaves: the decision is on record under the tree's own name.
+    /// </summary>
+    [Test]
+    public async Task A_decided_batch_is_shown_before_its_end_arrives(
+        [Values("never resized", "resized", "resized twice", "resize undone")] string tree, [Values("key", "keys", "exists", "scan")] string read)
+    {
+        var logical = $"batch-shown-{Guid.NewGuid():N}";
+        var registry = _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
+        await registry.RegisterAsync(logical, new TreeRegistryEntry { ShardCount = 1 });
+        var lattice = _cluster.GrainFactory.GetGrain<ILattice>(logical);
+        foreach (var key in Keys)
+            await lattice.SetAsync(key, Encoding.UTF8.GetBytes("old"));
+        for (var resizes = tree switch { "never resized" => 0, "resized twice" => 2, _ => 1 }; resizes > 0; resizes--)
+        {
+            await lattice.ResizeAsync(32 * resizes, 64);
+            await TestPoll.UntilAsync(() => lattice.IsResizeCompleteAsync(), "the resize to complete", Limit);
+            Assert.That(await registry.ResolveAsync(logical), Is.Not.EqualTo(logical), "precondition: the tree has a new copy");
+        }
+
+        if (tree == "resize undone")
+        {
+            await lattice.UndoResizeAsync();
+            Assert.That(await registry.ResolveAsync(logical), Is.EqualTo(logical), "precondition: the first copy is back");
+        }
+
+        Hook.Arm(nameof(IShardRootGrain.AppendTxTerminalAsync));
+        string[] added = [.. Keys.Select(static key => key + "-new")];
+        var write = lattice.SetManyAtomicAsync([.. added.Select(static key => new KeyValuePair<string, byte[]>(key, Encoding.UTF8.GetBytes("batch")))]);
+        Assert.That(await Task.WhenAny(Hook.Reached, write).WaitAsync(Limit), Is.SameAs(Hook.Reached), "precondition: the batch is held");
+
+        var seen = 0;
+        if (read == "keys")
+        {
+            seen = (await lattice.GetManyAsync([.. added])).Count(static pair => pair.Value is not null);
+        }
+        else if (read == "scan")
+        {
+            await foreach (var key in lattice.ScanKeysAsync())
+                seen += key.EndsWith("-new", StringComparison.Ordinal) ? 1 : 0;
+        }
+        else
+        {
+            foreach (var key in added)
+                seen += (read == "key" ? await lattice.GetAsync(key) is not null : await lattice.ExistsAsync(key)) ? 1 : 0;
+        }
+
+        Hook.Release();
+        await write.WaitAsync(Limit);
+        Assert.That(seen, Is.EqualTo(added.Length));
+    }
+
+    /// <summary>
     /// A batch of another cluster is committed here, and its end has not reached the shard yet when a split begins. The
     /// split then takes the values over itself. A later change of the old shard still wins on the new one.
     /// </summary>

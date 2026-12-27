@@ -84,6 +84,9 @@ public partial class BPlusLeafGrainTests
 
         /// <summary>Whether the registry leaves the questions of leaves unanswered.</summary>
         internal bool IsRegistrySilent { get; set; }
+
+        /// <summary>The name of the tree, if the shard is one of a copy. Its batches are on record under that name.</summary>
+        internal string? CopyOf { get; init; }
         internal int NodeCount => _nodes.Count;
 
         /// <summary>The shard root's own writer, for the ends of batches.</summary>
@@ -97,6 +100,7 @@ public partial class BPlusLeafGrainTests
 
         /// <summary>What was decided about batches, and what of it is forgotten once <see cref="Clock"/> has gone on.</summary>
         internal TxRegistryGrain Registry { get; }
+        private readonly TxRegistryGrain _otherRegistry;
         internal ManualTimeProvider Clock { get; } = new(DateTimeOffset.UtcNow);
         internal Func<LeafSnapshotSaveOutcome> OnSave { get; init; } = static () => LeafSnapshotSaveOutcome.Kept;
         internal Func<TimeSpan> RowInterval { get; init; } = static () => TimeSpan.Zero;
@@ -111,11 +115,16 @@ public partial class BPlusLeafGrainTests
             _rootReference = StoryReference.To<IShardRootGrain>(GrainId.Create("shard", $"{MaterialiserTreeId}/0"), (method, args) =>
                 IsRootSilent ? Failed(method.ReturnType) : method.Invoke(Root, BindingFlags.DoNotWrapExceptions, null, args, null));
             Terminals = new(Wal, reportsOffsets: true);
-            var context = Substitute.For<IGrainContext>();
-            context.GrainId.Returns(GrainId.Create("tx-registry", MaterialiserTreeId));
-            var options = Substitute.For<IOptionsMonitor<LatticeOptions>>();
-            options.Get(Arg.Any<string>()).Returns(new LatticeOptions { WalPartitions = Wal.Length });
-            Registry = new(context, Substitute.For<IGrainFactory>(), options, NullLogger<TxRegistryGrain>.Instance, new FakePersistentState<TxRegistryState>()) { TimeProvider = Clock };
+            (Registry, _otherRegistry) = (NewRegistry(), NewRegistry());
+
+            TxRegistryGrain NewRegistry()
+            {
+                var context = Substitute.For<IGrainContext>();
+                context.GrainId.Returns(GrainId.Create("tx-registry", MaterialiserTreeId));
+                var options = Substitute.For<IOptionsMonitor<LatticeOptions>>();
+                options.Get(Arg.Any<string>()).Returns(new LatticeOptions { WalPartitions = Wal.Length });
+                return new(context, Substitute.For<IGrainFactory>(), options, NullLogger<TxRegistryGrain>.Instance, new FakePersistentState<TxRegistryState>()) { TimeProvider = Clock };
+            }
         }
 
         private static T Copy<T>(T value) => Serialization.GetRequiredService<DeepCopier<T>>().Copy(value)!;
@@ -170,7 +179,15 @@ public partial class BPlusLeafGrainTests
             factory.GetGrain<IBPlusInternalGrain>(Arg.Any<GrainId>()).Returns(call => From(NodeReference(call.ArgAt<GrainId>(0))));
             factory.GetGrain<IBPlusInternalGrain>(Arg.Any<Guid>()).Returns(call => From(NodeReference(GrainId.Create("node", call.ArgAt<Guid>(0).ToString("N")))));
             factory.GetGrain<IShardRootGrain>(Arg.Any<string>()).Returns(_ => From(_rootReference));
-            factory.GetGrain<ITxRegistryGrain>(Arg.Any<string>()).Returns(registry);
+            factory.GetGrain<ITxRegistryGrain>(Arg.Any<string>()).Returns(call =>
+                CopyOf is null || TxRegistryRouting.TreeIdFromKey(call.ArgAt<string>(0)) == CopyOf ? registry : _otherRegistry);
+            if (CopyOf is not null)
+            {
+                var trees = factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
+                var entry = trees.GetEntryAsync(MaterialiserTreeId).Result! with { DerivedFrom = CopyOf };
+                trees.GetEntryAsync(Arg.Any<string>()).Returns(entry);
+            }
+
             factory.GetGrain<ILeafCacheGrain>(Arg.Any<string>()).Returns(call => CacheReference(call.ArgAt<string>(0)));
 
             T From<T>(T called) where T : class => isGone is null ? called

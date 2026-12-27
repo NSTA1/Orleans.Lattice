@@ -654,16 +654,17 @@ public partial class BPlusLeafGrainTests
     /// <summary>
     /// A batch has ended for its key, but that is not in the log yet, and the leaf begins to divide: the new leaf is told at its
     /// birth that the batch has ended. The old leaf stops, and the registry does not answer while it opens again. It must not
-    /// go on without the batch's value then, because the new leaf would not take that later.
+    /// go on without the batch's value then, because the new leaf would not take that later. On a tree that was resized
+    /// before, a wrong name would find a registry that answers, but knows of no batch (issue #7168).
     /// </summary>
     [Test]
     public Task A_batchs_value_survives_a_registry_that_is_silent_while_the_leaf_opens(
-        [Values("new counter", "new set", "new value", "known counter", "known value", "delete")] string what) => OneTurnAtATimeAsync(async () =>
+        [Values("new counter", "new set", "new value", "known counter", "known value", "delete")] string what, [Values] bool ofACopy) => OneTurnAtATimeAsync(async () =>
     {
         var stops = 0;
         for (var (calls, struck) = (0, true); struck; calls++)
         {
-            var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1) };
+            var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1), CopyOf = ofACopy ? "tree" : null };
             await shard.OpenRootAsync();
             foreach (var key in new[] { "a10", "a20", "a30", "a40", "z10", "z20" })
                 await shard.Root.SetAsync(key, Encoding.UTF8.GetBytes(key));
@@ -688,10 +689,10 @@ public partial class BPlusLeafGrainTests
                 break;
             stops++;
 
-            shard.IsRegistrySilent = true;
-            await ReadAsync(mayRefuse: true);
+            shard.IsRegistrySilent = !ofACopy;
+            await ReadAsync(mayRefuse: !ofACopy);
             await WriteOnAsync(4);
-            await ReadAsync(mayRefuse: true);
+            await ReadAsync(mayRefuse: !ofACopy);
             shard.IsRegistrySilent = false;
             await shard.EndAsync(batch, logs: true);
             await ReadAsync(mayRefuse: false);

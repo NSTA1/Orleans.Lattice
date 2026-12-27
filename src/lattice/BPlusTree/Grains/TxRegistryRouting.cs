@@ -235,6 +235,16 @@ internal static class TxRegistryRouting
         grainFactory.GetGrain<ITxRegistryGrain>(ShardKey(treeId, txid));
 
     /// <summary>
+    /// The tree whose registry has the batches of <paramref name="treeId"/>, which can be the id of a copy.
+    /// <paramref name="logicalTreeId"/> is the name on the copy's registry entry. A resized copy from before v10 has none
+    /// there, but its id tells it.
+    /// </summary>
+    internal static string OwnerOf(string treeId, string logicalTreeId) =>
+        string.Equals(treeId, logicalTreeId, StringComparison.Ordinal)
+            ? TreeDeletionGrain.ResizeLogicalTreeId(treeId) ?? treeId
+            : logicalTreeId;
+
+    /// <summary>
     /// Strips the shard framing from a registry grain key, yielding the tree id.
     /// A key that is not a well-formed shard key (see
     /// <see cref="TryParseShardKey"/>) is a legacy key and is returned whole,

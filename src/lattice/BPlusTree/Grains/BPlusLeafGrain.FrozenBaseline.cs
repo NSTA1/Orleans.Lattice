@@ -350,8 +350,7 @@ internal sealed partial class BPlusLeafGrain
         if (decisionGate is not null && folder.PendingSagaCount > 0)
         {
             var txids = new List<Guid>(folder.PendingTransactionIds);
-            var decisions = await TxRegistryFanOut.GetCaptureGateStatusManyAsync(
-                grainFactory, decisionGate.RegistryTreeId, decisionGate.Token, txids);
+            var decisions = await GetBatchStatusesAsync(decisionGate, txids);
             folder.ResolvePendingAgainst(decisions, freeze.RecentlyTerminal);
         }
 

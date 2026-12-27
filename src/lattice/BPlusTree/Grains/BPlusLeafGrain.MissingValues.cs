@@ -56,6 +56,40 @@ internal sealed partial class BPlusLeafGrain
         _ = AskForMissingValueAsync(batch, missing);
     }
 
+    /// <summary>How long reads of a key are refused before the leaf says so in the log.</summary>
+    internal static readonly TimeSpan LastingRefusal = TimeSpan.FromMinutes(1);
+
+    private const int MaxKeysRefused = 1_000;
+    private const long RefusalReported = long.MinValue;
+
+    /// <summary>Since when reads of a key have been refused for a batch.</summary>
+    private Dictionary<(string Key, Guid Batch), long>? _keysRefusedSince;
+
+    /// <summary>
+    /// Warns once if reads of <paramref name="key"/> have been refused for more than <see cref="LastingRefusal"/>, and none has
+    /// gone through. The value may never come: a leaf of v10.6.0 does not pass on what a batch did to a key it has handed over
+    /// (issue #6990). The refusal itself names no key, and it fails a read of many keys as a whole.
+    /// </summary>
+    private void ReportLastingRefusal(string key, Guid batch)
+    {
+        if (!(_keysRefusedSince ??= []).TryGetValue((key, batch), out var since))
+        {
+            if (_keysRefusedSince.Count >= MaxKeysRefused)
+                _keysRefusedSince.Clear();
+            _keysRefusedSince[(key, batch)] = MissingValueClock.GetTimestamp();
+            return;
+        }
+
+        if (since == RefusalReported || MissingValueClock.GetElapsedTime(since) < LastingRefusal)
+            return;
+        _keysRefusedSince[(key, batch)] = RefusalReported;
+        ResolveLogger()?.LogWarning(
+            "Leaf {Leaf} of tree {TreeId} has refused reads of key {Key} for more than a minute. The atomic batch {TransactionId} has "
+            + "committed and changed the key, and that value has not come here. A read of many keys fails too if this key is among them. "
+            + "If this goes on, write the key again: the new value is read at once.",
+            context.GrainId, state.State.TreeId, key, batch);
+    }
+
     private async Task AskForMissingValueAsync(Guid batch, MissingValue missing)
     {
         // Not the refused read's: this flow is the leaf's own.
@@ -88,12 +122,12 @@ internal sealed partial class BPlusLeafGrain
     {
         await AwaitReplayBarrierAsync();
         EnsureInternalOrigin(LatticeOperation.Write);
-        if (_pendingTx?.ContainsKey(transactionId) != true || state.State.TreeId is not { Length: > 0 } treeId)
+        if (_pendingTx?.ContainsKey(transactionId) != true || await GetRegistryTreeIdAsync() is not { } registryTreeId)
             return state.State.PrevSibling;
 
         // Asked here and not told by the caller. Only a commit that is reported counts: not one that is
         // masked, and none that has been forgotten.
-        if (await TxRegistryRouting.GetRegistry(grainFactory, treeId, transactionId).GetStatusForTerminalAsync(transactionId) != TxStatus.Committed
+        if (await RegistryOf(registryTreeId, transactionId).GetStatusForTerminalAsync(transactionId) != TxStatus.Committed
             || _pendingTx?.TryGetValue(transactionId, out var bucket) != true)
         {
             return state.State.PrevSibling;

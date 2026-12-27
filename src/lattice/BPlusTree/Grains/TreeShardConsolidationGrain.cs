@@ -1188,7 +1188,7 @@ internal sealed partial class TreeShardConsolidationGrain(
         if (undelivered.Count == 0) return visited;
 
         var outcomes = await TxRegistryFanOut.GetStatusManyAsync(
-            grainFactory, await GetPhysicalTreeIdAsync(), [.. undelivered.Select(static entry => entry.Saga).Distinct()]);
+            grainFactory, TxRegistryRouting.OwnerOf(TreeId, TreeId), [.. undelivered.Select(static entry => entry.Saga).Distinct()]);
         foreach (var (key, saga) in undelivered)
         {
             if (outcomes.GetValueOrDefault(saga) == TxStatus.Committed) refused.Remove(key);

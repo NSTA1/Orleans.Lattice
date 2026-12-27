@@ -441,7 +441,7 @@ internal sealed partial class BPlusLeafGrain
         Dictionary<Guid, TxStatus> statuses;
         try
         {
-            statuses = await TxRegistryFanOut.GetStatusManyAsync(grainFactory, treeId, aged);
+            statuses = await GetBatchStatusesAsync(await GetRegistryTreeIdAsync() ?? treeId, aged);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

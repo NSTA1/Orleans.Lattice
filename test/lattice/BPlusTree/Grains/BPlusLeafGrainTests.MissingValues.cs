@@ -1,3 +1,5 @@
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
@@ -102,6 +104,54 @@ public partial class BPlusLeafGrainTests
 
         await left.Received(1).CarryOutCommittedBatchAsync(batch);
         await ReadIsRefusedAsync(leaf);
+    }
+
+    /// <summary>The refusal names no key. So the leaf names it in the log, once, if reads of it are refused for long.</summary>
+    [Test]
+    public async Task Key_whose_reads_are_refused_for_more_than_a_minute_is_named_once_in_the_log()
+    {
+        var (leaf, _, batch, clock) = await CreateLeafWithAMissingValueAsync();
+        var log = new ColdReplayLoopCapturingLoggerFactory();
+        ((IGrainBase)leaf).GrainContext.ActivationServices.Returns(new ServiceCollection().AddSingleton<ILoggerFactory>(log).BuildServiceProvider());
+
+        await ReadIsRefusedAsync(leaf);
+        clock.Advance(BPlusLeafGrain.LastingRefusal - TimeSpan.FromSeconds(1));
+        await ReadIsRefusedAsync(leaf);
+        Assert.That(log.Warnings, Is.Empty);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await ReadIsRefusedAsync(leaf);
+        clock.Advance(BPlusLeafGrain.LastingRefusal);
+        await ReadIsRefusedAsync(leaf);
+        Assert.That(log.Warnings, Has.Count.EqualTo(1));
+        Assert.That(log.Warnings[0], Does.Contain("key x ").And.Contain($"{batch}").And.Contain($"{AskingLeafId}"));
+    }
+
+    /// <summary>A read of many keys that began before the commit still goes through. The minute starts again after it.</summary>
+    [Test]
+    public async Task Key_that_was_readable_in_between_is_not_named_in_the_log()
+    {
+        var (leaf, _, _, clock) = await CreateLeafWithAMissingValueAsync();
+        var log = new ColdReplayLoopCapturingLoggerFactory();
+        ((IGrainBase)leaf).GrainContext.ActivationServices.Returns(new ServiceCollection().AddSingleton<ILoggerFactory>(log).BuildServiceProvider());
+
+        await ReadIsRefusedAsync(leaf);
+        clock.Advance(BPlusLeafGrain.LastingRefusal);
+        LatticeRegistrySnapshotContext.Current = new Dictionary<Guid, TxStatus>();
+        try
+        {
+            await leaf.GetAsync("x");
+        }
+        finally
+        {
+            LatticeRegistrySnapshotContext.Current = null;
+        }
+
+        await ReadIsRefusedAsync(leaf);
+        Assert.That(log.Warnings, Is.Empty);
+        clock.Advance(BPlusLeafGrain.LastingRefusal);
+        await ReadIsRefusedAsync(leaf);
+        Assert.That(log.Warnings, Has.Count.EqualTo(1));
     }
 
     /// <summary>Only a commit that the registry reports to this leaf is carried out, whatever the caller thinks.</summary>

@@ -3,6 +3,7 @@ using System.Diagnostics;
 using System.Text;
 using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 using Orleans.Lattice.Testing;
@@ -24,6 +25,9 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
 
     /// <summary>How the trees are called whose counts end a page after every leaf.</summary>
     private const string OneLeafPerPage = "batch-division-one-leaf-per-page-";
+
+    /// <summary>How the trees are called whose registry reports a decision for a second only after the batch's end.</summary>
+    private const string ForgetsSoon = "batch-division-forgets-soon-";
 
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(30);
 
@@ -119,6 +123,49 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         Assert.That((Text(await tree.GetAsync("a")), Text(await tree.GetAsync(Key))), Is.EqualTo(("new", "later")), "the end came after a later write");
     }
 
+    /// <summary>
+    /// The same on a tree that was resized before (issue #7168). Its leaves belong to a copy, and the batch is on record under
+    /// the tree's own name. A leaf that asks for the batch under another name never carries it out, and the new leaf refuses
+    /// reads for good. The shard is rebuilt then, which brings the markers and prepares back.
+    /// </summary>
+    [Test]
+    public async Task Committed_value_comes_to_the_new_leaf_of_a_tree_that_was_resized_before(
+        [Values(Ask.Read, Ask.ReadBoth, Ask.Exists, Ask.CountAll, Ask.KeyScan, Ask.EntryScan, Ask.GetOrSet)] Ask ask, [Values] bool rebuilt)
+    {
+        using var origin = LatticeAccessGateContext.EnterSystemOrigin();
+        var (tree, _, batch, end) = await CommitOnADividedLeafAsync(existed: true, resized: true);
+        if (rebuilt)
+            await tree.RebuildLeafProjectionAsync(0).WaitAsync(Limit);
+
+        Assert.That(await AskAsync(tree, ask).WaitAsync(Limit), Is.EqualTo(AnswerAfterCommit(ask)));
+        Assert.That(batch.IsCompleted, Is.False, "precondition: the end has not come");
+        end.LetGo();
+        await batch.WaitAsync(Limit);
+        Assert.That(Text(await tree.GetAsync(Key)), Is.EqualTo("new"));
+    }
+
+    /// <summary>
+    /// The batch has ended everywhere, and so long ago that the registry does not report its decision any more. Then the shard
+    /// is rebuilt from the log, on a tree that was resized before or not (issue #7168).
+    /// </summary>
+    [Test]
+    public async Task Key_is_readable_after_a_rebuild_long_after_its_batch_ended([Values] bool resized, [Values] bool existed)
+    {
+        using var origin = LatticeAccessGateContext.EnterSystemOrigin();
+        var treeId = ForgetsSoon + resized + existed;
+        var (tree, _, batch, end) = await CommitOnADividedLeafAsync(existed, treeId: treeId, resized: resized);
+        end.LetGo();
+        await batch.WaitAsync(Limit);
+        await TestPoll.UntilAsync(
+            async () => (await TxRegistryFanOut.SnapshotAsync(_cluster.GrainFactory, treeId)).Values.All(static status => status == TxStatus.Indeterminate),
+            "the registry to stop reporting the decision", timeout: Limit);
+
+        await tree.RebuildLeafProjectionAsync(0).WaitAsync(Limit);
+
+        foreach (var ask in Enum.GetValues<Ask>())
+            Assert.That(await AskAsync(tree, ask).WaitAsync(Limit), Is.EqualTo(AnswerAfterCommit(ask)), $"{ask}");
+    }
+
     /// <summary>The key moves on once more before anybody asks, so the prepare is two leaves away.</summary>
     [Test]
     public async Task Committed_value_comes_to_the_new_leaf_after_a_second_division([Values] bool oldLeafDividesToo)
@@ -196,6 +243,30 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         Assert.That((first, string.Join("; ", later)), Is.EqualTo(("9", $"9; {Key}; old")));
         Assert.That(firstTook, Is.GreaterThan(TimeSpan.FromSeconds(5)), "precondition: the marker stayed");
         Assert.That(laterTook, Is.LessThan(TimeSpan.FromSeconds(5)));
+    }
+
+    /// <summary>
+    /// The same marker holds back reads by key, which do not give up. Once the key is written again, or deleted again, they
+    /// answer.
+    /// </summary>
+    [Test]
+    public async Task Key_whose_reads_are_refused_for_good_can_be_read_once_it_is_written_again([Values] bool deletes)
+    {
+        using var origin = LatticeAccessGateContext.EnterSystemOrigin();
+        var (tree, shard, batch, end) = await CommitOnADividedLeafAsync(existed: true, deletes: true);
+        var newLeaf = await LeafOfAsync(shard);
+        using var lost = HeldCall.Drop(typeof(IBPlusLeafGrain), nameof(IBPlusLeafGrain.ApplyTxTerminalAsync), call => call.TargetId == newLeaf);
+        end.LetGo();
+        await batch.WaitAsync(Limit);
+        Assert.That(async () => await shard.GetAsync(Key), Throws.TypeOf<StaleShardRoutingException>(), "precondition: the marker stayed");
+
+        if (deletes)
+            await tree.DeleteAsync(Key);
+        else
+            await tree.SetAsync(Key, Bytes("again"));
+
+        Assert.That(Text(await tree.GetAsync(Key).WaitAsync(Limit)), Is.EqualTo(deletes ? "absent" : "again"));
+        Assert.That((await tree.GetManyAsync(["a", Key]).WaitAsync(Limit)).Count, Is.EqualTo(deletes ? 1 : 2));
     }
 
     /// <summary>A key without a row that the batch deletes is absent either way, so nobody has to wait for the end.</summary>
@@ -372,9 +443,9 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
 
     /// <summary>Commits a batch whose key a division has taken to a new leaf, and holds the delivery of its values.</summary>
     private async Task<(ILattice Tree, IShardRootGrain Shard, Task Batch, HeldCall End)> CommitOnADividedLeafAsync(
-        bool existed, bool deletes = false, string? treeId = null)
+        bool existed, bool deletes = false, string? treeId = null, bool resized = false)
     {
-        var (tree, shard) = await CreateTreeAsync(treeId);
+        var (tree, shard) = await CreateTreeAsync(treeId, resized);
         if (existed)
             await tree.SetAsync(Key, Bytes("old"));
         var commit = HeldCall.OfRegistry(nameof(ITxRegistryGrain.MarkCommittedAsync));
@@ -391,7 +462,7 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         var end = HeldCall.Of(typeof(IShardRootGrain), nameof(IShardRootGrain.AppendTxTerminalAsync));
         commit.LetGo();
         await end.Reached.WaitAsync(Limit);
-        Assert.That(Text(await tree.GetAsync("a")), Is.EqualTo("new"), "precondition: the batch's other key shows the commit");
+        Assert.That(Text((await tree.GetManyAsync(["a"])).GetValueOrDefault("a")), Is.EqualTo("new"), "precondition: the batch's other key shows the commit");
         return (tree, shard, batch, end);
     }
 
@@ -508,15 +579,21 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         }
     }
 
-    private async Task<(ILattice Tree, IShardRootGrain Shard)> CreateTreeAsync(string? treeId = null)
+    private async Task<(ILattice Tree, IShardRootGrain Shard)> CreateTreeAsync(string? treeId = null, bool resized = false)
     {
         treeId ??= $"batch-division-{Guid.NewGuid():N}";
-        await _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
-            .RegisterAsync(treeId, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = 4 });
+        var registry = _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
+        await registry.RegisterAsync(treeId, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = resized ? 8 : 4 });
         var tree = _cluster.GrainFactory.GetGrain<ILattice>(treeId);
         await tree.SetAsync("a", Bytes("old"));
         await tree.SetAsync("b", Bytes("old"));
-        return (tree, _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{treeId}/0"));
+        if (resized)
+        {
+            await tree.ResizeAsync(4, 8);
+            await TestPoll.UntilAsync(() => tree.IsResizeCompleteAsync(), "the resize to complete", timeout: Limit);
+        }
+
+        return (tree, _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{await registry.ResolveAsync(treeId)}/0"));
     }
 
     private static async Task<GrainId> LeafOfAsync(IShardRootGrain shard) => (await shard.GetLeafIdForKeyAsync(Key))!.Value;
@@ -612,6 +689,8 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
             siloBuilder.ConfigureLattice(o => o.AsyncLeafSplitCompletion = false);
             foreach (var existed in new[] { false, true })
                 siloBuilder.ConfigureLattice(OneLeafPerPage + existed, o => o.MaxLeavesPerScanPage = 1);
+            foreach (var tree in new[] { "FalseFalse", "FalseTrue", "TrueFalse", "TrueTrue" })
+                siloBuilder.ConfigureLattice(ForgetsSoon + tree, o => o.TxDecisionRetention = TimeSpan.FromSeconds(1));
 
             siloBuilder.UseInMemoryReminderService();
             siloBuilder.AddOutgoingGrainCallFilter<HeldCallFilter>();

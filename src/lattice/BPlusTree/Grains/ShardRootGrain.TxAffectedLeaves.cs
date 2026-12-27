@@ -180,8 +180,13 @@ internal sealed partial class ShardRootGrain
             // with the per-tree registry so the saga's terminal
             // broadcast can discover us authoritatively, regardless
             // of any routing flips between prepare and broadcast.
+            // The saga records under the name it was called by, which is
+            // not this shard's tree id on a copy (issue #7168).
+            var registryTreeId = LatticeForwardedPrepareContext.RegistryTreeId
+                ?? RequestContext.Get(LatticeEventConstants.RoutedLogicalTreeIdRequestContextKey) as string
+                ?? TxRegistryRouting.OwnerOf(TreeId, MetricTreeId);
             var registry = TxRegistryRouting.GetRegistry(
-                grainFactory, TreeId, txid);
+                grainFactory, registryTreeId, txid);
             await TxRegistryWriteRetry.RunAsync(
                 (registry, txid, shard: MyShardIndex),
                 static s => s.registry.RegisterParticipantAsync(s.txid, s.shard));

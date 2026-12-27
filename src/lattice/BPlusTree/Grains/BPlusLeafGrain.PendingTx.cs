@@ -299,14 +299,14 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private async ValueTask<bool> IsForwardedPrepareForDecidedTransactionAsync(Guid txid)
     {
-        var treeId = LatticeForwardedPrepareContext.RegistryTreeId ?? state.State.TreeId;
-        if (string.IsNullOrEmpty(treeId))
+        var treeId = state.State.TreeId;
+        if (string.IsNullOrEmpty(LatticeForwardedPrepareContext.RegistryTreeId ?? treeId))
             return false;
 
         bool decided;
-        var registry = TxRegistryRouting.GetRegistry(grainFactory, treeId, txid);
         try
         {
+            var registry = RegistryOf(LatticeForwardedPrepareContext.RegistryTreeId ?? (await GetRegistryTreeIdAsync())!, txid);
             // Only a local author's participant row proves forgetting (#4632).
             decided = LatticeOriginContext.Current is null
                 ? await registry.IsDecidedOrForgottenForPrepareAsync(txid)
@@ -1443,9 +1443,7 @@ internal sealed partial class BPlusLeafGrain
         if (string.IsNullOrEmpty(treeId)) return TxStatus.InFlight;
         try
         {
-            return await TxRegistryRouting
-                .GetRegistry(grainFactory, treeId, txid)
-                .GetStatusAsync(txid);
+            return await RegistryOf((await GetRegistryTreeIdAsync())!, txid).GetStatusAsync(txid);
         }
         catch (Exception ex) when (TxRegistryTransportFault.IsTransportFailure(ex))
         {
@@ -1466,17 +1464,14 @@ internal sealed partial class BPlusLeafGrain
     private async ValueTask<TxStatus> ResolvePendingStatusForTerminalAsync(Guid txid)
     {
         if (txid == Guid.Empty) return TxStatus.InFlight;
-        var treeId = state.State.TreeId;
-        if (string.IsNullOrEmpty(treeId)) return TxStatus.InFlight;
+        if (await GetRegistryTreeIdAsync() is not { } registryTreeId) return TxStatus.InFlight;
 
         // Pass 2.5 resolves under the replay's permit; the registry's own
         // activation can need one (issue #5775), so the permit is out for the call.
         var suspended = SuspendReplayPermit();
         try
         {
-            return await TxRegistryRouting
-                .GetRegistry(grainFactory, treeId, txid)
-                .GetStatusForSettlementAsync(txid);
+            return await RegistryOf(registryTreeId, txid).GetStatusForSettlementAsync(txid);
         }
         finally
         {
@@ -1800,8 +1795,7 @@ internal sealed partial class BPlusLeafGrain
         Dictionary<Guid, TxStatus> outcomes;
         try
         {
-            outcomes = await TxRegistryFanOut.GetStatusManyAsync(
-                grainFactory, treeId, txids);
+            outcomes = await GetBatchStatusesAsync((await GetRegistryTreeIdAsync())!, txids);
         }
         catch (Exception ex) when (TxRegistryTransportFault.IsTransportFailure(ex))
         {
@@ -3555,9 +3549,11 @@ internal sealed partial class BPlusLeafGrain
             {
                 if (status == TxStatus.Committed)
                     NoteMissingValue(txid);
+                ReportLastingRefusal(key, txid);
                 return false;
             }
 
+            _keysRefusedSince?.Remove((key, txid));
             // Nothing else may remove it any more. A marker of this batch that came during the call is
             // as void, and one of another batch stays.
             if (status == TxStatus.Aborted)
@@ -3791,14 +3787,10 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private async ValueTask<bool> IsRecordedAsAbortedAsync(Guid txid)
     {
-        var treeId = state.State.TreeId;
-        if (string.IsNullOrEmpty(treeId))
-            return false;
-
         try
         {
-            return await TxRegistryRouting.GetRegistry(grainFactory, treeId, txid).GetRecordedStatusAsync(txid)
-                == TxStatus.Aborted;
+            return await GetRegistryTreeIdAsync() is { } registryTreeId
+                && await RegistryOf(registryTreeId, txid).GetRecordedStatusAsync(txid) == TxStatus.Aborted;
         }
         catch (Exception)
         {
@@ -3816,14 +3808,13 @@ internal sealed partial class BPlusLeafGrain
                 (unreported ??= []).Add(txid);
         }
 
-        var treeId = state.State.TreeId;
-        if (unreported is null || string.IsNullOrEmpty(treeId))
+        if (unreported is null || string.IsNullOrEmpty(state.State.TreeId))
             return;
 
         Dictionary<Guid, TxStatus> recorded;
         try
         {
-            recorded = await TxRegistryFanOut.GetRecordedStatusManyAsync(grainFactory, treeId, unreported);
+            recorded = await GetRecordedBatchStatusesAsync((await GetRegistryTreeIdAsync())!, unreported);
         }
         catch (Exception)
         {
