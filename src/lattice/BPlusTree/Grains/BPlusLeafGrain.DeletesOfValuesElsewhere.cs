@@ -1,0 +1,133 @@
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.BPlusTree.Grains;
+
+/// <summary>
+/// A delete of a key whose value a confirmed batch has not brought here yet (issue #7136). The leaf the key came from has
+/// the prepare and passes the value on when the batch ends, which would bring the key back after the delete.
+/// <para>
+/// The batch is decided, so all that it has for the key comes before the delete. This leaf need not have the value for
+/// that: it logs the delete, also without a row, and what the batch brings later is not taken any more. Nothing is asked of the other
+/// leaf, which may be of an older build, or gone, or wait for this one.
+/// </para>
+/// </summary>
+internal sealed partial class BPlusLeafGrain
+{
+    /// <summary>
+    /// The keys from <paramref name="startInclusive"/> to <paramref name="endExclusive"/>, or the one key without an end, that
+    /// a committed batch has a value for that is not here, with these batches. <see langword="null"/> for none, and
+    /// without a call if the leaf waits for nothing. A delete that has its stamp from elsewhere has its place by that.
+    /// </summary>
+    private async ValueTask<Dictionary<string, List<Guid>>?> ConfirmedElsewhereAsync(string startInclusive, string? endExclusive)
+    {
+        if (!HasMarkers || LatticeHlcOverrideContext.Current is not null)
+            return null;
+
+        await EnsureTerminalWitnessHydratedAsync();
+        (string Key, Guid Batch)[] awaited = [.. Markers()
+            .Where(open => endExclusive is null
+                ? open.Key == startInclusive
+                : string.CompareOrdinal(open.Key, startInclusive) >= 0 && string.CompareOrdinal(open.Key, endExclusive) < 0)
+            .SelectMany(static open => open.Value.Select(batch => (open.Key, batch)))
+            .Where(open => AwaitsValue(open.batch, open.Key))
+            .Distinct()];
+
+        Dictionary<string, List<Guid>>? confirmed = null;
+        var statuses = new Dictionary<Guid, TxStatus>();
+        foreach (var (key, batch) in awaited)
+        {
+            if (!statuses.TryGetValue(batch, out var status))
+                statuses[batch] = status = await StatusBeforeDeleteAsync(batch, key);
+            if (status != TxStatus.Committed)
+                continue;
+            confirmed ??= new(StringComparer.Ordinal);
+            if (!confirmed.TryGetValue(key, out var batches))
+                confirmed[key] = batches = [];
+            batches.Add(batch);
+        }
+
+        return confirmed;
+    }
+
+    /// <summary>Whether one of the <paramref name="confirmed"/> batches still brings a value for the key, and not a delete.</summary>
+    private bool BringsValue(string key, List<Guid>? confirmed) =>
+        confirmed?.Exists(batch => AwaitsValue(batch, key)
+            && !(_preparesOpenElsewhere?.TryGetValue((batch, key), out var prepared) == true && prepared.Deletes)) == true;
+
+    /// <summary>
+    /// Call in the turn that stores the logged delete, or a snapshot could have the one without the other. <see langword="false"/> if a batch's value has come meanwhile, or the key
+    /// has gone to another leaf: then the delete has to be made again there.
+    /// </summary>
+    private bool SettleWithDelete(string key, List<Guid> confirmed)
+    {
+        var isDeleted = DeclaresKey(key);
+        foreach (var batch in confirmed)
+        {
+            if (IsTerminalWitnessed(batch, key))
+                isDeleted &= !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone;
+            else if (DeclaresKey(key))
+                SettleElsewhere(batch, key);
+        }
+
+        return isDeleted;
+    }
+
+    /// <summary>
+    /// The same for a replayed <paramref name="delete"/>. A batch that had prepared the key before it, and that it does not name
+    /// as open, was settled with it. This leaf may have stopped before it had stored that.
+    /// </summary>
+    private void SettleElsewhereBefore(in LatticeMutation delete)
+    {
+        if (IsOtherShards(delete))
+            return;
+        foreach (var (key, batches) in Markers().ToArray())
+        {
+            if (!DeclaresKey(key) || !delete.DeleteScope!.Covers(delete, key))
+                continue;
+            foreach (var batch in batches.ToArray())
+            {
+                HybridLogicalClock? preparedAt = _preparesOpenElsewhere?.TryGetValue((batch, key), out var prepared) == true ? prepared.At : ShadowMarkerStamp(key, batch);
+                if (preparedAt < delete.Timestamp && _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true
+                    && delete.DeleteScope.OpenBatches?.AsSpan().Contains(batch) != true)
+                    SettleElsewhere(batch, key);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Call once an opening has applied the ends it knows. A change that is open elsewhere and was prepared before the delete
+    /// of a committed batch never counts, and the leaf may have dropped it already without a trace in its snapshot.
+    /// </summary>
+    private async Task SettleBeforeDecidedDeletesElsewhereAsync()
+    {
+        foreach (var ((batch, key), (at, deletes)) in _preparesOpenElsewhere?.ToArray() ?? [])
+        {
+            if (!deletes || !_preparesOpenElsewhere!.Any(open => !open.Value.Deletes && open.Key.Key == key && open.Value.At < at))
+                continue;
+            try
+            {
+                if (await ResolvePendingStatusForTerminalAsync(batch) == TxStatus.Committed)
+                    SettleBatchesOpenElsewhereBefore(key, LwwValue<byte[]>.Tombstone(at));
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Without the answer the changes stay open, as they were.
+            }
+        }
+    }
+
+    /// <summary>What the batch still brings for the key from another leaf is not taken any more, and with a delete nor is what came before it.</summary>
+    private void SettleElsewhere(Guid batch, string key)
+    {
+        if (_preparesOpenElsewhere?.TryGetValue((batch, key), out var prepared) == true && prepared.Deletes)
+        {
+            NoteBatchSettledKey(batch, key);
+            var delete = LwwValue<byte[]>.Tombstone(prepared.At);
+            CancelChanges(key, onlyOfOtherShards: false, change => IsBeforeBatchDelete(change, delete));
+            SettleBatchesOpenElsewhereBefore(key, delete);
+        }
+
+        RecordTerminalWitness(batch, key);
+        NoteBatchSettledKey(batch, key);
+    }
+}

@@ -6511,6 +6511,7 @@ internal sealed partial class BPlusLeafGrain
         // has aged out of retention - is left resident and still clamps, exactly
         // as before.
         await SelfTerminaliseResolvedPreparesAsync(cancellationToken);
+        await SettleBeforeDecidedDeletesElsewhereAsync();
         _stampsBeforeEarlyCommits = null;
         SettleLateChangesOnceRead(opens: !_replayBarrierSatisfied);
 

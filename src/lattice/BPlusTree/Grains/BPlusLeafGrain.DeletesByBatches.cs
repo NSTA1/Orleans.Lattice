@@ -86,17 +86,7 @@ internal sealed partial class BPlusLeafGrain
     {
         foreach (var (batch, delete, _) in OpenDeletesOf(key).Where(open => _pendingTx?.GetValueOrDefault(open.Batch)?.ContainsKey(key) != true).ToArray())
         {
-            TxStatus status;
-            try
-            {
-                status = await ResolvePendingStatusForTerminalAsync(batch);
-            }
-            catch (Exception ex) when (TxRegistryTransportFault.IsTransportFailure(ex))
-            {
-                throw LatticeTransactionOutcomeUnavailableException.Create(state.State.TreeId ?? string.Empty, key, 1, [batch], ex);
-            }
-
-            if (status != TxStatus.Committed || !DeclaresKey(key))
+            if (await StatusBeforeDeleteAsync(batch, key) != TxStatus.Committed || !DeclaresKey(key))
                 continue;
             if (!IsRowAtOrAboveOriginalStamp(key, delete.Timestamp))
                 StoreAtOriginalStamp(key, delete);
@@ -210,8 +200,7 @@ internal sealed partial class BPlusLeafGrain
         {
             if (deletes || of != key || at >= delete.Timestamp)
                 continue;
-            RecordTerminalWitness(batch, key);
-            NoteBatchSettledKey(batch, key);
+            SettleElsewhere(batch, key);
         }
     }
 
@@ -230,6 +219,42 @@ internal sealed partial class BPlusLeafGrain
                 && OpenDeletesOf(key).Any(open => IsBeforeBatchDelete(change, open.Delete) && HasBatchDelete(key, open.Delete.Timestamp)
                     && (IsPrepareOfOtherShards(batch, key) || !open.IsOtherShards)))
                 CancelChange(batch, key);
+        }
+    }
+
+    /// <summary>
+    /// Call before an opening applies the end of <paramref name="batch"/>. A change that was prepared before the delete of a
+    /// batch that is committed too never counts, but the ends come in any order, and a write in between can hide from the row
+    /// that the delete was applied before it. Asks only if a delete that was prepared later is open here.
+    /// </summary>
+    private async Task CancelChangesBeforeDecidedDeletesAsync(Guid batch)
+    {
+        if (_pendingTxDeltas?.TryGetValue(batch, out var changes) != true || _pendingTx?.TryGetValue(batch, out var prepared) != true)
+            return;
+        foreach (var key in changes!.Keys.ToArray())
+        {
+            if (!prepared!.TryGetValue(key, out var change))
+                continue;
+            foreach (var open in OpenDeletesOf(key).Where(open => IsBeforeBatchDelete(change, open.Delete)
+                && (IsPrepareOfOtherShards(batch, key) || !open.IsOtherShards)).ToArray())
+            {
+                TxStatus status;
+                try
+                {
+                    status = await ResolvePendingStatusForTerminalAsync(open.Batch);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // As for a batch whose end is missing: an opening goes on without the answer.
+                    continue;
+                }
+
+                if (status == TxStatus.Committed)
+                {
+                    CancelChange(batch, key);
+                    break;
+                }
+            }
         }
     }
 

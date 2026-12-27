@@ -90,8 +90,7 @@ internal sealed partial class BPlusLeafGrain
             return at.Found ? Live(row) : null;
         }
 
-        (txid, prepared, var selected) = await SelectPendingForKeyAsync(key, txid, prepared);
-        var status = selected ?? await ResolvePendingStatusAsync(txid, key);
+        (txid, prepared, var status) = await DecidePendingForReadAsync(key, txid, prepared);
         var outcome = AtomicVisibilityGate.ResolveKey(
             status, IsRecentlyTerminal(txid), prepared.IsTombstone || prepared.IsExpired(DateTimeOffset.UtcNow.Ticks));
         if (outcome == PendingReadOutcome.Hidden && status == TxStatus.Indeterminate)

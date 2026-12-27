@@ -773,6 +773,24 @@ internal sealed class SnapshotProjectionFolder(
         }
     }
 
+    /// <summary>
+    /// Call with the held-back records before the first is applied. A change that was prepared before the delete of a batch that
+    /// has ended too does not count, whichever of the ends was read first.
+    /// </summary>
+    public void CancelChangesBeforeDeletesOf(IEnumerable<LatticeMutation> ends)
+    {
+        foreach (var end in ends)
+        {
+            if (end.Kind != MutationKind.TxCommit || !_pendingTx.TryGetValue(end.TransactionId, out var prepared))
+                continue;
+            foreach (var (key, value) in prepared)
+            {
+                if (value.IsTombstone)
+                    CancelChangesBeforeBatchDelete(key, value, _preparesOfOtherShards.Contains((end.TransactionId, key)));
+            }
+        }
+    }
+
     private void CancelChangesBeforeBatchDelete(string key, in LwwValue<byte[]> delete, bool isOtherShards)
     {
         foreach (var (txId, deltas) in _pendingTxDeltas)

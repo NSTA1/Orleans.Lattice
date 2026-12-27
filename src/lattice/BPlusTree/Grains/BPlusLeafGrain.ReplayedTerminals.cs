@@ -15,6 +15,7 @@ internal sealed partial class BPlusLeafGrain
     private async Task ApplyReplayTxCommitAsync(
         Guid transactionId, HybridLogicalClock terminalTimestamp, int remainingForwards = 64)
     {
+        await CancelChangesBeforeDecidedDeletesAsync(transactionId);
         HashSet<string>? forwarded = null;
         while (true)
         {

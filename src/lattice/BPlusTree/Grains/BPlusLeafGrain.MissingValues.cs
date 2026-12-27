@@ -121,8 +121,7 @@ internal sealed partial class BPlusLeafGrain
         TryGetShadowedSagas(key, out var batches)
         && batches.Contains(batch)
         && !IsTerminalWitnessed(batch, key)
-        && !ShadowedMigrationReadGuard.RowIncorporatesMarkedPrepare(
-            Cache.TryPeekRow(key, out var row, out _) ? row.Timestamp : default, ShadowMarkerStamp(key, batch));
+        && !HasTakenIn(key, Cache.TryPeekRow(key, out var row, out _) ? row.Timestamp : default, batch);
 
     /// <summary>
     /// Removes the batch's markers of <paramref name="keys"/>, whose values have come. A leaf that hands on what

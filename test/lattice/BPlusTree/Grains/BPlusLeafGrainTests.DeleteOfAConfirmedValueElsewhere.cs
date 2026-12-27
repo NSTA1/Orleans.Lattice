@@ -1,0 +1,194 @@
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+/// <summary>
+/// A leaf divides while a batch is open. The batch is confirmed, and the new leaf deletes the key before the batch's end has
+/// brought the value there (issue #7136).
+/// </summary>
+public partial class BPlusLeafGrainTests
+{
+    [Test]
+    public async Task A_delete_on_a_new_leaf_covers_a_confirmed_value_that_is_still_on_its_way(
+        [Values("counter", "plain value")] string kind, [Values("single", "range", "batch")] string delete, [Values] bool hasRow,
+        [Values("no", "before the end", "from a snapshot", "from an older snapshot")] string opensAgain)
+    {
+        const string key = "m06x";
+        var decided = new HashSet<Guid>();
+        var pair = await PairWithBatchesAsync(decided);
+        var (a, b) = (Guid.NewGuid(), Guid.NewGuid());
+        if (hasRow)
+            await WriteAsync(pair.Donor.Grain);
+        if (kind == "counter")
+            await StageOnAsync(pair.Donor.Grain, a, 2, key);
+        else
+            await StageValueAsync(pair.Donor.Grain, a, key);
+        await pair.DivideAsync();
+        Assert.That(string.CompareOrdinal(key, pair.Born.Row.LowKeyInclusive), Is.GreaterThanOrEqualTo(0), "precondition: the key has moved");
+
+        decided.Add(a);
+        var born = pair.Born;
+        if (opensAgain == "from an older snapshot")
+            await StoreSnapshotAsync();
+        switch (delete)
+        {
+            case "single":
+                Assert.That(await born.Grain.DeleteAsync(key), Is.True, "the value was confirmed, so there was one to delete");
+                break;
+            case "range":
+                Assert.That((await born.Grain.DeleteRangeAsync("m06w", "m06y")).Deleted, Is.EqualTo(1));
+                break;
+            default:
+                await StageOnAsync(born.Grain, b, null, key);
+                decided.Add(b);
+                await born.Grain.ApplyTxTerminalAsync(b, committed: true);
+                break;
+        }
+
+        Assert.That(await born.Grain.GetAsync(key), Is.Null, "right after the delete");
+        if (opensAgain != "no")
+        {
+            if (opensAgain == "from a snapshot")
+                await StoreSnapshotAsync();
+
+            await OpenAgainAsync();
+            Assert.That(await born.Grain.GetAsync(key), Is.Null, "opened again");
+        }
+
+        await pair.Donor.Grain.ApplyTxTerminalAsync(a, committed: true);
+        Assert.That(await born.Grain.GetAsync(key), Is.Null, "the batch's end has come");
+        await OpenAgainAsync();
+        Assert.That(await born.Grain.GetAsync(key), Is.Null, "and the leaf has opened again");
+
+        await WriteAsync(born.Grain);
+        Assert.That(await born.Grain.GetAsync(key), Is.Not.Null, "a later write");
+        if (kind == "counter")
+            Assert.That(await ReadCounterAsync(born.Grain, key), Is.EqualTo(8));
+
+        Task WriteAsync(BPlusLeafGrain leaf) => kind == "counter"
+            ? leaf.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes("r8", 8))
+            : leaf.SetAsync(key, DeferredWorkValue("before"));
+
+        async Task StoreSnapshotAsync()
+        {
+            born.OnSave = null;
+            await born.Grain.DriveStarvedCheckpointAsync();
+            Assert.That(born.Stored, Is.Not.Null, "precondition: a snapshot is stored");
+            born.OnSave = static _ => LeafSnapshotSaveOutcome.Declined;
+        }
+
+        async Task OpenAgainAsync()
+        {
+            born.Crash();
+            await born.ActivateAsync();
+        }
+    }
+
+    /// <summary>A batch that is not decided when the delete comes adds its value after it, as on the leaf that has the prepare.</summary>
+    [Test]
+    public async Task A_delete_on_a_new_leaf_leaves_a_batch_alone_that_is_not_confirmed_yet([Values] bool range)
+    {
+        const string key = "m06x";
+        var decided = new HashSet<Guid>();
+        var pair = await PairWithBatchesAsync(decided);
+        await pair.Donor.Grain.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes("r8", 8));
+        var a = Guid.NewGuid();
+        await StageOnAsync(pair.Donor.Grain, a, 2, key);
+        await pair.DivideAsync();
+
+        if (range)
+            await pair.Born.Grain.DeleteRangeAsync("m06w", "m06y");
+        else
+            await pair.Born.Grain.DeleteAsync(key);
+        decided.Add(a);
+        await pair.Donor.Grain.ApplyTxTerminalAsync(a, committed: true);
+        Assert.That(await ReadCounterAsync(pair.Born.Grain, key), Is.EqualTo(2));
+        pair.Born.Crash();
+        await pair.Born.ActivateAsync();
+        Assert.That(await ReadCounterAsync(pair.Born.Grain, key), Is.EqualTo(2), "opened again");
+    }
+
+    /// <summary>
+    /// The value comes while the delete is being logged, or the delete while the value is. Whichever is stored last, the key has
+    /// to go: the batch was confirmed before the delete was called.
+    /// </summary>
+    [Test]
+    public async Task A_delete_on_a_new_leaf_covers_a_confirmed_value_that_comes_at_the_same_time(
+        [Values("counter", "plain value")] string kind, [Values] bool range, [Values] bool hasRow,
+        [Values("the delete", "the value")] string isBeingLogged, [Values] bool isInTheLogAlready)
+    {
+        const string key = "m06x";
+        var decided = new HashSet<Guid>();
+        var pair = await PairWithBatchesAsync(decided);
+        var a = Guid.NewGuid();
+        if (kind == "counter")
+        {
+            if (hasRow)
+                await pair.Donor.Grain.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes("r8", 8));
+            await StageOnAsync(pair.Donor.Grain, a, 2, key);
+        }
+        else
+        {
+            if (hasRow)
+                await pair.Donor.Grain.SetAsync(key, DeferredWorkValue("before"));
+            await StageValueAsync(pair.Donor.Grain, a, key);
+        }
+
+        await pair.DivideAsync();
+        decided.Add(a);
+
+        var logged = new TaskCompletionSource();
+        var writer = pair.Born.Writer!;
+        (writer.HoldReplies, writer.HoldAppends) = isInTheLogAlready ? (logged, null) : ((TaskCompletionSource?)null, logged);
+        var first = isBeingLogged == "the delete" ? DeleteAsync() : EndAsync();
+        Assert.That(first.IsCompleted, Is.False, "precondition: it is being logged");
+        (writer.HoldReplies, writer.HoldAppends) = (null, null);
+        await (isBeingLogged == "the delete" ? EndAsync() : DeleteAsync());
+        logged.SetResult();
+        await first;
+        Assert.That(await pair.Born.Grain.GetAsync(key), Is.Null);
+
+        pair.Born.Crash();
+        await pair.Born.ActivateAsync();
+        Assert.That(await pair.Born.Grain.GetAsync(key), Is.Null, "opened again");
+
+        Task EndAsync() => pair.Donor.Grain.ApplyTxTerminalAsync(a, committed: true);
+
+        async Task DeleteAsync()
+        {
+            if (range)
+                Assert.That((await pair.Born.Grain.DeleteRangeAsync("m06w", "m06y")).Deleted, Is.EqualTo(1));
+            else
+                Assert.That(await pair.Born.Grain.DeleteAsync(key), Is.True);
+        }
+    }
+
+    /// <summary>Whether the value matches cannot be told without it, so the delete is refused, and the caller asks again.</summary>
+    [Test]
+    public async Task A_range_delete_with_a_condition_waits_for_a_confirmed_value_that_is_still_on_its_way()
+    {
+        const string key = "m06x";
+        var decided = new HashSet<Guid>();
+        var pair = await PairWithBatchesAsync(decided);
+        var a = Guid.NewGuid();
+        await StageValueAsync(pair.Donor.Grain, a, key);
+        await pair.DivideAsync();
+        decided.Add(a);
+
+        var condition = LatticePredicateNode.Compare(
+            LatticeComparisonOperator.Equal, LatticePredicateNode.Member("Score"), LatticePredicateNode.Const(LatticeConstant.Integer(1)));
+        await Assert.ThatAsync(() => pair.Born.Grain.DeleteRangeAsync("m06w", "m06y", condition), Throws.InstanceOf<StaleShardRoutingException>());
+        await pair.Donor.Grain.ApplyTxTerminalAsync(a, committed: true);
+        Assert.That((await pair.Born.Grain.DeleteRangeAsync("m06w", "m06y", condition)).Deleted, Is.EqualTo(1));
+    }
+
+    /// <summary>A batch prepares a plain value, with its stamp marked as every build since v10.0.0 does.</summary>
+    private static async Task StageValueAsync(BPlusLeafGrain leaf, Guid batch, string key)
+    {
+        using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
+        LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
+        await PrepareAsync(leaf, batch, """{"Score":1}"""u8.ToArray(), key);
+    }
+}
