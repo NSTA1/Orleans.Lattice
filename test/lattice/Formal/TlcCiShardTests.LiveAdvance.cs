@@ -9,6 +9,14 @@ public sealed partial class TlcCiShardTests
     /// </summary>
     private const long LiveAdvanceStateBudget = 5_000_000;
 
+    /// <summary>
+    /// The ceiling of <c>WalBulkSwitch</c>'s base case alone. Since issue #7149 the old leaf narrows also when its
+    /// drain misses the deadline, and that took the case from 4,624,752 to 6,925,482 states. The budget protects CI
+    /// time, and the whole leg took 7 minutes in run 52123446396. If the case grows further, divide it instead of
+    /// raising this.
+    /// </summary>
+    private const long BulkSwitchBaseStateBudget = 7_500_000;
+
     [TestCase("WalAppendEpoch", TlcCiShard.WalAppendEpoch)]
     [TestCase("WalHandOffFence", TlcCiShard.WalHandOffFence)]
     [TestCase("WalRoutingFloor", TlcCiShard.WalRoutingFloor)]
@@ -118,10 +126,11 @@ public sealed partial class TlcCiShardTests
     public void Live_advance_module_declares_no_case_above_the_ci_state_budget(string name)
     {
         var module = Module(name);
+        var baseBudget = name == "WalBulkSwitch" ? BulkSwitchBaseStateBudget : LiveAdvanceStateBudget;
 
         Assert.Multiple(() =>
         {
-            Assert.That(module.Manifest.Counts.DistinctStates, Is.LessThanOrEqualTo(LiveAdvanceStateBudget), $"{name} base");
+            Assert.That(module.Manifest.Counts.DistinctStates, Is.LessThanOrEqualTo(baseBudget), $"{name} base");
             foreach (var (variant, states) in module.Manifest.Variants)
             {
                 Assert.That(states, Is.LessThanOrEqualTo(LiveAdvanceStateBudget), $"{name}.{variant}");

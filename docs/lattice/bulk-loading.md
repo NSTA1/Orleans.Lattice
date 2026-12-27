@@ -285,6 +285,8 @@ stamp (issues #5610 and #5642):
   take longer, its rows move all the same, and each of those writes is stored on
   the new leaf before it is answered. The new leaves then read their rows from the
   start of the log when they open, which takes longer.
+  If the log refuses writes at that moment, the rows cannot move and the append
+  fails. It is stored, so the next call to the shard completes it.
 - **Rows a batch write stored during a `BulkLoadAsync`** on the root the load
   replaces are merged into the loaded tree before that root is retired. If the load
   fails right before that, or its silo stops, the next call that reads the shard

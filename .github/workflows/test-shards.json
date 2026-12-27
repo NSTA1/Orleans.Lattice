@@ -280,7 +280,7 @@
         "tlc": true,
         "tiers": ["deterministic"],
         "includeCategories": ["TlcShardWalBulkSwitch"],
-        "note": "WalBulkSwitch (epic #5605, live-advance module B): base 952,198 states, Skip variant 197,156 and 28 mutations co-located with their base, 30 cases. Measured locally on four CPUs (process affinity) with two TLC slots of two workers, Java 17, as the CI legs run: 1 m of tests, 1.96 minutes of dotnet test."
+        "note": "WalBulkSwitch (epic #5605, live-advance module B): base 6,925,482 states, Skip variant 650,328 and 34 mutations co-located with their base, 36 cases. Measured in run 52123446396 (issue #7149): 3 m 35 s of tests, 3.71 minutes of dotnet test, 7 minutes for the whole leg."
       },
       {
         "shard": "formal-tlc-wal-live-advance-core",

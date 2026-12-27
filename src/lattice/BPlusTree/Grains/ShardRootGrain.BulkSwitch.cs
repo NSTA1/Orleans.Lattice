@@ -496,7 +496,9 @@ internal sealed partial class ShardRootGrain
             await CloseBulkSwitchesAsync(drainBatchWrites: true);
             var appendsAreDone = await ClearLeavesOfAbandonedAppendsAsync();
             await ClearPartsOfAbandonedLoadsAsync();
-            done = appendsAreDone;
+
+            // The old root holds the log of the whole tree back too, so its move is tried again also if nobody calls (issue #7149).
+            done = appendsAreDone && state.State.ReplacedRoot is null;
         }
         catch (Exception ex)
         {

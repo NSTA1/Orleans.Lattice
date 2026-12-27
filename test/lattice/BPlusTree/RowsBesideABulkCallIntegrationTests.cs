@@ -210,6 +210,32 @@ public sealed class RowsBesideABulkCallIntegrationTests
         await tree.DeleteAsync(Late);
     }
 
+    /// <summary>
+    /// The old root has not answered for some time, and nobody calls the shard any more. The shard goes on trying, since that
+    /// leaf holds the log of the whole tree back.
+    /// </summary>
+    [Test]
+    public async Task The_shard_goes_on_trying_when_nobody_calls_it()
+    {
+        var (tree, shard) = await StartAsync();
+        var oldRoot = await BreakOffAsync(tree, shard);
+        Calls.FailsToRead = oldRoot;
+
+        // From the fourth failure on, the pause is longer than the time after which the shard looks for what is left to do.
+        await TestPoll.UntilAsync(
+            async () =>
+            {
+                await tree.CountAsync();
+                return Calls.FailedReads >= 4;
+            },
+            "the move has failed four times",
+            Limit);
+        Calls.FailsToRead = null;
+
+        await TestPoll.UntilAsync(() => !s_storage.Has(oldRoot), "the rows have moved without a call", Limit);
+        Assert.That(await tree.GetAsync(Late), Is.EqualTo(new byte[] { 7 }));
+    }
+
     /// <summary>The old root's own row is lost, so it never answers again. The shard says so and is open for everything.</summary>
     [Test]
     public async Task An_old_root_whose_row_is_lost_does_not_close_the_shard_for_good()
@@ -385,6 +411,7 @@ public sealed class RowsBesideABulkCallIntegrationTests
         internal static Func<Task>? BeforeRowsAreGiven;
         private static bool s_isNarrowed;
         internal static GrainId? FailsToRead;
+        internal static int FailedReads;
         internal static string? HoldsAppendsOf;
         internal static TaskCompletionSource Holding = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private static TaskCompletionSource s_goes = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -394,6 +421,7 @@ public sealed class RowsBesideABulkCallIntegrationTests
         internal static void Reset()
         {
             LetAppendsGo();
+            FailedReads = 0;
             (BeforeFirstLeaf, BeforeRowsAreGiven, s_isNarrowed, FailsToRead, HoldsAppendsOf) = (null, null, false, null, null);
             Holding = new(TaskCreationOptions.RunContinuationsAsynchronously);
             s_goes = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -404,7 +432,11 @@ public sealed class RowsBesideABulkCallIntegrationTests
             if (context.MethodName == nameof(IBPlusLeafGrain.InitializeSiblingAsync) && Interlocked.Exchange(ref BeforeFirstLeaf, null) is { } before)
                 await before();
             if (context.MethodName == nameof(IBPlusLeafGrain.CopyRowsForBulkLoadAsync) && FailsToRead == context.TargetId)
+            {
+                Interlocked.Increment(ref FailedReads);
                 throw new IOException("the old root does not answer");
+            }
+
             if (HoldsAppendsOf is { } key && context.InterfaceMethod.DeclaringType == typeof(IWalShardGrain) && Appends(context.Request, key))
             {
                 Holding.TrySetResult();
