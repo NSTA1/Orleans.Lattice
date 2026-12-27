@@ -489,6 +489,9 @@ internal sealed partial class ShardRootGrain
 
     private async Task OnBulkIdleCloseAsync(CancellationToken cancellationToken)
     {
+        // A timer can fire some milliseconds before the time that is noted. The clean-up below would then take it for one that
+        // is still to come, and not come back.
+        _bulkIdleCloseDueAt = 0;
         var done = false;
         try
         {

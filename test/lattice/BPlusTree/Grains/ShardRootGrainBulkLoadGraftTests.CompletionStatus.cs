@@ -1,6 +1,7 @@
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.BPlusTree.State;
 using Orleans.Runtime;
 using Orleans.Timers;
 
@@ -140,6 +141,30 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
         await ((IGrainBase)rig.H.Grain).OnActivateAsync(CancellationToken.None);
 
         Assert.That(BulkIdleClosesArmed(timers), Is.Zero, "the healthy path pays nothing");
+    }
+
+    /// <summary>
+    /// A timer can fire some milliseconds before the time the shard has noted for it. The parts of a load that broke off were
+    /// then never cleared, because the shard took the timer for one that was still to come (issue #7139).
+    /// </summary>
+    [Test]
+    public async Task An_idle_close_that_fires_early_comes_back_for_the_parts_of_a_load()
+    {
+        var timer = Substitute.For<IGrainTimer>();
+        var timers = Substitute.For<ITimerRegistry>();
+        timers.RegisterGrainTimer(
+                Arg.Any<IGrainContext>(),
+                Arg.Any<Func<Func<CancellationToken, Task>, CancellationToken, Task>>(),
+                Arg.Any<Func<CancellationToken, Task>>(),
+                Arg.Any<GrainTimerCreationOptions>())
+            .Returns(timer);
+        var rig = CreateHintRig(timers: timers);
+        rig.H.State.State.BulkLoadsBegun = [new BulkLoadBegun { OperationId = "load", LeafCount = 2, MaxChildren = 4 }];
+        await ((IGrainBase)rig.H.Grain).OnActivateAsync(CancellationToken.None);
+
+        await CapturedBulkIdleClose(timers)(CancellationToken.None);
+
+        timer.Received().Change(Arg.Is<TimeSpan>(static due => due > TimeSpan.Zero), Timeout.InfiniteTimeSpan);
     }
 
     /// <summary>
