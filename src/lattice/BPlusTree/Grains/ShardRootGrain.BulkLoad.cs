@@ -1045,7 +1045,9 @@ internal sealed partial class ShardRootGrain
 
         await MergeRoutedAsync(rows, isCrossShardMigration: false, WalRoutingStamp.Unstamped);
 
-        // A resize's copy replaces what is older too. After the join below, the row does not say any more that it did.
+        // A split's other shard and a resize's copy replace what is older too. After the join below, the row does not say
+        // any more that it did.
+        await ForwardMergedRowsToSplitShadowIfNeededAsync(rows.Keys);
         await MirrorRowsAsync(rows, joinCrdt: false);
         using (LatticeCrdtJoinMergeContext.BeginScope())
             await MergeRoutedAsync(rows, isCrossShardMigration: false, WalRoutingStamp.Unstamped);

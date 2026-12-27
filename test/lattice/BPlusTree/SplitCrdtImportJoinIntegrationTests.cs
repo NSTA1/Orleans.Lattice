@@ -4,6 +4,7 @@ using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
+using Orleans.Runtime;
 using Orleans.TestingHost;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
@@ -203,6 +204,57 @@ public sealed class SplitCrdtImportJoinIntegrationTests
             Assert.That(set.Contains(Encoding.UTF8.GetBytes("x")), Is.True, "the saga's committed add was lost");
             Assert.That(set.Contains(Encoding.UTF8.GetBytes("y")), Is.True, "the non-atomic add was lost");
         });
+    }
+
+    /// <summary>
+    /// A bulk append beside a restore sends its entries again, to a copy whose split has brought an older counter to the
+    /// other shard already (issue #7153). They replace it in both shards. One that was changed since they were sent first is
+    /// joined with them.
+    /// </summary>
+    [Test]
+    public async Task What_a_bulk_call_sends_again_replaces_an_older_counter_on_both_sides_of_a_split([Values] bool changedSince)
+    {
+        var tree = $"split-gcounter-{Guid.NewGuid():N}";
+        var key = MovedKey("again");
+        var lattice = _cluster.Client.GetGrain<ILattice>(tree);
+        var source = _cluster.Client.GetGrain<IShardRootGrain>($"{tree}/{SourceShard}");
+        await lattice.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, Delta("before", 1));
+        var split = _cluster.Client.GetGrain<ITreeShardSplitGrain>($"{tree}/{SourceShard}");
+        TreeShardSplitGrain.HoldBackgroundDrainForTest(tree);
+        try
+        {
+            await split.SplitAsync(SourceShard);
+            await lattice.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, Delta("older", 4));
+            var began = HybridLogicalClock.Tick(HybridLogicalClock.Zero);
+            if (changedSince)
+                await lattice.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, Delta("since", 3));
+            var loaded = new GCounter();
+            loaded.Increment("loaded", 5);
+            RequestContext.Set(LatticeEventConstants.BulkSentAgainRequestContextKey, began);
+            try
+            {
+                await source.BulkAppendAsync("op", [new(key, JsonLatticeSerializer<GCounter>.Default.Serialize(loaded))]);
+            }
+            finally
+            {
+                RequestContext.Remove(LatticeEventConstants.BulkSentAgainRequestContextKey);
+            }
+
+            Assert.That(await ReadAsync(), Is.EqualTo(changedSince ? 13 : 5), "before the keys move");
+            await split.RunSplitPassAsync();
+        }
+        finally
+        {
+            TreeShardSplitGrain.ReleaseBackgroundDrainForTest(tree);
+        }
+
+        Assert.That(await split.IsIdleAsync(), Is.True, "precondition: the split completed");
+        Assert.That(await ReadAsync(), Is.EqualTo(changedSince ? 13 : 5), "in the other shard");
+
+        async Task<long> ReadAsync() => JsonLatticeSerializer<GCounter>.Default.Deserialize((await lattice.GetAsync(key))!).Value;
+
+        static byte[] Delta(string replica, long amount) =>
+            JsonLatticeSerializer<GCounterDelta>.Default.Serialize(new() { Increments = new Dictionary<string, long> { [replica] = amount } });
     }
 
     private sealed class SiloConfigurator : ISiloConfigurator
