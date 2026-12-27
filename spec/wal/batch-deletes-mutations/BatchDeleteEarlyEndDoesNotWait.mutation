@@ -3,7 +3,6 @@ MODULE: BatchDeleteEarlyEndDoesNotWait
 TARGET: OpeningIsRight
 CLASS: Invariant
 SUMMARY: an end is applied before all is read although a delete that its prepare does not name lies over it
-PERTURBS: Open
 BOUNDS: MaxCalls = 2, MaxMoves = 1, Lags = 1, Early = 1
 
 --- FIND

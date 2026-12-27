@@ -3,7 +3,6 @@ MODULE: BatchDeleteEarlyEndGoesAboveTheClock
 TARGET: OpeningIsRight
 CLASS: Invariant
 SUMMARY: reproduces production before #7162 was fixed: an end that is applied before all is read stamps the change above a delete that comes later
-PERTURBS: Open
 BOUNDS: MaxSaves = 0, Early = 1
 
 --- FIND
