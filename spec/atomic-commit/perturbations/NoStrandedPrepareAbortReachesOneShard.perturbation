@@ -10,11 +10,15 @@ SUMMARY: the abort terminal reaches only the first touched shard, stranding the 
 --- FIND
         foreach (var shardIndex in state.State.TouchedShards)
         {
+            if (toldLast?.Contains(shardIndex) == true)
+                continue;
             IReadOnlyDictionary<string, byte[]>? subset = null;
             if (perShardCommitted is not null && perShardCommitted.TryGetValue(shardIndex, out var bucket))
 --- REPLACE
         foreach (var shardIndex in state.State.TouchedShards)
         {
+            if (toldLast?.Contains(shardIndex) == true)
+                continue;
             if (!committed && shardIndex != state.State.TouchedShards[0]) continue;
             IReadOnlyDictionary<string, byte[]>? subset = null;
             if (perShardCommitted is not null && perShardCommitted.TryGetValue(shardIndex, out var bucket))
