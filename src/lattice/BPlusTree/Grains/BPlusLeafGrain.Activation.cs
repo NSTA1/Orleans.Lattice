@@ -6387,7 +6387,7 @@ internal sealed partial class BPlusLeafGrain
                     NotePass(partition, partitionCount, replayCut.HighestStored.Value, replayOwnership.Value.Map, judgedFrom);
                 }
             }
-            else if (isDrive && !readCap.IsSet && _readOwedAboveGap is { } owed && partition < owed.Length
+            else if (readCap.ReadsAboveGap && _readOwedAboveGap is { } owed && partition < owed.Length
                 && owed[partition] > perPartitionMaxScanned[partition])
             {
                 // Issue #7097: what has settled above the gap since the leaf opened.

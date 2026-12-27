@@ -852,8 +852,9 @@ During a rolling upgrade a leaf does so still when its log partition runs on an 
 **Deletes and conditional writes read first.** A silo that was wrongly taken for dead can still
 finish an append, and tell its caller so, after the leaf has opened on another silo. A read of
 that key can miss the value until the coverage-lag timer has read it. A delete, a range delete,
-`GetOrSetAsync`, `SetIfVersionAsync` and `SetManyWherePredicateAsync` must not decide without
-it: the delete would be undone, and the write would replace the value. While a leaf still owes
+`GetOrSetAsync`, `SetIfVersionAsync`, `SetManyWherePredicateAsync` and the condition of
+`SetManyAtomicWhereAsync` must not decide without it: the delete would be undone, and the write
+would replace the value. While a leaf still owes
 such a read, these calls read the log first. A call waits up to 2 seconds and is then refused
 with a retryable `LatticeSaturatedException`; nothing was applied. Until that read has ended,
 the next of these calls are refused at once, because some of them hold the leaf's turn. A leaf

@@ -1264,6 +1264,9 @@ internal sealed partial class BPlusLeafGrain(
         await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
 
         EnsureInternalOrigin(LatticeOperation.Read);
+        // Its callers decide by these rows: a batch whether its condition holds, and a shard root
+        // whether a batch's value has been replaced.
+        await ReadOwedBeforeDecidingAsync();
         // Pure in-memory dictionary lookup loop; no I/O, no allocation
         // beyond the result list itself. The Orleans grain-call boundary
         // wraps this in a single async state machine even though the
@@ -2309,8 +2312,7 @@ internal sealed partial class BPlusLeafGrain(
         if (!isPrepared)
         {
             await ApplyDecidedBatchesAsync(key, endExclusive: null);
-            if (OwesReadAboveGap() && (!Cache.TryGetRow(key, out var held) || held.IsTombstone))
-                await ReadOwedBeforeDecidingAsync();
+            await ReadOwedBeforeDecidingAsync();
         }
 
         using var _mutationScope = EnterMutationScope();

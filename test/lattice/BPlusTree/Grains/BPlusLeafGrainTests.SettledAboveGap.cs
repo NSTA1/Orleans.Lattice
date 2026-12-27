@@ -165,6 +165,56 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// A delete of a key the leaf holds reads first as well. The late write can come from a silo with a
+    /// faster clock, and would come back after a delete that has not seen its stamp.
+    /// </summary>
+    [Test]
+    public async Task Delete_of_a_key_that_the_leaf_holds_also_removes_what_landed_after_it_opened(
+        [Values(LatticeMergeMode.LwwRegister, LatticeMergeMode.GCounter)] LatticeMergeMode mode, [Values] bool range, [Values] bool clockIsAhead)
+    {
+        var it = new DeletedBatchLeaf(mode, range, rangeIn: 1, readLast: 1) { Undeclared = true };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        var late = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
+        await late.OpenAsync();
+        var stamp = clockIsAhead
+            ? new HybridLogicalClock { WallClockTicks = DateTime.UtcNow.AddMinutes(5).Ticks }
+            : HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        using (LatticeHlcOverrideContext.With(stamp))
+            await late.WriteAsync(late.Key, 16);
+        var record = (await LogOfAsync(late, 1)).Single(record => record.Key == late.Key);
+        var log = it.Leaf.Wal[1];
+        var open = log.NewestOffset + 1;
+        log.HoldOpen(open);
+        log.GrowTo(open);
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        log.Land(open, record);
+
+        await it.DeleteAsync();
+
+        await it.Leaf.Grain.DriveStarvedCheckpointAsync();
+        Assert.That(await it.Leaf.Grain.GetAsync(it.Key), Is.Null);
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        Assert.That(await it.Leaf.Grain.GetAsync(it.Key), Is.Null, "after it opened again");
+    }
+
+    /// <summary>A batch judges its condition by the rows it reads here, in a grain of its own.</summary>
+    [Test]
+    public async Task Rows_that_a_batch_judges_its_condition_by_include_what_landed_after_the_leaf_opened()
+    {
+        var key = DeferredWorkKey(0);
+        var leaf = LeafThatOwesARead(gapStaysOpen: true, key);
+        await leaf.ActivateAsync();
+        leaf.Wal[0].Land(3, BuildCommittedSet(key, ScoredJson(1), hlcPhysical: 200));
+
+        var rows = await leaf.Grain.GetRawEntriesAsync([key]);
+
+        Assert.That(rows.Single()!.Value.Value, Is.EqualTo(ScoredJson(1)));
+    }
+
+    /// <summary>
     /// Some of these calls hold the leaf's turn. So one waits a limited time and is refused, and the next
     /// are refused at once until the read has ended. None goes ahead without it.
     /// </summary>

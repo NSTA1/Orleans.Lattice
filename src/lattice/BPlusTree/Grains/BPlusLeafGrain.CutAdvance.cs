@@ -241,6 +241,13 @@ internal sealed partial class BPlusLeafGrain
         internal bool IsSet => _bounds is not null;
 
         /// <summary>
+        /// A call waits for this drive, so it also reads what is stored above an append that is still open
+        /// (issue #7097). No other drive does: while a key's slot moves back here, that would apply an old
+        /// delete of the key before its copy, which the leaf would then refuse.
+        /// </summary>
+        internal bool ReadsAboveGap { get; init; }
+
+        /// <summary>
         /// The exclusive head the replay reads <paramref name="partition"/> to: <paramref name="head"/>,
         /// or one past the partition's bound, or zero - nothing to read - where it is out of scope.
         /// </summary>

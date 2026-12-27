@@ -21,7 +21,9 @@ or restart reads the stretch again and finds what has landed there since.
 **Before a delete or a conditional write it reads again.** A silo wrongly taken for dead can
 finish an append, and tell its client so, after the leaf has opened elsewhere. A read may miss
 that write until the next drive. A delete that finds nothing would log nothing and be undone,
-and a conditional write would replace the value (#7097). So the leaf remembers the highest
+and a conditional write, an atomic batch with a condition among them, would replace the value
+(#7097). A delete reads also if the leaf holds the key: the late write can come from a silo
+whose clock is ahead, and have a higher stamp than the delete. So the leaf remembers the highest
 offset that such an append can have, and until its read position has passed it these calls read
 what is stored there first. An append still open at that moment has told nobody, so the call
 does not wait for it.
@@ -88,8 +90,8 @@ may happen, each a stop of the leaf or an append that is given up.
 | `PersistCheckpoint` | The leaf stores its read position. | The write of the leaf's row, `BPlusLeafGrain.PersistAsync`. | Yes: `BPlusLeafGrainTests.Opening_leaf_holds_what_is_stored_above_an_open_append_and_does_not_count_it_as_read`. |
 | `Capture` | The leaf stores a snapshot that claims its read position. It may hold records above it. | `BPlusLeafGrain.CaptureSnapshotCoreAsync`. | Yes: `LeafRestartBelowInFlightAppendIntegrationTests.Acknowledged_records_survive_what_a_leaf_does_while_an_earlier_append_is_in_flight`. |
 | `Divide` | The leaf divides. The sibling takes its rows and starts to read at its position. | `BPlusLeafGrain.SplitAsync`. | Yes: `LeafRestartBelowInFlightAppendIntegrationTests.Acknowledged_records_survive_what_a_leaf_does_while_an_earlier_append_is_in_flight`. |
-| `Ask` | A delete or a conditional write arrives. | `BPlusLeafGrain.DeleteCoreAsync`, `BPlusLeafGrain.DeleteRangeCoreAsync`, `BPlusLeafGrain.GetOrSetCoreAsync`, `BPlusLeafGrain.SetIfVersionCoreAsync` and `BPlusLeafGrain.SetManyWherePredicateCoreAsync`. | Yes: `BPlusLeafGrainTests.Call_that_decides_by_what_the_leaf_holds_sees_an_append_that_landed_after_it_opened`. |
-| `ReadOwed` | It applies its settled records as far as it owes, without the appends that are unsettled now. Its read position stays. | `BPlusLeafGrain.ReadOwedAfterAsync`: a drive that also runs `BPlusLeafGrain.ReplaySettledAboveGapAsync`. | Yes: `BPlusLeafGrainTests.Call_that_decides_by_what_the_leaf_holds_sees_an_append_that_landed_after_it_opened`. |
+| `Ask` | A delete or a conditional write arrives. | `BPlusLeafGrain.DeleteCoreAsync`, `BPlusLeafGrain.DeleteRangeCoreAsync`, `BPlusLeafGrain.GetOrSetCoreAsync`, `BPlusLeafGrain.SetIfVersionCoreAsync` and `BPlusLeafGrain.SetManyWherePredicateCoreAsync`, and `BPlusLeafGrain.GetRawEntriesAsync` for the condition of an atomic batch, which `AtomicWriteGrain.CaptureShardAsync` reads. | Yes: `BPlusLeafGrainTests.Call_that_decides_by_what_the_leaf_holds_sees_an_append_that_landed_after_it_opened`. |
+| `ReadOwed` | It applies its settled records as far as it owes, without the appends that are unsettled now. Its read position stays. | `BPlusLeafGrain.ReadOwedAfterAsync`: a drive that also runs `BPlusLeafGrain.ReplaySettledAboveGapAsync`. No other drive reads above the gap. | Yes: `BPlusLeafGrainTests.Call_that_decides_by_what_the_leaf_holds_sees_an_append_that_landed_after_it_opened`. |
 | `Decide` | The call decides by what the leaf holds. | The rest of each of those methods. | Yes: `BPlusLeafGrainTests.Call_that_decides_by_what_the_leaf_holds_sees_an_append_that_landed_after_it_opened`. |
 | `Stop(alive)` | The activation ends at any step, and nobody waits for its appends any more, unless it was only taken for dead. | The end of the activation, or its replacement by another. **Environment action.** | Yes: `LeafRestartBelowInFlightAppendIntegrationTests.An_acknowledged_write_survives_a_leaf_restart_while_an_earlier_append_is_in_flight`. |
 | `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock. | Not applicable: a modelling device with no production step. | Not applicable |

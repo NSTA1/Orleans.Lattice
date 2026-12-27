@@ -20,8 +20,9 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <para>
 /// <b>A delete or a conditional write reads first (issue #7097).</b> Such an append can be stored,
 /// and its caller told so, after the leaf has opened. A read misses it until the leaf's next drive.
-/// A delete that finds nothing would log nothing and be undone, and a conditional write would
-/// replace the value.
+/// A delete that finds nothing would log nothing and be undone, and so would one whose stamp is
+/// below that of a write from a silo with a faster clock. A conditional write would replace the
+/// value, and so would a batch that judges its condition by the rows it reads here.
 /// </para>
 /// </summary>
 internal sealed partial class BPlusLeafGrain
@@ -72,7 +73,7 @@ internal sealed partial class BPlusLeafGrain
     private bool _owedReadIncomplete;
 
     /// <summary>
-    /// Call before a delete or a conditional write decides by what the leaf holds. If the leaf owes
+    /// Call before anything decides by what the leaf holds: a delete, a conditional write, or a batch's condition. If the leaf owes
     /// a read, this makes it, from after the call on: every write acknowledged before is then here.
     /// A complete leaf pays one null check.
     /// </summary>
@@ -128,7 +129,8 @@ internal sealed partial class BPlusLeafGrain
             var deadline = Environment.TickCount64 + (long)OwedReadWait.TotalMilliseconds;
             while (OwesReadAboveGap())
             {
-                var outcome = await DriveStarvedCheckpointAsync();
+                var outcome = await DriveStarvedCheckpointAsync(
+                    StarvationDriveOrigin.WalGcSweep, new ReplayReadCap(null) { ReadsAboveGap = true });
                 if (outcome is LeafStarvationDriveOutcome.Lifted or LeafStarvationDriveOutcome.NoAdvance)
                 {
                     return !_owedReadIncomplete;
