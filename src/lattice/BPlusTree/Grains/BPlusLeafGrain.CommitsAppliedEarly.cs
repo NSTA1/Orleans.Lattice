@@ -23,7 +23,8 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// The stamp each row had before an opening applied a commit to it ahead of the deletes, or the default if there was
-    /// none. The commit gives the row a newer one, and what a delete removed is older than that.
+    /// none. The commit gives the row a newer one, and what a delete removed is older than that. Once a delete has taken the
+    /// row's place that stamp says nothing any more, so the next commit replaces it.
     /// </summary>
     private Dictionary<string, HybridLogicalClock>? _stampsBeforeEarlyCommits;
 
@@ -127,7 +128,7 @@ internal sealed partial class BPlusLeafGrain
         foreach (var key in changes!.Keys)
         {
             var isLive = Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone;
-            if (_stampsBeforeEarlyCommits?.TryGetValue(key, out var before) != true || before == default)
+            if (!isLive || _stampsBeforeEarlyCommits?.TryGetValue(key, out var before) != true || before == default)
                 (_stampsBeforeEarlyCommits ??= new(StringComparer.Ordinal))[key] = isLive ? row.Timestamp : default;
         }
     }

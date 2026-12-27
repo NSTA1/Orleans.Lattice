@@ -334,6 +334,63 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// A counter is changed and deleted, and then two batches add to it. The one that was prepared first ends last. An opening with many
+    /// batches to read had noted the stamp from before the delete, and took the change of the other one for something the delete had removed.
+    /// </summary>
+    [Test]
+    public async Task A_change_after_a_delete_stays_although_a_batch_that_was_prepared_before_it_ends_later(
+        [Values("one key", "range", "batch")] string delete, [Values] bool lastIsTheirs, [Values(0, 70)] int batchesAfter, [Values(0, 1)] int readLast,
+        [Values("opens from the log", "opens from the log, which has no ends", "opens from a snapshot that claims less", "is rebuilt")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        var (before, removes, first, second) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await PrepareAsync(before, 2);
+        await EndAsync(before);
+        if (delete == "batch")
+        {
+            await StageDeleteAsync(it, removes, it.Key);
+            await EndAsync(removes);
+        }
+        else if (delete == "range")
+        {
+            await DeleteRangeAsTheTreeAsync(it.Leaf.Grain, it.Key, it.Key + "\0");
+        }
+        else
+        {
+            await it.Leaf.Grain.DeleteAsync(it.Key);
+        }
+
+        Assert.That(await it.ReadAsync(it.Key), Is.Null, "precondition");
+        using (LatticeOriginContext.With(lastIsTheirs ? "west" : null))
+            await PrepareAsync(first, 1);
+        await PrepareAsync(second, 4);
+        await EndAsync(second);
+        await EndAsync(first);
+        await it.GoOnAsync(batchesAfter);
+        await it.PadAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(5), "the open leaf");
+        if (how == "is rebuilt")
+            await RebuildAsync(it);
+        Assert.That(how == "is rebuilt" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(5));
+
+        async Task PrepareAsync(Guid batch, int amount)
+        {
+            using var kind = LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter);
+            await it.PrepareAsync(batch, amount);
+        }
+
+        async Task EndAsync(Guid batch)
+        {
+            it.Decide(batch);
+            if (!how.EndsWith("no ends"))
+                it.LogEnd(batch, committed: true);
+            await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true);
+        }
+    }
+
+    /// <summary>
     /// A batch adds to two keys. A later one adds to the first and writes the second as a plain value, and then the first is raised.
     /// The stamp that the older batch gives the second key when the leaf opens must not come from the first, or the plain value loses.
     /// </summary>
