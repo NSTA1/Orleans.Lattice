@@ -28,7 +28,7 @@ public sealed class SplitTransferScopeTests
     {
         var stamp = new HybridLogicalClock { WallClockTicks = 1 };
         var notes = new SplitTransferScope.Notes(
-            new() { ["k"] = stamp }, stamp, new() { ["k"] = LatticeMergeMode.PnCounter }, LatticeMergeMode.PnCounter, new() { ["k"] = stamp });
+            new() { ["k"] = stamp }, stamp, new() { ["k"] = LatticeMergeMode.PnCounter }, LatticeMergeMode.PnCounter, new() { ["k"] = stamp }, new() { ["k"] = stamp });
         string[] set = [];
 
         await SplitTransferScope.RunAsync(() =>

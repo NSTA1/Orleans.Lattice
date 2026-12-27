@@ -9,5 +9,5 @@ BOUNDS: OnTheWay = TRUE, MaxSnapshots = 0, MaxRereads = 0
 --- FIND
 !.phase = "pinned", !.ts = Above4(clock)]
 --- REPLACE
-!.phase = "pinned", !.ts = 4] \* MUTATION
+!.phase = "pinned", !.ts = 4]
 --- END

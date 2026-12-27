@@ -8,5 +8,5 @@ PERTURBS: Open
 --- FIND
 !.all = row[p].on]
 --- REPLACE
-!.all = 0] \* MUTATION
+!.all = 0]
 --- END

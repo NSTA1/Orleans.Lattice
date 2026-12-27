@@ -37,7 +37,7 @@ public class ShardRootGrainRangeDeleteWorkBoundTests
     /// <c>k{i:D3}-*</c> and declares its high bound as the next leaf's first
     /// key, so a bounded walk has a real resume point to return.
     /// </summary>
-    private static Harness CreateChain(int leafCount, int keysPerLeaf, int maxLeavesPerBatch)
+    private static Harness CreateChain(int leafCount, int keysPerLeaf, int maxLeavesPerBatch, bool holdsNewerCounters = false)
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("shard", ShardKey));
@@ -75,6 +75,8 @@ public class ShardRootGrainRangeDeleteWorkBoundTests
                     var mine = live[index];
                     var hit = mine.Where(k =>
                         string.CompareOrdinal(k, lo) >= 0 && string.CompareOrdinal(k, hi) < 0).ToList();
+                    if (holdsNewerCounters)
+                        return Task.FromResult(new RangeDeleteResult { NewerCrdtKeys = hit });
                     foreach (var k in hit) mine.Remove(k);
                     // PastRange once this leaf holds a key at/after the upper
                     // bound, mirroring the real leaf's termination signal.
@@ -205,6 +207,31 @@ public class ShardRootGrainRangeDeleteWorkBoundTests
             Assert.That(remaining, Has.Some.EqualTo("k000-000"), "keys below the range survive");
             Assert.That(remaining, Has.Some.EqualTo("k019-001"), "keys above the range survive");
         });
+    }
+
+    /// <summary>
+    /// The router deletes the counters that a batch has left alone before it asks for the next one (issue #7033), so one
+    /// batch names only so many. It ends with the leaf that brings them to the limit.
+    /// </summary>
+    [Test]
+    public async Task A_batch_ends_early_when_it_names_many_newer_counters_and_the_next_goes_on_behind_it()
+    {
+        const int PerLeaf = 100;
+        var h = CreateChain(leafCount: 8, keysPerLeaf: PerLeaf, maxLeavesPerBatch: 1000, holdsNewerCounters: true);
+        List<string> named = [];
+        List<int> perBatch = [];
+        string? from = "k000-000";
+        while (from is not null && perBatch.Count < 100)
+        {
+            var page = await h.Grain.DeleteRangeBoundedAsync(from, "k999-999");
+            perBatch.Add(page.NewerCrdtKeys?.Count ?? 0);
+            named.AddRange(page.NewerCrdtKeys ?? []);
+            from = page.ResumeFromInclusive;
+        }
+
+        var leavesToTheLimit = (ShardRootGrain.MaxNewerCrdtKeysPerPage + PerLeaf - 1) / PerLeaf;
+        Assert.That(perBatch, Is.EqualTo(new[] { leavesToTheLimit * PerLeaf, leavesToTheLimit * PerLeaf, 2 * PerLeaf }));
+        Assert.That(named, Is.EqualTo(h.RemainingKeys()), "each once, and none left out");
     }
 
     /// <summary>
