@@ -40,7 +40,7 @@ internal sealed partial class BPlusLeafGrain
         foreach (var other in outcomes.Keys)
         {
             if (view.Resolve(other) == TxStatus.Committed && HasChange(other, key) && _pendingTx!.TryGetValue(other, out var held)
-                && !IsDeletedByDecidedBatch(key, held[key], view))
+                && !IsDeletedByDecidedBatch(other, key, held[key], view))
                 committed.Add(other);
         }
 
@@ -90,7 +90,7 @@ internal sealed partial class BPlusLeafGrain
         {
             var (batch, prepared) = pendingKeys[key];
             var committed = (_pendingTxDeltas?.Keys ?? Enumerable.Empty<Guid>()).Where(other => view.Resolve(other) == TxStatus.Committed
-                && !(_pendingTx?.TryGetValue(other, out var held) == true && held.TryGetValue(key, out var change) && IsDeletedByDecidedBatch(key, change, view)));
+                && !(_pendingTx?.TryGetValue(other, out var held) == true && held.TryGetValue(key, out var change) && IsDeletedByDecidedBatch(other, key, change, view)));
             pendingKeys[key] = (batch, WithChanges(key, prepared, committed, moved.TryGetValue(key, out var row) ? row : null));
         }
     }

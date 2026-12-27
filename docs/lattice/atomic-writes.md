@@ -146,6 +146,11 @@ partial state where some upserts are visible but the deletes are not (or vice
 versa). Each delete becomes visible on commit and is dropped on abort, riding
 the **same saga terminal** as the upserts.
 
+A delete in a batch can miss an older amount of a counter, set or map: if another
+change of the same key is confirmed between the batch's prepare and its commit,
+the key keeps both that change and what was there before the delete, for good
+(issue #7182). To remove it, delete the key again once the batch has committed.
+
 This is the primitive behind atomic re-key retraction: when a logical row moves
 from key `A` to key `B`, the upsert at `B` and the delete at `A` flip together,
 so a read of both keys (`GetManyAsync`) never sees both at once or neither. A

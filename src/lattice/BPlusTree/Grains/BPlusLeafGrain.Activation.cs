@@ -8898,6 +8898,10 @@ internal sealed partial class BPlusLeafGrain
     {
         // The leaf's newest commits that change a CRDT value wait for a delete right behind them.
         var recentCommits = drainDeferredInline ? new List<DeferredTerminal>() : null;
+        // Those an earlier opening has left. Applied after a commit that stands behind them in the log, a change would be
+        // added on top of what had removed it.
+        var hasCommitsLeftOver = drainDeferredInline
+            && deferredTerminals.Exists(left => left.Partition == partition && left.Mutation.Kind == MutationKind.TxCommit);
         var coordinator = grainFactory.GetGrain<ILeafReplayCoordinatorGrain>(
             $"{treeId}/{partition}");
 
@@ -9550,7 +9554,7 @@ internal sealed partial class BPlusLeafGrain
                     var waitsForDeletes = recentCommits is not null
                         && entry.Mutation.Kind == MutationKind.TxCommit
                         && _pendingTx?.ContainsKey(entry.Mutation.TransactionId) == true
-                        && (recentCommits.Count > 0 || IsCrdtTree || _pendingTxDeltas?.ContainsKey(entry.Mutation.TransactionId) == true);
+                        && (recentCommits.Count > 0 || hasCommitsLeftOver || IsCrdtTree || _pendingTxDeltas?.ContainsKey(entry.Mutation.TransactionId) == true);
                     if (drainDeferredInline && !waitsForDeletes && entry.Mutation.Kind == MutationKind.TxCommit)
                         SettleHeldRangeDeletesFor(entry.Mutation.TransactionId, deferredTerminals);
 

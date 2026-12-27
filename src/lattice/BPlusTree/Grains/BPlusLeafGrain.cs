@@ -1416,7 +1416,7 @@ internal sealed partial class BPlusLeafGrain(
         else
             stamp = AdvanceClockOrOverride();
         using var beingLogged = isPrepared ? BeginLoggingPrepare(key) : null;
-        var deleteUnder = isPrepared && LatticeAtomicBatchContext.ChangeOf(key) is not null ? DeleteUnderPrepare(key) : null;
+        HybridLogicalClock? deleteUnder = isPrepared && LatticeAtomicBatchContext.ChangeOf(key) is not null ? DeleteUnderPrepare(key) ?? HybridLogicalClock.Zero : null;
         if (!isPrepared)
             PublishVersionAdvance(stamp);
 
@@ -2070,7 +2070,7 @@ internal sealed partial class BPlusLeafGrain(
                 IsMigrated = lww.IsMigrated,
                 Principal = principal,
                 StagedAs = isPrepared && atomicBatchDeltaMap?.ContainsKey(key) == true ? StagedAs(key) : null,
-                BuildsOnDelete = isPrepared && atomicBatchDeltaMap?.ContainsKey(key) == true ? DeleteUnderPrepare(key) : null,
+                BuildsOnDelete = isPrepared && atomicBatchDeltaMap?.ContainsKey(key) == true ? DeleteUnderPrepare(key) ?? HybridLogicalClock.Zero : null,
                 DeleteScope = isPrepared || lww.IsTombstone ? null : ScopeOfPlainWrite(key, stamp, isNewest: stamp == state.State.Clock),
             };
         }

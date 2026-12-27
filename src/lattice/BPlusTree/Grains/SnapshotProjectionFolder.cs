@@ -257,12 +257,13 @@ internal sealed class SnapshotProjectionFolder(
     private bool IsMarkedPlainValue(Guid txId, string key) =>
         _stampedHere.Contains((txId, key)) && _pendingTxDeltas.GetValueOrDefault(txId)?.ContainsKey(key) != true;
 
-    private RowBelowOpenDelete? OpenDeleteAbove(string key, in LwwValue<byte[]> change, bool isOtherShards)
+    private RowBelowOpenDelete? OpenDeleteAbove(string key, in LwwValue<byte[]> change, bool isOtherShards, HybridLogicalClock? named = null)
     {
         List<HybridLogicalClock> later = [];
         foreach (var (txId, prepared) in _pendingTx)
         {
-            if (prepared.TryGetValue(key, out var delete) && (delete.IsTombstone || (IsMarkedPlainValue(txId, key) && !IsBelowDeleteInRow(key, delete.Timestamp))) && BPlusLeafGrain.IsBeforeBatchDelete(change, delete)
+            if (prepared.TryGetValue(key, out var delete) && BPlusLeafGrain.IsBeforeBatchDelete(named, change, delete)
+                && (delete.IsTombstone || (IsMarkedPlainValue(txId, key) && !IsBelowDeleteInRow(key, delete.Timestamp)))
                 && (isOtherShards || !_preparesOfOtherShards.Contains((txId, key))))
                 later.Add(delete.Timestamp);
         }
@@ -275,7 +276,7 @@ internal sealed class SnapshotProjectionFolder(
     private RowBelowOpenDelete? OpenDeleteAboveLogged(in LatticeMutation logged) =>
         (logged.IsBackstop || logged.KnowsDeletes) && _pendingTx.TryGetValue(logged.TransactionId, out var prepared)
         && prepared.TryGetValue(logged.Key, out var change) && !change.IsTombstone
-            ? OpenDeleteAbove(logged.Key, change, _preparesOfOtherShards.Contains((logged.TransactionId, logged.Key)))
+            ? OpenDeleteAbove(logged.Key, change, _preparesOfOtherShards.Contains((logged.TransactionId, logged.Key)), NamedBy(logged.TransactionId, logged.Key))
             : null;
 
     private bool HoldsOnlyWhatIsBelow(string key, HybridLogicalClock delete) =>
@@ -337,6 +338,9 @@ internal sealed class SnapshotProjectionFolder(
     public void SeedPending(Guid txId, string key, LwwValue<byte[]> value, byte[]? delta, LatticeMergeMode mode, bool stampedHere = false, CarriedPrepareRecord? carried = null)
     {
         AddPreparedMutation(txId, key, value, delta, mode, stampedHere);
+        // A delete that it named has ended before. Every other that is still open here was not known to it.
+        if (delta is not null)
+            _valuesUnderPrepares[(txId, key)] = HybridLogicalClock.Zero;
         if (carried is { } at)
             NoteCarriedPrepare(txId, key, at);
     }
@@ -813,7 +817,7 @@ internal sealed class SnapshotProjectionFolder(
         _batchesByKey.Remove(bucket.Keys, txId);
         foreach (var key in deltaBucket?.Keys ?? Enumerable.Empty<string>())
         {
-            if (_valuesUnderPrepares.Remove((txId, key), out var named))
+            if (NamedBy(txId, key) is { } named)
                 TakeBatchValueItWasMadeOn(key, named);
         }
 
@@ -825,7 +829,7 @@ internal sealed class SnapshotProjectionFolder(
                 : _deletesUnderRows.TryGetValue(key, out var under) ? under : default;
             if (known != default && bucket.TryGetValue(key, out var change)
                 && _pendingTx.Any(other => other.Value.TryGetValue(key, out var delete) && delete.IsTombstone
-                    && delete.Timestamp == known && BPlusLeafGrain.IsBeforeBatchDelete(change, delete)
+                    && delete.Timestamp == known && BPlusLeafGrain.IsBeforeBatchDelete(NamedBy(txId, key), change, delete)
                     && !(isOwn && _preparesOfOtherShards.Contains((other.Key, key)))))
                 deltaBucket!.Remove(key);
 
@@ -853,7 +857,7 @@ internal sealed class SnapshotProjectionFolder(
                 var stamp = _entries.TryGetValue(key, out var row) && row.Timestamp >= value.Timestamp
                     ? row.Timestamp with { Counter = row.Timestamp.Counter + 1 }
                     : value.Timestamp;
-                var above = OpenDeleteAbove(key, value, isOtherShards);
+                var above = OpenDeleteAbove(key, value, isOtherShards, NamedBy(txId, key));
                 if (row.IsTombstone && !(_deletesUnderRows.TryGetValue(key, out var under) && under >= row.Timestamp))
                     _deletesUnderRows[key] = row.Timestamp;
                 MergeIntoEntries(key, value with { Value = folded, Timestamp = stamp });
@@ -868,6 +872,8 @@ internal sealed class SnapshotProjectionFolder(
                 if (value.IsTombstone)
                     CancelChangesBeforeBatchDelete(key, value, isOtherShards);
             }
+
+            _valuesUnderPrepares.Remove((txId, key));
         }
     }
 
@@ -894,12 +900,14 @@ internal sealed class SnapshotProjectionFolder(
         _entries.TryGetValue(key, out var row) && !row.IsTombstone && row.Timestamp > delete
         && !(_deletesUnderRows.TryGetValue(key, out var under) && under >= delete) && !HoldsOnlyWhatIsBelow(key, delete) && !HoldsUntoldCopy(key, row);
 
+    private HybridLogicalClock? NamedBy(Guid txId, string key) => _valuesUnderPrepares.TryGetValue((txId, key), out var named) ? named : null;
+
     private void CancelChangesBeforeBatchDelete(string key, in LwwValue<byte[]> delete, bool isOtherShards)
     {
         foreach (var (txId, deltas) in _pendingTxDeltas)
         {
             if (deltas.ContainsKey(key) && _pendingTx.TryGetValue(txId, out var prepared) && prepared.TryGetValue(key, out var change)
-                && BPlusLeafGrain.IsBeforeBatchDelete(change, delete) && (!isOtherShards || _preparesOfOtherShards.Contains((txId, key))))
+                && BPlusLeafGrain.IsBeforeBatchDelete(NamedBy(txId, key), change, delete) && (!isOtherShards || _preparesOfOtherShards.Contains((txId, key))))
             {
                 deltas.Remove(key);
                 // Its whole value would be stored if the delete's tombstone is not in the row yet.
@@ -1042,7 +1050,7 @@ internal sealed class SnapshotProjectionFolder(
                     terminal,
                     IsSupersededByRow(key, txId, value)
                         || (_pendingTxDeltas.TryGetValue(txId, out var changes) && changes.ContainsKey(key)
-                            && list.Exists(other => other.Value.IsTombstone && BPlusLeafGrain.IsBeforeBatchDelete(value, other.Value) && view.Resolve(other.TxId) == TxStatus.Committed)),
+                            && list.Exists(other => other.Value.IsTombstone && BPlusLeafGrain.IsBeforeBatchDelete(NamedBy(txId, key), value, other.Value) && view.Resolve(other.TxId) == TxStatus.Committed)),
                     value.Timestamp);
             }
 

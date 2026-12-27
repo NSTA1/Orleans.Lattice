@@ -270,7 +270,7 @@ public partial class BPlusLeafGrainTests
     /// </summary>
     [Test]
     public async Task A_batchs_delete_removes_an_older_change_although_one_of_the_two_comes_from_another_cluster(
-        [Values(-30, 0, 30)] int clockOfOther, [Values] bool deleteIsTheirs, [Values] bool written, [Values] bool theirsAddLater, [Values(0, 70)] int batchesAfter, [Values(0, 1)] int readLast,
+        [Values(-30, 0, 30)] int clockOfOther, [Values] bool deleteIsTheirs, [Values] bool written, [Values("nothing", "theirs", "a write")] string addsLater, [Values(0, 70)] int batchesAfter, [Values(0, 1)] int readLast,
         [Values("opens from the log", "opens from the log, which has no ends", "opens from a snapshot that claims less", "is rebuilt", "is in a snapshot of the shard")] string how)
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
@@ -292,7 +292,11 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(written ? 10 : 2), "precondition");
         await FromAsync(deleteIsTheirs, () => StageDeleteAsync(it, b, it.Key));
         await EndAsync(b);
-        if (theirsAddLater)
+        if (addsLater == "a write")
+        {
+            await it.WriteAsync(it.Key, 4);
+        }
+        else if (addsLater == "theirs")
         {
             var c = Guid.NewGuid();
             using (LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter))
@@ -304,7 +308,7 @@ public partial class BPlusLeafGrainTests
         await it.PadAsync();
         var open = await it.ReadAsync(it.Key);
         if (!deleteIsTheirs || clockOfOther > 0)
-            Assert.That(open, Is.EqualTo(theirsAddLater ? 4 : null), "the open leaf");
+            Assert.That(open, Is.EqualTo(addsLater == "nothing" ? null : 4), "the open leaf");
         if (frozen is not null)
         {
             var rows = await it.Leaf.Grain.FoldTailOntoFrozenAsync(frozen, [.. it.Leaf.Wal.Select(static wal => wal.NewestOffset + 1)], CancellationToken.None);
@@ -537,6 +541,223 @@ public partial class BPlusLeafGrainTests
             return new(amount) { Values = { ["m"] = shape.SerializeState(state) }, Changes = { ["m"] = (delta, LatticeMergeMode.GCounter) } };
         }
     });
+
+    /// <summary>
+    /// An opening holds the end of a batch back, and the next one finds it left over. The end of a batch that deletes the key
+    /// stands behind it in the log and must not come first. For batches of one cluster the prepares would tell that.
+    /// </summary>
+    [Test]
+    public async Task A_batchs_delete_comes_after_an_end_that_an_earlier_opening_has_left(
+        [Values("both ours", "the change is theirs", "the delete is theirs")] string from, [Values(1, 3)] int openings, [Values] bool keepsSnapshots)
+    {
+        var decided = new HashSet<Guid>();
+        var pair = await PairWithBatchesAsync(decided);
+        var leaf = pair.Donor;
+        leaf.OnSave = keepsSnapshots ? null : static _ => LeafSnapshotSaveOutcome.Declined;
+        await BatchAsync(1, from == "the change is theirs");
+        await OpenAsync(openings);
+        await BatchAsync(null, from == "the delete is theirs");
+        await OpenAsync(openings);
+        Assert.That(await ReadCounterAsync(leaf.Grain, KeyHandedOn), Is.Null);
+
+        async Task BatchAsync(int? amount, bool isTheirs)
+        {
+            var batch = Guid.NewGuid();
+            using (LatticeOriginContext.With(isTheirs ? "west" : null))
+                await StageOnAsync(leaf.Grain, batch, amount, KeyHandedOn);
+            decided.Add(batch);
+            leaf.Wal[0].GrowTo(leaf.Wal[0].NewestOffset + 1, _ => BuildTerminal(batch, committed: true));
+            await leaf.Grain.ApplyTxTerminalAsync(batch, committed: true);
+        }
+
+        async Task OpenAsync(int times)
+        {
+            for (var i = 0; i < times; i++)
+            {
+                leaf.Crash();
+                await leaf.ActivateAsync();
+            }
+        }
+    }
+
+    /// <summary>
+    /// Batches of two clusters run side by side: one changes the key, the other deletes it. Whether the change is deleted with the key
+    /// goes by the stamps of the prepares, in any order of the ends. The open leaf and an opening say the same.
+    /// </summary>
+    [Test]
+    public async Task Batches_of_two_clusters_that_run_side_by_side_leave_the_same_after_an_opening(
+        [Values] bool deleteIsTheirs, [Values(-30, 0, 30)] int clockOfOther, [Values] bool changeEndsFirst, [Values] bool written, [Values(0, 1)] int readLast,
+        [Values("opens from the log", "opens from a snapshot", "is rebuilt", "is in a snapshot of the shard")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
+        await it.OpenAsync();
+        if (written)
+            await it.WriteAsync(it.Key, 8);
+        LeafBaselineFreeze? frozen = null;
+        if (how.EndsWith("shard"))
+        {
+            it.Leaf.Map = ShardMap.CreateDefault(1, 1);
+            it.Leaf.Factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).GetShardMapAsync(Arg.Any<string>()).Returns(_ => Task.FromResult<ShardMap?>(it.Leaf.Map));
+            frozen = await it.Leaf.Grain.FreezeProjectionAsync(CancellationToken.None);
+        }
+
+        var (a, b) = (Guid.NewGuid(), Guid.NewGuid());
+        using (LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter))
+            await FromAsync(!deleteIsTheirs, () => it.PrepareAsync(a, 2));
+        await FromAsync(deleteIsTheirs, () => StageDeleteAsync(it, b, it.Key));
+        foreach (var batch in changeEndsFirst ? new[] { a, b } : [b, a])
+            await it.CommitAsync(batch);
+        await it.PadAsync();
+        var open = await it.ReadAsync(it.Key);
+        Assert.That(open, Is.EqualTo(!deleteIsTheirs || clockOfOther >= 0 ? null : written ? 10 : 2), "the open leaf");
+
+        if (frozen is not null)
+        {
+            var rows = await it.Leaf.Grain.FoldTailOntoFrozenAsync(frozen, [.. it.Leaf.Wal.Select(static wal => wal.NewestOffset + 1)], CancellationToken.None);
+            var row = rows.FirstOrDefault(row => row.Key == it.Key).Value;
+            Assert.That(row is { IsTombstone: false, Value: { } value } ? it.Decode(value) : (int?)null, Is.EqualTo(open));
+            return;
+        }
+
+        if (how == "is rebuilt")
+            await RebuildAsync(it);
+        Assert.That(how == "is rebuilt" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(open));
+
+        async Task FromAsync(bool theirs, Func<Task> prepare)
+        {
+            using var origin = LatticeOriginContext.With(theirs ? "west" : null);
+            using var stamp = LatticeHlcOverrideContext.With(theirs && clockOfOther != 0 ? new() { WallClockTicks = DateTimeOffset.UtcNow.AddSeconds(clockOfOther).Ticks } : null);
+            await prepare();
+        }
+    }
+
+    /// <summary>
+    /// One cluster's batch changes a key and the other's deletes it, neither having seen the other. Each cluster gets the other's batch
+    /// at some point beside its own (1 the change is prepared, 2 the delete, ( the change ends, ) the delete ends). Both keep the same.
+    /// </summary>
+    [Test]
+    public async Task Two_clusters_end_the_same_when_one_deletes_what_the_other_changes([ValueSource(nameof(OrdersInTwoClusters))] (string Changes, string Deletes, int? Left) order, [Values] bool opens)
+    {
+        var (changes, deletes) = (new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true }, new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true });
+        await changes.OpenAsync();
+        await deletes.OpenAsync();
+        var (a, b) = (Guid.NewGuid(), Guid.NewGuid());
+        Dictionary<Guid, HybridLogicalClock> stamps = [];
+        // The older one is prepared first.
+        var changeIsOlder = order.Left is null;
+        await StepAsync(changeIsOlder ? changes : deletes, changeIsOlder ? '1' : '2', isTheirs: false);
+        await Task.Delay(2);
+        await StepAsync(changeIsOlder ? deletes : changes, changeIsOlder ? '2' : '1', isTheirs: false);
+        await PlayAsync(changes, order.Changes, own: '1');
+        await PlayAsync(deletes, order.Deletes, own: '2');
+        foreach (var it in new[] { changes, deletes })
+        {
+            await it.PadAsync();
+            Assert.That(opens ? await ReadAfterAsync(it, "opens from the log", it.Key) : await it.ReadAsync(it.Key), Is.EqualTo(order.Left), it == changes ? "where it is changed" : "where it is deleted");
+        }
+
+        async Task PlayAsync(DeletedBatchLeaf it, string steps, char own)
+        {
+            foreach (var step in steps.Where(step => step != own))
+                await StepAsync(it, step, isTheirs: step is '1' or '2');
+        }
+
+        async Task StepAsync(DeletedBatchLeaf it, char step, bool isTheirs)
+        {
+            var batch = step is '1' or '(' ? a : b;
+            if (step is '(' or ')')
+            {
+                await it.CommitAsync(batch);
+                return;
+            }
+
+            using var origin = LatticeOriginContext.With(isTheirs ? "west" : null);
+            using var stamp = LatticeHlcOverrideContext.With(isTheirs ? stamps[batch] : null);
+            if (step == '1')
+                await StageOnAsync(it.Leaf.Grain, batch, 1, it.Key);
+            else
+                await StageDeleteAsync(it, batch, it.Key);
+            if (!isTheirs)
+                stamps[batch] = (await it.Leaf.Grain.GetPendingMutationsForSlotsAsync([.. Enumerable.Range(0, 64)], 64)).Single(prepare => prepare.TransactionId == batch).Timestamp;
+        }
+    }
+
+    private static IEnumerable<(string, string, int?)> OrdersInTwoClusters()
+    {
+        // The change is older. Where it is made it comes first, and where the key is deleted it can come at any time before the delete has ended.
+        foreach (var changes in new[] { "1(2)", "12()", "12)(" })
+            foreach (var deletes in new[] { "21()", "21)(" })
+                yield return (changes, deletes, null);
+        // The delete is older.
+        foreach (var changes in new[] { "12()", "12)(", "1(2)" })
+            foreach (var deletes in new[] { "2)1(", "21()", "21)(" })
+                yield return (changes, deletes, 1);
+    }
+
+    /// <summary>
+    /// Another cluster's batch changes a key after our batch has deleted it, and that cluster's clock is behind. Prepared by v10.6.0, the change
+    /// does not name the delete, and says nothing about that. The new version opens the leaf from that log and keeps the change.
+    /// </summary>
+    [Test]
+    public async Task An_opening_keeps_a_change_that_v10_6_0_had_prepared_after_the_delete([Values(-30, 0, 30)] int clockOfOther, [Values] bool saysNothing, [Values(0, 70)] int batchesAfter, [Values] bool isRebuilt)
+    {
+        var (it, other) = (new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true }, new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true });
+        await it.OpenAsync();
+        await other.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        var (a, b) = (Guid.NewGuid(), Guid.NewGuid());
+        await StageDeleteAsync(it, b, it.Key);
+        await it.CommitAsync(b);
+        using (LatticeOriginContext.With("west"))
+        using (LatticeHlcOverrideContext.With(new() { WallClockTicks = DateTimeOffset.UtcNow.AddSeconds(clockOfOther).Ticks }))
+            await StageOnAsync(other.Leaf.Grain, a, 2, it.Key);
+        var log = it.Leaf.Wal[1];
+        var deletedAt = log.Records.Single(record => record.TransactionId == b).Timestamp;
+        var prepare = other.Leaf.Wal[1].Records.Single(record => record.TransactionId == a);
+        log.GrowTo(log.NewestOffset + 1, _ => prepare with { BuildsOnDelete = saysNothing ? null : deletedAt });
+        it.LogCommit(a);
+        await it.GoOnAsync(batchesAfter);
+        await it.PadAsync();
+        if (isRebuilt)
+            await RebuildAsync(it);
+        Assert.That(isRebuilt ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, "opens from the log", it.Key), Is.EqualTo(2));
+    }
+
+    /// <summary>
+    /// A batch has prepared a change, and the leaf divides. A second batch deletes the key on the new leaf, which has only a note of the first
+    /// one (issue #7179). The older change is gone with the key, in any order of the ends and from any cluster.
+    /// </summary>
+    [Test]
+    public async Task A_batchs_delete_finds_a_change_that_is_open_on_the_leaf_the_key_came_from([Values] bool changeIsTheirs, [Values] bool deleteIsTheirs, [Values] bool changeEndsFirst, [Values] bool opensAgain)
+    {
+        const string key = "m06x", neighbour = "m06y";
+        var decided = new HashSet<Guid>();
+        var pair = await PairWithBatchesAsync(decided);
+        var (a, b) = (Guid.NewGuid(), Guid.NewGuid());
+        using (LatticeOriginContext.With(changeIsTheirs ? "west" : null))
+        {
+            await StageOnAsync(pair.Donor.Grain, a, 1, key);
+            await StageOnAsync(pair.Donor.Grain, a, 1, neighbour);
+        }
+
+        await pair.DivideAsync();
+        using (LatticeOriginContext.With(deleteIsTheirs ? "west" : null))
+            await StageOnAsync(pair.Born.Grain, b, null, key);
+        foreach (var batch in changeEndsFirst ? new[] { a, b } : [b, a])
+        {
+            decided.Add(batch);
+            pair.Born.Wal[0].GrowTo(Math.Max(1, pair.Born.Wal[0].NewestOffset + 1), _ => BuildTerminal(batch, committed: true));
+            await (batch == a ? pair.Donor : pair.Born).Grain.ApplyTxTerminalAsync(batch, committed: true);
+        }
+
+        if (opensAgain)
+        {
+            pair.Born.Crash();
+            await pair.Born.ActivateAsync();
+        }
+
+        Assert.That((await ReadCounterAsync(pair.Born.Grain, key), await ReadCounterAsync(pair.Born.Grain, neighbour)), Is.EqualTo(((int?)null, (int?)1)));
+    }
 
     /// <summary>
     /// A counter is changed between the prepare and the commit of a batch that deletes it. The delete then leaves the key alone,

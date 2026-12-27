@@ -299,14 +299,14 @@ internal sealed partial class BPlusLeafGrain
         _pendingTx?.Any(batch => batch.Value.ContainsKey(key) && (!onlyOfOtherShards || IsPrepareOfOtherShards(batch.Key, key))) == true;
 
     /// <summary>Takes out the open CRDT changes of <paramref name="key"/> that were <paramref name="removed"/>. The row holds what removed them, or something newer.</summary>
-    private void CancelChanges(string key, bool onlyOfOtherShards, Func<LwwValue<byte[]>, bool> removed, bool byABatch = false)
+    private void CancelChanges(string key, bool onlyOfOtherShards, Func<Guid, LwwValue<byte[]>, bool> removed, bool byABatch = false)
     {
         if (_pendingTxDeltas is null)
             return;
         foreach (var batch in _pendingTxDeltas.Keys)
         {
             if (IsCrdtChange(batch, key) && _pendingTx?.TryGetValue(batch, out var prepared) == true
-                && prepared.TryGetValue(key, out var change) && removed(change) && (!onlyOfOtherShards || IsPrepareOfOtherShards(batch, key)))
+                && prepared.TryGetValue(key, out var change) && removed(batch, change) && (!onlyOfOtherShards || IsPrepareOfOtherShards(batch, key)))
                 CancelChange(batch, key, byABatch);
         }
     }
@@ -385,7 +385,8 @@ internal sealed partial class BPlusLeafGrain
     {
         var commit = recent[0];
         recent.RemoveAt(0);
-        // Before it may have to wait: the batch whose value has replaced a change of this one can end meanwhile.
+        // Before it may have to wait: the batch whose delete or value has replaced a change of this one can end meanwhile.
+        CancelChangesBelowLandedDeletes(commit.Mutation.TransactionId);
         using (LatticeApplyOffsetContext.BeginScope(commit.Partition, commit.Offset))
             CancelChangesBelowLandedValues(commit.Mutation.TransactionId);
         if (WaitsForDeleteItDoesNotName(commit.Mutation.TransactionId, held))

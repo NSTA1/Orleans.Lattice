@@ -40,7 +40,10 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>The rows that commits have left above a delete their prepare did not name, until they are logged.</summary>
     private List<WalRecord>? _rowsToTell;
 
-    /// <summary>The delete a CRDT change of <paramref name="key"/> that is prepared now has to name. Notes nothing, as the change is not in the row yet.</summary>
+    /// <summary>
+    /// The delete a CRDT change of <paramref name="key"/> that is prepared now has to name. If there is none its record names zero, since
+    /// v10.6.0 says nothing at all. Notes nothing, as the change is not in the row yet.
+    /// </summary>
     private HybridLogicalClock? DeleteUnderPrepare(string key)
     {
         var known = NotedDeleteUnder(key);
@@ -75,7 +78,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void DropWhatThePrepareWasMadeOn(string key, HybridLogicalClock? delete)
     {
-        if (delete is not { } named)
+        if (delete is not { } named || named == HybridLogicalClock.Zero)
             return;
         TakeBatchValueItWasMadeOn(key, named);
         if (Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && (row.Timestamp < named || WasOlderBeforeEarlyCommit(key, named)))

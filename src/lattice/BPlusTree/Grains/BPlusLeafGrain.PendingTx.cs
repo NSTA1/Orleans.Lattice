@@ -809,7 +809,7 @@ internal sealed partial class BPlusLeafGrain
                         WallClockTicks = dominateBase.WallClockTicks,
                         Counter = dominateBase.Counter + 1,
                     };
-                    above = OpenDeleteAbove(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true);
+                    above = OpenDeleteAbove(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true, DeleteNamed(deletesNamed, kvp.Key));
                     var folded = FoldPreparedCrdtDelta(kvp.Key, dm.Delta, dm.Mode, foldStamp);
                     toStore = kvp.Value with { Value = folded, Timestamp = foldStamp };
                 }
@@ -970,7 +970,7 @@ internal sealed partial class BPlusLeafGrain
                     && deltaBucket.TryGetValue(kvp.Key, out var dmFg))
                 {
                     DropWhatThePrepareWasMadeOn(kvp.Key, DeleteNamed(deletesNamed, kvp.Key));
-                    var above = OpenDeleteAbove(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true);
+                    var above = OpenDeleteAbove(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true, DeleteNamed(deletesNamed, kvp.Key));
                     var foldStamp = StampOf(kvp.Key, kvp.Value.Timestamp);
                     var foldedFg = FoldPreparedCrdtDelta(kvp.Key, dmFg.Delta, dmFg.Mode, foldStamp);
                     StoreEntry(kvp.Key, kvp.Value with { Value = foldedFg, Timestamp = foldStamp });
@@ -1868,7 +1868,7 @@ internal sealed partial class BPlusLeafGrain
         for (var i = 0; i < candidates.Count; i++)
         {
             var (txid, value) = candidates[i];
-            var superseded = IsPrepareSupersededByRow(key, txid, value) || (IsCrdtChange(txid, key) && IsDeletedByDecidedBatch(key, value, view));
+            var superseded = IsPrepareSupersededByRow(key, txid, value) || (IsCrdtChange(txid, key) && IsDeletedByDecidedBatch(txid, key, value, view));
             resolved[i] = new PreparedCandidate(view.Resolve(txid), IsRecentlyTerminal(txid), superseded, value.Timestamp);
         }
 
@@ -3082,7 +3082,7 @@ internal sealed partial class BPlusLeafGrain
                     HybridLogicalClock? preparedAt = missingStamps?.TryGetValue(kvp.Key, out var known) == true ? known
                         : _preparesOpenElsewhere?.TryGetValue((transactionId, kvp.Key), out var told) == true ? told.At : null;
                     if (preparedAt is { } at)
-                        above = OpenDeleteAbove(kvp.Key, new() { Timestamp = at, OriginClusterId = origin }, isOtherShards: false);
+                        above = OpenDeleteAbove(kvp.Key, new() { Timestamp = at, OriginClusterId = origin }, isOtherShards: false, HybridLogicalClock.Zero);
                     Cache.TryGetRow(kvp.Key, out joinedWith);
                     buildsOnDelete = DeleteUnder(kvp.Key, joinedWith, keyStamp);
                     // Neither the change nor a join can overwrite a later write, so no original stamp
