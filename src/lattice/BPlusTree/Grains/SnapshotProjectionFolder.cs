@@ -245,13 +245,27 @@ internal sealed class SnapshotProjectionFolder(
     }
 
     // As on the live leaf (issue #7162): the rows that an open batch's delete removes although their stamp is newer.
-    private Dictionary<string, HybridLogicalClock> _rowsBelowOpenDeletes = [];
+    private Dictionary<string, RowBelowOpenDelete> _rowsBelowOpenDeletes = [];
 
     /// <summary>The seeded rows that an open delete removes. Call after the last <see cref="SeedRow"/>.</summary>
-    public void SeedRowsBelowOpenDeletes(Dictionary<string, HybridLogicalClock>? rows) => _rowsBelowOpenDeletes = rows is null ? [] : new(rows);
+    public void SeedRowsBelowOpenDeletes(Dictionary<string, RowBelowOpenDelete>? rows) => _rowsBelowOpenDeletes = rows is null ? [] : new(rows);
+
+    private RowBelowOpenDelete? OpenDeleteAbove(string key, in LwwValue<byte[]> change, bool isOtherShards)
+    {
+        HybridLogicalClock? oldest = null;
+        foreach (var (txId, prepared) in _pendingTx)
+        {
+            if (prepared.TryGetValue(key, out var delete) && delete.IsTombstone && BPlusLeafGrain.IsBeforeBatchDelete(change, delete)
+                && (isOtherShards || !_preparesOfOtherShards.Contains((txId, key))) && !(oldest <= delete.Timestamp))
+                oldest = delete.Timestamp;
+        }
+
+        return RowBelowOpenDelete.After(
+            oldest, _entries.GetValueOrDefault(key), _rowsBelowOpenDeletes.TryGetValue(key, out var known) ? known : null, change.Timestamp);
+    }
 
     private bool HoldsOnlyWhatIsBelow(string key, HybridLogicalClock delete) =>
-        _rowsBelowOpenDeletes.TryGetValue(key, out var below) && below <= delete;
+        _rowsBelowOpenDeletes.TryGetValue(key, out var below) && below.Delete <= delete;
 
     /// <summary>The seeded rows the leaf had only from another shard's records.</summary>
     public void SeedRowsOfOtherShards(string[]? keys) => _rowsOfOtherShards.UnionWith(keys ?? []);
@@ -379,6 +393,8 @@ internal sealed class SnapshotProjectionFolder(
                 {
                     StoreDelete(mutation, mutation.Key, BuildLww(mutation, isTombstone: true));
                     CancelPreparesSettledBefore(mutation);
+                    if (mutation.IsBackstop)
+                        CancelChangesBeforeBatchDelete(mutation.Key, BuildLww(mutation, isTombstone: true), IsOtherShards(mutation));
                 }
                 break;
             case MutationKind.DeleteRange:
@@ -740,11 +756,11 @@ internal sealed class SnapshotProjectionFolder(
                 var stamp = _entries.TryGetValue(key, out var row) && row.Timestamp >= value.Timestamp
                     ? row.Timestamp with { Counter = row.Timestamp.Counter + 1 }
                     : value.Timestamp;
-                HybridLogicalClock? above = _rowsBelowOpenDeletes.TryGetValue(key, out var below) && value.Timestamp < below ? below : null;
+                var above = OpenDeleteAbove(key, value, isOtherShards);
                 MergeIntoEntries(key, value with { Value = folded, Timestamp = stamp });
                 RecordMode(key, dm.Mode);
-                if (above is { } delete)
-                    _rowsBelowOpenDeletes[key] = delete;
+                if (above is { } note)
+                    _rowsBelowOpenDeletes[key] = note;
             }
             else
             {

@@ -30,6 +30,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     internal async Task HandOverAsync(IBPlusLeafGrain newLeaf, Dictionary<string, LwwValue<byte[]>> rows, long budgetBytes)
     {
+        rows = InItsPlace(rows);
         var plain = PlainValuesOfACrdtTree(rows);
         foreach (var slice in CutWithNotes(rows, plain, budgetBytes))
             await SplitTransferScope.RunAsync(() => newLeaf.MergeEntriesAsync(slice), NotesFor(slice, plain));
