@@ -269,6 +269,7 @@ internal sealed partial class BPlusLeafGrain
         await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(deltaBytes);
+        await ApplyDecidedDeletesBeforeAsync(key);
         SplitResult? recovered = null;
         while (true)
         {
@@ -783,6 +784,11 @@ internal sealed partial class BPlusLeafGrain
 
         EnsureInternalOrigin(LatticeOperation.CrdtApply);
         ArgumentNullException.ThrowIfNull(deltas);
+        if (_pendingTx is { Count: > 0 })
+        {
+            foreach (var (key, _) in deltas)
+                await ApplyDecidedDeletesBeforeAsync(key);
+        }
 
         SplitResult? splits = null;
         var pending = deltas;
@@ -1082,6 +1088,7 @@ internal sealed partial class BPlusLeafGrain
         long serializedLength)
     {
         ForgetLateChange(key, isDeleted: false);
+        _rowsBelowOpenDeletes?.Remove(key);
         Cache.StoreDeferredRow(
             key,
             in metadataRow,

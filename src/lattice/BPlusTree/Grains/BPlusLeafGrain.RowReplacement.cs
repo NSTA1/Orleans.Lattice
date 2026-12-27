@@ -50,6 +50,7 @@ internal sealed partial class BPlusLeafGrain
         _rowsBeforeLateChanges = null;
         _unplacedChanges = null;
         _deletesToNoteOnceRead = null;
+        _rowsBelowOpenDeletes = null;
         _deletesUnknownUpTo = default;
         _newestRemoved = default;
         _pendingTx = null;

@@ -132,6 +132,14 @@ public partial class BPlusLeafGrainTests
             Leaf.Wal[0].GrowTo(Math.Max(1, Leaf.Wal[0].NewestOffset + 1), _ => BuildTerminal(batch, committed: true));
         }
 
+        /// <summary>The batch is decided; its end has reached neither the leaf nor the log.</summary>
+        internal void Decide(Guid batch) => _committed.Add(batch);
+
+        internal void LogEnd(Guid batch, bool committed)
+        {
+            Leaf.Wal[0].GrowTo(Math.Max(1, Leaf.Wal[0].NewestOffset + 1), _ => BuildTerminal(batch, committed));
+        }
+
         internal async Task AbortAsync(Guid batch)
         {
             Leaf.Wal[0].GrowTo(Math.Max(1, Leaf.Wal[0].NewestOffset + 1), _ => BuildTerminal(batch, committed: false));

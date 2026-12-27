@@ -1641,6 +1641,11 @@ token to the builder's `Set(LatticeStagedCrdtWrite)` overload under the
 configured with a merge mode, it must match the accessor's primitive. A tree
 without one takes the change by the kind the token carries (`Mode`).
 
+If one batch changes such a key and another batch deletes it, the one that was
+prepared first comes first, whichever of the two is confirmed first. So a change
+that was prepared before the delete is deleted with the key. A change that starts
+after the deleting batch was confirmed counts.
+
 ```csharp verify
 // Stage a PnCounter increment from the tree's accessor. Staging
 // mints the typed delta once and folds it into a merged snapshot; it does

@@ -677,6 +677,8 @@ internal sealed partial class BPlusLeafGrain
         if (transactionId == Guid.Empty)
             return;
 
+        CancelChangesBelowLandedDeletes(transactionId);
+
         // Fast-path: leaf never saw a prepared mutation. Record the
         // terminal so a late-arriving prepared mutation under the same
         // id does not silently leak, then exit without touching
@@ -762,6 +764,7 @@ internal sealed partial class BPlusLeafGrain
             foreach (var kvp in bucket)
             {
                 var toStore = kvp.Value;
+                HybridLogicalClock? above = null;
                 if (deltaBucket is not null
                     && deltaBucket.TryGetValue(kvp.Key, out var dm))
                 {
@@ -799,12 +802,16 @@ internal sealed partial class BPlusLeafGrain
                         WallClockTicks = dominateBase.WallClockTicks,
                         Counter = dominateBase.Counter + 1,
                     };
+                    above = OpenDeleteAbove(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true);
                     var folded = FoldPreparedCrdtDelta(kvp.Key, dm.Delta, dm.Mode, foldStamp);
                     toStore = kvp.Value with { Value = folded, Timestamp = foldStamp };
                 }
                 StoreEntry(kvp.Key, toStore);
+                if (kvp.Value.IsTombstone)
+                    DeleteWhatCameBefore(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true);
                 if (deltaBucket is not null && deltaBucket.TryGetValue(kvp.Key, out var dmMode))
                 {
+                    NoteRowBelowOpenDelete(kvp.Key, above);
                     // CRDT commit: record the per-key merge mode after StoreEntry
                     // (whose byte-row write evicts any prior recorded mode) so a
                     // snapshot capture labels the committed key faithfully.
@@ -961,8 +968,10 @@ internal sealed partial class BPlusLeafGrain
                     && deltaBucket.TryGetValue(kvp.Key, out var dmFg))
                 {
                     DropWhatThePrepareWasMadeOn(kvp.Key, DeleteNamed(deletesNamed, kvp.Key));
+                    var above = OpenDeleteAbove(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true);
                     var foldedFg = FoldPreparedCrdtDelta(kvp.Key, dmFg.Delta, dmFg.Mode, terminalStamp);
                     StoreEntry(kvp.Key, kvp.Value with { Value = foldedFg, Timestamp = terminalStamp });
+                    NoteRowBelowOpenDelete(kvp.Key, above);
                     // CRDT commit: record the per-key merge mode after StoreEntry
                     // so a snapshot capture labels the committed key faithfully.
                     Cache.SetMergeMode(kvp.Key, dmFg.Mode);
@@ -981,6 +990,8 @@ internal sealed partial class BPlusLeafGrain
                 {
                     if (!IsRowAtOrAboveOriginalStamp(kvp.Key, kvp.Value.Timestamp))
                         StoreAtOriginalStamp(kvp.Key, kvp.Value);
+                    if (kvp.Value.IsTombstone)
+                        DeleteWhatCameBefore(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true);
                     RecordUnmarkedPreparesSupersededBy(transactionId, kvp.Key, kvp.Value.Timestamp);
                     continue;
                 }
@@ -1852,7 +1863,7 @@ internal sealed partial class BPlusLeafGrain
         for (var i = 0; i < candidates.Count; i++)
         {
             var (txid, value) = candidates[i];
-            var superseded = IsPrepareSupersededByRow(key, txid, value);
+            var superseded = IsPrepareSupersededByRow(key, txid, value) || (IsCrdtChange(txid, key) && IsDeletedByDecidedBatch(key, value, view));
             resolved[i] = new PreparedCandidate(view.Resolve(txid), IsRecentlyTerminal(txid), superseded, value.Timestamp);
         }
 
@@ -1890,6 +1901,9 @@ internal sealed partial class BPlusLeafGrain
         if (_pendingTxDeltas is not null
             && _pendingTxDeltas.TryGetValue(txid, out var deltas)
             && deltas.ContainsKey(key))
+            return false;
+
+        if (value.IsTombstone && !row.IsTombstone && HoldsOnlyWhatIsBelow(key, value.Timestamp))
             return false;
 
         if (IsPrepareStampOriginal(txid, key))
@@ -3058,6 +3072,8 @@ internal sealed partial class BPlusLeafGrain
                 }
                 else if (missingStamps is not null && missingStamps.TryGetValue(kvp.Key, out var originalStamp))
                 {
+                    if (isDelete)
+                        DeleteWhatCameBefore(kvp.Key, LwwValue<byte[]>.Tombstone(originalStamp) with { OriginClusterId = origin }, isOtherShards: false);
                     // A live row AT the stamp of a delete is the placeholder that an older build
                     // stored, and the tombstone wins the tie.
                     if (IsRowAtOrAboveOriginalStamp(kvp.Key, originalStamp)
