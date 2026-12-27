@@ -1,0 +1,13 @@
+# Pairs with DecisionKnowsPromised. Another append is still open below: an ordinary drive then finds
+# nothing, although the client of the one above it has been told.
+MODULE: OwedReadStopsAtTheGap
+TARGET: DecisionKnowsPromised
+CLASS: Invariant
+SUMMARY: the read before the decision goes only to the readable end
+PERTURBS: ReadOwed
+
+--- FIND
+cache \cup Mine((rp + 1)..owed)
+--- REPLACE
+cache \cup Mine((rp + 1)..(ReadableEnd - 1)) \* MUTATION: only an ordinary drive
+--- END

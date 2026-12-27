@@ -17,6 +17,12 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// next replay reads the same records again, as one reads a leaf's own live writes again.
 /// The leaf waits for nothing, so an append whose outcome is never known cannot keep it shut.
 /// </para>
+/// <para>
+/// <b>A delete or a conditional write reads first (issue #7097).</b> Such an append can be stored,
+/// and its caller told so, after the leaf has opened. A read misses it until the leaf's next drive.
+/// A delete that finds nothing would log nothing and be undone, and a conditional write would
+/// replace the value.
+/// </para>
 /// </summary>
 internal sealed partial class BPlusLeafGrain
 {
@@ -45,6 +51,119 @@ internal sealed partial class BPlusLeafGrain
 
         return false;
     }
+
+    /// <summary>
+    /// How long a call waits for the read that the leaf owes. Some of these calls hold the leaf's
+    /// turn meanwhile, so once one has waited in vain the others are refused at once until that
+    /// read has ended.
+    /// </summary>
+    internal TimeSpan OwedReadWait { get; set; } = TimeSpan.FromSeconds(2);
+
+    /// <summary>The pause before the owed read looks again whether another drive of the leaf has ended.</summary>
+    private static readonly TimeSpan OwedReadPause = TimeSpan.FromMilliseconds(20);
+
+    /// <summary>The owed read under way, and the one that begins after it.</summary>
+    private Task<bool>? _owedRead;
+    private Task<bool>? _nextOwedRead;
+
+    private bool _owedReadWaitSpent;
+
+    /// <summary>The log shard could not say what it has stored: it, or its coordinator, is of an earlier build.</summary>
+    private bool _owedReadIncomplete;
+
+    /// <summary>
+    /// Call before a delete or a conditional write decides by what the leaf holds. If the leaf owes
+    /// a read, this makes it, from after the call on: every write acknowledged before is then here.
+    /// A complete leaf pays one null check.
+    /// </summary>
+    /// <exception cref="LatticeSaturatedException">The read did not end in time. Nothing was applied.</exception>
+    private ValueTask ReadOwedBeforeDecidingAsync() =>
+        OwesReadAboveGap() ? new ValueTask(AwaitOwedReadAsync()) : ValueTask.CompletedTask;
+
+    private async Task AwaitOwedReadAsync()
+    {
+        if (_owedReadWaitSpent && (_owedRead ?? _nextOwedRead) is not null)
+        {
+            throw CreateOwedReadRefusal("an earlier request has waited for it in vain");
+        }
+
+        if (_nextOwedRead is not { IsCompleted: false })
+        {
+            _nextOwedRead = ReadOwedAfterAsync(_owedRead);
+        }
+
+        bool complete;
+        try
+        {
+            complete = await _nextOwedRead.WaitAsync(OwedReadWait);
+        }
+        catch (TimeoutException)
+        {
+            _owedReadWaitSpent = true;
+            throw CreateOwedReadRefusal($"it did not end within {OwedReadWait}");
+        }
+
+        if (!complete)
+        {
+            throw CreateOwedReadRefusal("it could not be made now");
+        }
+    }
+
+    /// <summary>
+    /// Makes the read once <paramref name="before"/> has ended, which may have looked at the log
+    /// before the calls that wait here came. They share this one.
+    /// </summary>
+    private async Task<bool> ReadOwedAfterAsync(Task<bool>? before)
+    {
+        await Task.Yield();
+        if (before is not null)
+        {
+            await before;
+        }
+
+        (_owedRead, _nextOwedRead) = (_nextOwedRead, null);
+        try
+        {
+            _owedReadIncomplete = false;
+            var deadline = Environment.TickCount64 + (long)OwedReadWait.TotalMilliseconds;
+            while (OwesReadAboveGap())
+            {
+                var outcome = await DriveStarvedCheckpointAsync();
+                if (outcome is LeafStarvationDriveOutcome.Lifted or LeafStarvationDriveOutcome.NoAdvance)
+                {
+                    return !_owedReadIncomplete;
+                }
+
+                if (outcome != LeafStarvationDriveOutcome.AlreadyDriving || Environment.TickCount64 >= deadline)
+                {
+                    return false;
+                }
+
+                await Task.Delay(OwedReadPause);
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            ResolveLogger()?.LogWarning(
+                ex, "Leaf {LeafId} of tree {TreeId} could not read its log above an append that was open when it opened (issue #7097).", context.GrainId, MetricTreeId);
+            return false;
+        }
+        finally
+        {
+            _owedRead = null;
+            _owedReadWaitSpent = false;
+        }
+    }
+
+    /// <summary>It carries no <see cref="TimeoutException"/>: the shard root would repeat the call at once.</summary>
+    private LatticeSaturatedException CreateOwedReadRefusal(string why) =>
+        new(
+            $"Leaf {context.GrainId} opened while an append to its log was still running, and must read its log again before a delete or a conditional write: {why}. " +
+            "Refusing the request before it applied anything. Retry with backoff.",
+            state.State.TreeId ?? string.Empty,
+            LatticeSaturationSource.ReplayPermitAdmission);
 
     private void NoteReadOwedAboveGap(int partition, int partitionCount, in WalSplitCut cut)
     {

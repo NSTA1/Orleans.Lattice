@@ -7,9 +7,9 @@ PERTURBS: RowShows
 
 --- FIND
 ELSE "givenShown"]
-    /\ UNCHANGED <<next, own, high, tail, clients, memory, stored, sib, faults>>
+    /\ UNCHANGED <<next, own, high, tail, clients, memory, calls, stored, sib, faults>>
 --- REPLACE
 ELSE "givenShown"]
     /\ cache' = IF phase = "open" THEN cache \cup ({o} \cap own) ELSE cache \* MUTATION
-    /\ UNCHANGED <<next, own, high, tail, clients, phase, rp, cutEnd, cutHigh, stored, sib, faults>>
+    /\ UNCHANGED <<next, own, high, tail, clients, phase, rp, cutEnd, cutHigh, owed, calls, stored, sib, faults>>
 --- END

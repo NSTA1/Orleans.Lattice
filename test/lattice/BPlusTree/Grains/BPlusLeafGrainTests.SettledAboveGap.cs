@@ -2,6 +2,7 @@ using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Testing;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -127,6 +128,107 @@ public partial class BPlusLeafGrainTests
 
         int ReadsOfPartition0() => leaf.Wal[0].Coordinator.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(ILeafReplayCoordinatorGrain.ReadSliceAsync));
     }
+
+    /// <summary>
+    /// Issue #7097. An append of the leaf's own, open when it opens, is stored afterwards, and its caller
+    /// told so. A call that decides by what the leaf holds must then see it, also while an append below it
+    /// stays open.
+    /// </summary>
+    [Test]
+    public async Task Call_that_decides_by_what_the_leaf_holds_sees_an_append_that_landed_after_it_opened(
+        [Values("delete", "range delete", "get or set", "absent keys only", "old version", "old value")] string call,
+        [Values] bool gapStaysOpen)
+    {
+        var key = DeferredWorkKey(0);
+        var isInLog = call.StartsWith("old", StringComparison.Ordinal);
+        var leaf = LeafThatOwesARead(gapStaysOpen, isInLog ? key : DeferredWorkKey(0, 1));
+        await leaf.ActivateAsync();
+        var version = (await leaf.Grain.GetWithVersionAsync(key)).Version;
+        leaf.Wal[0].Land(3, BuildCommittedSet(key, ScoredJson(1), hlcPhysical: 200));
+        leaf.Wal[0].Coordinator.ClearReceivedCalls();
+
+        var second = ScoredJson(10);
+        switch (call)
+        {
+            case "delete": await leaf.Grain.DeleteAsync(key); break;
+            case "range delete": await leaf.Grain.DeleteRangeAsync(DeferredWorkKey(0), "z"); break;
+            case "get or set": await leaf.Grain.GetOrSetAsync(key, second); break;
+            case "old value": await leaf.Grain.SetManyWherePredicateAsync([new(key, second)], ScoreAtLeast(OldScore)); break;
+            default: await leaf.Grain.SetIfVersionAsync(key, second, version); break;
+        }
+
+        Assert.That(CutsTaken(leaf), Is.EqualTo(gapStaysOpen ? 1 : 0), "it reads above the gap once, and only if there still is one");
+        await leaf.Grain.DriveStarvedCheckpointAsync();
+        Assert.That(
+            await leaf.Grain.GetAsync(key),
+            call.EndsWith("delete", StringComparison.Ordinal) ? Is.Null : Is.EqualTo(ScoredJson(1)));
+    }
+
+    /// <summary>
+    /// Some of these calls hold the leaf's turn. So one waits a limited time and is refused, and the next
+    /// are refused at once until the read has ended. None goes ahead without it.
+    /// </summary>
+    [Test]
+    public async Task Call_is_refused_when_what_the_leaf_owes_cannot_be_read_in_time()
+    {
+        var key = DeferredWorkKey(0);
+        var leaf = LeafThatOwesARead(gapStaysOpen: true, DeferredWorkKey(0, 1));
+        await leaf.ActivateAsync();
+        leaf.Wal[0].Land(3, BuildCommittedSet(key, DeferredWorkValue("acknowledged"), hlcPhysical: 200));
+        var held = new TaskCompletionSource<WalSplitCut>();
+        leaf.Wal[0].Coordinator.GetReplayCutAsync(Arg.Any<WalAppendStamp>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+            .Returns(_ => held.Task);
+
+        leaf.Grain.OwedReadWait = TimeSpan.FromMilliseconds(50);
+        Assert.ThrowsAsync<LatticeSaturatedException>(() => leaf.Grain.DeleteAsync(key));
+        leaf.Grain.OwedReadWait = Timeout.InfiniteTimeSpan;
+        Assert.ThrowsAsync<LatticeSaturatedException>(
+            () => leaf.Grain.GetOrSetAsync(key, DeferredWorkValue("second")).WaitAsync(TestPoll.DefaultTimeout), "the next one does not wait");
+
+        held.SetResult(new WalSplitCut(2, ForeignHigh: 3, UnstampedWatermark: -1, HighestStored: 3));
+        GetOrSetResult? answer = null;
+        await TestPoll.UntilAsync(
+            async () =>
+            {
+                try { answer = await leaf.Grain.GetOrSetAsync(key, DeferredWorkValue("second")); }
+                catch (LatticeSaturatedException) { }
+                return answer is not null;
+            },
+            "a call after the read has ended");
+        Assert.That(answer!.ExistingValue, Is.EqualTo(DeferredWorkValue("acknowledged")));
+    }
+
+    [Test]
+    public async Task Leaf_that_owes_no_read_asks_its_log_nothing_before_a_delete_or_a_conditional_write()
+    {
+        var leaf = LeafThatOwesARead(gapStaysOpen: false, DeferredWorkKey(0, 1));
+        await leaf.ActivateAsync();
+        leaf.Wal[0].Land(3, BuildCommittedSet(DeferredWorkKey(0), DeferredWorkValue("v"), hlcPhysical: 200));
+        await leaf.Grain.DriveStarvedCheckpointAsync();
+        leaf.Wal[0].Coordinator.ClearReceivedCalls();
+
+        await leaf.Grain.DeleteAsync(DeferredWorkKey(0, 2));
+        await leaf.Grain.DeleteRangeAsync("y", "z");
+        await leaf.Grain.GetOrSetAsync(DeferredWorkKey(0, 3), DeferredWorkValue("v"));
+
+        Assert.That(leaf.Wal[0].Coordinator.ReceivedCalls(), Is.Empty);
+    }
+
+    private const int OldScore = 9;
+
+    /// <summary>Partition 0 holds a value of <paramref name="first"/> at 1. The append at 3 is open, and the one at 2 may be.</summary>
+    private static DeferredWorkLeaf LeafThatOwesARead(bool gapStaysOpen, string first)
+    {
+        var leaf = new DeferredWorkLeaf();
+        leaf.Wal[0].HoldOpen(3);
+        if (gapStaysOpen)
+            leaf.Wal[0].HoldOpen(2);
+        leaf.Wal[0].GrowTo(3, o => BuildCommittedSet(o == 1 ? first : DeferredWorkKey(0, 9), ScoredJson(OldScore), hlcPhysical: 100));
+        return leaf;
+    }
+
+    private static int CutsTaken(DeferredWorkLeaf leaf) => leaf.Wal[0].Coordinator.ReceivedCalls()
+        .Count(call => call.GetMethodInfo().Name == nameof(ILeafReplayCoordinatorGrain.GetReplayCutAsync));
 
     /// <summary>A partition without a row or a checkpoint is released to the log's trim, but not while an open append may hold a record of the leaf.</summary>
     [Test]

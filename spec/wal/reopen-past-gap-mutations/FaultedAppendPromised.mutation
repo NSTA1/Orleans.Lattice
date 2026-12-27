@@ -6,12 +6,10 @@ SUMMARY: a given-up append is reported to the client as durable
 PERTURBS: GiveUp
 
 --- FIND
-    /\ sent' = sent \ {o}
     /\ faults' = faults + 1
-    /\ UNCHANGED <<next, own, high, tail, promised,
+    /\ UNCHANGED <<next, own, high, tail, promised, late,
 --- REPLACE
-    /\ sent' = sent \ {o}
     /\ promised' = promised \cup (sent \cap {o}) \* MUTATION: the client is told that it succeeded
     /\ faults' = faults + 1
-    /\ UNCHANGED <<next, own, high, tail,
+    /\ UNCHANGED <<next, own, high, tail, late,
 --- END

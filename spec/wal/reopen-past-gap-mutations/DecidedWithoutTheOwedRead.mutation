@@ -1,0 +1,13 @@
+# Pairs with DecisionKnowsPromised. This is #7097: the leaf knows that it owes a read, but a delete or
+# a conditional write does not ask.
+MODULE: DecidedWithoutTheOwedRead
+TARGET: DecisionKnowsPromised
+CLASS: Invariant
+SUMMARY: a call does not wait for the read that the leaf owes
+PERTURBS: Decide
+
+--- FIND
+    /\ call = "read" \/ (call = "asked" /\ ~Owes)
+--- REPLACE
+    /\ call # "none" \* MUTATION: whatever the leaf owes
+--- END

@@ -242,7 +242,8 @@ TLA+ specification in [`spec/wal/`](../../spec/wal/README.md):
   back and loses none that was acknowledged later;
 - `WalReopenPastGap.tla`, a leaf that opens while an earlier append of its log partition is
   still open (#6979): it serves every acknowledged write above that append without waiting
-  for it, and counts none of what it read there as read;
+  for it, and counts none of what it read there as read. A delete or a conditional write also sees
+  one that was acknowledged after the leaf had opened (#7097);
 - `WalSnapshotStore.tla`, in [`spec/snapshot-store/`](../../spec/snapshot-store/README.md), the grain that
   stores a leaf's snapshot (#6999, #7000): a write that fails, a store that is replaced in the
   middle of a save, and the pin that relies on what is stored;
