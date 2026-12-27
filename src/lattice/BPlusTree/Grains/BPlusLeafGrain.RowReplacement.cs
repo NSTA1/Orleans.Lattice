@@ -51,6 +51,9 @@ internal sealed partial class BPlusLeafGrain
         _newestRemoved = default;
         _pendingTx = null;
         _pendingTxDeltas = null;
+        _deletesUnderPrepares = null;
+        _stampsBeforeEarlyCommits = null;
+        _rowsToTell = null;
         _pendingTxBatches = null;
         _pendingTxOffsets = null;
         _repeatedPrepares = null;

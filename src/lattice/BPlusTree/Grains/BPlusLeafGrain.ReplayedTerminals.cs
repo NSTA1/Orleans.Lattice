@@ -81,6 +81,7 @@ internal sealed partial class BPlusLeafGrain
 
         ApplyReplayTxCommitLocally(transactionId, forwarded);
         AdvanceProjectionClock(terminalTimestamp);
+        await LogRowsLeftByCommitsAsync();
     }
 
     private PendingMutationSnapshot CaptureReplayPrepare(

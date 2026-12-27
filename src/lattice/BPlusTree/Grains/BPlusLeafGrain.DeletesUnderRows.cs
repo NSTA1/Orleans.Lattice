@@ -207,6 +207,12 @@ internal sealed partial class BPlusLeafGrain
         NoteDeleteUnder(change.Key, delete);
         if (isNew)
             RememberDelete(new() { Kind = MutationKind.Delete, Key = change.Key, Timestamp = delete, DeleteScope = DeleteScope.NoneOpen }, LwwValue<byte[]>.Tombstone(delete));
+        if (HidesWhatWasDeleted(change, ownDelete, delete))
+        {
+            ReplaceWithDelete(change.Key, delete);
+            return;
+        }
+
         if (!Cache.TryPeekRow(change.Key, out var row, out _) || row.IsTombstone || row.Timestamp > delete
             || (row.Timestamp == delete && (ownDelete == delete || !IsCrdtRow(change.Key) || HoldsUntoldCopy(change.Key, row))))
             return;

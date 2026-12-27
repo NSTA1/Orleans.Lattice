@@ -25,11 +25,15 @@ public partial class BPlusLeafGrainTests
         /// <summary>The leaf runs on a silo that predates <see cref="DeleteScope"/>.</summary>
         internal bool DropsDeleteScope { get; set; }
 
+        /// <summary>What has landed in the log.</summary>
+        internal List<WalRecord> Appended { get; } = [];
+
         public async Task<long> AppendAsync(WalRecord entry, CancellationToken cancellationToken = default) =>
             (await AppendManyAsync([entry], cancellationToken))[0];
 
         private long Append(WalRecord entry)
         {
+            Appended.Add(entry);
             var partition = wal[WalPartitionHash.Compute(entry.Key, wal.Length)];
             partition.GrowTo(Math.Max(1, partition.NewestOffset + 1), _ => WalRecordConverter.FromWalRecord(entry) with {
                 Mode = entry.Mode != LatticeMergeMode.LwwRegister ? entry.Mode : mode,

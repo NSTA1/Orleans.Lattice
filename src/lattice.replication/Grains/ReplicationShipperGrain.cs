@@ -1594,6 +1594,13 @@ internal sealed partial class ReplicationShipperGrain(
         // identifies a tombstone-reap envelope, so the filter keys on
         // `Op` directly.
         //
+        // A row that a batch's commit has left is for this cluster's own leaf only (issue #7031). The peer gets
+        // the batch's change with its prepare, and what was deleted there meanwhile must not come back.
+        if (entry.IsRowLeftByCommit)
+        {
+            return false;
+        }
+
         // Cycle-break: only ship entries authored by the *local*
         // cluster. Under the WAL-as-sole-durability-boundary contract,
         // the partitioned WAL also captures entries installed by

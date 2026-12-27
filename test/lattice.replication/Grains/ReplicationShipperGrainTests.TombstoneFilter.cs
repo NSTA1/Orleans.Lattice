@@ -74,6 +74,21 @@ public partial class ReplicationShipperGrainTests
             + "only the user-authored Set must remain in the encoded batch");
     }
 
+    /// <summary>The peer has the batch's change from its prepare, and may have deleted what else is in the row (issue #7031).</summary>
+    [Test]
+    public async Task PumpOnceAsync_does_not_ship_a_row_that_a_batchs_commit_has_left()
+    {
+        var (grain, _, feed, transport, _, _, _) = Create();
+        transport.SendAsync(Arg.Any<ReplicationBatch>(), Arg.Any<CancellationToken>())
+            .Returns(new ReplicationAck { Accepted = true, HighestAppliedHlc = HybridLogicalClock.Zero });
+        feed.Append(MakeEntry("k", ticks: 5));
+        feed.Append(MakeEntry("k", ticks: 7) with { KnowsDeletes = true, BuildsOnDelete = Hlc(6) });
+
+        await grain.PumpForTestingAsync(CancellationToken.None);
+
+        Assert.That(LastShippedEntryCount(transport), Is.EqualTo(1));
+    }
+
     [Test]
     public async Task PumpOnceAsync_does_not_ship_tombstone_reap_even_when_KeyFilter_admits_key()
     {

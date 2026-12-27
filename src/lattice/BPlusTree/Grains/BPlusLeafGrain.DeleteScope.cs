@@ -234,7 +234,14 @@ internal sealed partial class BPlusLeafGrain
     {
         var commit = recent[0];
         recent.RemoveAt(0);
+        if (WaitsForDeleteItDoesNotName(commit.Mutation.TransactionId))
+        {
+            held.Add(commit);
+            return;
+        }
+
         SettleHeldRangeDeletesFor(commit.Mutation.TransactionId, held);
+        NoteStampsBeforeEarlyCommit(commit.Mutation.TransactionId);
         using (LatticeApplyOffsetContext.BeginScope(commit.Partition, commit.Offset))
             await ApplyReplayMutationAsync(commit.Mutation);
         deferredOffsets.Resolve(commit.Partition, commit.Offset);

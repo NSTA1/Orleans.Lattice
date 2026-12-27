@@ -6467,6 +6467,7 @@ internal sealed partial class BPlusLeafGrain
         // has aged out of retention - is left resident and still clamps, exactly
         // as before.
         await SelfTerminaliseResolvedPreparesAsync(cancellationToken);
+        _stampsBeforeEarlyCommits = null;
 
         // Final reconciliation: every pending-tx clamp has lifted now
         // that the terminals have drained, so the per-partition

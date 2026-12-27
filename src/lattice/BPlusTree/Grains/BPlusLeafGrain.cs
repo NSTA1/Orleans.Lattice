@@ -1410,6 +1410,7 @@ internal sealed partial class BPlusLeafGrain(
         else
             stamp = AdvanceClockOrOverride();
         using var beingLogged = isPrepared ? BeginLoggingPrepare(key) : null;
+        var deleteUnder = isPrepared && LatticeAtomicBatchContext.ChangeOf(key) is not null ? DeleteUnderPrepare(key) : null;
         if (!isPrepared)
             PublishVersionAdvance(stamp);
 
@@ -1455,7 +1456,12 @@ internal sealed partial class BPlusLeafGrain(
                 state.State.ShardIndex ?? 0,
                 key,
                 newEntry,
-                isPrepared) with { PrepareStampOriginal = stampOriginal, StagedAs = isPrepared && LatticeAtomicBatchContext.ChangeOf(key) is not null ? StagedAs(key) : null };
+                isPrepared) with
+            {
+                PrepareStampOriginal = stampOriginal,
+                StagedAs = isPrepared && LatticeAtomicBatchContext.ChangeOf(key) is not null ? StagedAs(key) : null,
+                BuildsOnDelete = deleteUnder,
+            };
             appendedOffset = await AppendRoutedAsync(writer, entry, routing);
             appendedEntry = entry;
         }
@@ -1492,7 +1498,8 @@ internal sealed partial class BPlusLeafGrain(
                     delta: preparedDelta,
                     mode: preparedMode,
                     batch: LatticeAtomicBatchContext.EntryOf(key) ?? default,
-                    stampOriginal: stampOriginal);
+                    stampOriginal: stampOriginal,
+                    deleteUnder: deleteUnder);
             }
             beingLogged!.Dispose();
         }
@@ -2048,6 +2055,7 @@ internal sealed partial class BPlusLeafGrain(
                 IsMigrated = lww.IsMigrated,
                 Principal = principal,
                 StagedAs = isPrepared && atomicBatchDeltaMap?.ContainsKey(key) == true ? StagedAs(key) : null,
+                BuildsOnDelete = isPrepared && atomicBatchDeltaMap?.ContainsKey(key) == true ? DeleteUnderPrepare(key) : null,
             };
         }
 
@@ -2144,7 +2152,8 @@ internal sealed partial class BPlusLeafGrain(
                     delta: perEntryDelta,
                     mode: perEntryDelta is not null ? KindOfStagedChange(key) : LatticeMergeMode.LwwRegister,
                     batch: membership,
-                    stampOriginal: walEntries[i].PrepareStampOriginal);
+                    stampOriginal: walEntries[i].PrepareStampOriginal,
+                    deleteUnder: walEntries[i].BuildsOnDelete);
             }
 
             beingLogged!.Dispose();

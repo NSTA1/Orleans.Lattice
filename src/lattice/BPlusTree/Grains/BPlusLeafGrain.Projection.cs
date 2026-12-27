@@ -1671,7 +1671,8 @@ internal sealed partial class BPlusLeafGrain
             mode: mutation.ChangeKind,
             batch: (mutation.AtomicBatchSize, mutation.AtomicBatchIndex),
             stampOriginal: mutation.PrepareStampOriginal,
-            replayedFromShard: mutation.ShardIndex);
+            replayedFromShard: mutation.ShardIndex,
+            deleteUnder: mutation.BuildsOnDelete);
         NoteCarriedPrepareRead(mutation);
         AdvanceProjectionClock(mutation.Timestamp);
     }
@@ -1850,6 +1851,8 @@ internal sealed partial class BPlusLeafGrain
         // as its own (WalRecord.IsMerge, and IsMigrated where they came from another shard). The
         // record carries the migration marker, so the row ends up as the foreground stored it.
         StoreEntry(key, incoming);
+        if (_stampsBeforeEarlyCommits is not null && incoming.IsTombstone && Cache.TryPeekRow(key, out var row, out _) && row.IsTombstone)
+            _stampsBeforeEarlyCommits.Remove(key);
         // Rebuild the delta watermark with the committed row, not a fresh HLC
         // tick. Prepared rows never enter this seam before their terminal.
         PublishVersionAdvance(incoming.Timestamp);

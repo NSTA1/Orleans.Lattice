@@ -369,7 +369,9 @@ internal sealed class ChangeFeed(
                 // copy of the data. Skip them at the change-feed
                 // boundary so bootstrap consumers do not observe
                 // them either.
-                if (entry.Op == MutationKind.Tombstone)
+                // The same goes for a row that a batch's commit has left (issue
+                // #7031): the change itself comes with the batch's prepare.
+                if (entry.Op == MutationKind.Tombstone || entry.IsRowLeftByCommit)
                 {
                     continue;
                 }
