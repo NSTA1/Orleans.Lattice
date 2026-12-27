@@ -44,15 +44,24 @@ public partial class BPlusLeafGrainTests
     /// <summary>
     /// Changes, batches and range deletes of one counter in a random order. Deletes take their time to get into the log,
     /// and more batches than an opening holds back come in between. The leaf opens with what it held, also after an
-    /// opening that was cut short.
+    /// opening that was cut short, and from a snapshot, which can claim less than it holds: while a batch is open, or when
+    /// the leaf's position follows its own writes and another author's record holds it in one partition.
     /// </summary>
     [Test]
     public Task A_leaf_opens_with_the_counter_it_held_after_any_mix_of_changes_batches_and_deletes(
-        [Range(1, 40)] int seed, [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast, [Values] bool cutShort) => OneTurnAtATimeAsync(async () =>
+        [Range(1, 40)] int seed, [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast,
+        [Values("whole", "cut short", "from a snapshot", "from a snapshot, no list", "from a snapshot, position follows")] string opened) => OneTurnAtATimeAsync(async () =>
     {
         var random = new Random(seed);
-        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, rangeIn, readLast);
-        await it.OpenAsync();
+        var (snapshots, follows) = (opened.StartsWith("from"), opened.EndsWith("follows"));
+        var it = opened.EndsWith("no list")
+            ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, rangeIn, readLast) { Cap = 0 }
+            : new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, rangeIn, readLast);
+        if (follows)
+            it = await LeafThatFollowsItsWritesAsync(LatticeMergeMode.GCounter, rangeIn, readLast);
+        else
+            await it.OpenAsync();
+        Task SnapshotAsync() => follows ? it.Leaf.Grain.CaptureSnapshotAsync() : StoreSnapshotAsync(it);
         List<string> story = [];
         List<Task> calls = [];
         List<Guid> open = [];
@@ -66,7 +75,7 @@ public partial class BPlusLeafGrainTests
 
         for (var step = 0; step < 16; step++)
         {
-            switch (random.Next(7))
+            switch (random.Next(follows ? 10 : snapshots ? 8 : 7))
             {
                 case 0:
                     story.Add($"change {amount}");
@@ -99,6 +108,26 @@ public partial class BPlusLeafGrainTests
                     story.Add("65 others");
                     await it.GoOnAsync(65);
                     break;
+                case 7:
+                    await SnapshotAsync();
+                    story.Add("snapshot");
+                    break;
+                case 8:
+                    var partition = random.Next(2);
+                    WriteUnstampedByAnother(it, partition);
+                    story.Add($"another author in {partition}");
+                    break;
+                case 9:
+                    // It does not move while a batch is open or a call is under way.
+                    Land();
+                    await Task.WhenAll(calls);
+                    foreach (var batch in open)
+                        await it.CommitAsync(batch);
+                    open.Clear();
+                    await it.WriteAsync(DeferredWorkKey(random.Next(2), 30), 1);
+                    story.Add($"all commit, position moves: {await it.Leaf.Grain.TryAdvanceLiveCheckpointAsync()}");
+                    await SnapshotAsync();
+                    break;
             }
         }
 
@@ -109,7 +138,13 @@ public partial class BPlusLeafGrainTests
         var held = await it.ReadAsync(it.Key);
         it.Leaf.Crash();
 
-        await it.OpenCutShortAsync(cutShort ? random.Next(1, 30) : 0);
+        await it.OpenCutShortAsync(opened == "cut short" ? random.Next(1, 30) : 0);
+        if (snapshots)
+        {
+            await SnapshotAsync();
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+        }
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(held), string.Join(", ", story));
     });

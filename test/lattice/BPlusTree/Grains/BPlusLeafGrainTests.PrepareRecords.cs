@@ -14,7 +14,7 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 public partial class BPlusLeafGrainTests
 {
     /// <summary>Appends a leaf's own records to the partition logs its replays read.</summary>
-    private sealed class DeferredWorkWriter(GrowingWal[] wal, bool reportsOffsets, LatticeMergeMode mode = LatticeMergeMode.LwwRegister) : ICommitLogWriter
+    private class DeferredWorkWriter(GrowingWal[] wal, bool reportsOffsets, LatticeMergeMode mode = LatticeMergeMode.LwwRegister) : ICommitLogWriter
     {
         /// <summary>While set, an append lands and its reply waits.</summary>
         internal TaskCompletionSource? HoldReplies { get; set; }
@@ -56,6 +56,53 @@ public partial class BPlusLeafGrainTests
                 offsets[i] = Append(entries[i]);
             if (HoldReplies is { } hold)
                 await hold.Task;
+            return offsets;
+        }
+    }
+
+    /// <summary>
+    /// The same writer for a leaf whose read position follows its own writes, with what an append then reports
+    /// to it, as <c>WalFencedAppendDispatch</c> does it.
+    /// </summary>
+    private sealed class FencedDeferredWorkWriter(GrowingWal[] wal, bool reportsOffsets, LatticeMergeMode mode, LiveAdvanceRig rig)
+        : DeferredWorkWriter(wal, reportsOffsets, mode), IFencedCommitLogWriter
+    {
+        /// <summary>By partition, the highest offset another author has written there without a stamp.</summary>
+        internal long[] UnstampedByOthers { get; } = [.. wal.Select(static _ => -1L)];
+
+        public Task<long> AppendAsync(WalRecord entry, ILeafAppendFence fence, CancellationToken cancellationToken) =>
+            AppendAsync(entry, fence, WalRoutingStamp.None, cancellationToken);
+
+        public Task<IReadOnlyList<long>> AppendManyAsync(IReadOnlyList<WalRecord> entries, ILeafAppendFence fence, CancellationToken cancellationToken) =>
+            AppendManyAsync(entries, fence, WalRoutingStamp.None, cancellationToken);
+
+        public async Task<long> AppendAsync(WalRecord entry, ILeafAppendFence fence, WalRoutingStamp routing, CancellationToken cancellationToken)
+        {
+            var ticket = fence.BeginAppend(in routing);
+            try
+            {
+                var partition = WalPartitionHash.Compute(entry.Key, UnstampedByOthers.Length);
+                rig.ClaimHead = wal[partition].NewestOffset + 1;
+                var stamp = routing.ForcesUnstamped ? null : await fence.StampForAsync(rig.Shard, partition, cancellationToken);
+                var offset = await AppendAsync(entry, cancellationToken);
+                if (stamp is { } stamped)
+                    fence.OnStampedAppended(partition, UnstampedByOthers[partition], stamped);
+                else
+                    fence.OnUnstampedAppended(partition, offset);
+                fence.NoteOwnAppend(partition, in entry, offset);
+                return offset;
+            }
+            finally
+            {
+                fence.EndAppend(ticket);
+            }
+        }
+
+        public async Task<IReadOnlyList<long>> AppendManyAsync(IReadOnlyList<WalRecord> entries, ILeafAppendFence fence, WalRoutingStamp routing, CancellationToken cancellationToken)
+        {
+            var offsets = new long[entries.Count];
+            for (var i = 0; i < offsets.Length; i++)
+                offsets[i] = await AppendAsync(entries[i], fence, routing, cancellationToken);
             return offsets;
         }
     }

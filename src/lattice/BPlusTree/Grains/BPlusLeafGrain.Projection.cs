@@ -1645,6 +1645,14 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void ApplyPreparedSet(in LatticeMutation mutation)
     {
+        if (IsSettledChange(mutation))
+        {
+            NoteSettledChangeRead(mutation);
+            NoteCarriedPrepareRead(mutation);
+            AdvanceProjectionClock(mutation.Timestamp);
+            return;
+        }
+
         var incoming = new LwwValue<byte[]>
         {
             Value = mutation.IsTombstone ? null : mutation.Value,

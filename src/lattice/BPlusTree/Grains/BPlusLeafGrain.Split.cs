@@ -1652,6 +1652,7 @@ internal sealed partial class BPlusLeafGrain
             TerminalWitnesses = CollectTerminalWitnessesForSibling(splitKey),
             BatchesOpenElsewhere = BatchesOpenElsewhereFrom(splitKey),
             BatchesOpenAtBirth = BatchesOpenFrom(splitKey),
+            SettledChangesOfDeletedKeys = SettledChangesFrom(splitKey),
         };
 
         // What the sibling has a marker for or needs none for, so that no key is marked twice. In a resumed

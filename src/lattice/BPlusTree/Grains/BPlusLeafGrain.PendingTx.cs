@@ -578,6 +578,7 @@ internal sealed partial class BPlusLeafGrain
             // apply scope; treat as partition 0 to preserve the
             // pre-multi-partition clamp shape.
             var ambientPartition = LatticeApplyOffsetContext.CurrentPartition ?? 0;
+            NoteHighestPrepare(ambientPartition, offset);
             var offsets = _pendingTxOffsets ??= new Dictionary<(Guid, int), long>();
             var offsetKey = (transactionId, ambientPartition);
             if (offsets.TryGetValue(offsetKey, out var existingOffset))
@@ -1089,7 +1090,11 @@ internal sealed partial class BPlusLeafGrain
             bucket.Keys,
             key => preserveTimestamps || !IsMarkedLwwPrepare(transactionId, key, deltaBucket));
         foreach (var key in bucket.Keys)
+        {
             NoteBatchSettledKey(transactionId, key);
+            if (deltaBucket?.ContainsKey(key) == true)
+                NoteChangeSettled(transactionId, key);
+        }
         ForgetPrepareStampClassification(transactionId);
         (_recentlyTerminal ??= new HashSet<Guid>()).Add(transactionId);
         RecordTerminalLanded(transactionId);

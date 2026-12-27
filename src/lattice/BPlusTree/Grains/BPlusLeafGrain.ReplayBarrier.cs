@@ -851,6 +851,7 @@ internal sealed partial class BPlusLeafGrain
                 throw new OperationCanceledException("The activation was given up while this attempt ran.");
 
             _replayBarrierSatisfied = true;
+            _settledBySnapshot = null;
             _replayRangeWaitSpent = false;
             _replayWaitSpent = false;
             _replayWorkMayPassLimit = false;

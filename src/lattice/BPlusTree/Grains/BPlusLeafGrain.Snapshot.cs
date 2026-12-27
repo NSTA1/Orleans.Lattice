@@ -1991,6 +1991,7 @@ internal sealed partial class BPlusLeafGrain
             var carriedPreparesUpTo = CaptureCarriedPreparesUpTo();
             var batchesOpenElsewhere = CaptureBatchesOpenElsewhere();
             var stampsOfBatches = StampsOf(batchesOpenElsewhere);
+            var settledChanges = CaptureSettledChanges(perPartitionOffsets);
             var leafClock = state.State.Clock;
             var deletesUnknownUpTo = _deletesUnknownUpTo;
             var replayWorkHeld = _replayWorkAwaitingSnapshot?.ToArray();
@@ -2168,6 +2169,7 @@ internal sealed partial class BPlusLeafGrain
                 CarriedPreparesUpTo = carriedPreparesUpTo,
                 BatchesOpenElsewhere = batchesOpenElsewhere,
                 StampsOfBatchesOpenElsewhere = stampsOfBatches,
+                SettledChangesOfDeletedKeys = settledChanges,
                 LeafClock = leafClock,
             };
 
@@ -4781,6 +4783,7 @@ internal sealed partial class BPlusLeafGrain
         for (var p = 0; p < (blob.CarriedPreparesUpTo?.Length ?? 0); p++)
             RaiseCarriedPreparesUpTo(p, blob.CarriedPreparesUpTo![p]);
         AdoptBatchesOpenElsewhere(blob.BatchesOpenElsewhere, blob.StampsOfBatchesOpenElsewhere);
+        AdoptSettledChanges(blob.SettledChangesOfDeletedKeys);
 
         // Drop the cached XxHash128 hasher so the next contribution
         // allocates a fresh instance. Mirrors the rebuild seam in

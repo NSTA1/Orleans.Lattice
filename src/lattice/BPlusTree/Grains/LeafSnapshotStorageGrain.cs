@@ -991,11 +991,8 @@ internal sealed class LeafSnapshotStorageGrain(
             CopiesUnderRows = NewestStamps(existing.CopiesUnderRows, incoming.CopiesUnderRows),
             CarriedPreparesUpTo = HighestOffsets(existing.CarriedPreparesUpTo, incoming.CarriedPreparesUpTo),
             // Both sides': an entry too many changes nothing, one that is missing can lose a value.
-            BatchesOpenElsewhere = (existing.BatchesOpenElsewhere ?? []).Concat(incoming.BatchesOpenElsewhere ?? [])
-                .GroupBy(static open => open.Key, static open => open.Value)
-                .ToDictionary(static open => open.Key, static open => open.SelectMany(static batches => batches).Distinct().ToArray()) is { Count: > 0 } open
-                    ? open
-                    : null,
+            BatchesOpenElsewhere = BatchesOfBoth(existing.BatchesOpenElsewhere, incoming.BatchesOpenElsewhere),
+            SettledChangesOfDeletedKeys = BatchesOfBoth(existing.SettledChangesOfDeletedKeys, incoming.SettledChangesOfDeletedKeys),
             StampsOfBatchesOpenElsewhere = (existing.StampsOfBatchesOpenElsewhere ?? []).Union(incoming.StampsOfBatchesOpenElsewhere ?? []).ToArray() is { Length: > 0 } stamps
                 ? stamps
                 : null,
@@ -1011,6 +1008,13 @@ internal sealed class LeafSnapshotStorageGrain(
                 : null,
         };
     }
+
+    private static Dictionary<string, Guid[]>? BatchesOfBoth(Dictionary<string, Guid[]>? stored, Dictionary<string, Guid[]>? offered) =>
+        stored is null || offered is null
+            ? stored ?? offered
+            : stored.Concat(offered)
+                .GroupBy(static batches => batches.Key, static batches => batches.Value)
+                .ToDictionary(static batches => batches.Key, static batches => batches.SelectMany(static one => one).Distinct().ToArray());
 
     private static long[]? HighestOffsets(long[]? stored, long[]? offered)
     {

@@ -33,6 +33,12 @@ public partial class BPlusLeafGrainTests
             init => Leaf = new() { WritesLog = true, MergeMode = Leaf.MergeMode, Cap = value };
         }
 
+        /// <summary>The leaf's read position follows its own writes. Not with the settings that replace the leaf.</summary>
+        internal LiveAdvanceRig FollowedBy
+        {
+            init => Leaf = new(value) { WritesLog = true, MergeMode = Leaf.MergeMode };
+        }
+
         private readonly HashSet<Guid> _committed = [];
 
         /// <summary>The key both touch, in partition 1.</summary>
@@ -82,6 +88,7 @@ public partial class BPlusLeafGrainTests
 
         internal Task WriteAsync(string key, int amount) => (mode == LatticeMergeMode.LwwRegister, WritesInBatches) switch
         {
+            (false, false) when Leaf.Cuts is not null => Leaf.Grain.ApplyCrdtDeltaStampedAsync(key, mode, Change(amount), 0, LiveAdvanceRig.Routing),
             (true, false) => Leaf.Grain.SetAsync(key, [(byte)amount]),
             (true, true) => Leaf.Grain.SetManyAsync([new(key, [(byte)amount])]),
             (false, false) => Leaf.Grain.ApplyCrdtDeltaAsync(key, mode, Change(amount)),
@@ -99,7 +106,16 @@ public partial class BPlusLeafGrainTests
             }
 
             using var delta = LatticeDeltaContext.With(Change(amount));
-            await BPlusLeafGrainTests.PrepareAsync(Leaf.Grain, batch, "staged"u8.ToArray(), key ?? Key);
+            if (Leaf.Cuts is null)
+            {
+                await BPlusLeafGrainTests.PrepareAsync(Leaf.Grain, batch, "staged"u8.ToArray(), key ?? Key);
+                return;
+            }
+
+            LatticeTransactionContext.Set(batch);
+            using var prepared = LatticePreparedContext.BeginScope();
+            await Leaf.Grain.SetStampedAsync(key ?? Key, "staged"u8.ToArray(), 0, LiveAdvanceRig.Routing);
+            LatticeTransactionContext.Set(Guid.Empty);
         }
 
         internal void LogCommit(Guid batch)
@@ -132,7 +148,9 @@ public partial class BPlusLeafGrainTests
         }
 
         internal Task DeleteAsync() => range
-            ? Leaf.Grain.DeleteRangeAsync(RangeStart, Neighbour + "\0")
+            ? Leaf.Cuts is null
+                ? Leaf.Grain.DeleteRangeAsync(RangeStart, Neighbour + "\0")
+                : Leaf.Grain.DeleteRangeAndNextSiblingStampedAsync(RangeStart, Neighbour + "\0", null, LiveAdvanceRig.Routing)
             : Leaf.Grain.DeleteAsync(Key);
 
         /// <summary>Opens the leaf; the first opening ends at its <paramref name="cut"/>-th read of the log, if it has that many.</summary>

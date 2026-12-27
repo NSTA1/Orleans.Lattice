@@ -47,8 +47,10 @@ internal sealed partial class BPlusLeafGrain
         {
             // The writer stamps the tree's merge mode on its own copy of the record.
             var prepare = WalRecordConverter.FromWalRecord(entry);
+            var partition = OverrideHoldPartitionOf(entry, Math.Max(1, _options?.WalPartitions ?? 1));
+            NoteHighestPrepare(partition, offset);
             NotePrepareRecord(
-                OverrideHoldPartitionOf(entry, Math.Max(1, _options?.WalPartitions ?? 1)),
+                partition,
                 offset,
                 prepare.Delta is null ? prepare : prepare with { Mode = ResolveMergeMode() });
         }

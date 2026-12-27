@@ -178,8 +178,9 @@ internal sealed partial class BPlusLeafGrain
         if (_pendingTxDeltas?.TryGetValue(batch, out var deltas) == true && deltas.Remove(key))
         {
             SettleReplayWorkOfPrepare(batch, key);
-            // The batch's end may still bring the change once more.
+            // The batch's end may still bring the change once more, and a later opening its prepare.
             RecordTerminalWitness(batch, key);
+            NoteChangeSettled(batch, key);
         }
     }
 

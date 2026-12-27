@@ -253,7 +253,7 @@ public partial class BPlusLeafGrainTests
             for (var p = 0; p < Wal.Length; p++)
             {
                 factory.GetGrain<ILeafReplayCoordinatorGrain>($"{MaterialiserTreeId}/{p}").Returns(Wal[p].Coordinator);
-                if (Wal[p].ServesCut)
+                if (Wal[p].ServesCut || (Cuts is not null && WritesLog))
                     factory.GetGrain<IWalShardGrain>($"{MaterialiserTreeId}/{p}").Returns(Wal[p].Shard);
             }
 
@@ -275,7 +275,9 @@ public partial class BPlusLeafGrainTests
             services.AddSingleton(new LeafResidentWorkingSet(1L << 30));
             Cuts?.Register(services);
             if (WritesLog)
-                services.AddSingleton<ICommitLogWriter>(Writer = new DeferredWorkWriter(Wal, ReportsOffsets, MergeMode ?? LatticeMergeMode.LwwRegister) { ClusterId = ClusterId });
+                services.AddSingleton<ICommitLogWriter>(Writer = Cuts is null
+                    ? new DeferredWorkWriter(Wal, ReportsOffsets, MergeMode ?? LatticeMergeMode.LwwRegister) { ClusterId = ClusterId }
+                    : new FencedDeferredWorkWriter(Wal, ReportsOffsets, MergeMode ?? LatticeMergeMode.LwwRegister, Cuts) { ClusterId = ClusterId });
             if (Shapes is not null)
                 services.AddSingleton(Shapes);
             if (MergeMode is { } mode)

@@ -69,6 +69,12 @@ A snapshot says up to where the leaf has taken prepares in, and names the batche
 not hold yet (#7044). An opening that reads such a prepare again passes it over, unless the batch is named.
 Before, it asked how the batch had ended and added the change once more, above a delete that had removed it.
 
+Production says the same the other way round. `LeafSnapshotBlob.SettledChangesOfDeletedKeys` names the changes
+that are settled and not claimed, and only for keys that were deleted at some time. For any other key the row
+holds the change, and adding it again changes nothing. A name that is missing, as from an older build, brings
+the deleted amount back as before. In the model's form it would lose a change. A division passes the names on
+with the new leaf's birth.
+
 ## Variable mapping
 
 | Spec variable | Protocol role | Code counterpart |
@@ -83,7 +89,7 @@ Before, it asked how the batch had ended and added the change once more, above a
 | `below` | The newest delete below the counter's live row. | What `BPlusLeafGrain.NoteDeleteUnder` keeps, also in `LeafSnapshotBlob.DeletesUnderRows`. |
 | `under` | The same delete, while no change has named it. In the model only the next change names it. | `_unnamedDeletes` in `BPlusLeafGrain`, until `BPlusLeafGrain.NoteDeleteNamed`. |
 | `unsure` | Up to this stamp the leaf does not know which rows had been deleted. | `LeafSnapshotBlob.DeletesUnknownUpTo`. |
-| `snap` | The stored snapshot, with how far it claims to have read each kind of record. | `LeafSnapshotBlob`. |
+| `snap` | The stored snapshot, with how far it claims to have read each kind of record. | `LeafSnapshotBlob`; `taken` and `open` as `LeafSnapshotBlob.SettledChangesOfDeletedKeys`, see above. |
 | `wal`, `commits` | The log's records in their order, a prepare's second record included, and the commits of batches. | The WAL shard. |
 | `ended`, `reopens`, `snapshots`, `rereads` | Which call had ended before which began, and how often the leaf has opened again, stored a snapshot and read a record again. | Ghosts, with no production counterpart. |
 
@@ -109,7 +115,7 @@ Before, it asked how the batch had ended and added the change once more, above a
 | `Decide(i)` | The batch is decided, and its end is on its way to the leaf. A read shows its value already. | The mark in the batch's registry, which a read asks (`BPlusLeafGrain.ApplyTxTerminalAsync` comes later). | Yes: `BPlusLeafGrainTests.A_delete_removes_what_a_batch_had_committed_before_its_end_arrived`. |
 | `Commit(i)` | The batch's end arrives. Its change waits for a delete of its key and is added; its plain value keeps its stamp. Above a delete its prepare does not name, the row it leaves is logged. | `BPlusLeafGrain.AwaitDeletesUnderCommitAsync`, `BPlusLeafGrain.FoldPreparedCrdtDelta` and `BPlusLeafGrain.LogRowsLeftByCommitsAsync`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left`, `BPlusLeafGrainTests.A_commit_logs_its_row_only_above_a_delete_its_prepare_does_not_name` and `BPlusLeafGrainTests.A_change_that_lands_after_a_batch_of_changes_counts_beside_it`. |
 | `Reopen` | The leaf stops at any moment, and opens from its log. | `BPlusLeafGrain.ReplayWalSinceCheckpointAsync`, with `BPlusLeafGrain.ApplySet`, `BPlusLeafGrain.ApplyDeleteRange`, `BPlusLeafGrain.DropWhatWasDeletedUnder` and `BPlusLeafGrain.CancelPreparesSettledBefore`. For commits applied early `BPlusLeafGrain.WaitsForDeleteItDoesNotName` and `BPlusLeafGrain.NoteStampsBeforeEarlyCommit`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left`, `BPlusLeafGrainTests.Two_changes_count_in_either_order_in_the_log` and `BPlusLeafGrainTests.A_batch_that_commits_while_a_range_delete_is_being_logged_opens_with_its_change_alone`. |
-| `Snapshot(keyed, ranged, settled)` | A snapshot is stored. Its claim may lag. | `BPlusLeafGrain.CaptureSnapshotCoreAsync`, with `BPlusLeafGrain.CaptureDeletesUnderRows`. | Yes: `BPlusLeafGrainTests.A_deleted_change_stays_deleted_when_the_snapshot_claims_less_than_it_holds` and `BPlusLeafGrainTests.A_write_with_a_stamp_from_before_a_range_delete_reads_the_same_after_an_opening`. |
+| `Snapshot(keyed, ranged, settled)` | A snapshot is stored. Its claim may lag. | `BPlusLeafGrain.CaptureSnapshotCoreAsync`, with `BPlusLeafGrain.CaptureDeletesUnderRows` and `BPlusLeafGrain.CaptureSettledChanges`. | Yes: `BPlusLeafGrainTests.A_deleted_change_stays_deleted_when_the_snapshot_claims_less_than_it_holds`, `BPlusLeafGrainTests.A_deleted_change_of_a_batch_stays_deleted_when_only_the_deletes_partition_was_passed` and `BPlusLeafGrainTests.A_write_with_a_stamp_from_before_a_range_delete_reads_the_same_after_an_opening`. |
 | `Reread(i)` | The running leaf reads a record again that its rows have absorbed. | `BPlusLeafGrain.DriveStarvedCheckpointAsync`, with `BPlusLeafGrain.WasDeletedSince`. | Yes: `BPlusLeafGrainTests.A_deleted_change_a_running_leaf_reads_again_stays_deleted`. |
 | `Forget` | The leaf forgets a delete. | The end of the two minutes that `BPlusLeafGrain.RememberDelete` allows. | Yes: `BPlusLeafGrainTests.A_deleted_change_a_running_leaf_reads_again_stays_deleted`. |
 | `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock. | Not applicable: a modelling device with no production step. | Not applicable |
