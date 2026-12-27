@@ -157,7 +157,7 @@ leave it off until every leaf has captured at least once, and only then roll bac
 | [`CompactionLeafBatchSize`](#compactionleafbatchsize) | `int` | 64 | Yes |
 | [`CompactionShardTickInterval`](#compactionshardtickinterval) | `TimeSpan` | 500 milliseconds | Yes |
 | [`CompactionTriggerCooldown`](tombstone-compaction.md) | `TimeSpan` | 5 minutes | Yes |
-| [`ConsolidationDrainBatchSize`](#consolidationdrainbatchsize) | `int` | 1024 | Yes |
+| [`ConsolidationDrainBatchSize`](#consolidationdrainbatchsize) | `int` | 128 | Yes |
 | [`ConsolidationDrainLeavesPerPass`](#consolidationdrainleavesperpass) | `int` | 16 | Yes |
 | [`CursorIdleTtl`](#cursoridlettl) | `TimeSpan` | 48 hours | Yes |
 | [`DefaultLockLeaseDuration`](#defaultlockleaseduration) | `TimeSpan` | 30 seconds | Yes (global; read from the default options) |
@@ -504,7 +504,7 @@ For the worked-example trade-off table, the activation-pressure model, the relat
 
 ### `ConsolidationDrainBatchSize`
 
-Maximum number of donor entries the online shard consolidator accumulates into a single merge call to the survivor shard while it drains a donor (default: **1024 entries**). Larger values reduce per-call overhead; smaller values bound peak memory on the coordinator silo and the size of the Orleans grain message. The drain is idempotent under any chunking - re-running converges by CRDT last-writer-wins - so this is purely a cost knob and never a correctness input. The options validator rejects a value below `1`, because a fold that flushes no entries could never drain its donor.
+Maximum number of donor entries the online shard consolidator accumulates into a single merge call to the survivor shard while it drains a donor (default: **128 entries**; 1024 up to v10.6.0). Larger values reduce per-call overhead; smaller values bound peak memory on the coordinator silo and the size of the Orleans grain message. Each call has to answer within the Orleans response timeout (30 seconds by default), and the last step of a fold starts again from the donor's first row if one does not. So on very slow storage a large value can make a fold repeat that step for as long as storage stays slow, while the donor's keys are refused; lower the value further there ([#7158](https://github.com/NSTA1/Orleans.Lattice/issues/7158)). The drain is idempotent under any chunking - re-running converges by CRDT last-writer-wins - so this is purely a cost knob and never a correctness input. The options validator rejects a value below `1`, because a fold that flushes no entries could never drain its donor.
 
 This option can be changed freely at any time. The consolidator reads it at the start of each drain pass, so a new value applies from the next pass.
 

@@ -5222,14 +5222,17 @@ public class LatticeOptions
     /// <see cref="Orleans.Lattice.BPlusTree.IShardRootGrain.MergeManyAsync"/>
     /// call to the survivor shard during drain. Larger values reduce per-call
     /// overhead; smaller values bound peak memory on the coordinator silo and
-    /// the size of the Orleans grain message. The drain is idempotent under
+    /// the size of the Orleans grain message. Each call has to answer within the
+    /// grain-call timeout, and the last step of a merge starts again from its first
+    /// row if one does not, so on slow storage a smaller value lets a merge finish
+    /// that a larger one repeats without end. The drain is idempotent under
     /// any chunking - re-running converges via CRDT LWW - so this is purely a
     /// cost knob and never a correctness input.
     /// </summary>
     public int ConsolidationDrainBatchSize { get; set; } = DefaultConsolidationDrainBatchSize;
 
-    /// <summary>Default value for <see cref="ConsolidationDrainBatchSize"/> (1024 entries).</summary>
-    public const int DefaultConsolidationDrainBatchSize = 1024;
+    /// <summary>Default value for <see cref="ConsolidationDrainBatchSize"/> (128 entries).</summary>
+    public const int DefaultConsolidationDrainBatchSize = 128;
 
     /// <summary>
     /// Maximum number of donor leaves the online shard-consolidation
