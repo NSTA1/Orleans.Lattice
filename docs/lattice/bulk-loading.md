@@ -84,8 +84,7 @@ await tree.BulkLoadAsync(entries);
 
 It is a **one-shot initial-import primitive**: every shard must be empty when
 it is called. The call force-refreshes the tree's current physical routing first,
-so a resize, reshard, restore or alias swap that completed before the call is
-observed before entries are bucketed. It then fans out to every physical shard,
+and [follows keys that move](#keys-that-move-while-a-load-runs) after that. It then fans out to every physical shard,
 including shards this load has no entries for, and a shard that holds data rejects
 it with `InvalidOperationException` while the empty shards still load their share. A
 shard is empty while it holds no entry at all, live or deleted: a tree that has
@@ -170,9 +169,8 @@ load, or one driven from an external orchestrator that owns its own
 checkpointing - drive the chunks yourself through `ILattice.BulkAppendChunkAsync`,
 which runs the same per-shard right-edge append the streaming extension uses,
 but under an operation id you supply and can safely re-drive. Each chunk call also
-force-refreshes the tree's current physical routing before it buckets entries, so
-chunks follow a resize, reshard, restore or alias swap that completed before the
-call.
+force-refreshes the tree's current physical routing before it buckets entries, and
+[follows keys that move](#keys-that-move-while-a-load-runs) after that.
 
 | Method | Signature | Description |
 |--------|-----------|-------------|
@@ -221,6 +219,25 @@ as well as live keys (sampled fresh from the shards, never answered from the
 diagnostics cache, and refusing to begin while any shard could not be sampled),
 within-chunk order validation, and a server-acknowledged chunk index; see
 [Migrating from an External Store](external-store-migration.md#choosing-an-ingest-path).
+
+### Keys that move while a load runs
+
+A shard split or merge, a reshard, an online resize, or a restore that replaces the tree's copy can end while a
+load or append runs. This applies to all three: `BulkLoadAsync` with a list, the streaming extension, and `BulkAppendChunkAsync`.
+
+- The old shard, or the old copy of the tree, refuses keys that it no longer owns, before it stores anything of
+  that part.
+- The call then reads the current shard map and sends these keys to where they are now. It tries for up to
+  60 seconds, like every other write, and then fails with the refusal.
+- The streaming extension sends everything that follows straight to the new shards.
+- What the load had stored before a restore replaced the copy is gone, as every write before a restore is. Only
+  what follows goes to the restored copy, so begin such a load again.
+
+**Up to 10.6.0 such keys were stored on the old shard, confirmed, and could not be read**
+([#7153](https://github.com/NSTA1/Orleans.Lattice/issues/7153)). A streaming load lost every key of the moved
+part from the end of the move on. This needs every silo upgraded: a shard on a v10.6.0 silo refuses nothing.
+A caller on v10.6.0 does not follow the keys. It gets the refusal as an error, and nothing of that part is
+stored.
 
 ### Rows the append meets
 

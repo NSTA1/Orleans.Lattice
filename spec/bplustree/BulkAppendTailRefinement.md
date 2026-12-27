@@ -129,6 +129,12 @@ a small gap there (`OpenDivisionIsNotNamed`).
 
 ## Deliberate abstraction gaps
 
+- **Keys that move.** The model has one shard, and it keeps its keys. In production a split, merge, reshard or
+  resize can end between the caller's look at the shard map and its call (#7153). The shard then refuses the call before it
+  stores anything, and the caller sends the keys to where they are now. No step of a move runs between the steps of
+  an append, because both are serial turns of the shard. Tests check this, no model:
+  `BulkLoadBesideAMoveIntegrationTests`.
+  Production symbols: `ShardRootGrain.ThrowIfBulkKeysMoved`, `BulkParts.SendAsync`.
 - **A row on its way.** After the leaf has narrowed and before its rows are in the new leaf, a read of
   such a key finds nothing. If the append breaks off there, that lasts until the next operation of the
   shard completes the graft. The two properties about reads leave these rows out.

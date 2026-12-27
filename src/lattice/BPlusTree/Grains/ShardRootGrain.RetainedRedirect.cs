@@ -30,7 +30,11 @@ internal sealed partial class ShardRootGrain
     /// operation arrived via the logical alias. No-op for direct-physical
     /// access and internal maintenance.
     /// </summary>
-    private void ThrowIfRetainedRedirect()
+    private void ThrowIfRetainedRedirect() =>
+        ThrowIfRetainedRedirect(LatticeEventConstants.RoutedLogicalTreeIdRequestContextKey);
+
+    /// <param name="routedTreeKey">The request key that names the tree a call is for.</param>
+    private void ThrowIfRetainedRedirect(string routedTreeKey)
     {
         if (state.State.RetainedRedirect is null && state.State.AdditionalRetainedRedirects is null)
             return;
@@ -45,7 +49,7 @@ internal sealed partial class ShardRootGrain
         //     logical name, i.e. the tree was never aliased) -> redirect
         //   - anything else (e.g. the retained tree's own distinct physical
         //     id, used by revert / diagnostics) -> keep reading the snapshot.
-        if (RequestContext.Get(LatticeEventConstants.RoutedLogicalTreeIdRequestContextKey) is not string routedLogical)
+        if (RequestContext.Get(routedTreeKey) is not string routedLogical)
             return;
 
         var rr = state.State.AdditionalRetainedRedirects?.GetValueOrDefault(routedLogical)

@@ -81,7 +81,37 @@ public sealed class BulkLoadBesideAMoveIntegrationTests
     private static List<KeyValuePair<string, byte[]>> Entries(int from, int count, byte value = 1) =>
         [.. Enumerable.Range(from, count).Select(i => KeyValuePair.Create(Key(i), new[] { value }))];
 
-    private static async Task AssertHoldsAsync(ILattice tree, int count, byte value = 1)
+    /// <summary>What the tree holds, now and after all its leaves have opened again, and whether each leaf keeps to its range.</summary>
+    private async Task AssertHoldsAsync(ILattice tree, int count, byte value = 1)
+    {
+        await AssertReadsAsync(tree, count, value);
+        await AssertRangesAsync(tree);
+        await _cluster.Client.GetGrain<IManagementGrain>(0).ForceActivationCollection(TimeSpan.Zero);
+        await AssertReadsAsync(tree, count, value);
+    }
+
+    private async Task AssertRangesAsync(ILattice tree)
+    {
+        var (copy, map) = await tree.GetRoutingAsync(forceRefresh: true);
+        foreach (var shard in map.GetPhysicalShardIndices())
+        {
+            string? begins = null;
+            for (var next = await _cluster.Client.GetGrain<IShardRootGrain>($"{copy}/{shard}").GetLeftmostLeafIdAsync(); next is { } id;)
+            {
+                var leaf = _cluster.Client.GetGrain<IBPlusLeafGrain>(id);
+                var link = await leaf.GetKeyRangeAndNextSiblingAsync();
+                var range = link.KeyRange;
+                Assert.That(range.LowKeyInclusive, Is.EqualTo(begins), "a leaf begins where the one before it ends");
+                Assert.That(
+                    await leaf.GetKeysAsync(),
+                    Has.All.Matches<string>(key => string.CompareOrdinal(key, range.LowKeyInclusive) >= 0
+                        && (range.HighKeyExclusive is null || string.CompareOrdinal(key, range.HighKeyExclusive) < 0)));
+                (begins, next) = (range.HighKeyExclusive, link.NextSibling);
+            }
+        }
+    }
+
+    private static async Task AssertReadsAsync(ILattice tree, int count, byte value)
     {
         List<string> expected = [.. Enumerable.Range(0, count).Select(Key)], missing = [], scanned = [];
         foreach (var key in expected)
@@ -165,6 +195,116 @@ public sealed class BulkLoadBesideAMoveIntegrationTests
 
         await AssertHoldsAsync(tree, 100, value: 1);
     }
+    [Test]
+    public async Task A_streaming_load_follows_its_keys([Values] Move move, [Values(30, 200)] int movesAt)
+    {
+        const int count = 400;
+        var (id, tree) = await CreateAsync(move);
+
+        await tree.BulkLoadAsync(StreamAsync(), _cluster.Client, chunkSize: 25);
+
+        await AssertHoldsAsync(tree, count);
+
+        async IAsyncEnumerable<KeyValuePair<string, byte[]>> StreamAsync()
+        {
+            foreach (var entry in Entries(0, count))
+            {
+                if (entry.Key == Key(movesAt))
+                    await MoveAsync(move, id, tree);
+                yield return entry;
+            }
+        }
+    }
+
+    /// <summary>The move ends when the call has read the map and none of the shards has got its part.</summary>
+    [Test]
+    public async Task An_append_follows_its_keys([Values] Move move, [Values] bool intoRows)
+    {
+        var (id, tree) = await CreateAsync(move);
+        if (intoRows)
+            await tree.BulkAppendChunkAsync("before", Entries(0, 100));
+        BeforeBulkCall.Once(id, () => MoveAsync(move, id, tree));
+
+        await tree.BulkAppendChunkAsync("chunk", Entries(100, 100));
+        if (!intoRows)
+            await tree.BulkAppendChunkAsync("before", Entries(0, 100));
+
+        await AssertHoldsAsync(tree, 200);
+    }
+
+    [Test]
+    public async Task A_load_of_a_list_follows_its_keys([Values(Move.None, Move.Grow, Move.Shrink)] Move move)
+    {
+        var (id, tree) = await CreateAsync(move);
+        BeforeBulkCall.Once(id, () => MoveAsync(move, id, tree));
+
+        await tree.BulkLoadAsync(Entries(0, 200));
+
+        await AssertHoldsAsync(tree, 200);
+    }
+
+    public enum Swap { UndoneResize, Cutover }
+
+    /// <summary>
+    /// The tree goes back to its old copy, or on to a restored one, while the load runs. The copy it leaves is kept, and
+    /// refuses only calls that name the tree. What is confirmed after that is in the copy the tree has now.
+    /// </summary>
+    [Test]
+    public async Task What_is_loaded_after_a_swap_of_copies_is_in_the_live_one([Values] Swap swap, [Values] bool streaming)
+    {
+        const int count = 300, swapsAt = 100;
+        var (id, tree) = await CreateAsync(Move.None);
+        await tree.BulkAppendChunkAsync("before", Entries(0, swapsAt / 2));
+        if (swap == Swap.UndoneResize)
+            await MoveAsync(Move.Resize, id, tree);
+        if (streaming)
+        {
+            await tree.BulkLoadAsync(StreamAsync(), _cluster.Client, chunkSize: 25);
+        }
+        else
+        {
+            BeforeBulkCall.Once((await tree.GetRoutingAsync(forceRefresh: true)).PhysicalTreeId, () => SwapAsync(swap, id, tree));
+            await tree.BulkAppendChunkAsync("chunk", Entries(swapsAt, count - swapsAt));
+        }
+
+        List<string> missing = [];
+        foreach (var (key, _) in Entries(swapsAt, count - swapsAt))
+        {
+            if (await tree.GetAsync(key) is null)
+                missing.Add(key);
+        }
+
+        Assert.That(missing, Is.Empty);
+        await AssertRangesAsync(tree);
+
+        async IAsyncEnumerable<KeyValuePair<string, byte[]>> StreamAsync()
+        {
+            foreach (var entry in Entries(swapsAt / 2, count - swapsAt / 2))
+            {
+                if (entry.Key == Key(swapsAt))
+                    await SwapAsync(swap, id, tree);
+                yield return entry;
+            }
+        }
+    }
+
+    private async Task SwapAsync(Swap swap, string id, ILattice tree)
+    {
+        if (swap == Swap.UndoneResize)
+        {
+            await tree.UndoResizeAsync();
+            return;
+        }
+
+        // As a restore does it: the copy that is replaced redirects the tree's calls, then the name moves.
+        var registry = _cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
+        var (copy, map) = await tree.GetRoutingAsync(forceRefresh: true);
+        var restored = $"{id}-restored";
+        await registry.RegisterAsync(restored, new TreeRegistryEntry { ShardCount = 2, MaxLeafKeys = Leaf, DerivedFrom = id });
+        await AliasCutoverShardMaps.ArmRedirectsAsync(_cluster.Client, copy, map, restored, id, "restore", CancellationToken.None);
+        await registry.SetAliasAsync(id, restored);
+    }
+
     private sealed class SiloConfigurator : ISiloConfigurator
     {
         public void Configure(ISiloBuilder siloBuilder)
@@ -175,10 +315,15 @@ public sealed class BulkLoadBesideAMoveIntegrationTests
         }
     }
 
-    /// <summary>Stands before the bulk calls to the shards.</summary>
+    /// <summary>Holds the bulk calls to the shards of one tree, before they are sent, until what was asked for has run, once.</summary>
     private sealed class BeforeBulkCall : IOutgoingGrainCallFilter
     {
-        internal static void Reset() => _failing = null;
+        private static string? _tree;
+        private static Lazy<Task>? _run;
+
+        internal static void Once(string tree, Func<Task> run) => (_run, _tree) = (new(() => Task.Run(run)), tree);
+
+        internal static void Reset() => (_tree, _run, _failing) = (null, null, null);
 
         private static string? _failing;
 
@@ -191,6 +336,13 @@ public sealed class BulkLoadBesideAMoveIntegrationTests
             {
                 _failing = null;
                 throw new IOException("the call was lost");
+            }
+
+            if (_tree is { } tree && _run is { } run
+                && context.InterfaceMethod?.Name is nameof(IShardRootGrain.BulkLoadAsync) or nameof(IShardRootGrain.BulkAppendAsync)
+                && context.TargetId.Key.ToString()!.StartsWith(tree + "/", StringComparison.Ordinal))
+            {
+                await run.Value;
             }
 
             await context.Invoke();

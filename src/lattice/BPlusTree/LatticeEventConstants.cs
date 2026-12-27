@@ -664,6 +664,15 @@ public static class LatticeEventConstants
     internal const string RoutedPhysicalTreeIdRequestContextKey = "ol.rpt";
 
     /// <summary>
+    /// Orleans <c>RequestContext</c> key that names the tree a bulk load or append is for (issue #7153). A copy of the
+    /// tree that was replaced and is kept refuses such a call, as it refuses one with
+    /// <see cref="RoutedLogicalTreeIdRequestContextKey"/>. That key does not fit here: a shard asks a call that has it for
+    /// the tree's incarnation as well, which a streaming load does not know. It can only lead to a refusal, so it is not
+    /// a capability.
+    /// </summary>
+    internal const string BulkTreeIdRequestContextKey = "ol.blt";
+
+    /// <summary>
     /// Orleans <c>RequestContext</c> key carrying the registry lineage (a boxed
     /// <see cref="Guid"/>) of the incarnation a <c>LatticeGrain</c> activation
     /// routed an operation under (issue #6903). Stamped beside

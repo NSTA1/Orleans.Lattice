@@ -28,11 +28,10 @@ internal sealed partial class LatticeGrain
             effectiveEntries = await InterceptEntriesAsync(
                 LatticeOperation.BulkLoad, list, atomic: false, cancellationToken);
         }
-        // Forced, once per call (#4206): a shard root's bulk-load path checks no slot
-        // ownership, so a map cached before a reshard would graft keys onto a shard
-        // the live map no longer routes them to, and a cached alias onto a retired
-        // physical tree; nothing on this path would ever invalidate either.
-        var (physicalTreeId, shardMap) = await GetRoutingAsync(forceRefresh: true, cancellationToken);
+        // Forced, once per call (#4206), so that a map or alias cached before a reshard
+        // or resize does not cost a refusal. BulkParts follows what moves after this.
+        var routing = await GetRoutingAsync(forceRefresh: true, cancellationToken);
+        var shardMap = routing.Map;
         cancellationToken.ThrowIfCancellationRequested();
         var physicalShards = shardMap.GetPhysicalShardIndices();
         var operationId = Guid.NewGuid().ToString("N");
@@ -58,30 +57,13 @@ internal sealed partial class LatticeGrain
         // Per the contract on `ILattice.BulkLoadAsync`, "Throws
         // InvalidOperationException if any shard already contains data".
         //
-        // Per-shard buckets are sorted up-front. Each shard's RPC is
+        // Each shard's RPC is
         // wrapped in its own ShardActivationRetry envelope so a single
         // shard's seed-timeout only retries that shard, not every
         // sibling. The shard-side `operationId` deduplication keeps the
         // per-shard retry idempotent.
-        foreach (var (_, bucket) in shardBuckets)
-        {
-            if (bucket.Count > 0)
-                bucket.Sort((a, b) => string.Compare(a.Key, b.Key, StringComparison.Ordinal));
-        }
-
-        var tasks = new List<Task>(shardBuckets.Count);
-        foreach (var (shardIdx, bucket) in shardBuckets)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var shard = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{shardIdx}");
-            var capturedShardIdx = shardIdx;
-            var capturedBucket = bucket;
-            tasks.Add(ShardActivationRetry.RunAsync(
-                () => shard.BulkLoadAsync(BulkPartId.For(operationId, capturedShardIdx, capturedBucket), capturedBucket),
-                cancellationToken));
-        }
-
-        await Task.WhenAll(tasks);
+        await BulkParts.SendAsync(
+            this, TreeId, grainFactory, routing, operationId, [.. shardBuckets.Select(static bucket => (bucket.Key, bucket.Value))], intoEmpty: true, cancellationToken);
     }
 
     public async Task<int> BulkAppendChunkAsync(
@@ -115,8 +97,8 @@ internal sealed partial class LatticeGrain
             return 0;
 
         // Forced, once per chunk call rather than per entry (#4206), for the reason
-        // BulkLoadAsync gives: the shard-side graft checks no slot ownership.
-        var (physicalTreeId, shardMap) = await GetRoutingAsync(forceRefresh: true, cancellationToken);
+        // BulkLoadAsync gives.
+        var routing = await GetRoutingAsync(forceRefresh: true, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
 
         // Partition this chunk across physical shards. Only shards that actually
@@ -127,10 +109,10 @@ internal sealed partial class LatticeGrain
         // fan-out helper indexes buckets by that index directly instead of
         // hashing it once per entry, and gives each bucket a shard-fair
         // capacity rather than growing it from empty.
-        var physicalShards = shardMap.GetPhysicalShardIndices();
+        var physicalShards = routing.Map.GetPhysicalShardIndices();
         var shardBuckets = ShardFanout.BucketEntries(
             effectiveEntries,
-            shardMap,
+            routing.Map,
             physicalShards,
             ShardFanout.BucketCapacity(effectiveEntries.Count, physicalShards.Count));
 
@@ -140,20 +122,11 @@ internal sealed partial class LatticeGrain
         // dedup short-circuits. Each shard's RPC is wrapped in its own
         // ShardActivationRetry envelope so a single shard's seed timeout retries
         // only that shard, not its siblings.
-        var tasks = new List<Task>(shardBuckets.Count);
+        var parts = new List<(int, List<KeyValuePair<string, byte[]>>)>(shardBuckets.Count);
         foreach (var (shardIdx, bucket) in shardBuckets)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            bucket.Sort(static (a, b) => string.Compare(a.Key, b.Key, StringComparison.Ordinal));
-            var shard = grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{shardIdx}");
-            var capturedShardIdx = shardIdx;
-            var capturedBucket = bucket;
-            tasks.Add(ShardActivationRetry.RunAsync(
-                () => shard.BulkAppendAsync(BulkPartId.For(operationId, capturedShardIdx, capturedBucket), capturedBucket),
-                cancellationToken));
-        }
+            parts.Add((shardIdx, bucket));
 
-        await Task.WhenAll(tasks);
+        await BulkParts.SendAsync(this, TreeId, grainFactory, routing, operationId, parts, intoEmpty: false, cancellationToken);
         return effectiveEntries.Count;
     }
 

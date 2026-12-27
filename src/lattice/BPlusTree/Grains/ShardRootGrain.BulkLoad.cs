@@ -1008,10 +1008,14 @@ internal sealed partial class ShardRootGrain
     /// as every other write does (issue #7153). Call before anything is stored. No step of a move runs between the steps
     /// of a bulk call, so what holds here holds until its end.
     /// </summary>
+    /// <remarks>
+    /// The write fence of a restore across regions is not asked for, as it never was for a bulk call
+    /// (<see cref="ThrowIfWriteFenced"/>).
+    /// </remarks>
     private void ThrowIfBulkKeysMoved<T>(List<T> entries, Func<T, string> keyOf)
     {
         ThrowIfTreeRejecting();
-        ThrowIfRetainedRedirect();
+        ThrowIfRetainedRedirect(LatticeEventConstants.BulkTreeIdRequestContextKey);
         if (state.State.SplitInProgress is null && state.State.MovedAwaySlots.Count == 0)
             return;
 

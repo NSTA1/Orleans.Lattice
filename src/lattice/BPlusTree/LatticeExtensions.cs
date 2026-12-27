@@ -424,11 +424,13 @@ public static class LatticeExtensions
     /// stream preserves the relative order within each partition.
     /// </para>
     /// <para>
-    /// Routing is resolved up front, once, via
+    /// Routing is resolved up front via
     /// <see cref="ILattice.GetRoutingAsync(bool, CancellationToken)"/> with a forced
     /// refresh, so entries are correctly partitioned by the tree's persisted
     /// <see cref="ShardMap"/> - including non-default maps produced by adaptive
-    /// shard splits, and a reshard or alias swap since the tree last routed.
+    /// shard splits, and a reshard or alias swap since the tree last routed. When keys
+    /// move while the load runs, their old shard refuses them, and the load sends them,
+    /// and all that follow, to where they are now.
     /// </para>
     /// </summary>
     /// <param name="lattice">The tree to load into.</param>
@@ -448,93 +450,97 @@ public static class LatticeExtensions
         ArgumentNullException.ThrowIfNull(grainFactory);
         cancellationToken.ThrowIfCancellationRequested();
 
-        // Forced, once per load (#4206): the shard-root bulk-append path checks no
-        // slot ownership, so routing the tree's stateless worker cached before a
-        // reshard or alias swap would append keys to shards the live map no longer
-        // routes them to, where no read would find them.
+        // Forced (#4206), so that a map or alias the tree's stateless worker cached before
+        // a reshard or resize does not cost a refusal.
         var routing = await lattice.GetRoutingAsync(forceRefresh: true, cancellationToken);
-        var physicalTreeId = routing.PhysicalTreeId;
-        var shardMap = routing.Map;
-        var physicalShards = shardMap.GetPhysicalShardIndices();
 
         // One slot object per physical shard, holding everything the flush loop
-        // needs: the pending buffer, the previous flush's task, the chunk
-        // counter, and the cached grain proxy. The prior form kept those four
-        // fields in four parallel Dictionary<int, ...> maps keyed by the same
-        // physical shard index, so a single buffered entry hashed that index
-        // once and a single chunk flush hashed it six more times. The index
+        // needs: the pending buffer and the previous flush's task. The index
         // lives in a tiny dense domain (one entry per shard root, typically
-        // 1-16), so a shard-indexed array answers the same question with an
-        // array read and the hashing disappears entirely; a hand-built map
+        // 1-16), so a shard-indexed array answers the lookup with an
+        // array read; a hand-built map
         // carrying a negative or pathologically large physical index still
-        // falls back to a hash map inside ShardSlots. Proxies are cached once
-        // so repeated chunk flushes don't rebuild grain keys or re-hit the
-        // grain factory's lookup table.
-        var slots = new ShardSlots<BulkLoadShardSlot>(physicalShards);
+        // falls back to a hash map inside ShardSlots.
+        var slots = CreateSlots();
         var batchId = Guid.NewGuid().ToString("N");
-        foreach (var idx in physicalShards)
-        {
-            slots.Set(idx, new BulkLoadShardSlot(
-                new List<KeyValuePair<string, byte[]>>(chunkSize),
-                grainFactory.GetGrain<IShardRootGrain>($"{physicalTreeId}/{idx}")));
-        }
+        var chunks = 0;
 
         await foreach (var entry in sortedEntries.WithCancellation(cancellationToken))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var shardIdx = shardMap.Resolve(entry.Key);
+            var shardIdx = routing.Map.Resolve(entry.Key);
             var slot = slots.Get(shardIdx)!;
-            var buffer = slot.Buffer;
-            buffer.Add(entry);
+            slot.Buffer.Add(entry);
 
-            if (buffer.Count >= chunkSize)
+            if (slot.Buffer.Count >= chunkSize)
             {
                 // Wait for the previous flush to this shard to complete (preserves ordering).
-                await slot.InFlight;
-
-                var opId = $"{batchId}-{shardIdx}-{slot.ChunkCounter++}";
-                slot.InFlight = slot.Shard.BulkAppendAsync(opId, buffer);
-                slot.Buffer = new List<KeyValuePair<string, byte[]>>(chunkSize);
+                var taken = await slot.InFlight;
+                if (!ReferenceEquals(taken, routing))
+                    await FollowAsync(taken);
+                else
+                    Flush(shardIdx, slot);
             }
         }
 
         // Flush remaining buffers.
-        var finalTasks = new List<Task>(slots.Count);
-        foreach (var (idx, slot) in slots)
+        foreach (var (shardIdx, slot) in slots)
         {
+            // Wait for previous in-flight for this shard, then flush.
+            await slot.InFlight;
             if (slot.Buffer.Count > 0)
-            {
-                // Wait for previous in-flight for this shard, then flush.
-                await slot.InFlight;
-                var opId = $"{batchId}-{idx}-{slot.ChunkCounter++}";
-                finalTasks.Add(slot.Shard.BulkAppendAsync(opId, slot.Buffer));
-            }
-            else
-            {
-                finalTasks.Add(slot.InFlight);
-            }
+                Flush(shardIdx, slot);
         }
 
-        await Task.WhenAll(finalTasks);
+        await FlushedAsync();
+
+        ShardSlots<BulkLoadShardSlot> CreateSlots()
+        {
+            var shards = routing.Map.GetPhysicalShardIndices();
+            var created = new ShardSlots<BulkLoadShardSlot>(shards);
+            foreach (var idx in shards)
+                created.Set(idx, new BulkLoadShardSlot(new List<KeyValuePair<string, byte[]>>(chunkSize), Task.FromResult(routing)));
+            return created;
+        }
+
+        void Flush(int shardIdx, BulkLoadShardSlot slot)
+        {
+            slot.InFlight = BulkParts.SendAsync(
+                lattice, lattice.GetPrimaryKeyString(), grainFactory, routing, $"{batchId}-{chunks++}", [(shardIdx, slot.Buffer)], intoEmpty: false, cancellationToken);
+            slot.Buffer = new List<KeyValuePair<string, byte[]>>(chunkSize);
+        }
+
+        async Task FlushedAsync()
+        {
+            foreach (var (_, slot) in slots)
+                await slot.InFlight;
+        }
+
+        // Keys have moved, so what is buffered is sorted again (issue #7153).
+        async Task FollowAsync(RoutingInfo fresh)
+        {
+            await FlushedAsync();
+            var before = slots;
+            routing = fresh;
+            slots = CreateSlots();
+            foreach (var (_, slot) in before)
+            {
+                foreach (var entry in slot.Buffer)
+                    slots.Get(routing.Map.Resolve(entry.Key))!.Buffer.Add(entry);
+            }
+        }
     }
 
     /// <summary>
     /// The per-physical-shard state a streaming bulk load carries: the pending
-    /// chunk buffer, the previous chunk's in-flight flush, the chunk counter
-    /// that makes each flush's operation id unique and replay-safe, and the
-    /// cached shard grain proxy.
+    /// chunk buffer and the previous chunk's in-flight flush, which returns the
+    /// routing its keys were stored under.
     /// </summary>
-    private sealed class BulkLoadShardSlot(
-        List<KeyValuePair<string, byte[]>> buffer,
-        IShardRootGrain shard)
+    private sealed class BulkLoadShardSlot(List<KeyValuePair<string, byte[]>> buffer, Task<RoutingInfo> inFlight)
     {
         internal List<KeyValuePair<string, byte[]>> Buffer { get; set; } = buffer;
 
-        internal Task InFlight { get; set; } = Task.CompletedTask;
-
-        internal int ChunkCounter { get; set; }
-
-        internal IShardRootGrain Shard { get; } = shard;
+        internal Task<RoutingInfo> InFlight { get; set; } = inFlight;
     }
 
     /// <summary>
