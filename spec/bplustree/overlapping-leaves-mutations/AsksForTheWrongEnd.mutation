@@ -5,7 +5,7 @@ CLASS: Invariant
 SUMMARY: of a next leaf without keys, its beginning counts
 
 --- FIND
-NextBegins == IF kind = "sound" \/ taken THEN
+NextBegins == IF kind = "sound" \/ taken THEN "high" ELSE "right"
 --- REPLACE
-NextBegins == IF kind = "sound" \/ taken \/ twin THEN \* MUTATION
+NextBegins == IF kind = "sound" \/ taken \/ twin THEN "high" ELSE "right" \* MUTATION
 --- END
