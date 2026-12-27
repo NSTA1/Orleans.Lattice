@@ -1,0 +1,13 @@
+# Pairs with ConfirmedValueStays.
+MODULE: EndIsDroppedWithoutAWitness
+TARGET: ConfirmedValueStays
+CLASS: Invariant
+SUMMARY: an end that is sent again counts as settled without a stored witness
+PERTURBS: DeliverDropped
+
+--- FIND
+    /\ row.settled
+    /\ told' = TRUE
+--- REPLACE
+    /\ told' = TRUE
+--- END

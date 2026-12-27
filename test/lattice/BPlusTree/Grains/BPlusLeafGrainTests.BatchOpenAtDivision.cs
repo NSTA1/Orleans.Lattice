@@ -121,6 +121,51 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// The new leaf has the committed value from the prepare in the log, and stops before it has logged it. The commit is
+    /// not confirmed then. Once the prepare is trimmed only the leaf's row can say that a value is missing, so what it stored must
+    /// not say that the batch has ended here. A read waits, and the end that is sent again brings the value.
+    /// </summary>
+    [Test]
+    public async Task New_leaf_waits_for_a_committed_value_that_it_has_not_logged(
+        [Values("reads the commit", "append fails", "append fails, sent again")] string story, [Values] bool stamped)
+    {
+        var (pair, batch) = await DividedBesideABatchInTheLogAsync(stamped);
+        pair.Born.Registry.GetStatusAsync(batch).Returns(TxStatus.Committed);
+        if (story == "reads the commit")
+            pair.Born.Wal[0].GrowTo(pair.Born.Wal[0].NewestOffset + 1, _ => BuildTerminal(batch, committed: true));
+        await pair.ReopenBornAsync();
+        Task EndAsync() => pair.Born.Grain.ApplyTxTerminalAsync(
+            batch, committed: true, new Dictionary<string, byte[]> { ["m06"] = DeferredWorkValue("saga") });
+        if (story != "reads the commit")
+        {
+            pair.Born.Writer!.HoldAppends = new();
+            pair.Born.Writer.HoldAppends.SetException(new TimeoutException("not appended"));
+            await Assert.ThatAsync(EndAsync, Throws.InstanceOf<TimeoutException>());
+            pair.Born.Writer.HoldAppends = null;
+        }
+
+        Assert.That(await pair.Born.Grain.GetAsync("m06"), Is.EqualTo(DeferredWorkValue("saga")), "precondition: the leaf has the value");
+        if (story.EndsWith("sent again"))
+            await EndAsync();
+
+        await pair.Born.Grain.SetPrevSiblingAsync(GrainId.Create("leaf", Guid.NewGuid().ToString("N")));
+        Assert.That(pair.Born.Row.BatchesOpenAtBirth, story.EndsWith("sent again") ? Is.Null : Is.Not.Null, "what the row stores");
+        pair.TrimTo(pair.BirthPins);
+        await pair.ReopenBornAsync();
+        if (!story.EndsWith("sent again"))
+        {
+            await Assert.ThatAsync(() => pair.Born.Grain.GetAsync("m06"), Throws.InstanceOf<StaleShardRoutingException>());
+            await EndAsync();
+        }
+
+        for (var restart = 0; restart < 2; restart++)
+        {
+            Assert.That(await pair.Born.Grain.GetAsync("m06"), Is.EqualTo(DeferredWorkValue("saga")));
+            await pair.ReopenBornAsync();
+        }
+    }
+
+    /// <summary>
     /// What it costs: a new leaf logs the value of such a batch once at its end, whether or not it has restarted. Only one that
     /// has read the commit in the log as well, from a batch without original stamps, logs it twice.
     /// </summary>
@@ -169,12 +214,21 @@ public partial class BPlusLeafGrainTests
     /// The batch's prepare is in the log below the new leaf's birth. The old leaf has read past it, because it keeps the
     /// prepare in its row.
     /// </summary>
-    private static async Task<(DividingPair Leaves, Guid Batch)> DividedBesideABatchInTheLogAsync()
+    private static async Task<(DividingPair Leaves, Guid Batch)> DividedBesideABatchInTheLogAsync(bool stamped = false)
     {
         var pair = new DividingPair();
+        if (stamped)
+            pair.Donor.EditRow(static row => row.ShardIndex = 0);
         await pair.WriteAsync();
         var batch = Guid.NewGuid();
-        await PrepareAsync(pair.Donor.Grain, batch, "m06");
+        using (LatticeOriginalPrepareStampContext.WithoutPreparedRoute())
+        {
+            if (stamped)
+                LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
+            await PrepareAsync(pair.Donor.Grain, batch, "m06");
+        }
+
+        Assert.That(pair.Donor.Writer!.Appended[^1].PrepareStampOriginal, Is.EqualTo(stamped), "precondition: the prepare says so");
         var partition = WalPartitionHash.Compute("m06", DeferredWorkPartitions);
         var prepare = pair.Donor.Wal[partition].NewestOffset;
         await pair.Donor.RestartAsync(cleanly: true);

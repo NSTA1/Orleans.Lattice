@@ -109,4 +109,127 @@ public partial class BPlusLeafGrainTests
             await CheckAsync(way + ", all ends again");
         }
     }
+    /// <summary>
+    /// The same for a leaf that was born while a batch was open, whose prepare is trimmed at some point (issue #7091). Once the
+    /// batch is committed and its end has not come, a read may be refused. It may never be answered without the change.
+    /// </summary>
+    [Test]
+    public async Task A_counter_holds_what_a_batch_added_that_was_open_at_the_leafs_birth_in_any_order_of_events(
+        [Range(1, 24)] int seed, [Values] bool undeclared, [Values] bool rarely)
+    {
+        var random = new Random(seed * 7919);
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, seed % 2) { Undeclared = undeclared, WritesRowRarely = rarely };
+        await it.OpenAsync();
+        it.Leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        var (batch, change) = (Guid.NewGuid(), await StageAsync(it, 1));
+        await PrepareAsync(it, batch, change);
+        var wal = it.Leaf.Wal[WalPartitionHash.Compute(it.Key, it.Leaf.Wal.Length)];
+        var prepare = wal.NewestOffset;
+        it.Leaf.EditRow(row => (row.BatchesOpenAtBirth, row.LogEndsAtBirth) = ([new(it.Key, batch, null)], [.. it.Leaf.Wal.Select(static log => log.NewestOffset)]));
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+
+        var story = new List<string>();
+        var holds = new HashSet<int>();
+        var (committed, ended, next) = (false, false, 2);
+        async Task CheckAsync(string when)
+        {
+            var sum = holds.Sum();
+            try
+            {
+                Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(sum == 0 ? null : (int?)sum), $"{when}: {string.Join(", ", story)}");
+            }
+            catch (StaleShardRoutingException) when (committed && !ended)
+            {
+                story.Add("(refused)");
+            }
+        }
+
+        void Commit()
+        {
+            if (!committed)
+                holds.Add(1);
+            committed = true;
+        }
+
+        async Task EndItAsync()
+        {
+            Commit();
+            await EndAsync(it, batch, change);
+            ended = true;
+        }
+
+        for (var step = 0; step < 12; step++)
+        {
+            switch (random.Next(12))
+            {
+                case 0 or 1:
+                    story.Add($"change {next}");
+                    await it.WriteAsync(it.Key, next);
+                    holds.Add(next);
+                    next *= 2;
+                    break;
+                case 2 when !committed:
+                    story.Add("commit is logged");
+                    it.LogCommit(batch);
+                    Commit();
+                    break;
+                case 3 or 4:
+                    story.Add("end");
+                    await EndItAsync();
+                    break;
+                case 5 when !ended:
+                    story.Add("end, not logged");
+                    Commit();
+                    it.Leaf.Writer!.HoldAppends = new();
+                    it.Leaf.Writer.HoldAppends.SetException(new TimeoutException("not appended"));
+                    try
+                    {
+                        // Nothing to log if the leaf has opened from a snapshot with the change.
+                        await EndAsync(it, batch, change);
+                        ended = true;
+                    }
+                    catch (TimeoutException)
+                    {
+                    }
+
+                    it.Leaf.Writer.HoldAppends = null;
+                    break;
+                case 6 when !committed || ended:
+                    story.Add("delete");
+                    await it.DeleteAsync();
+                    holds.Clear();
+                    break;
+                case 7:
+                    story.Add("snapshot");
+                    it.Leaf.OnSave = null;
+                    await StoreSnapshotAsync(it);
+                    it.Leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+                    break;
+                case 8:
+                    story.Add("row");
+                    await it.Leaf.Grain.SetPrevSiblingAsync(GrainId.Create("leaf", Guid.NewGuid().ToString("N")));
+                    break;
+                case 9 when wal.TrimWatermark is null:
+                    story.Add("trim");
+                    wal.TrimThrough(prepare);
+                    break;
+                default:
+                    story.Add("opens");
+                    it.Leaf.Crash();
+                    await it.Leaf.ActivateAsync();
+                    break;
+            }
+
+            await CheckAsync("open leaf");
+        }
+
+        await EndItAsync();
+        await CheckAsync("ended");
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        await CheckAsync("opens again");
+        await EndItAsync();
+        await CheckAsync("the end again");
+    }
 }

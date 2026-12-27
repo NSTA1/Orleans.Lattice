@@ -169,6 +169,104 @@ public partial class BPlusLeafGrainTests
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected), how);
     }
 
+    /// <summary>
+    /// The new leaf has the change from a prepare that is older than its birth, and stops before the batch's end has come and
+    /// the change is logged. The end that is sent again has to bring it exactly once, whether or not the prepare is still
+    /// there, and not at all once the counter was deleted.
+    /// </summary>
+    [Test]
+    public async Task Counter_gets_a_change_from_an_old_prepare_once_when_the_end_is_sent_again(
+        [Values] bool undeclared, [Values] bool appendFails, [Values] bool trimmed, [Values] bool snapshot,
+        [Values("", "increased", "deleted", "deleted, increased")] string then)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 1, 1) { Undeclared = undeclared };
+        await it.OpenAsync();
+        it.Leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        var batch = Guid.NewGuid();
+        var staged = await StageAsync(it, 2);
+        await PrepareAsync(it, batch, staged);
+        var wal = it.Leaf.Wal[WalPartitionHash.Compute(it.Key, it.Leaf.Wal.Length)];
+        var prepare = wal.NewestOffset;
+        it.Leaf.EditRow(row => (row.BatchesOpenAtBirth, row.LogEndsAtBirth) = ([new(it.Key, batch, null)], [.. it.Leaf.Wal.Select(static log => log.NewestOffset)]));
+        await it.WriteAsync(it.Key, 8);
+        if (!appendFails)
+            it.LogCommit(batch);
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        if (appendFails)
+        {
+            it.Leaf.Writer!.HoldAppends = new();
+            it.Leaf.Writer.HoldAppends.SetException(new TimeoutException("not appended"));
+            await Assert.ThatAsync(() => EndAsync(it, batch, staged), Throws.InstanceOf<TimeoutException>());
+            it.Leaf.Writer.HoldAppends = null;
+        }
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(10), "precondition: the leaf has the change");
+        if (snapshot)
+        {
+            it.Leaf.OnSave = null;
+            await it.Leaf.Grain.CaptureSnapshotAsync();
+            Assert.That(it.Leaf.Stored, Is.Not.Null, "precondition: a snapshot is stored");
+        }
+
+        if (then.StartsWith("deleted"))
+            await it.DeleteAsync();
+        if (then.EndsWith("increased"))
+            await it.WriteAsync(it.Key, 4);
+        await it.Leaf.Grain.SetPrevSiblingAsync(GrainId.Create("leaf", Guid.NewGuid().ToString("N")));
+        Assert.That(it.Leaf.Witnesses.ContainsKey(batch), Is.EqualTo(snapshot || then.StartsWith("deleted")), "whether the row write stored the witness");
+        it.Leaf.Crash();
+        if (trimmed)
+            wal.TrimThrough(prepare);
+        await it.Leaf.ActivateAsync();
+
+        int? expected = then switch { "" => 10, "increased" => 14, "deleted" => null, _ => 4 };
+        if (trimmed && !snapshot && !then.StartsWith("deleted"))
+            await Assert.ThatAsync(() => it.ReadAsync(it.Key), Throws.InstanceOf<StaleShardRoutingException>(), "the change is missing");
+        else
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "before the end");
+        for (var sent = 0; sent < 2; sent++)
+        {
+            await EndAsync(it, batch, staged);
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), $"the end, {sent}");
+        }
+
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "after another restart");
+    }
+
+    /// <summary>
+    /// The opposite case: the prepare is above the leaf's birth, so its pin keeps it, also if the leaf still waits for the
+    /// batch because of a marker that its snapshot names. Nothing is held back and nothing is logged again.
+    /// </summary>
+    [Test]
+    public async Task Leaf_whose_pin_keeps_the_prepare_stores_the_witness_with_its_next_row_and_logs_nothing([Values] bool named)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 1, 1);
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        var batch = Guid.NewGuid();
+        if (named)
+            await it.Leaf.Grain.MarkSagaShadowAsync(batch, [it.Key]);
+        await StoreSnapshotAsync(it);
+        Assert.That(it.Leaf.Stored!.BatchesOpenElsewhere?.ContainsKey(it.Key) == true, Is.EqualTo(named), "precondition: the snapshot names the batch");
+        it.Leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        it.Leaf.EditRow(row => row.LogEndsAtBirth = [.. it.Leaf.Wal.Select(static log => log.NewestOffset)]);
+        await PrepareAsync(it, batch, await StageAsync(it, 2));
+        it.LogCommit(batch);
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(10), "precondition: the leaf has read prepare and commit");
+
+        await it.Leaf.Grain.SetPrevSiblingAsync(GrainId.Create("leaf", Guid.NewGuid().ToString("N")));
+        Assert.That(it.Leaf.Witnesses.GetValueOrDefault(batch), Is.EqualTo(new[] { it.Key }), "what the row write stored with it");
+
+        var logged = it.Leaf.Writer!.Appended.Count;
+        await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true);
+        Assert.That(it.Leaf.Writer.Appended, Has.Count.EqualTo(logged));
+    }
+
     [Test]
     public async Task The_end_of_a_batch_that_says_no_change_keeps_what_was_written_since([Values] bool deleted)
     {

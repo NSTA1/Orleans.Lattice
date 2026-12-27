@@ -1,0 +1,12 @@
+# Pairs with OldValueIsNotShown.
+MODULE: WitnessOfARefusedSnapshot
+TARGET: OldValueIsNotShown
+CLASS: Invariant
+SUMMARY: the witness may be stored once a snapshot was offered, whether or not the store has kept it
+PERTURBS: Save
+
+--- FIND
+    /\ snap' = [exists |-> TRUE, claim |-> rp, holds |-> holds]
+--- REPLACE
+    /\ snap' \in {snap, [exists |-> TRUE, claim |-> rp, holds |-> holds]}
+--- END

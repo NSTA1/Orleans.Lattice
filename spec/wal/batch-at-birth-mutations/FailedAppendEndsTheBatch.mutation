@@ -1,0 +1,13 @@
+# Pairs with OldValueIsNotShown.
+MODULE: FailedAppendEndsTheBatch
+TARGET: OldValueIsNotShown
+CLASS: Invariant
+SUMMARY: the row forgets the batch although the append of its value has failed
+PERTURBS: DeliverFails
+
+--- FIND
+    /\ UNCHANGED <<log, stored, up, rp, ended, safe, ghosts>>
+--- REPLACE
+    /\ ended' = TRUE
+    /\ UNCHANGED <<log, stored, up, rp, safe, ghosts>>
+--- END

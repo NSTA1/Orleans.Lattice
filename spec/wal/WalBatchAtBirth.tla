@@ -14,7 +14,10 @@ EXTENDS Integers
 \*   position is its own, so a log that begins no later than just above it is no reason to refuse.
 \* - The end of the batch brings the value. The leaf logs it, also if it has found the prepare and has
 \*   the value from there. Only then is the commit confirmed.
-\* - Its row forgets the batch only when that is done.
+\* - Its row forgets the batch only when that is done. The witness, which says that the batch has settled the key
+\*   here, is stored no sooner either: once the value is logged, or together with it in a snapshot. A read
+\*   passes a witnessed key, and an end that is sent again brings it nothing.
+\* - If the append fails, both stay as they are. The commit is not confirmed, so its end comes again.
 \*
 \* A silo of v10.6.0 does not know the second point. While the log still has the prepare, the next
 \* opening finds it again, because the leaf reads from the start.
@@ -36,18 +39,19 @@ VARIABLES
     commit,   \* where the batch's commit is in the log, or -1
     values,   \* where the leaf has logged the batch's value
     told,     \* the batch's commit was confirmed for this leaf
-    row,      \* the leaf's row: the mark, whether it names the batch, and its position
+    row,      \* the leaf's row: the mark, whether it names the batch, its position, and the stored witness
     snap,     \* the stored snapshot: whether there is one, its claim and what it holds
     up,       \* the leaf: "down", "open" or "refused"
     holds,    \* what it has in memory: the prepare, the batch's name, the value
     rp,       \* its read position
-    ended,    \* the end of the batch was brought to this activation
+    ended,    \* the end of the batch was brought to this activation, and the value is logged
+    safe,     \* the value it has is in the log or a snapshot, so the witness may be stored
     older,    \* ghost: a silo of v10.6.0 has confirmed the commit and has not logged the value
     odd       \* ghost: such a silo has written the row, without the mark and the name
 
 log == <<head, tail, pin, commit, values>>
 stored == <<row, snap>>
-memory == <<up, holds, rp, ended>>
+memory == <<up, holds, rp, ended, safe>>
 ghosts == <<told, older, odd>>
 vars == <<log, stored, memory, ghosts>>
 
@@ -61,12 +65,13 @@ TypeOK ==
     /\ commit \in Pos
     /\ values \subseteq Offs
     /\ told \in BOOLEAN
-    /\ row \in [mark : BOOLEAN, names : BOOLEAN, cp : Pos]
+    /\ row \in [mark : BOOLEAN, names : BOOLEAN, cp : Pos, settled : BOOLEAN]
     /\ snap \in [exists : BOOLEAN, claim : Pos, holds : Held]
     /\ up \in {"down", "open", "refused"}
     /\ holds \in Held
     /\ rp \in Pos
     /\ ended \in BOOLEAN
+    /\ safe \in BOOLEAN
     /\ older \in BOOLEAN
     /\ odd \in BOOLEAN
 
@@ -82,7 +87,7 @@ ConfirmedValueStays == (up = "open" /\ told) => (holds.value \/ LostByOlderSilo)
 \* From the commit on the leaf has the value, or knows that it is missing. A read then waits for it.
 OldValueIsNotShown ==
     (up = "open" /\ commit # -1) =>
-        (holds.value \/ holds.bucket \/ holds.names \/ odd \/ LostByOlderSilo)
+        (holds.value \/ holds.bucket \/ (holds.names /\ ~row.settled) \/ odd \/ LostByOlderSilo)
 
 Init ==
     /\ head = Birth + 1
@@ -91,12 +96,13 @@ Init ==
     /\ commit = -1
     /\ values = {}
     /\ told = FALSE
-    /\ row = [mark |-> TRUE, names |-> TRUE, cp |-> -1]
+    /\ row = [mark |-> TRUE, names |-> TRUE, cp |-> -1, settled |-> FALSE]
     /\ snap = [exists |-> FALSE, claim |-> -1, holds |-> Nothing]
     /\ up = "open"
     /\ holds = [Nothing EXCEPT !.names = TRUE]
     /\ rp = Birth
     /\ ended = FALSE
+    /\ safe = FALSE
     /\ older = FALSE
     /\ odd = FALSE
 
@@ -108,6 +114,9 @@ AfterReading(start, to, was) ==
     IN IF values \cap left # {} \/ (bucket /\ commit \in left)
        THEN [Nothing EXCEPT !.value = TRUE]
        ELSE [was EXCEPT !.bucket = bucket]
+
+\* Whether it reads the logged value on the way.
+ReadsValue(start, to) == \E o \in values : o > start /\ o <= to /\ o >= tail
 
 Trim ==
     /\ tail <= pin
@@ -133,18 +142,40 @@ Deliver ==
     /\ rp' = head
     /\ holds' = [Nothing EXCEPT !.value = TRUE]
     /\ ended' = TRUE
+    /\ safe' = TRUE
     /\ told' = TRUE
     /\ UNCHANGED <<tail, pin, commit, stored, up, older, odd>>
 
+\* The same, but the append fails. A leaf that had the prepare has the value from it from now on.
+DeliverFails ==
+    /\ up = "open"
+    /\ commit # -1
+    /\ ~told
+    /\ holds.bucket
+    /\ holds' = [Nothing EXCEPT !.value = TRUE]
+    /\ UNCHANGED <<log, stored, up, rp, ended, safe, ghosts>>
+
+\* The end comes to a leaf whose stored witness says that it has settled the key: it brings nothing, and is confirmed.
+DeliverDropped ==
+    /\ up = "open"
+    /\ commit # -1
+    /\ ~told
+    /\ row.settled
+    /\ told' = TRUE
+    /\ UNCHANGED <<log, stored, memory, older, odd>>
+
 StoreRow ==
     /\ up = "open"
-    /\ row' = [row EXCEPT !.cp = Max(row.cp, rp), !.names = row.names /\ ~ended]
+    /\ row' = [row EXCEPT !.cp = Max(row.cp, rp),
+                          !.settled = row.settled \/ (holds.value /\ safe),
+                          !.names = row.names /\ ~ended]
     /\ UNCHANGED <<log, snap, memory, ghosts>>
 
 Save ==
     /\ up = "open"
     /\ snap' = [exists |-> TRUE, claim |-> rp, holds |-> holds]
-    /\ UNCHANGED <<log, row, memory, ghosts>>
+    /\ safe' = (safe \/ holds.value)
+    /\ UNCHANGED <<log, row, up, holds, rp, ended, ghosts>>
 
 PublishPin ==
     /\ up = "open"
@@ -157,6 +188,7 @@ ReadOn ==
     /\ rp + 1 < head
     /\ holds' = AfterReading(rp, head - 1, holds)
     /\ rp' = head - 1
+    /\ safe' = (safe \/ ReadsValue(rp, head - 1))
     /\ UNCHANGED <<log, stored, up, ended, ghosts>>
 
 Stop ==
@@ -164,6 +196,7 @@ Stop ==
     /\ up' = "down"
     /\ holds' = Nothing
     /\ rp' = -1
+    /\ safe' = FALSE
     /\ ended' = FALSE
     /\ UNCHANGED <<log, stored, ghosts>>
 
@@ -178,10 +211,11 @@ Refuses == Needs >= 0 /\ tail > Needs + 1 /\ ~OnlyOlderGone
 Open ==
     /\ up = "down"
     /\ IF Refuses
-       THEN up' = "refused" /\ UNCHANGED <<holds, rp>>
+       THEN up' = "refused" /\ UNCHANGED <<holds, rp, safe>>
        ELSE /\ up' = "open"
             /\ holds' = AfterReading(StartAt, head - 1, OpensWith)
             /\ rp' = head - 1
+            /\ safe' = (OpensWith.value \/ ReadsValue(StartAt, head - 1))
     /\ UNCHANGED <<log, stored, ended, ghosts>>
 
 \* The opening breaks off after it has stored a snapshot or its row on the way.
@@ -193,7 +227,8 @@ OpeningStopsHalfWay(to, saves) ==
     /\ IF saves
        THEN /\ snap' = [exists |-> TRUE, claim |-> to, holds |-> AfterReading(StartAt, to, OpensWith)]
             /\ UNCHANGED row
-       ELSE /\ row' = [row EXCEPT !.cp = Max(row.cp, to)]
+       ELSE /\ row' = [row EXCEPT !.cp = Max(row.cp, to),
+                                  !.settled = row.settled \/ OpensWith.value \/ ReadsValue(StartAt, to)]
             /\ UNCHANGED snap
     /\ UNCHANGED <<log, memory, ghosts>>
 
@@ -221,6 +256,8 @@ Next ==
     \/ Trim
     \/ Commit
     \/ Deliver
+    \/ DeliverFails
+    \/ DeliverDropped
     \/ StoreRow
     \/ Save
     \/ PublishPin

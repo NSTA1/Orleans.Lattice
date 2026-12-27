@@ -1,0 +1,12 @@
+# Pairs with OldValueIsNotShown.
+MODULE: WitnessOfAValueNotLogged
+TARGET: OldValueIsNotShown
+CLASS: Invariant
+SUMMARY: as before #7091: the witness is stored with the next row, whether or not the value is logged
+PERTURBS: StoreRow
+
+--- FIND
+!.settled = row.settled \/ (holds.value /\ safe),
+--- REPLACE
+!.settled = row.settled \/ holds.value,
+--- END
