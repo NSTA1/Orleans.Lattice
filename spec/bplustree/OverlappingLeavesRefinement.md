@@ -73,7 +73,7 @@ leaf can tell. So the row is neither handed on nor dropped.
 - **A silo of v10.6.0 stores the leaf's row after the correction.** It keeps the lower end and loses
   `LeafNodeState.NextLeafBegan`. The next leaf begins where this one ends then, so an opening on this version takes the rows
   past the end for those of a finished division (#7040) and drops them. The model has no such silo.
-  Production symbols: `BPlusLeafGrain.DropRowsAboveRangeAsync`.
+  Production symbols: `BPlusLeafGrain.DropRowsAboveRangeAsync`, `LeafNodeState.NextLeafBegan`.
 - **A read by key does not ask.** It never finds the wrong leaf. If the leaf asked when it opens, it would wake the next
   leaf, and that one the leaf behind it, so one read could wake a whole shard.
   Production symbols: `BPlusLeafGrain.CompareEndWithNextLeafAsync`.
