@@ -140,6 +140,7 @@ internal sealed partial class ShardRootGrain
             await WriteShardStateAsync();
         }
 
+        await MoveReplacedRootAsync();
         await FinishBulkSwitchAsync(operationId, [], relocated: false, closeNow: true);
     }
 
@@ -152,14 +153,14 @@ internal sealed partial class ShardRootGrain
         if (state.State.LastCompletedBulkOperationId == operationId)
         {
             // A crash after the load published its root and before its switch closed
-            // leaves the marker open and the hint stored. The replaced root is no
-            // longer known, so the leaves keep reading from the log's start, which
-            // reaches any row it held; the switch is closed without the hint.
+            // leaves the marker open and the hint stored. What is left on the replaced
+            // root is moved now (issue #7149); the switch is closed without the hint.
             await FinishCompletedBulkLoadAsync(operationId);
             await MirrorAppliedRowsAsync(MirroredKeys(sortedEntries), joinCrdt: false, MissingRow.OmitAfterRetry);
             return;
         }
 
+        await EnsureNoRowIsOnReplacedRootAsync(forAsLongAsItTakes: true);
         var seededRoot = await EnsureEmptyForBulkLoadAsync(nameof(BulkLoadAsync), operationId);
         ThrowIfBulkKeysMoved(sortedEntries, static entry => entry.Key);
 
@@ -204,13 +205,13 @@ internal sealed partial class ShardRootGrain
         if (state.State.LastCompletedBulkOperationId == operationId)
         {
             // A crash after the load published its root and before its switch closed
-            // leaves the marker open and the hint stored. The replaced root is no
-            // longer known, so the leaves keep reading from the log's start, which
-            // reaches any row it held; the switch is closed without the hint.
+            // leaves the marker open and the hint stored. What is left on the replaced
+            // root is moved now (issue #7149); the switch is closed without the hint.
             await FinishCompletedBulkLoadAsync(operationId);
             return;
         }
 
+        await EnsureNoRowIsOnReplacedRootAsync(forAsLongAsItTakes: true);
         var seededRoot = await EnsureEmptyForBulkLoadAsync(nameof(BulkLoadRawAsync), operationId);
         ThrowIfBulkKeysMoved(sortedEntries, static entry => entry.Key);
 
@@ -328,9 +329,9 @@ internal sealed partial class ShardRootGrain
             await BeginBulkSwitchAsync(operationId, null, withHint: false);
         }
 
-        var replaced = PublishBulkLoadRoot(operationId, planPrefix, root, rootIsLeaf);
+        PublishBulkLoadRoot(operationId, planPrefix, root, rootIsLeaf, seededRoot);
         await WriteShardStateAsync();
-        var readFrontier = await RetireReplacedRootAsync(seededRoot, replaced);
+        var readFrontier = await MoveReplacedRootAsync();
 
         // Every row the shard held before the switch is now in the loaded tree, so
         // the leaves may read from the birth hint, capped at the replaced root's
@@ -359,7 +360,7 @@ internal sealed partial class ShardRootGrain
                 return false;
             }
 
-            PublishBulkLoadRoot(operationId, segment, root, rootIsLeaf);
+            PublishBulkLoadRoot(operationId, segment, root, rootIsLeaf, seededRoot: null);
         }
         finally
         {
@@ -502,16 +503,17 @@ internal sealed partial class ShardRootGrain
     /// the replaced tree any more. Every
     /// leaf of that replaced tree is then read, and any row it holds,
     /// tombstones included, is merged last-writer-wins into the loaded tree by
-    /// routing, exactly as a merge of the same rows would be, before the leaf is
+    /// routing, before the leaf is
     /// cleared. The batch write's stamp then resolves against the bulk entry for
-    /// the same key as it does on every replica. Without it the acknowledged row
+    /// the same key as it does on every replica. A counter, set or map is joined with
+    /// the row it meets, which may have been changed in the loaded tree since (issue #7149).
+    /// Without it the acknowledged row
     /// was unreadable until a covering bulk leaf replayed it from the WAL.
     /// </para>
     /// <para>
     /// Runs only after the new root is persisted, so a failure before it leaves
-    /// the shard on its seeded root. A crash in between leaves an unreachable
-    /// leaf whose rows its covering bulk leaf replays and whose pins the WAL GC's
-    /// orphan sweep retires.
+    /// the shard on its seeded root. That write notes the old root, so after a failure
+    /// or a crash in between the next call does this again (issue #7149).
     /// </para>
     /// <para>
     /// The clear goes through the shard root's owed-clear record rather than
@@ -523,18 +525,21 @@ internal sealed partial class ShardRootGrain
     /// or orphan-repair pass and swept by a purge.
     /// </para>
     /// </remarks>
-    private async Task<long[]?> RetireReplacedRootAsync(GrainId? seededRoot, ReplacedBulkRoot replaced)
+    private async Task<long[]?> RetireReplacedRootAsync()
     {
-        var rootId = replaced.RootId ?? seededRoot;
-        if (rootId is not { } root || state.State.RootNodeId == root) return null;
+        if (state.State.ReplacedRoot is not { } replaced) return null;
 
         // The loaded root is published, so a batch write admitted from here on
         // routes into the loaded tree. Wait out the ones admitted before, which may
         // still reach the replaced root, so the read below sees every row any of
         // them stores there and nothing lands between that read and the clear.
-        await DrainBatchWritesAdmittedBeforeAsync();
+        if (!_replacedRootIsQuiet)
+        {
+            await DrainBatchWritesAdmittedBeforeAsync();
+            _replacedRootIsQuiet = true;
+        }
 
-        var leafIds = await CollectReplacedLeavesAsync(root, replaced.RootId is null || replaced.WasLeaf);
+        var leafIds = await CollectReplacedLeavesAsync(replaced.RootId, replaced.WasLeaf);
         long[]? frontier = null;
         var frontierKnown = true;
         foreach (var leafId in leafIds)
@@ -548,18 +553,40 @@ internal sealed partial class ShardRootGrain
             else
                 MinPerPartitionInPlace(frontier, leafFrontier);
 
-            if (rows is { Count: > 0 })
+            if (rows.Count > 0)
             {
-                // Epic #5605: no phase check admitted these rows, so they carry no
-                // routing generation and are appended unstamped (S3).
-                await MergeRoutedAsync(rows, isCrossShardMigration: false, WalRoutingStamp.Unstamped);
+                using (LatticeCrdtJoinMergeContext.BeginScope())
+                    await CopyBatch.SendAsync(rows, int.MaxValue, MergeAsync);
                 RecordBulkRelocation(rows.Count, LatticeMetrics.BulkRelocationReplacedRoot);
             }
-
-            await ClearRemovedLeafAsync(leafId, "replaced bulk-load root");
         }
 
+        // One write says that the rows have moved and which leaves are to be cleared.
+        state.State.ReplacedRoot = null;
+        foreach (var leafId in leafIds)
+        {
+            if (!state.State.PendingLeafClears.Contains(leafId))
+                state.State.PendingLeafClears.Add(leafId);
+        }
+
+        if (leafIds.Count == 0)
+            await WriteShardStateAsync();
+        foreach (var leafId in leafIds)
+            await ClearRemovedLeafAsync(leafId, "replaced bulk-load root");
+
         return frontierKnown ? frontier : null;
+
+        async Task MergeAsync(Dictionary<string, LwwValue<byte[]>> moved)
+        {
+            CopyBatch.HoldNotes();
+
+            // Epic #5605: no phase check admitted these rows, so they carry no
+            // routing generation and are appended unstamped (S3).
+            await MergeRoutedAsync(moved, isCrossShardMigration: false, WalRoutingStamp.Unstamped);
+
+            // A copy that was begun since the rows were stored has not got them.
+            await MirrorAppliedRowsAsync(HasShadowTarget() ? [.. moved.Keys] : [], missing: MissingRow.OmitAfterRetry);
+        }
     }
 
     /// <summary>
@@ -626,22 +653,14 @@ internal sealed partial class ShardRootGrain
     /// method with a definite unknown-method fault, or the gate is closed, and the rows
     /// are read as 10.2.0 reads them, with no frontier, so the load applies no hint.
     /// </summary>
-    private async Task<(Dictionary<string, LwwValue<byte[]>>? Rows, long[]? Frontier)> ReadReplacedLeafAsync(IBPlusLeafGrain leaf)
+    private async Task<(List<LwwEntry> Rows, long[]? Frontier)> ReadReplacedLeafAsync(IBPlusLeafGrain leaf)
     {
         if (BulkGraftSeamsAvailable)
         {
             try
             {
                 var copied = await leaf.CopyRowsForBulkLoadAsync();
-                Dictionary<string, LwwValue<byte[]>>? copiedRows = null;
-                if (copied.Rows.Count > 0)
-                {
-                    copiedRows = new Dictionary<string, LwwValue<byte[]>>(copied.Rows.Count, StringComparer.Ordinal);
-                    foreach (var row in copied.Rows)
-                        copiedRows[row.Key] = row.ToLwwValue();
-                }
-
-                return (copiedRows, copied.ReadFrontier);
+                return (copied.Rows, copied.ReadFrontier);
             }
             catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
             {
@@ -651,12 +670,10 @@ internal sealed partial class ShardRootGrain
 
         var stats = await leaf.GetStatsAsync();
         if (stats.LiveKeys == 0 && stats.Tombstones == 0)
-            return (null, null);
+            return ([], null);
 
         var delta = await leaf.GetDeltaSinceAsync(new VersionVector());
-        return delta.Entries.Count > 0
-            ? (new Dictionary<string, LwwValue<byte[]>>(delta.Entries, StringComparer.Ordinal), null)
-            : (null, null);
+        return ([.. delta.Entries.Select(static row => new LwwEntry(row.Key, row.Value))], null);
     }
 
     /// <summary>
@@ -718,13 +735,6 @@ internal sealed partial class ShardRootGrain
     /// so it is small; the bound keeps a corrupt chain from looping.
     /// </summary>
     private const int MaxReplacedRootLeaves = 10_000;
-
-    /// <summary>
-    /// The root a bulk load replaced when it published its own (issue #5642):
-    /// its id, or <see langword="null"/> when the shard had none, and whether it
-    /// was a leaf.
-    /// </summary>
-    private readonly record struct ReplacedBulkRoot(GrainId? RootId, bool WasLeaf);
 
     /// <summary>What the ids of a normal load's leaves have in them.</summary>
     private const string LoadSegment = "bulk";
@@ -990,21 +1000,20 @@ internal sealed partial class ShardRootGrain
 
     /// <summary>
     /// Publishes a built bulk-load root in memory and records <paramref name="operationId"/>
-    /// as complete, returning the root it replaced, read in the same synchronous step,
+    /// as complete. Notes the root it replaced, read in the same synchronous step,
     /// so a root a concurrent batch write seeded or divided while the load ran is the one
-    /// reported (issue #5642). The caller persists.
+    /// noted (issue #5642). The caller persists.
     /// </summary>
-    private ReplacedBulkRoot PublishBulkLoadRoot(string operationId, string segment, GrainId root, bool rootIsLeaf)
+    private void PublishBulkLoadRoot(string operationId, string segment, GrainId root, bool rootIsLeaf, GrainId? seededRoot)
     {
         using var structuralRouting = EnterStructuralRouting(); // #5876
-        var replaced = new ReplacedBulkRoot(state.State.RootNodeId, state.State.RootIsLeaf);
+        NoteReplacedRoot(seededRoot, root);
         NoteStructuralRoutingChange(); // #5876
         state.State.RootNodeId = root;
         state.State.RootIsLeaf = rootIsLeaf;
         state.State.LastCompletedBulkOperationId = operationId;
         ForgetPublishedBulkLoad(operationId, segment == RawLoadSegment);
         _shownRootIsUnstored = true;
-        return replaced;
     }
 
     /// <summary>

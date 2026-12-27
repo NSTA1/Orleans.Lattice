@@ -77,7 +77,7 @@ and its mutations as the record each module took its own from.
 | `WalBatchAtBirth` | 4 | 0 | 15 | 19 | 17 | 6,189 |
 | `WalPositionBeyondEnd` | 5 | 0 | 16 | 20 | 19 | 350,122 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
-| `WalBulkSwitch` | 8 | 1 | 23 | 32 | 30 | 4,624,752 |
+| `WalBulkSwitch` | 9 | 1 | 23 | 34 | 31 | 6,925,482 |
 | `WalLiveAdvanceCore` | 18 | 2 | 59 | 138 | 77 | 2,021,047 |
 | `WalLiveAdvanceComposite` | 16 | 0 | 19 | 36 | 18 | 402,394 |
 | `DeferredReplayWork` | 6 | 1 | 21 | 31 | 26 | 4,136,230 |
@@ -1065,8 +1065,9 @@ reuses an earlier chunk's hint (#6160). The graft
 narrows the old leaf, which first drains the commits it admitted, relocates the rows
 the range held into the appended leaf and only then drops them, and the switch ends by
 making the leaf's read position the hint capped at the old leaf's read frontier when it
-narrowed (#5752), only when every row was relocated. A drain
-past its deadline takes the 10.2.0 path and applies no hint. Completed switches are
+narrowed (#5752), only when every row was relocated. After a drain
+past its deadline the old leaf narrows and its rows move all the same, but no hint is
+applied (#7149). Completed switches are
 closed in batches by one fence that removes their hints.
 
 The appended leaf's seed of its bulk entry is a WAL record that claims no append epoch
@@ -1086,6 +1087,7 @@ operation's seed ([the interface](BulkSwitchRefinement.md#interface)).
 |----------|------|---------|
 | `TypeOK` | Invariant | State stays well-typed. |
 | `BulkHintBound` | Invariant | The appended leaf's read position is at or below every record of its range it does not hold, from its birth through its replay. |
+| `ConfirmedRowsReachN` | Invariant | Once the switch is finished, the appended leaf holds every row of its range that the old leaf held, and every write that was answered (#7149). |
 | `ContestedKeyAgrees` | Invariant | The appended leaf resolves a contested key to the value every WAL reader resolves it to: the later-stamped write wins. |
 | `HintOnlyWhileOpen` | Invariant | A stored birth hint belongs to an open switch. |
 | `SeedCovered` | Invariant | Every seed record is admitted under its switch's open token and below its close heads, or reported in the unstamped watermark. |

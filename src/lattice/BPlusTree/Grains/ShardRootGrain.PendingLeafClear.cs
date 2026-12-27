@@ -118,6 +118,8 @@ internal sealed partial class ShardRootGrain
         await OweClearsOfUnattachedLeavesForPurgeAsync();
         await ClearPartsOfBulkLoadsForPurgeAsync();
         var owed = state.State.PendingLeafClears;
+        if (state.State.ReplacedRoot is { } replaced)
+            owed.AddRange((await CollectReplacedLeavesAsync(replaced.RootId, replaced.WasLeaf)).Except(owed));
         if (owed.Count == 0)
         {
             return;

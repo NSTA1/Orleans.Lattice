@@ -753,6 +753,7 @@ internal sealed partial class ShardRootGrain(
         var result = new List<LwwEntry?>(keys.Count);
         for (int i = 0; i < keys.Count; i++) result.Add(null);
         if (!ready) return result;
+        await EnsureNoRowIsOnReplacedRootAsync();
 
         ThrowIfMovedAwayForReadAnyKey(keys);
         RecordRead();
@@ -1070,6 +1071,7 @@ internal sealed partial class ShardRootGrain(
         EnsureInternalOrigin(LatticeOperation.Write);
         ThrowIfShuttingDown();
         await PrepareForWriteAsync();
+        await EnsureNoRowIsOnReplacedRootAsync();
         await EnsureRoutingGenerationAsync();
         ThrowIfRejectedForKey(key);
         var routing = AdmissionRoutingStamp();
@@ -1141,6 +1143,7 @@ internal sealed partial class ShardRootGrain(
         EnsureInternalOrigin(LatticeOperation.Write);
         ThrowIfShuttingDown();
         await PrepareForWriteAsync();
+        await EnsureNoRowIsOnReplacedRootAsync();
         await EnsureRoutingGenerationAsync();
         ThrowIfRejectedForKey(key);
         var routing = AdmissionRoutingStamp();
@@ -1864,6 +1867,7 @@ internal sealed partial class ShardRootGrain(
         try
         {
             await PrepareForWriteAsync();
+            await EnsureNoRowIsOnReplacedRootAsync();
             await EnsureRoutingGenerationAsync();
             ThrowIfRejectedForAnyKey(entries);
             var routing = AdmissionRoutingStamp();
@@ -2170,6 +2174,7 @@ internal sealed partial class ShardRootGrain(
         EnsureInternalOrigin(LatticeOperation.Delete);
         ThrowIfShuttingDown();
         if (!await PrepareForReadAsync()) return false;
+        await EnsureNoRowIsOnReplacedRootAsync();
         await EnsureRoutingGenerationAsync();
         ThrowIfRejectedForKey(key);
         var routing = AdmissionRoutingStamp();
@@ -2375,6 +2380,7 @@ internal sealed partial class ShardRootGrain(
         EnsureInternalOrigin(LatticeOperation.RangeDelete);
         ThrowIfShuttingDown();
         if (!await PrepareForReadAsync()) return new ShardRangeDeletePage();
+        await EnsureNoRowIsOnReplacedRootAsync();
         // The tombstones are mirrored to a fold's survivor and to a resize's or online
         // snapshot's copy leaf by leaf below; a split's target gets them from the
         // coordinator's drains. No explicit reject check is
@@ -3788,7 +3794,8 @@ internal sealed partial class ShardRootGrain(
             && state.State.PendingPromotion is null
             && state.State.PendingBulkGraft is null
             && state.State.PendingChildLinks.Count == _inFlightChildLinks.Count
-            && !_shownRootIsUnstored)
+            && !_shownRootIsUnstored
+            && (forWrite || !AwaitsReplacedRoot))
         {
             return ShardReady;
         }
@@ -3816,6 +3823,10 @@ internal sealed partial class ShardRootGrain(
             await ResumePendingPromotionAsync();
             await ResumePendingBulkGraftAsync();
             await ResumePendingChildLinksAsync();
+
+            // A plain write needs none of these rows, and a batch write may be what the move waits for.
+            if (!forWrite)
+                await TryMoveReplacedRootAsync();
             return true;
         }
         finally

@@ -428,6 +428,13 @@ internal sealed class ShardRootState
     /// </summary>
     [Id(31)] public List<BulkLoadBegun>? BulkLoadsBegun { get; set; }
 
+    /// <summary>
+    /// The root that a bulk load has replaced, until the rows that batch writes stored there beside the load have moved to
+    /// the loaded tree (issue #7149), or <see langword="null"/>. Stored by the write that stores the new root. A shard root
+    /// on 10.6.0 drops it, and the rows are then found once the loaded leaves have read the log, as on that version.
+    /// </summary>
+    [Id(32)] public ReplacedRoot? ReplacedRoot { get; set; }
+
     // [Id(25)] RESERVED: the retired shard-wide LeafClearsBegun flag (issue #4700).
     // State persisted by an older silo still carries it; never reuse this slot.
 }
@@ -570,6 +577,19 @@ internal sealed record BulkLoadBegun
 
     /// <summary>The fewest children per parent that an attempt went by; 0 when the parents are part of the tree.</summary>
     [Id(3)] public int MaxChildren { get; init; }
+}
+
+/// <summary>The root of a shard that a bulk load has replaced.</summary>
+[GenerateSerializer]
+[Alias(TypeAliases.ReplacedRoot)]
+[Immutable]
+internal sealed record ReplacedRoot
+{
+    /// <summary>The old root.</summary>
+    [Id(0)] public required GrainId RootId { get; init; }
+
+    /// <summary>Whether it was a leaf, and not the parent of leaves.</summary>
+    [Id(1)] public bool WasLeaf { get; init; }
 }
 
 /// <summary>

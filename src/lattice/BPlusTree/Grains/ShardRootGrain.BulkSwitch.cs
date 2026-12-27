@@ -455,6 +455,7 @@ internal sealed partial class ShardRootGrain
     {
         if ((state.State.LastCompletedBulkOperationId is not null && HasHandOffStorage())
             || state.State.PendingLeafClears.Count > 0
+            || state.State.ReplacedRoot is not null
             || state.State.BulkLoadsBegun is { Count: > 0 })
         {
             ArmBulkIdleClose();
@@ -491,6 +492,8 @@ internal sealed partial class ShardRootGrain
         var done = false;
         try
         {
+            if (AwaitsReplacedRoot)
+                await MoveReplacedRootAsync();
             await CloseBulkSwitchesAsync(drainBatchWrites: true);
             var appendsAreDone = await ClearLeavesOfAbandonedAppendsAsync();
             await ClearPartsOfAbandonedLoadsAsync();

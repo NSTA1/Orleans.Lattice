@@ -3,12 +3,12 @@
   "refinement": "BulkSwitchRefinement.md",
   "nonBehaviouralActions": ["Stutter"],
   "counts": {
-    "invariants": 8,
+    "invariants": 9,
     "properties": 1,
     "actions": 23,
-    "mutations": 32,
-    "behaviourRows": 30,
-    "distinctStates": 4624752
+    "mutations": 34,
+    "behaviourRows": 31,
+    "distinctStates": 6925482
   },
   "variants": {
     "Skip": { "distinctStates": 650328 }

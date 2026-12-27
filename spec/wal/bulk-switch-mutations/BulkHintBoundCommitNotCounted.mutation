@@ -1,7 +1,7 @@
 # Pairs with BulkHintBound. Issue #5706: the leaf counts its mutations by
 # admission epoch so the narrow can drain them. An uncounted commit, allocated
-# below the hint and stored after the narrow, lies outside the old leaf's span
-# and below the appended leaf's read position: no leaf ever applies it.
+# below the hint and not stored yet when the leaf narrows, lies below the appended
+# leaf's read position: if the old leaf dies now, no leaf ever applies it.
 MODULE: BulkHintBoundCommitNotCounted
 TARGET: BulkHintBound
 CLASS: Invariant

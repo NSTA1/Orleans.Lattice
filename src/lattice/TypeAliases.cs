@@ -114,6 +114,7 @@ internal static class TypeAliases
     internal const string PendingBulkGraft = "ol.pbg";
     internal const string GraftEntry = "ol.ge";
     internal const string BulkLoadBegun = "ol.blb";
+    internal const string ReplacedRoot = "ol.rpr";
     internal const string PendingChildLink = "ol.pcl";
     internal const string TombstoneCompactionState = "ol.tcs";
     internal const string TreeDeletionState = "ol.tds";

@@ -1,7 +1,7 @@
-# Pairs with BulkHintBound. Review B1 of #5702: a drain that misses its deadline
-# narrows nothing and reports no frontier, and the graft takes the 10.2.0 path and
-# applies no hint. Reporting the rows relocated, with the old leaf's read position as
-# the frontier, applies the hint over rows still on the old leaf.
+# Pairs with BulkHintBound. Review B1 of #5702: a leaf whose drain misses its deadline
+# reports no frontier, so the graft applies no hint. Reporting the relocation complete,
+# with the old leaf's read position as the frontier, applies the hint over the commit
+# that is still in flight.
 MODULE: BulkHintBoundTimeoutReportsRelocated
 TARGET: BulkHintBound
 CLASS: Invariant
@@ -10,12 +10,12 @@ PERTURBS: NarrowTimeout
 
 --- FIND
     /\ relocOk' = FALSE
-    /\ phase' = "dropped"
-    /\ UNCHANGED <<next, author, rowsO, rpO, fO, narrowed,
+    /\ phase' = "narrowed"
+    /\ UNCHANGED <<next, author, rowsO, rpO, fO, cst,
 --- REPLACE
 \* MUTATION: reported as relocated, with a frontier.
     /\ relocOk' = TRUE
     /\ fO' = rpO
-    /\ phase' = "dropped"
-    /\ UNCHANGED <<next, author, rowsO, rpO, narrowed,
+    /\ phase' = "narrowed"
+    /\ UNCHANGED <<next, author, rowsO, rpO, cst,
 --- END

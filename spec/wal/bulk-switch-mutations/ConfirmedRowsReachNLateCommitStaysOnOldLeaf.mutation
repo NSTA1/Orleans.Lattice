@@ -1,0 +1,17 @@
+# Pairs with ConfirmedRowsReachN. A commit that ends after its leaf has narrowed is
+# stored on the leaf that has the key by then (#7047). Stored on the old leaf, it is
+# answered and nothing brings it to the appended one.
+MODULE: ConfirmedRowsReachNLateCommitStaysOnOldLeaf
+TARGET: ConfirmedRowsReachN
+CLASS: Invariant
+SUMMARY: a commit that ends after the narrow is stored on the old leaf
+PERTURBS: CommitStore
+
+--- FIND
+       IN /\ rowsO' = IF narrowed THEN rowsO ELSE rowsO \cup {c}
+          /\ heldN' = IF narrowed THEN heldN \cup {c} ELSE heldN
+--- REPLACE
+\* MUTATION: stored on the old leaf, whatever it declares.
+       IN /\ rowsO' = rowsO \cup {c}
+          /\ heldN' = heldN
+--- END
