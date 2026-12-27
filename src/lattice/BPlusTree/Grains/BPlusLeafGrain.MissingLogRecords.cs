@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 
 namespace Orleans.Lattice.BPlusTree.Grains;
@@ -39,6 +40,17 @@ internal sealed partial class BPlusLeafGrain
     /// nor a snapshot may name a position there.
     /// </summary>
     private bool[]? _belowOldestRecord;
+
+    /// <summary>
+    /// How long a leaf waits in all for the log to name its oldest records before it stores something. It also asks when it
+    /// shuts down, and a log that does not answer must not keep it from that: no other activation can open until then.
+    /// </summary>
+    private static readonly TimeSpan OldestRecordWait = TimeSpan.FromSeconds(2);
+
+    /// <summary>For how long a log that gave no answer is not waited for again. A shutdown asks more than once.</summary>
+    private static readonly TimeSpan NoAnswerHolds = TimeSpan.FromSeconds(30);
+
+    private long? _logGaveNoAnswerAt;
 
     /// <summary>The partitions this activation reads, or has read, from the log's start with nothing missing.</summary>
     private bool[]? _readWholeLog;
@@ -152,16 +164,35 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// Whether what a running replay has read so far may be stored. When records are missing the
     /// caller stores nothing, and the replay refuses once it has read everything. Also finds the
-    /// partitions whose position is too low to be stored (<see cref="NoteBelowOldestRecordAsync"/>).
+    /// partitions whose position is too low to be stored (<see cref="NoteBelowOldestRecordAsync"/>). A
+    /// question without an answer within <see cref="OldestRecordWait"/> counts against storing.
     /// </summary>
     /// <param name="forSnapshot">Whether a snapshot is about to be saved.</param>
     private async Task<bool> MayStoreReplayProgressAsync(bool forSnapshot = false)
     {
+        if (_replayStarts is null && _readFromLogStart?.Contains(true) != true && !(forSnapshot && state.State.HeldNothingAtPosition is not null))
+            return true;
+
+        var waits = !(_logGaveNoAnswerAt is { } at && Stopwatch.GetElapsedTime(at) < NoAnswerHolds);
+        using var limit = new CancellationTokenSource(waits ? OldestRecordWait : TimeSpan.Zero);
         try
         {
-            await ThrowIfTrimmedDuringReplayAsync(everyPartition: false, CancellationToken.None);
+            return await AskForOldestRecordsAsync(forSnapshot, limit.Token);
         }
-        catch (LeafProjectionStaleException)
+        finally
+        {
+            if (waits && limit.IsCancellationRequested)
+                _logGaveNoAnswerAt = Stopwatch.GetTimestamp();
+        }
+    }
+
+    private async Task<bool> AskForOldestRecordsAsync(bool forSnapshot, CancellationToken limit)
+    {
+        try
+        {
+            await ThrowIfTrimmedDuringReplayAsync(everyPartition: false, limit);
+        }
+        catch (Exception fault) when (fault is LeafProjectionStaleException || (fault is OperationCanceledException && limit.IsCancellationRequested))
         {
             return false;
         }
@@ -176,7 +207,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         if (_readFromLogStart is { } readFromStart && _belowOldestRecord is { } below)
-            await NoteBelowOldestRecordAsync(readFromStart, below, forSnapshot);
+            await NoteBelowOldestRecordAsync(readFromStart, below, forSnapshot, limit);
 
         return true;
     }
@@ -189,8 +220,9 @@ internal sealed partial class BPlusLeafGrain
     /// Asked only of a partition read from the log's start, until its row has a position and the read
     /// has passed it. Before a snapshot also while the leaf holds nothing in the partition: the log can
     /// have passed its position, and the snapshot's claim would outlive what the row says about that (#7029).
+    /// Without an answer the partition is left out as well. A claim that a snapshot already has is never asked about, and stays.
     /// </summary>
-    private async Task NoteBelowOldestRecordAsync(bool[] readFromStart, bool[] below, bool forSnapshot)
+    private async Task NoteBelowOldestRecordAsync(bool[] readFromStart, bool[] below, bool forSnapshot, CancellationToken limit)
     {
         if (_projectionDiscarded || state.State.TreeId is not { } treeId)
         {
@@ -220,7 +252,7 @@ internal sealed partial class BPlusLeafGrain
 
             try
             {
-                below[partition] = await ReadTailAsync(treeId, partition, CancellationToken.None) > position + 1;
+                below[partition] = await ReadTailAsync(treeId, partition, limit) > position + 1;
             }
             catch (Exception fault)
             {

@@ -1,0 +1,16 @@
+# Pairs with BirthLeafOpens. The leaf then refuses once the log is trimmed to its pin.
+MODULE: NoAnswerTakesTheClaimAway
+TARGET: BirthLeafOpens
+CLASS: Invariant
+SUMMARY: a log that gives no answer costs the snapshot a claim that it had already
+
+--- FIND
+NoAnswerForbids == ~HeldSomething(StoredSoFar)
+--- REPLACE
+NoAnswerForbids == TRUE \* MUTATION
+--- END
+--- FIND
+KeepsClaim(answered) == snap.exists
+--- REPLACE
+KeepsClaim(answered) == answered /\ snap.exists
+--- END

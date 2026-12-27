@@ -1269,6 +1269,11 @@ belonged to the shard. The leaf opens from the oldest record left and logs
 a warning with its position, the oldest record and the end at its birth. A
 leaf created by v10.6.0 or earlier has no such mark and refuses.
 
+**A log that does not answer** when a snapshot is stored, as at a shutdown, is
+waited for up to 2 seconds. The snapshot then names no position in such a
+partition, and the next opening reads it from the start. A position that an
+earlier snapshot has named stays.
+
 **A leaf that holds nothing in a partition** lets the log be trimmed there until
 its first snapshot is stored, also past the position its row names. The row
 records that the leaf held nothing there, and the leaf then opens from the oldest
