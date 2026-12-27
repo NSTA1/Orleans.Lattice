@@ -1,0 +1,12 @@
+# Pairs with SomeOrderExplains. The snapshot has the delete already, and the late change is read again before it.
+MODULE: LateChangeOutlivesAKnownDelete
+TARGET: SomeOrderExplains
+CLASS: Invariant
+SUMMARY: a late change that had landed before a delete comes back when the opening knows the delete from its snapshot
+BOUNDS: LateRecords = TRUE, MaxReopens = 2, MaxSnapshots = 1, MaxRereads = 0
+
+--- FIND
+        count == IF call[d].kind = "delete" /\ s.before.on = t THEN s.before.row
+--- REPLACE
+        count == IF FALSE THEN s.before.row \* MUTATION
+--- END

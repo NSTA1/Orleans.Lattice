@@ -1,0 +1,12 @@
+# Pairs with OpeningAgrees. An opening reads the change that names a range delete before the delete itself.
+MODULE: LateChangeHidesANamedDelete
+TARGET: OpeningAgrees
+CLASS: Invariant
+SUMMARY: a change that names a delete is added to a counter that a late change has made newer than the delete
+BOUNDS: LateRecords = TRUE, MaxCalls = 4, MaxReopens = 1, MaxSnapshots = 0, MaxRereads = 0
+
+--- FIND
+ \/ (s.was # 0 /\ s.was < t) \/ HidesALateChange(s, t)
+--- REPLACE
+ \/ (s.was # 0 /\ s.was < t) \* MUTATION
+--- END
