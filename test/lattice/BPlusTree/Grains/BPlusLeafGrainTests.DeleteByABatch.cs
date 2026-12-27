@@ -1,5 +1,7 @@
+using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
@@ -201,6 +203,210 @@ public partial class BPlusLeafGrainTests
             await RebuildAsync(it);
         var read = how == "is rebuilt" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key);
         Assert.That(read, Is.EqualTo(4), how);
+    }
+
+    /// <summary>
+    /// The older batch changes a second key too, which is changed again after the delete. Many batches later the opening applies its
+    /// end before it has read the delete. The stamp that the first key gets then must not come from the second one.
+    /// </summary>
+    [Test]
+    public async Task A_delete_removes_an_older_change_whose_batch_has_another_key_with_later_changes(
+        [Values("one key", "batch", "range")] string delete, [Values(0, 70)] int batchesBetween, [Values] bool logsEnds, [Values] bool fromOtherCluster, [Values(0, 1)] int partition, [Values(0, 1)] int partitionOfOther,
+        [Values("opens from the log", "opens from a snapshot that claims less", "is rebuilt")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        await it.OpenAsync();
+        var (key, other) = (DeferredWorkKey(partition, 30), DeferredWorkKey(partitionOfOther, 31));
+        var (a, b) = (Guid.NewGuid(), Guid.NewGuid());
+        using (LatticeOriginContext.With(fromOtherCluster ? "west" : null))
+        {
+            foreach (var of in new[] { key, other })
+            {
+                using var kind = LatticeStagedKindContext.With(of, LatticeMergeMode.GCounter);
+                await it.PrepareAsync(a, 2, of);
+            }
+
+            await EndAsync(a);
+        }
+
+        await it.GoOnAsync(batchesBetween);
+        if (delete == "one key")
+        {
+            await it.Leaf.Grain.DeleteAsync(key);
+        }
+        else if (delete == "range")
+        {
+            await DeleteRangeAsTheTreeAsync(it.Leaf.Grain, key, key + "\0");
+        }
+        else
+        {
+            using var origin = LatticeOriginContext.With(fromOtherCluster ? "west" : null);
+            await StageDeleteAsync(it, b, key);
+            await EndAsync(b);
+        }
+
+        await it.WriteAsync(other, 4);
+        await it.PadAsync();
+        Assert.That((await it.ReadAsync(key), await it.ReadAsync(other)), Is.EqualTo(((int?)null, (int?)6)), "the open leaf");
+        if (how == "is rebuilt")
+            await RebuildAsync(it);
+        else
+            await ReadAfterAsync(it, how, key);
+        Assert.That((await it.ReadAsync(key), await it.ReadAsync(other)), Is.EqualTo(((int?)null, (int?)6)));
+
+        async Task EndAsync(Guid batch)
+        {
+            it.Decide(batch);
+            if (logsEnds)
+                it.LogEnd(batch, committed: true);
+            await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true);
+        }
+    }
+
+    /// <summary>
+    /// The change or the delete comes from another cluster, whose clock may be ahead or behind (#7174). The delete is stamped above
+    /// what it met, so an opening that applies both ends once more must not lift the change above it. What the other cluster adds
+    /// after the delete stays, also with an older stamp.
+    /// </summary>
+    [Test]
+    public async Task A_batchs_delete_removes_an_older_change_although_one_of_the_two_comes_from_another_cluster(
+        [Values(-30, 0, 30)] int clockOfOther, [Values] bool deleteIsTheirs, [Values] bool written, [Values] bool theirsAddLater, [Values(0, 70)] int batchesAfter, [Values(0, 1)] int readLast,
+        [Values("opens from the log", "opens from the log, which has no ends", "opens from a snapshot that claims less", "is rebuilt", "is in a snapshot of the shard")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
+        await it.OpenAsync();
+        if (written)
+            await it.WriteAsync(it.Key, 8);
+        var (a, b) = (Guid.NewGuid(), Guid.NewGuid());
+        using (LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter))
+            await FromAsync(!deleteIsTheirs, () => it.PrepareAsync(a, 2));
+        LeafBaselineFreeze? frozen = null;
+        if (how.EndsWith("shard"))
+        {
+            it.Leaf.Map = ShardMap.CreateDefault(1, 1);
+            it.Leaf.Factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).GetShardMapAsync(Arg.Any<string>()).Returns(_ => Task.FromResult<ShardMap?>(it.Leaf.Map));
+            frozen = await it.Leaf.Grain.FreezeProjectionAsync(CancellationToken.None);
+        }
+
+        await EndAsync(a);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(written ? 10 : 2), "precondition");
+        await FromAsync(deleteIsTheirs, () => StageDeleteAsync(it, b, it.Key));
+        await EndAsync(b);
+        if (theirsAddLater)
+        {
+            var c = Guid.NewGuid();
+            using (LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter))
+                await FromAsync(true, () => it.PrepareAsync(c, 4));
+            await EndAsync(c);
+        }
+
+        await it.GoOnAsync(batchesAfter);
+        await it.PadAsync();
+        var open = await it.ReadAsync(it.Key);
+        if (!deleteIsTheirs || clockOfOther > 0)
+            Assert.That(open, Is.EqualTo(theirsAddLater ? 4 : null), "the open leaf");
+        if (frozen is not null)
+        {
+            var rows = await it.Leaf.Grain.FoldTailOntoFrozenAsync(frozen, [.. it.Leaf.Wal.Select(static wal => wal.NewestOffset + 1)], CancellationToken.None);
+            var row = rows.FirstOrDefault(row => row.Key == it.Key).Value;
+            Assert.That(row is { IsTombstone: false, Value: { } value } ? it.Decode(value) : (int?)null, Is.EqualTo(open));
+            return;
+        }
+
+        if (how == "is rebuilt")
+            await RebuildAsync(it);
+        Assert.That(how == "is rebuilt" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(open));
+
+        async Task EndAsync(Guid batch)
+        {
+            it.Decide(batch);
+            if (!how.EndsWith("no ends"))
+                it.LogEnd(batch, committed: true);
+            await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true);
+        }
+
+        async Task FromAsync(bool theirs, Func<Task> prepare)
+        {
+            using var origin = LatticeOriginContext.With(theirs ? "west" : null);
+            using var stamp = LatticeHlcOverrideContext.With(theirs && clockOfOther != 0 ? new() { WallClockTicks = DateTimeOffset.UtcNow.AddSeconds(clockOfOther).Ticks } : null);
+            await prepare();
+        }
+    }
+
+    /// <summary>
+    /// A batch adds to two keys. A later one adds to the first and writes the second as a plain value, and then the first is raised.
+    /// The stamp that the older batch gives the second key when the leaf opens must not come from the first, or the plain value loses.
+    /// </summary>
+    [Test]
+    public async Task A_plain_value_stays_over_an_older_change_whose_batch_has_another_key_with_later_changes([Values(0, 1)] int partition, [Values(0, 1)] int partitionOfOther, [Values(0, 70)] int batchesAfter, [Values] bool isRebuilt)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        await it.OpenAsync();
+        var (key, other) = (DeferredWorkKey(partition, 30), DeferredWorkKey(partitionOfOther, 31));
+        var (a, b) = (Guid.NewGuid(), Guid.NewGuid());
+        foreach (var of in new[] { key, other })
+            await AddAsync(a, 1, of);
+        await it.CommitAsync(a);
+        await AddAsync(b, 2, other);
+        using (LatticeOriginalPrepareStampContext.WithoutPreparedRoute())
+        {
+            LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
+            await PrepareAsync(it.Leaf.Grain, b, "whole"u8.ToArray(), key);
+        }
+
+        await it.CommitAsync(b);
+        await it.WriteAsync(other, 4);
+        await it.GoOnAsync(batchesAfter);
+        await it.PadAsync();
+        await CheckAsync("the open leaf");
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        if (isRebuilt)
+            await RebuildAsync(it);
+        await CheckAsync("opened");
+
+        async Task AddAsync(Guid batch, int amount, string of)
+        {
+            using var kind = LatticeStagedKindContext.With(of, LatticeMergeMode.GCounter);
+            await it.PrepareAsync(batch, amount, of);
+        }
+
+        async Task CheckAsync(string when)
+        {
+            Assert.That(await it.Leaf.Grain.GetAsync(key), Is.EqualTo("whole"u8.ToArray()), when);
+            Assert.That(await it.ReadAsync(other), Is.EqualTo(7), when);
+        }
+    }
+
+    /// <summary>
+    /// The batch that deletes is confirmed, and before its end comes the older change ends over an ordinary delete and the leaf
+    /// stops. Many batches have ended in between, so the opening applies the delete's end before it reads the row that the change left.
+    /// </summary>
+    [Test]
+    public async Task A_batchs_delete_that_is_applied_early_removes_the_row_that_an_older_change_left([Values(0, 70)] int batchesBetween, [Values(0, 1)] int partition, [Values] bool isRebuilt)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        await it.OpenAsync();
+        var key = DeferredWorkKey(partition, 30);
+        await it.WriteAsync(key, 8);
+        var (a, b) = (Guid.NewGuid(), Guid.NewGuid());
+        using (LatticeStagedKindContext.With(key, LatticeMergeMode.GCounter))
+            await it.PrepareAsync(a, 2, key);
+        await StageDeleteAsync(it, b, key);
+        await it.Leaf.Grain.DeleteAsync(key);
+        it.Decide(a);
+        it.Decide(b);
+        it.LogEnd(b, committed: true);
+        await it.GoOnAsync(batchesBetween);
+        await it.Leaf.Grain.ApplyTxTerminalAsync(a, committed: true);
+        it.LogEnd(a, committed: true);
+        await it.PadAsync();
+
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        if (isRebuilt)
+            await RebuildAsync(it);
+        Assert.That(await it.ReadAsync(key), Is.Null);
     }
 
     /// <summary>

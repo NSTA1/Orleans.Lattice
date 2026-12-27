@@ -183,7 +183,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void DeleteWhatCameBefore(string key, LwwValue<byte[]> delete, bool isOtherShards)
     {
-        CancelChanges(key, onlyOfOtherShards: isOtherShards, change => IsBeforeBatchDelete(change, delete));
+        CancelChanges(key, onlyOfOtherShards: isOtherShards, change => IsBeforeBatchDelete(change, delete), byABatch: true);
         SettleBatchesOpenElsewhereBefore(key, delete);
         if (!HoldsOnlyWhatIsBelow(key, delete.Timestamp) || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || row.Timestamp < delete.Timestamp)
             return;
@@ -227,7 +227,7 @@ internal sealed partial class BPlusLeafGrain
             if (prepared.TryGetValue(key, out var change)
                 && OpenDeletesOf(key).Any(open => IsBeforeBatchDelete(change, open.Delete) && HasBatchDelete(key, open.Delete.Timestamp)
                     && (IsPrepareOfOtherShards(batch, key) || !open.IsOtherShards)))
-                CancelChange(batch, key);
+                CancelChange(batch, key, byABatch: true);
         }
     }
 
@@ -260,7 +260,7 @@ internal sealed partial class BPlusLeafGrain
 
                 if (status == TxStatus.Committed)
                 {
-                    CancelChange(batch, key);
+                    CancelChange(batch, key, byABatch: true);
                     // What is left of it is its whole value. Without the later delete's tombstone in the row it would be stored.
                     prepared[key] = LwwValue<byte[]>.Tombstone(change.Timestamp) with { OriginClusterId = change.OriginClusterId, IsMigrated = change.IsMigrated };
                     break;

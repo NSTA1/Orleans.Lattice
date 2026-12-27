@@ -115,7 +115,7 @@ public partial class BPlusLeafGrainTests
         await reading.Task.WaitAsync(TimeSpan.FromSeconds(5));
         if (preparedBeforeSplit)
             Assert.That(await grain.GetPendingKeysViaCacheRefreshAsync(), Is.EquivalentTo(new[] { "k1", "k2", "k3", "k4", "k5" }));
-        var expectedReplayStamp = prepareStamp;
+        var expectedReplayStamps = new Dictionary<string, HybridLogicalClock>();
         try
         {
             // The read already selected the old ownership window. Complete a
@@ -128,9 +128,11 @@ public partial class BPlusLeafGrainTests
                 Assert.That(moved.Keys, Is.EquivalentTo(new[] { "k3", "k4", "k5" }));
                 Assert.That(grain.EntriesForTest.Keys, Is.EquivalentTo(new[] { "k1", "k2" }));
             });
-            var replayBase = moved.Values.Select(value => value.Timestamp)
-                .Aggregate(prepareStamp, (largest, next) => next.CompareTo(largest) > 0 ? next : largest);
-            expectedReplayStamp = replayBase with { Counter = replayBase.Counter + 1 };
+            foreach (var (key, value) in moved)
+            {
+                var above = value.Timestamp > prepareStamp ? value.Timestamp : prepareStamp;
+                expectedReplayStamps[key] = above with { Counter = above.Counter + 1 };
+            }
         }
         finally
         {
@@ -188,9 +190,9 @@ public partial class BPlusLeafGrainTests
             {
                 Assert.That(siblingGrain.EntriesForTest.Values.All(value => value.IsTombstone),
                     Is.EqualTo(kind == MutationKind.Delete));
-                Assert.That(siblingGrain.EntriesForTest.Values.Select(value => value.Timestamp),
-                    Is.All.EqualTo(expectedReplayStamp),
-                    "The receiving leaf uses the deterministic replay stamp, not a foreground wall-clock tick.");
+                Assert.That(siblingGrain.EntriesForTest.ToDictionary(row => row.Key, row => row.Value.Timestamp),
+                    Is.EquivalentTo(expectedReplayStamps),
+                    "The receiving leaf stamps each key just above its own row and prepare, not with a foreground wall-clock tick.");
                 if (kind == MutationKind.Set)
                     foreach (var (key, value) in siblingGrain.EntriesForTest)
                         Assert.That(Encoding.UTF8.GetString(value.Value!), Is.EqualTo($"committed-v{key[1..]}"));

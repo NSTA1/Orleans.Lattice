@@ -742,6 +742,7 @@ internal sealed partial class BPlusLeafGrain
         // Branch on the persisted OriginClusterId signal. See the
         // method's XML doc for the full rationale and the replay
         // determinism argument.
+        var replayStamping = _replayTerminalStamping || LatticeApplyOffsetContext.Current is not null;
         var preserveTimestamps = false;
         foreach (var kvp in bucket)
         {
@@ -784,16 +785,15 @@ internal sealed partial class BPlusLeafGrain
                     // the two clusters at divergent values. Re-stamp with an
                     // HLC strictly past the max of the prepared source stamp,
                     // the existing entry's stamp, and the leaf clock so the
-                    // join always lands. Replay determinism holds: the same
-                    // ordered prepare/terminal stream reproduces the same
-                    // cache snapshot and therefore the same stamp.
+                    // join always lands. A replay leaves the clock out: it has
+                    // gone past later deletes by then (issue #7162).
                     var dominateBase = kvp.Value.Timestamp;
                     if (Cache.TryGetRow(kvp.Key, out var existingCrdt)
                         && existingCrdt.Timestamp.CompareTo(dominateBase) > 0)
                     {
                         dominateBase = existingCrdt.Timestamp;
                     }
-                    if (state.State.Clock.CompareTo(dominateBase) > 0)
+                    if (!replayStamping && state.State.Clock.CompareTo(dominateBase) > 0)
                     {
                         dominateBase = state.State.Clock;
                     }
@@ -855,7 +855,6 @@ internal sealed partial class BPlusLeafGrain
             // migrated HLC is observed atomically here and the resulting
             // terminalStamp strictly dominates it via HLC.Tick's
             // strict-greater semantic.
-            var replayStamping = _replayTerminalStamping || LatticeApplyOffsetContext.Current is not null;
             var baseTerminalStamp = replayStamping ? default : state.State.Clock;
             var anyUsesTerminalStamp = false;
             foreach (var kvp in bucket)
@@ -917,12 +916,12 @@ internal sealed partial class BPlusLeafGrain
             // below reads that as "a strictly-later saga already drained this
             // key" and discards the later saga's committed value - an acknowledged
             // batch that stays invisible on this leaf while every other leaf
-            // shows it. So replay stamps from the keys it actually writes: just
-            // past the higher of their existing rows and this bucket's own
-            // prepares. That never exceeds the foreground stamp (the foreground
-            // clock already dominated both), so every skip the guard makes on
-            // the foreground path it still makes here, and a saga that prepared
-            // after this one drained still out-ranks it.
+            // shows it. So replay stamps each key by itself: just past the higher
+            // of its own row and its own prepare. A saga that prepared after this
+            // one drained still out-ranks it, and so does a later delete. One stamp
+            // for all would come from the key with the latest change, which the
+            // foreground had not seen yet, and lift the others above their deletes
+            // (issue #7162).
             var maxBase = replayStamping || baseTerminalStamp.CompareTo(state.State.Clock) > 0
                 ? baseTerminalStamp
                 : state.State.Clock;
@@ -942,11 +941,10 @@ internal sealed partial class BPlusLeafGrain
             // counter-only bump - construct a new HLC with the same
             // WallClockTicks and Counter+1 - is deterministic for a given
             // base. The foreground base is the leaf clock; the replay base is
-            // derived from the written keys alone (see "Replay stamping"
-            // above), so a replayed drain is stamped at or below the stamp the
-            // foreground drain carried and never above any prepare that
-            // arrived after it - which is the ordering the cross-saga LWW
-            // dominance checks below rely on.
+            // each key's own (see "Replay stamping" above, and StampOf), so a
+            // replayed drain is never stamped above a prepare that arrived after
+            // it - which is the ordering the cross-saga LWW dominance checks
+            // below rely on.
             var terminalStamp = new Orleans.Lattice.HybridLogicalClock
             {
                 WallClockTicks = maxBase.WallClockTicks,
@@ -969,8 +967,9 @@ internal sealed partial class BPlusLeafGrain
                 {
                     DropWhatThePrepareWasMadeOn(kvp.Key, DeleteNamed(deletesNamed, kvp.Key));
                     var above = OpenDeleteAbove(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true);
-                    var foldedFg = FoldPreparedCrdtDelta(kvp.Key, dmFg.Delta, dmFg.Mode, terminalStamp);
-                    StoreEntry(kvp.Key, kvp.Value with { Value = foldedFg, Timestamp = terminalStamp });
+                    var foldStamp = StampOf(kvp.Key, kvp.Value.Timestamp);
+                    var foldedFg = FoldPreparedCrdtDelta(kvp.Key, dmFg.Delta, dmFg.Mode, foldStamp);
+                    StoreEntry(kvp.Key, kvp.Value with { Value = foldedFg, Timestamp = foldStamp });
                     NoteRowBelowOpenDelete(kvp.Key, above);
                     // CRDT commit: record the per-key merge mode after StoreEntry
                     // so a snapshot capture labels the committed key faithfully.
@@ -1076,7 +1075,7 @@ internal sealed partial class BPlusLeafGrain
                 // - prepared mutations are never migration imports);
                 // the re-stamp preserves that, so StoreEntry's merge
                 // naturally clears any stale migration marker.
-                var restamped = kvp.Value with { Timestamp = terminalStamp };
+                var restamped = kvp.Value with { Timestamp = StampOf(kvp.Key, kvp.Value.Timestamp) };
                 StoreEntry(kvp.Key, restamped);
             }
             // terminalStamp is used only by unmarked LWW keys and CRDT folds; a
@@ -1084,6 +1083,10 @@ internal sealed partial class BPlusLeafGrain
             // and advances nothing.
             if (anyUsesTerminalStamp)
                 AdvanceProjectionClock(terminalStamp);
+
+            HybridLogicalClock StampOf(string key, HybridLogicalClock prepared) =>
+                !replayStamping ? terminalStamp
+                : TreeShardConsolidationGrain.JustAbove(Cache.TryPeekRow(key, out var own, out _) && own.Timestamp > prepared ? own.Timestamp : prepared);
         }
 
         if (fromOtherShards is { Length: > 0 })

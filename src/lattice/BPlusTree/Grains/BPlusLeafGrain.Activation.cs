@@ -6513,6 +6513,7 @@ internal sealed partial class BPlusLeafGrain
         await SelfTerminaliseResolvedPreparesAsync(cancellationToken);
         await SettleBeforeDecidedDeletesElsewhereAsync();
         _stampsBeforeEarlyCommits = null;
+        _changesRemovedByBatches = null;
         SettleLateChangesOnceRead(opens: !_replayBarrierSatisfied);
 
         // Final reconciliation: every pending-tx clamp has lifted now

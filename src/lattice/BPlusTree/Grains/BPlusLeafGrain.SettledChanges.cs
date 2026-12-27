@@ -117,6 +117,19 @@ internal sealed partial class BPlusLeafGrain
     private bool AwaitsValueOfOpenBatch(Guid batch, string key) =>
         !IsTerminalWitnessed(batch, key) && Markers().Any(open => open.Key == key && open.Value.Contains(batch));
 
+    /// <summary>
+    /// The CRDT changes that an opening has dropped because a batch deletes their key and was prepared later. Not those that
+    /// an ordinary delete dropped: the row that such a change left over that delete tells that it came after it.
+    /// </summary>
+    private HashSet<(Guid Batch, string Key)>? _changesRemovedByBatches;
+
+    /// <summary>
+    /// Whether this is the row that a batch's end left, and the end of a later batch that deletes the key has been applied
+    /// already. An opening can do that before it reads the row. All else in the row has a record of its own.
+    /// </summary>
+    private bool WasLoggedForRemovedChange(in LatticeMutation row) =>
+        (row.IsRowLeftByCommit || row.IsBackstop) && _changesRemovedByBatches?.Contains((row.TransactionId, row.Key)) == true;
+
     /// <summary>A batch's end has brought its change of <paramref name="key"/> with it, and the row holds that. The prepare stands below <paramref name="offset"/>, where the change was logged.</summary>
     private void NoteBroughtChangeSettled(Guid batch, string key, long offset) =>
         KeepSettledChange(batch, key, offset < 0 ? long.MaxValue : offset, Cache.TryPeekRow(key, out var row, out _) ? row.Timestamp : default);

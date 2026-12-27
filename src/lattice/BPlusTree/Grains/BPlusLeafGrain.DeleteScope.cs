@@ -209,7 +209,7 @@ internal sealed partial class BPlusLeafGrain
         _pendingTx?.Any(batch => batch.Value.ContainsKey(key) && (!onlyOfOtherShards || IsPrepareOfOtherShards(batch.Key, key))) == true;
 
     /// <summary>Takes out the open CRDT changes of <paramref name="key"/> that were <paramref name="removed"/>. The row holds what removed them, or something newer.</summary>
-    private void CancelChanges(string key, bool onlyOfOtherShards, Func<LwwValue<byte[]>, bool> removed)
+    private void CancelChanges(string key, bool onlyOfOtherShards, Func<LwwValue<byte[]>, bool> removed, bool byABatch = false)
     {
         if (_pendingTxDeltas is null)
             return;
@@ -217,7 +217,7 @@ internal sealed partial class BPlusLeafGrain
         {
             if (IsCrdtChange(batch, key) && _pendingTx?.TryGetValue(batch, out var prepared) == true
                 && prepared.TryGetValue(key, out var change) && removed(change) && (!onlyOfOtherShards || IsPrepareOfOtherShards(batch, key)))
-                CancelChange(batch, key);
+                CancelChange(batch, key, byABatch);
         }
     }
 
@@ -230,9 +230,11 @@ internal sealed partial class BPlusLeafGrain
         CancelChange(batch, key);
     }
 
-    private void CancelChange(Guid batch, string key)
+    private void CancelChange(Guid batch, string key, bool byABatch = false)
     {
         NoteBatchSettledKey(batch, key);
+        if (byABatch && !_replayBarrierSatisfied)
+            (_changesRemovedByBatches ??= []).Add((batch, key));
         if (_pendingTxDeltas?.TryGetValue(batch, out var deltas) == true && deltas.Remove(key))
         {
             SettleReplayWorkOfPrepare(batch, key);
@@ -293,7 +295,7 @@ internal sealed partial class BPlusLeafGrain
     {
         var commit = recent[0];
         recent.RemoveAt(0);
-        if (WaitsForDeleteItDoesNotName(commit.Mutation.TransactionId))
+        if (WaitsForDeleteItDoesNotName(commit.Mutation.TransactionId, held))
         {
             held.Add(commit);
             return;
