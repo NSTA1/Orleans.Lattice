@@ -918,7 +918,7 @@ The most batch writes one shard has open at a time (default: 4 096). A `SetManyA
 
 A shard works on its batch writes side by side. While its log is slow, each further batch is held in memory until its append is confirmed, and without a limit a silo can run out of memory ([#7068](https://github.com/NSTA1/Orleans.Lattice/issues/7068)). A call that gives up waiting leaves its batch open on the shard, and its caller can send the next one, so a few callers are enough to reach the default on a shard that hardly makes progress.
 
-When one of several shards refuses its part of a `SetManyAsync` batch, the call first waits for the other shards, within what is left of [`SetManyFanOutBudget`](#setmanyfanoutbudget). `UnappliedKeys` then names only the keys that were not written. If the budget runs out first, the call fails with `SetManyFanOut` instead, and `UnappliedKeys` also names the keys that may still be written.
+When one of several shards refuses its part of a `SetManyAsync` batch, the call first waits for the other shards, within what is left of [`SetManyFanOutBudget`](#setmanyfanoutbudget). `UnappliedKeys` then names only the keys that were not written. If the budget runs out first, the call fails with `SetManyFanOut` instead, and `UnappliedKeys` also names the keys that may still be written. Both defaults are 30 seconds, so keep the budget below the Orleans response timeout if your callers should always get this answer instead of a plain `TimeoutException`.
 
 - **Counted and refused:** `SetManyAsync` and `SetManyWherePredicateAsync`.
 - **Counted but never refused:** the writes of atomic batches. They can exceed the limit.

@@ -1,6 +1,7 @@
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.Testing;
 using Orleans.Runtime;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
@@ -82,8 +83,7 @@ public partial class LatticeGrainTests
         var entries = TwoShardBatch();
 
         var batch = grain.SetManyAsync(entries);
-        await Task.WhenAny(batch, Task.Delay(TimeSpan.FromMilliseconds(500)));
-        Assert.That(batch.IsCompleted, Is.False, "the other shard still works on the batch");
+        Assert.That(await TestPoll.TryUntilAsync(() => batch.IsCompleted, TimeSpan.FromMilliseconds(500)), Is.False, "the other shard still works on the batch");
         slow.SetResult();
 
         var refused = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await batch.WaitAsync(TimeSpan.FromSeconds(15)))!;
