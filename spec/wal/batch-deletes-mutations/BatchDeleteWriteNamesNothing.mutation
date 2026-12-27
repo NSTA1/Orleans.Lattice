@@ -1,0 +1,12 @@
+# Pairs with OpeningIsRight.
+MODULE: BatchDeleteWriteNamesNothing
+TARGET: OpeningIsRight
+CLASS: Invariant
+SUMMARY: a write does not name the delete it was made on
+PERTURBS: Change
+
+--- FIND
+Record("change", n + 1, t, Under(s), {})
+--- REPLACE
+Record("change", n + 1, t, 0, {})
+--- END

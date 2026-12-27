@@ -1,0 +1,12 @@
+# Pairs with OpeningIsRight.
+MODULE: BatchDeleteOrdinaryNamesNothing
+TARGET: OpeningIsRight
+CLASS: Invariant
+SUMMARY: an ordinary delete does not name the undecided changes it met
+PERTURBS: Delete
+
+--- FIND
+Record("delete", n + 1, t, 0, Staged(r.leaf.held))
+--- REPLACE
+Record("delete", n + 1, t, 0, {})
+--- END

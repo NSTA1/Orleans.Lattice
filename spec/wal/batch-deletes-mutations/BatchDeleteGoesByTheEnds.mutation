@@ -1,0 +1,11 @@
+# Pairs with LeafIsRight.
+MODULE: BatchDeleteGoesByTheEnds
+TARGET: LeafIsRight
+CLASS: Invariant
+SUMMARY: reproduces production before #7162 was fixed: a delete leaves a row alone that an older change has made newer
+
+--- FIND
+    IN  IF over = {} THEN 0 ELSE Least({call[d].ts : d \in over})
+--- REPLACE
+    IN  0
+--- END
