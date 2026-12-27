@@ -1044,6 +1044,9 @@ internal sealed partial class ShardRootGrain
             rows[key] = LwwValue<byte[]>.Create(value, began);
 
         await MergeRoutedAsync(rows, isCrossShardMigration: false, WalRoutingStamp.Unstamped);
+
+        // A resize's copy replaces what is older too. After the join below, the row does not say any more that it did.
+        await MirrorRowsAsync(rows, joinCrdt: false);
         using (LatticeCrdtJoinMergeContext.BeginScope())
             await MergeRoutedAsync(rows, isCrossShardMigration: false, WalRoutingStamp.Unstamped);
         await ForwardMergedRowsToSplitShadowIfNeededAsync(rows.Keys);
