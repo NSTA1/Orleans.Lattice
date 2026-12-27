@@ -1,0 +1,12 @@
+# Pairs with TypeOK.
+MODULE: LoadBeginsOnceTooOften
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: a load begins once more than the model allows, so its count leaves its domain
+PERTURBS: Begin
+
+--- FIND
+    /\ attempts < MaxAttempts
+--- REPLACE
+    /\ attempts <= MaxAttempts
+--- END

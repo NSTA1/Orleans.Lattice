@@ -1,0 +1,12 @@
+# Pairs with BirthLeafOpens.
+MODULE: EmptyLeafLeavesNoWord
+TARGET: BirthLeafOpens
+CLASS: Invariant
+SUMMARY: the leaf stores its position without saying that it held nothing
+PERTURBS: PersistCheckpoint
+
+--- FIND
+/\ row' = [row EXCEPT !.cp = Reached, !.nothing = HoldsNothing(Reached)]
+--- REPLACE
+/\ row' = [row EXCEPT !.cp = Reached, !.nothing = FALSE]
+--- END

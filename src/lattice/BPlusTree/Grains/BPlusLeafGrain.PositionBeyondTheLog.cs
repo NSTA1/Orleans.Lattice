@@ -97,6 +97,7 @@ internal sealed partial class BPlusLeafGrain
                     state.State.BirthReadPositions = [.. state.State.BirthReadPositions!.Select((born, p) => p == partition ? -1 : born)];
             }
 
+            state.State.HeldNothingAtPosition = null;
             await PersistAsync();
         }
 

@@ -5,7 +5,7 @@ CLASS: Invariant
 SUMMARY: reproduces production before #7009 was fixed: a snapshot that claims nothing looks like a leaf that never held anything, although one once covered the partition
 
 --- FIND
-HeldSomething(h) == h >= 0 \/ row.covered \/ row.b = WholeLog
+HeldSomething(h) == row.covered \/ (~row.nothing /\ (h >= 0 \/ row.b = WholeLog))
 --- REPLACE
-HeldSomething(h) == h >= 0 \/ row.b = WholeLog \* MUTATION
+HeldSomething(h) == ~row.nothing /\ (h >= 0 \/ row.b = WholeLog) \* MUTATION
 --- END

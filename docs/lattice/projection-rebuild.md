@@ -1269,6 +1269,16 @@ belonged to the shard. The leaf opens from the oldest record left and logs
 a warning with its position, the oldest record and the end at its birth. A
 leaf created by v10.6.0 or earlier has no such mark and refuses.
 
+**A leaf that holds nothing in a partition** lets the log be trimmed there until
+its first snapshot is stored, also past the position its row names. The row
+records that the leaf held nothing there, and the leaf then opens from the oldest
+record left ([#7029](https://github.com/NSTA1/Orleans.Lattice/issues/7029)). Up to
+and including v10.6.0 it could refuse although nothing was missing. It still can
+during a rolling upgrade, when a silo of such a version was the last to write the
+row. Until the last such silo is gone, its log trim can also remove a new write of
+this leaf ([#7051](https://github.com/NSTA1/Orleans.Lattice/issues/7051)). If the
+leaf's silo then crashes, the leaf opens without that write and does not notice.
+
 **A leaf without a snapshot** reads the log from the start. The silo keeps log
 pages in memory, so the leaf can be given records that a trim has already
 removed. While it stands below the oldest record of a log partition, neither its

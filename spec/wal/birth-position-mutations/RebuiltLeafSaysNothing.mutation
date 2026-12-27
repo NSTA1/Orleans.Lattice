@@ -1,0 +1,11 @@
+# Pairs with OpenLeafIsWhole.
+MODULE: RebuiltLeafSaysNothing
+TARGET: OpenLeafIsWhole
+CLASS: Invariant
+SUMMARY: a rebuilt leaf says that it holds nothing although records it needs are gone
+
+--- FIND
+    /\ row.nothing \/ ((row.cp = -1 \/ from = -1) /\ ~row.marked)
+--- REPLACE
+    /\ row.nothing \/ row.cp = -1 \/ from = -1 \* MUTATION
+--- END

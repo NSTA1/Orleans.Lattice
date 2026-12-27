@@ -6,7 +6,7 @@ SUMMARY: an older silo leaves a position that no log has
 PERTURBS: OlderSiloDropsB
 
 --- FIND
-    /\ row' = [row EXCEPT !.b = -1, !.ends = NoMark]
+    /\ row' = [row EXCEPT !.b = -1, !.ends = NoMark, !.nothing = FALSE]
 --- REPLACE
-    /\ row' = [row EXCEPT !.b = MaxOff, !.ends = NoMark] \* MUTATION
+    /\ row' = [row EXCEPT !.b = MaxOff, !.ends = NoMark, !.nothing = FALSE] \* MUTATION
 --- END

@@ -70,7 +70,7 @@ and its mutations as the record each module took its own from.
 | `WalReopenPastGap` | 6 | 2 | 17 | 19 | 23 | 556,109 |
 | `WalDeleteOrder` | 4 | 0 | 18 | 33 | 20 | 207,807 |
 | `WalCarriedPrepares` | 5 | 0 | 12 | 19 | 15 | 2,724,664 |
-| `WalBirthPosition` | 7 | 0 | 20 | 40 | 25 | 6,029,680 |
+| `WalBirthPosition` | 7 | 0 | 20 | 44 | 25 | 6,029,680 |
 | `WalDivisionPosition` | 3 | 2 | 10 | 19 | 13 | 1,097,664 |
 | `WalEmptyPin` | 4 | 0 | 11 | 15 | 13 | 18,599,402 |
 | `WalPositionBeyondEnd` | 5 | 0 | 16 | 20 | 19 | 350,122 |
@@ -815,6 +815,8 @@ for good when nothing is missing or an operator has accepted the loss.
 | #7009 | A leaf that a trim passed before its birth refused, although only records from before its shard were gone. **Fixed**: it knows where the log ended then. | `MarkIsIgnored` |
 | #7009 | A leaf that holds nothing was given records that were trimmed already, stored a position among them, was interrupted, and refused. **Fixed** before release: it claims no first position below the oldest record. | `FirstPositionBelowTheLog`, `SnapshotTrustsTheCheckpoint` |
 | #7009 | Found while this module was extended: a second rebuild did not open a leaf whose snapshot claimed nothing yet. **Fixed** before release. | `SecondRebuildSkipsAMarkedPosition` |
+| #7029 | A leaf that holds nothing in a partition lets the log be trimmed there until its first snapshot, but refused once the trim had passed its stored position. **Fixed**: its row says that it held nothing, and no snapshot claims a position the log has passed. | `PositionOfAnEmptyLeafCounts`, `EmptyLeafLeavesNoWord`, `OnlyTheFirstPositionIsAsked` |
+| #7029 | Found by this module while that was built: the word that the leaf held nothing still counted after a snapshot had covered the partition, and hid that the snapshot had lost its claim. **Fixed** before release. | `CoveredLeafHeldNothing` |
 
 ### What it covers, and what it does not
 

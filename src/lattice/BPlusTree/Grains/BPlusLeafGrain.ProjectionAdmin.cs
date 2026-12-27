@@ -205,6 +205,7 @@ internal sealed partial class BPlusLeafGrain
         // Drop the per-partition slot too: a rebuild seeds a fresh
         // single-partition shape and a future write fans out lazily.
         state.State.ProjectionCheckpointOffsetsByPartition = null;
+        state.State.HeldNothingAtPosition = null;
 
         // Clearing what this activation noted about the discarded rows makes the rebuild call
         // indistinguishable from a fresh activation. The materialiser reconstructs the saga

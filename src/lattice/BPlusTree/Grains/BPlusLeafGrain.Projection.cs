@@ -55,7 +55,8 @@ internal sealed partial class BPlusLeafGrain
     private readonly record struct CheckpointCommitUndo(
         long ScalarOffset,
         bool? ScalarAssigned,
-        long[]? OffsetsByPartition);
+        long[]? OffsetsByPartition,
+        bool[]? HeldNothing);
 
     /// <summary>
     /// Captures the projection-checkpoint state a checkpoint commit is about to
@@ -75,7 +76,8 @@ internal sealed partial class BPlusLeafGrain
         state.State.ProjectionCheckpointOffsetAssigned,
         // The setter mutates this array in place as well as replacing it, so the
         // undo needs a copy rather than the live reference.
-        state.State.ProjectionCheckpointOffsetsByPartition?.ToArray());
+        state.State.ProjectionCheckpointOffsetsByPartition?.ToArray(),
+        state.State.HeldNothingAtPosition);
 
     /// <summary>
     /// Commits <paramref name="pending"/> into the leaf's persisted-checkpoint
@@ -105,13 +107,19 @@ internal sealed partial class BPlusLeafGrain
     /// </para>
     /// </summary>
     /// <param name="pending">The pending per-partition advance to commit.</param>
-    private CheckpointCommitUndo ApplyPendingCheckpointAdvance(Dictionary<int, long> pending)
+    /// <param name="partitionCount">How many partitions the log has, from <see cref="PartitionsToNoteAsync"/>.</param>
+    private CheckpointCommitUndo ApplyPendingCheckpointAdvance(Dictionary<int, long> pending, int partitionCount)
     {
         var undo = CaptureCheckpointCommitUndo();
+        List<int>? mayHoldNothing = null;
         foreach (var (partition, offset) in pending)
         {
+            if (MayHoldNothing(partition))
+                (mayHoldNothing ??= []).Add(partition);
             SetPersistedCheckpointForPartition(partition, offset);
         }
+
+        NoteHeldNothing(mayHoldNothing, pending.Keys, partitionCount);
 
         _pendingCheckpointOffsetsByPartition = null;
         // Latch this activation's forward checkpoint commit attempt, not merely
@@ -182,6 +190,7 @@ internal sealed partial class BPlusLeafGrain
         state.State.ProjectionCheckpointOffset = undo.ScalarOffset;
         state.State.ProjectionCheckpointOffsetAssigned = undo.ScalarAssigned;
         state.State.ProjectionCheckpointOffsetsByPartition = undo.OffsetsByPartition;
+        state.State.HeldNothingAtPosition = undo.HeldNothing;
 
         // Merge rather than overwrite: an advance queued while the persist was
         // in flight is newer than the one being restored, and the seam is
@@ -885,6 +894,7 @@ internal sealed partial class BPlusLeafGrain
 
         // #5877, H2: capture a hinted partition no snapshot covers before persisting it.
         await CaptureUncoveredHintsBeforePersistAsync(cancellationToken, deactivating: true);
+        var partitionCount = await PartitionsToNoteAsync();
 
         if (_pendingCheckpointOffsetsByPartition is not { Count: > 0 } pending)
         {
@@ -905,7 +915,7 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
-        var undo = ApplyPendingCheckpointAdvance(pending);
+        var undo = ApplyPendingCheckpointAdvance(pending, partitionCount);
         var discardedSagaPrepareUndo = CloneDiscardedSagaPrepares(state.State.DiscardedSagaPrepares);
         PruneDiscardedSagaPreparesCoveredByCheckpoints();
         try
@@ -956,6 +966,7 @@ internal sealed partial class BPlusLeafGrain
 
         // #5877, H2: capture a hinted partition no snapshot covers before persisting it.
         await CaptureUncoveredHintsBeforePersistAsync(CancellationToken.None);
+        var partitionCount = await PartitionsToNoteAsync();
 
         Dictionary<int, long>? held = null;
         if (_pendingCheckpointOffsetsByPartition is { Count: > 0 } toCommit)
@@ -977,7 +988,7 @@ internal sealed partial class BPlusLeafGrain
 
         if (toCommit is { } pending)
         {
-            var undo = ApplyPendingCheckpointAdvance(pending);
+            var undo = ApplyPendingCheckpointAdvance(pending, partitionCount);
             var discardedSagaPrepareUndo = CloneDiscardedSagaPrepares(state.State.DiscardedSagaPrepares);
             PruneDiscardedSagaPreparesCoveredByCheckpoints();
             try

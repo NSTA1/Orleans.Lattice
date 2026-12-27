@@ -6,7 +6,7 @@ SUMMARY: storing the checkpoint drops the birth position
 PERTURBS: PersistCheckpoint
 
 --- FIND
-    /\ row' = [row EXCEPT !.cp = Reached]
+    /\ row' = [row EXCEPT !.cp = Reached, !.nothing = HoldsNothing(Reached)]
 --- REPLACE
-    /\ row' = [row EXCEPT !.cp = 0, !.b = -1] \* MUTATION
+    /\ row' = [row EXCEPT !.cp = 0, !.b = -1, !.nothing = HoldsNothing(Reached)] \* MUTATION
 --- END
