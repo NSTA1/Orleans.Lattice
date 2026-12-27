@@ -248,6 +248,41 @@ public partial class BPlusLeafGrainTests
         Assert.That(answer!.ExistingValue, Is.EqualTo(DeferredWorkValue("acknowledged")));
     }
 
+    /// <summary>
+    /// A merge brings a key back that was deleted here before its slot moved away, and makes its last copy. The
+    /// old delete lies above the gap. Applied before the copy arrives, it would keep the copy out.
+    /// </summary>
+    [Test]
+    public async Task Call_is_refused_while_a_merge_into_the_shard_makes_its_last_copy(
+        [Values(LatticeMergeMode.LwwRegister, LatticeMergeMode.GCounter)] LatticeMergeMode mode)
+    {
+        var it = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
+        it.Leaf.Map = RoutedToShard(it.Key, 0);
+        it.Leaf.Wal[1].HoldOpen(1);
+        it.Leaf.Wal[1].GrowTo(1);
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        await it.DeleteAsync();
+        it.Leaf.Crash();
+        it.Leaf.Map = RoutedToShard(it.Key, 1);
+        await it.Leaf.ActivateAsync();
+        // A new map, as in production: the leaf keeps the one it judged by when it opened.
+        var lastCopy = RoutedToShard(it.Key, 1);
+        lastCopy.FoldNotes = [new ShardFoldNote(DonorShardIndex: 1, SurvivorShardIndex: 0)];
+        it.Leaf.Map = lastCopy;
+        var there = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
+        await there.OpenAsync();
+        await there.WriteAsync(it.Key, 3);
+
+        Assert.ThrowsAsync<LatticeSaturatedException>(() => it.Leaf.Grain.DeleteAsync(DeferredWorkKey(1, 30)));
+
+        await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = there.Leaf.Grain.EntriesForTest[it.Key] }, isCrossShardMigration: true);
+        it.Leaf.Map = RoutedToShard(it.Key, 0);
+        Assert.That(await it.Leaf.Grain.GetAsync(it.Key), Is.EqualTo(await there.Leaf.Grain.GetAsync(it.Key)));
+        await it.Leaf.Grain.DeleteAsync(DeferredWorkKey(1, 30));
+        Assert.That(await it.Leaf.Grain.GetAsync(it.Key), Is.EqualTo(await there.Leaf.Grain.GetAsync(it.Key)), "once the map has changed");
+    }
+
     [Test]
     public async Task Leaf_that_owes_no_read_asks_its_log_nothing_before_a_delete_or_a_conditional_write()
     {

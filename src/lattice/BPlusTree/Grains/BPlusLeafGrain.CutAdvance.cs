@@ -242,8 +242,8 @@ internal sealed partial class BPlusLeafGrain
 
         /// <summary>
         /// A call waits for this drive, so it also reads what is stored above an append that is still open
-        /// (issue #7097). No other drive does: while a key's slot moves back here, that would apply an old
-        /// delete of the key before its copy, which the leaf would then refuse.
+        /// (issue #7097). No other drive does: see <see cref="IsMergedInto"/> for the harm it can do, which this
+        /// one avoids.
         /// </summary>
         internal bool ReadsAboveGap { get; init; }
 

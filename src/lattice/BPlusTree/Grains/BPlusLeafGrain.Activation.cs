@@ -6398,8 +6398,15 @@ internal sealed partial class BPlusLeafGrain
                 if (through > perPartitionMaxScanned[partition])
                 {
                     replayOwnership ??= LeafReplayOwnership.Capture(state.State, await ResolveReplayShardMapAsync(treeId));
-                    await ReplaySettledAboveGapAsync(
-                        treeId, partition, perPartitionMaxScanned[partition] + 1, cut with { HighestStored = through }, replayOwnership.Value, deferredTerminals, resolvedOptions, cancellationToken);
+                    if (IsMergedInto(replayOwnership.Value.Map))
+                    {
+                        _owedReadIncomplete = true;
+                    }
+                    else
+                    {
+                        await ReplaySettledAboveGapAsync(
+                            treeId, partition, perPartitionMaxScanned[partition] + 1, cut with { HighestStored = through }, replayOwnership.Value, deferredTerminals, resolvedOptions, cancellationToken);
+                    }
                 }
             }
 

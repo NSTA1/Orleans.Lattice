@@ -162,9 +162,11 @@ public partial class BPlusLeafGrainTests
     {
         var it = new DeletedBatchLeaf(mode, range: false, 0, 1) { Undeclared = true };
         it.Leaf.Map = RoutedToShard(it.Key, 0);
-        it.Leaf.Wal[1].HoldOpen(1);
-        it.Leaf.Wal[1].GrowTo(1);
         await it.OpenAsync();
+        // Only now: a leaf that opens behind an open append reads before it deletes, and stores its clock with that.
+        var open = it.Leaf.Wal[1].Head;
+        it.Leaf.Wal[1].HoldOpen(open);
+        it.Leaf.Wal[1].GrowTo(open);
         using (LatticeHlcOverrideContext.With(new() { WallClockTicks = DateTime.UtcNow.AddMinutes(5).Ticks }))
             await it.WriteAsync(it.Key, 8);
         await it.DeleteAsync();
@@ -185,7 +187,7 @@ public partial class BPlusLeafGrainTests
         await increase;
         var expected = increasedMeanwhile ? 12 : 5;
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
-        it.Leaf.Wal[1].Land(1, BuildCommittedSet(DeferredWorkKey(1, 42), DeferredWorkValue("late"), hlcPhysical: 50));
+        it.Leaf.Wal[1].Land(open, BuildCommittedSet(DeferredWorkKey(1, 42), DeferredWorkValue("late"), hlcPhysical: 50));
         await it.WriteAsync(it.Neighbour, 2);
         if (snapshot)
             await it.Leaf.Grain.CaptureSnapshotAsync();

@@ -152,6 +152,12 @@ may happen, each a stop of the leaf or an append that is given up.
   a limit and is then refused, and so are the next ones until it has ended. A refused call has changed nothing. Pinned by
   `BPlusLeafGrainTests.Call_is_refused_when_what_the_leaf_owes_cannot_be_read_in_time`.
   Production symbols: `BPlusLeafGrain.ReadOwedBeforeDecidingAsync`, `BPlusLeafGrain.OwedReadWait`.
+- **A shard merge that brings a key back.** The model's leaf owns the same keys all the time. In production a merge can
+  bring back a key that was deleted here before its slot moved away. If that old delete lies above the gap, the read
+  before a decision would apply it, and the leaf would refuse the key's copy. So while a merge into the shard makes its last
+  copy, which the shard map notes, the read is not made and the call is refused. Pinned by
+  `BPlusLeafGrainTests.Call_is_refused_while_a_merge_into_the_shard_makes_its_last_copy`.
+  Production symbols: `BPlusLeafGrain.IsMergedInto`, `BPlusLeafGrain.ReplaySettledAboveGapAsync`.
 - **A leaf born while its old leaf still owes a read.** The new leaf starts to read at the old one's position, so it
   finds a write that lands later. Until it has read that far it does not know that it owes a read, and a delete or a
   conditional write there can still miss the write. That takes a division in the short time between the opening and that

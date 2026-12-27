@@ -69,8 +69,19 @@ internal sealed partial class BPlusLeafGrain
 
     private bool _owedReadWaitSpent;
 
-    /// <summary>The log shard could not say what it has stored: it, or its coordinator, is of an earlier build.</summary>
+    /// <summary>
+    /// The read above the gap was not made: the log shard could not say what it has stored, because it or its
+    /// coordinator is of an earlier build, or a shard merge into this shard makes its last copy.
+    /// </summary>
     private bool _owedReadIncomplete;
+
+    /// <summary>
+    /// Whether a shard merge into this shard has begun its last copy and has not changed the map yet. A key of
+    /// the other shard then counts as this leaf's, but its copy may still be missing here. The read would apply
+    /// an old delete of it first, and the leaf would refuse the copy.
+    /// </summary>
+    private bool IsMergedInto(ShardMap? map) =>
+        map?.FoldNotes is { } notes && Array.Exists(notes, note => note.SurvivorShardIndex == LogsAsShard);
 
     /// <summary>
     /// Call before anything decides by what the leaf holds: a delete, a conditional write, or a batch's condition. If the leaf owes

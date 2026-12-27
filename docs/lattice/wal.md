@@ -857,7 +857,8 @@ that key can miss the value until the coverage-lag timer has read it. A delete, 
 would replace the value. While a leaf still owes
 such a read, these calls read the log first. A call waits up to 2 seconds and is then refused
 with a retryable `LatticeSaturatedException`; nothing was applied. Until that read has ended,
-the next of these calls are refused at once, because some of them hold the leaf's turn. A leaf
+the next of these calls are refused at once, because some of them hold the leaf's turn. They are
+also refused while a shard merge makes its last copy into the leaf's shard. A leaf
 that owes nothing makes no extra call. Up to and including v10.6.0 these calls did not wait
 ([#7097](https://github.com/NSTA1/Orleans.Lattice/issues/7097)).
 
