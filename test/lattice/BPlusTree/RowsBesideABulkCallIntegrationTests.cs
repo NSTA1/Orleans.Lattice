@@ -105,6 +105,23 @@ public sealed class RowsBesideABulkCallIntegrationTests
         static byte[] Amount(string replica, long amount) => CrdtShape.ForGCounter().SerializeDelta!(new GCounterDelta { Increments = new() { [replica] = amount } });
     }
 
+    /// <summary>A batch write with a condition finds the value it asks for on the old root, also if it is the first call since.</summary>
+    [Test]
+    public async Task A_batch_with_a_condition_finds_the_rows([Values] bool rootIsKnownOnlyFromStorage)
+    {
+        var (tree, shard) = await StartAsync();
+        await BreakOffAsync(tree, shard, static root => root.SetAsync("m0006-scored", """{"Score":1}"""u8.ToArray()));
+        if (rootIsKnownOnlyFromStorage)
+            await CollectAsync();
+        var condition = LatticePredicateNode.Compare(
+            LatticeComparisonOperator.Equal, LatticePredicateNode.Member("Score"), LatticePredicateNode.Const(LatticeConstant.Integer(1)));
+
+        Assert.That(await shard.SetManyWherePredicateAsync([new("m0006-scored", [9]), new("m0007-new", [9])], condition), Is.EqualTo(new[] { "m0006-scored" }));
+
+        Assert.That(await tree.GetAsync("m0006-scored"), Is.EqualTo(new byte[] { 9 }));
+        Assert.That(await tree.GetAsync("m0007-new"), Is.Null);
+    }
+
     /// <summary>
     /// The old root does not answer. The shard goes on without its rows, but refuses for a time what would decide by a
     /// missing key. Nothing has to be opened again once the old root answers.

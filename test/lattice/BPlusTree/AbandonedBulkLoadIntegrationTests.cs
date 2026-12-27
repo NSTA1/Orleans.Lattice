@@ -158,6 +158,33 @@ public sealed class AbandonedBulkLoadIntegrationTests
         await second.StopAllSilosAsync();
     }
 
+    /// <summary>
+    /// A batch write with a condition decides by what the shard holds, so it waits until the load has moved what it finds on
+    /// the old root. The load waits for the batch writes that came before that, and must not wait for this one (issue #7149).
+    /// </summary>
+    [Test]
+    public async Task A_batch_with_a_condition_beside_the_end_of_a_load_is_not_refused()
+    {
+        await using var cluster = await DeployAsync();
+        var (tree, shard) = await StartAsync(cluster);
+        await tree.CountAsync();
+        s_storage.OnlyRoot = (await ShardRowAsync())!.RootNodeId;
+        s_storage.HoldsRoots = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        var load = LoadAsync(shard, raw: false);
+        await s_storage.Holding.Task.WaitAsync(Limit);
+
+        var condition = LatticePredicateNode.Compare(
+            LatticeComparisonOperator.Equal, LatticePredicateNode.Member("Score"), LatticePredicateNode.Const(LatticeConstant.Integer(1)));
+        Task<IReadOnlyList<string>>[] batches = [.. Enumerable.Range(0, 3).Select(i => shard.SetManyWherePredicateAsync([new($"n{i}", [1])], condition))];
+        Assert.That(await TestPoll.TryUntilAsync(() => batches.Any(static batch => batch.IsCompleted), TimeSpan.FromSeconds(2), Cadence), Is.False, "precondition: they wait for the root");
+        s_storage.HoldsRoots.SetResult();
+
+        await load;
+        Assert.That(await Task.WhenAll(batches), Has.All.Empty, "no key has a value that matches");
+        await ExpectAllAsync(tree);
+        await cluster.StopAllSilosAsync();
+    }
+
     private static List<KeyValuePair<string, byte[]>> Entries { get; } =
         [.. Enumerable.Range(0, 100).Select(static i => new KeyValuePair<string, byte[]>($"m{i:D4}", [1]))];
 

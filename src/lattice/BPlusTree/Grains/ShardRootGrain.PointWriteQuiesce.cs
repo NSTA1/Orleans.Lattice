@@ -318,11 +318,20 @@ internal sealed partial class ShardRootGrain
     /// including its leaf calls (issue #5642). A batch write admitted afterwards
     /// counts in the next epoch and is not waited for. Called from a serial turn
     /// after it has changed routing, it returns once no batch write that could
-    /// still act on the old routing is in flight. Calls must not overlap: each
-    /// waits its epoch out before the next can reuse the slot, which serial turns
-    /// guarantee.
+    /// still act on the old routing is in flight. Each call waits its epoch out
+    /// before the next can reuse the slot, so one that comes meanwhile waits: a batch
+    /// write can call this too, beside a serial turn (issue #7149).
     /// </summary>
     internal async Task DrainBatchWritesAdmittedBeforeAsync()
+    {
+        while (_batchWriteDrain is { IsCompleted: false } running)
+            await running;
+        await (_batchWriteDrain = DrainBatchWritesOfThisEpochAsync());
+    }
+
+    private Task? _batchWriteDrain;
+
+    private async Task DrainBatchWritesOfThisEpochAsync()
     {
         var slot = (int)(_batchWriteEpoch & 1);
         _batchWriteEpoch++;

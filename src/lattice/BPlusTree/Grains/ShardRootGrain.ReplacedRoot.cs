@@ -50,6 +50,7 @@ internal sealed partial class ShardRootGrain
     /// </summary>
     private void NoteReplacedRoot(GrainId? seededRoot, GrainId newRoot)
     {
+        _replacedRootMove = null;
         if ((state.State.RootNodeId ?? seededRoot) is not { } old || old == newRoot)
             return;
         state.State.ReplacedRoot = new() { RootId = old, WasLeaf = state.State.RootNodeId is null || state.State.RootIsLeaf };
@@ -93,15 +94,53 @@ internal sealed partial class ShardRootGrain
             throw CreateReplacedRootRefusal(owed);
     }
 
+    /// <summary>
+    /// <see cref="BeginBatchWrite"/> for a batch that decides by what its keys hold. The move waits for every batch that has a
+    /// slot, so this one waits for the move without one, and gives its slot back if a load has shown its root since it took it.
+    /// </summary>
+    private async Task<int> BeginDecidingBatchWriteAsync()
+    {
+        while (true)
+        {
+            if (state.State.ReplacedRoot is not null)
+            {
+                await PrepareForWriteAsync();
+                await EnsureNoRowIsOnReplacedRootAsync();
+            }
+
+            // Still there only when the rows have been missing for longer than the limit.
+            var goesOnWithout = state.State.ReplacedRoot;
+            ThrowIfBatchWriteLimitReached();
+            var slot = BeginBatchWrite();
+            var isReady = false;
+            try
+            {
+                await PrepareForWriteAsync();
+                await EnsureRoutingGenerationAsync();
+                isReady = state.State.ReplacedRoot is not { } owed || owed == goesOnWithout;
+            }
+            finally
+            {
+                if (!isReady)
+                    EndBatchWrite(slot);
+            }
+
+            if (isReady)
+                return slot;
+        }
+    }
+
     private LatticeSaturatedException CreateReplacedRootRefusal(ReplacedRoot owed) => new(
         $"Shard {MyShardIndex} of tree '{TreeId}' has not moved the rows yet that a batch write stored on root {owed.RootId} before a bulk load replaced it. "
         + "Refusing the request before it applied anything, because it could miss one of them. Retry with backoff.",
         TreeId,
         LatticeSaturationSource.ReplayPermitAdmission);
 
-    /// <summary>The move under way, or a new one.</summary>
+    /// <summary>The move under way, or a new one. The load gets its result also if another call has moved the rows already.</summary>
     private Task<long[]?> MoveReplacedRootAsync()
     {
+        if (state.State.ReplacedRoot is null && _replacedRootMove is { IsCompletedSuccessfully: true })
+            return _replacedRootMove;
         if (_replacedRootMove is not { IsCompleted: false })
         {
             _replacedRootWaitSpent = false;

@@ -1862,13 +1862,9 @@ internal sealed partial class ShardRootGrain(
         EnsureInternalOrigin(LatticeOperation.Write);
         ArgumentNullException.ThrowIfNull(entries);
         ThrowIfShuttingDown();
-        ThrowIfBatchWriteLimitReached();
-        var batchSlot = BeginBatchWrite();
+        var batchSlot = await BeginDecidingBatchWriteAsync();
         try
         {
-            await PrepareForWriteAsync();
-            await EnsureNoRowIsOnReplacedRootAsync();
-            await EnsureRoutingGenerationAsync();
             ThrowIfRejectedForAnyKey(entries);
             var routing = AdmissionRoutingStamp();
             // The affected-record count is the guard-passing subset, known only once
