@@ -7,6 +7,11 @@
 # runs before it (51514280039 to 51815400958). All other rows keep the
 # provenance that follows.
 #
+# Two rows raised for epic #7131 (2026-12-27), whose models had grown:
+# formal-tlc-wal-leaf-position to its item in coverage.yml run 52049665104, and
+# formal-tlc-wal-delete-order to the mean of the same 78 cases in 52034279324
+# (32.2) and 52051881774 (51.0). At the old price it ran into its time limit.
+#
 # Before moving a row because one leg was slow, compare the same TLC cases in
 # another run. The leg of formal-tlc-shard-ownership-range-delete took 89 minutes
 # in 51860283389 where 67 were expected, but its runner needed 1.34 times the
@@ -182,8 +187,8 @@ lattice	formal-tlc-shard-ownership-counter-base	deterministic	10.40
 lattice	formal-tlc-shard-ownership-counter-base-variants	deterministic	20.60
 lattice	formal-tlc-deferred-replay	deterministic	14.30
 lattice	formal-tlc-leaf-division	deterministic	11.90
-lattice	formal-tlc-wal-leaf-position	deterministic	7.36
-lattice	formal-tlc-wal-delete-order	deterministic	15.28
+lattice	formal-tlc-wal-leaf-position	deterministic	28.14
+lattice	formal-tlc-wal-delete-order	deterministic	41.60
 lattice	formal-tlc-wal-two-phase-commit	deterministic	8.26
 lattice	formal-tlc-convergence	deterministic	4.21
 lattice	formal-tlc-replication-wal	deterministic	5.91
