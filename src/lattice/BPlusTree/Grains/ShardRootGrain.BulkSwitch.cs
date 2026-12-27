@@ -492,8 +492,7 @@ internal sealed partial class ShardRootGrain
         var done = false;
         try
         {
-            if (AwaitsReplacedRoot)
-                await MoveReplacedRootAsync();
+            await TryMoveReplacedRootAsync();
             await CloseBulkSwitchesAsync(drainBatchWrites: true);
             var appendsAreDone = await ClearLeavesOfAbandonedAppendsAsync();
             await ClearPartsOfAbandonedLoadsAsync();

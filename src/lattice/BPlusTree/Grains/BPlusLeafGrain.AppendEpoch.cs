@@ -74,7 +74,7 @@ internal sealed partial class BPlusLeafGrain
         BulkSeedScope.Value = new BulkSeedAppendFence(context.GrainId.GetGuidKey(), seedRouting, _appendFence);
         try
         {
-            await MergeEntriesAsync(entries);
+            await MergeEntriesCoreAsync(entries, default, CopyBatch.TakeNotes());
         }
         finally
         {

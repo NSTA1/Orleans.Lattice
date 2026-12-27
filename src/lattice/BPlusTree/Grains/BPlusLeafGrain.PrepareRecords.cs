@@ -107,6 +107,44 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// Call once prepares of <paramref name="keys"/> are logged and held, before they are answered. An append that does not
+    /// wait for them can have given their keys to a new leaf meanwhile (issue #7149). This leaf still holds them until the
+    /// batch ends, and passes the values on, so its row records them, and the new leaf gets their markers: once the batch
+    /// is decided, a read there must not show the old value.
+    /// </summary>
+    private ValueTask TellNewLeafOfPreparesAsync(IEnumerable<string> keys)
+    {
+        if (state.State.HighKeyExclusive is not { } high)
+            return ValueTask.CompletedTask;
+        List<string>? gone = null;
+        foreach (var key in keys)
+        {
+            if (string.CompareOrdinal(key, high) >= 0)
+                (gone ??= []).Add(key);
+        }
+
+        return gone is null ? ValueTask.CompletedTask : new(TellAsync(gone));
+
+        async Task TellAsync(List<string> gone)
+        {
+            RecordPreparesOutsideSpan();
+            await PersistAsync();
+            for (var next = state.State.NextSibling; next is { } id && gone.Count > 0;)
+            {
+                var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(id);
+                var link = await leaf.GetKeyRangeAndNextSiblingAsync();
+                var here = link is { KeyRange.HighKeyExclusive: { } end, NextSibling: not null }
+                    ? gone.FindAll(key => string.CompareOrdinal(key, end) < 0)
+                    : gone;
+                if (here.Count > 0)
+                    await TransferShadowMarkersToSiblingAsync(leaf, here);
+                gone = [.. gone.Except(here)];
+                next = link.NextSibling;
+            }
+        }
+    }
+
+    /// <summary>
     /// Whether dividing at <paramref name="splitKey"/> would put more prepared data in the row
     /// than <see cref="MaxRecordedPrepareBytesToDivide"/>.
     /// </summary>

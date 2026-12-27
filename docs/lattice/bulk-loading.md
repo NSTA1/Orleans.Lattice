@@ -294,7 +294,9 @@ stamp (issues #5610 and #5642):
 the rows that are still there. `DeleteAsync`, `DeleteRangeAsync`, `GetOrSetAsync` and conditional writes
 would decide without them, so they fail with `LatticeSaturatedException` and can be tried again, for up to
 ten minutes. After that they go on as well: a delete can then miss such a row, and a create-only write can
-replace it. Another bulk load and a split of the shard are refused until the rows have moved.
+replace it. Another bulk load and a split of the shard are refused until the rows have moved. If the stored
+row of the old root itself is lost, it never answers: the shard then logs an error that names the leaf, and
+goes on without it at once.
 
 Up to 10.6.0 the new leaves could miss such rows without knowing it, in both cases: until they had read the
 log, reads did not find a confirmed key, a delete left it in place, and a create-only write replaced it

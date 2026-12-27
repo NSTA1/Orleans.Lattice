@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using Microsoft.Extensions.DependencyInjection;
 using Orleans.Concurrency;
 using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
@@ -7,6 +9,7 @@ using Orleans.Lattice.Primitives;
 using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.Runtime;
+using Orleans.Storage;
 using Orleans.TestingHost;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
@@ -23,6 +26,7 @@ public sealed class RowsBesideABulkCallIntegrationTests
 {
     private const string Late = "m0005-late";
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(60);
+    private static readonly Storage s_storage = new();
     private TestCluster _cluster = null!;
 
     [OneTimeSetUp]
@@ -47,6 +51,7 @@ public sealed class RowsBesideABulkCallIntegrationTests
     public void TearDown()
     {
         Calls.Reset();
+        s_storage.Refuses = null;
         ShardRootGrain.ReplacedRootLimitForTest = null;
     }
 
@@ -101,8 +106,6 @@ public sealed class RowsBesideABulkCallIntegrationTests
         Assert.That(await ReadAsync(), Is.EqualTo(changedBefore ? 8 : 5), "after an opening");
 
         async Task<long> ReadAsync() => ((GCounter)CrdtShape.ForGCounter().DeserializeState((await tree.GetAsync("m0006-counter"))!)).Value;
-
-        static byte[] Amount(string replica, long amount) => CrdtShape.ForGCounter().SerializeDelta!(new GCounterDelta { Increments = new() { [replica] = amount } });
     }
 
     /// <summary>A batch write with a condition finds the value it asks for on the old root, also if it is the first call since.</summary>
@@ -163,6 +166,80 @@ public sealed class RowsBesideABulkCallIntegrationTests
         Assert.That(await shard.DeleteAsync("n"), Is.True);
     }
 
+    /// <summary>
+    /// The rows have moved, but the shard cannot store that they have, and its root stops. The next one finds the note and
+    /// reads the old root again, so that must still be there.
+    /// </summary>
+    [Test]
+    public async Task The_old_root_stays_until_the_shard_has_stored_that_its_rows_have_moved()
+    {
+        var (tree, shard) = await StartAsync();
+        var oldRoot = await BreakOffAsync(tree, shard);
+        s_storage.Refuses = static row => row.ReplacedRoot is null;
+
+        await tree.CountAsync();
+
+        Assert.That(s_storage.Refusals, Is.GreaterThan(0), "precondition: the shard tried");
+        Assert.That(s_storage.Has(oldRoot), Is.True);
+        await CollectAsync();
+        s_storage.Refuses = null;
+        await AssertAllIsMovedAsync(tree, shard, oldRoot);
+    }
+
+    /// <summary>
+    /// The load has shown its root and cannot store it, so the stored row names only the old one. What the shard does by itself
+    /// a few seconds later must not clear that.
+    /// </summary>
+    [Test]
+    public async Task The_old_root_stays_while_the_loaded_one_is_not_stored()
+    {
+        var (tree, shard) = await StartAsync();
+        await tree.CountAsync();
+        var oldRoot = (await shard.GetLeftmostLeafIdAsync())!.Value;
+        Calls.BeforeFirstLeaf = () => tree.SetManyAsync([new(Late, [7])]);
+        s_storage.Refuses = row => row.RootNodeId != oldRoot;
+        Assert.That(async () => await shard.BulkLoadAsync("op", Entries), Throws.Exception, "precondition: the root is not stored");
+        var refusals = s_storage.Refusals;
+
+        await TestPoll.UntilAsync(() => s_storage.Refusals > refusals, "the shard tries again by itself", Limit);
+
+        Assert.That(await TestPoll.TryUntilAsync(() => !s_storage.Has(oldRoot), TimeSpan.FromSeconds(3), TimeSpan.FromMilliseconds(100)), Is.False, "it stays");
+        await CollectAsync();
+        s_storage.Refuses = null;
+        Assert.That(await tree.GetAsync(Late), Is.EqualTo(new byte[] { 7 }), "the shard opens with its old root");
+        await tree.DeleteAsync(Late);
+    }
+
+    /// <summary>The old root's own row is lost, so it never answers again. The shard says so and is open for everything.</summary>
+    [Test]
+    public async Task An_old_root_whose_row_is_lost_does_not_close_the_shard_for_good()
+    {
+        var (tree, shard) = await StartAsync();
+        var oldRoot = await BreakOffAsync(tree, shard);
+        await CollectAsync();
+        s_storage.Lose(oldRoot);
+
+        await tree.CountAsync();
+
+        await AssertIsOpenForAllAsync(shard);
+        Assert.That(await tree.CountAsync(), Is.GreaterThanOrEqualTo(Entries.Count));
+    }
+
+    private static async Task AssertAllIsMovedAsync(ILattice tree, IShardRootGrain shard, GrainId oldRoot)
+    {
+        Assert.That(await tree.GetAsync(Late), Is.EqualTo(new byte[] { 7 }));
+        Assert.That(await tree.CountAsync(), Is.EqualTo(Entries.Count + 1));
+        await AssertIsOpenForAllAsync(shard);
+        await TestPoll.UntilAsync(() => !s_storage.Has(oldRoot), "the old root is cleared", Limit);
+    }
+
+    private static async Task AssertIsOpenForAllAsync(IShardRootGrain shard)
+    {
+        Assert.That(async () => await shard.BulkLoadAsync("op2", [new("z", [1])]), Throws.InvalidOperationException.With.Message.Contains("empty shard"), "a load comes to its own check");
+        await shard.BeginSplitAsync(1, [0], 64);
+        await shard.AbortSplitAsync();
+    }
+
     /// <summary>A shard that is purged before the rows have moved clears the old root as well.</summary>
     [Test]
     public async Task A_purge_clears_a_replaced_root()
@@ -178,37 +255,74 @@ public sealed class RowsBesideABulkCallIntegrationTests
     }
 
     /// <summary>
-    /// A bulk append goes behind the last leaf, which does not get done with a write in time. The leaf holds a confirmed row
-    /// above the first key of the append, and the write that is under way stores another.
+    /// A bulk append goes behind the last leaf, which does not get done with a write in time. Since the append has looked at
+    /// it, the leaf has got confirmed rows above the first key of the append, and the write that is under way stores another.
     /// </summary>
     [Test]
     public async Task What_the_last_leaf_held_is_there_when_an_append_did_not_wait_for_its_writes()
     {
         var (tree, shard) = await StartAsync();
-        await tree.SetManyAsync([new("a", [1]), .. Enum.GetNames<Decides>().Select(static name => KeyValuePair.Create($"x-{name}", new byte[] { 7 }))]);
-        Calls.HoldsAppendsOf = "x-slow";
-        var slow = tree.SetManyAsync([new("x-slow", [7])]);
-        await Calls.Holding.Task.WaitAsync(Limit);
+        await tree.SetAsync("a", [1]);
+        // A partition of the log that has not answered for so long refuses other writes.
+        var slowKey = InPartition("x-slow", 1);
+        var slow = Task.CompletedTask;
+        Calls.BeforeFirstLeaf = async () =>
+        {
+            await tree.SetManyAsync([.. Enum.GetNames<Decides>().Select(static name => KeyValuePair.Create(InPartition($"x-{name}", 0), new byte[] { 7 }))]);
+            Calls.HoldsAppendsOf = slowKey;
+            slow = tree.SetManyAsync([new(slowKey, [7])]);
+            await Calls.Holding.Task.WaitAsync(Limit);
+        };
 
         // Longer than the leaf waits for its running writes.
         await shard.BulkAppendAsync("op", Entries);
 
-        foreach (var decides in Enum.GetValues<Decides>())
-            await DecideAsync(tree, $"x-{decides}", decides);
+        Assert.That(slow.IsCompleted, Is.False, "precondition: the write is still under way");
         Calls.LetAppendsGo();
         await slow;
-        await DecideAsync(tree, "x-slow", Decides.Delete);
+        foreach (var decides in Enum.GetValues<Decides>())
+            await DecideAsync(tree, InPartition($"x-{decides}", 0), decides);
+        await DecideAsync(tree, slowKey, Decides.Delete);
 
         for (var opened = 0; opened < 2; opened++)
         {
             foreach (var decides in Enum.GetValues<Decides>())
-                await AssertDecidedAsync(tree, $"x-{decides}", decides);
-            Assert.That(await tree.GetAsync("x-slow"), Is.Null);
+                await AssertDecidedAsync(tree, InPartition($"x-{decides}", 0), decides);
+            Assert.That(await tree.GetAsync(slowKey), Is.Null);
             Assert.That(await tree.CountAsync(), Is.EqualTo(Entries.Count + 3));
             Assert.That(await tree.ScanKeysAsync().ToListAsync(), Is.Ordered.Using((IComparer<string>)StringComparer.Ordinal).And.Count.EqualTo(Entries.Count + 3));
             await CollectAsync();
         }
     }
+
+    /// <summary>
+    /// Since an append has looked at the last leaf, that has got a counter above its first key, and gives it to the new leaf. A
+    /// change that comes to the old leaf in between, as the end of a batch does, is passed on and gets there first. Both count.
+    /// </summary>
+    [Test]
+    public async Task A_counter_keeps_what_it_had_when_a_change_reaches_the_new_leaf_first()
+    {
+        const string key = "x-counter";
+        var (tree, shard) = await StartAsync();
+        await tree.SetAsync("a", [1]);
+        var last = _cluster.Client.GetGrain<IBPlusLeafGrain>((await shard.GetLeftmostLeafIdAsync())!.Value);
+        Calls.BeforeFirstLeaf = () => last.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, Amount("a", 5));
+        Calls.BeforeRowsAreGiven = () => last.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, Amount("b", 3));
+
+        await shard.BulkAppendAsync("op", Entries);
+
+        Assert.That(Calls.BeforeRowsAreGiven is null, Is.True, "precondition: the change came in between");
+        Assert.That(await ReadAsync(), Is.EqualTo(8));
+        await CollectAsync();
+        Assert.That(await ReadAsync(), Is.EqualTo(8), "after an opening");
+
+        async Task<long> ReadAsync() => ((GCounter)CrdtShape.ForGCounter().DeserializeState((await tree.GetAsync(key))!)).Value;
+    }
+
+    private static byte[] Amount(string replica, long amount) => CrdtShape.ForGCounter().SerializeDelta!(new GCounterDelta { Increments = new() { [replica] = amount } });
+
+    private static string InPartition(string key, int partition) =>
+        Enumerable.Range(0, 100).Select(i => $"{key}-{i}").First(candidate => WalPartitionHash.Compute(candidate, 2) == partition);
 
     private static async Task DecideAsync(ILattice tree, string key, Decides decides)
     {
@@ -268,6 +382,8 @@ public sealed class RowsBesideABulkCallIntegrationTests
     private sealed class Calls : IOutgoingGrainCallFilter
     {
         internal static Func<Task>? BeforeFirstLeaf;
+        internal static Func<Task>? BeforeRowsAreGiven;
+        private static bool s_isNarrowed;
         internal static GrainId? FailsToRead;
         internal static string? HoldsAppendsOf;
         internal static TaskCompletionSource Holding = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -278,7 +394,7 @@ public sealed class RowsBesideABulkCallIntegrationTests
         internal static void Reset()
         {
             LetAppendsGo();
-            (BeforeFirstLeaf, FailsToRead, HoldsAppendsOf) = (null, null, null);
+            (BeforeFirstLeaf, BeforeRowsAreGiven, s_isNarrowed, FailsToRead, HoldsAppendsOf) = (null, null, false, null, null);
             Holding = new(TaskCreationOptions.RunContinuationsAsynchronously);
             s_goes = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
@@ -295,7 +411,11 @@ public sealed class RowsBesideABulkCallIntegrationTests
                 await s_goes.Task;
             }
 
+            if (context.MethodName == nameof(IBPlusLeafGrain.MergeBulkSeedAsync) && s_isNarrowed && Interlocked.Exchange(ref BeforeRowsAreGiven, null) is { } inBetween)
+                await inBetween();
+
             await context.Invoke();
+            s_isNarrowed |= context.MethodName == nameof(IBPlusLeafGrain.NarrowHighKeyAsync);
         }
 
         private static bool Appends(Orleans.Serialization.Invocation.IInvokable request, string key)
@@ -311,11 +431,41 @@ public sealed class RowsBesideABulkCallIntegrationTests
         }
     }
 
+    /// <summary>Storage that can refuse the row of a shard, and lose the row of a leaf.</summary>
+    private sealed class Storage : IGrainStorage
+    {
+        private readonly EnumerableMemoryGrainStorage _inner = new();
+        private readonly ConcurrentDictionary<GrainId, string> _leafRows = new();
+        private int _refusals;
+
+        internal Func<ShardRootState, bool>? Refuses { get; set; }
+
+        internal int Refusals => Volatile.Read(ref _refusals);
+
+        internal bool Has(GrainId leaf) => _leafRows.TryGetValue(leaf, out var name) && _inner.GrainIds(name).Contains(leaf);
+
+        internal void Lose(GrainId leaf) => _inner.ClearStateAsync(_leafRows[leaf], leaf, new GrainState<LeafNodeState>());
+
+        public Task ReadStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState) => _inner.ReadStateAsync(stateName, grainId, grainState);
+
+        public Task WriteStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
+        {
+            if (grainState.State is LeafNodeState)
+                _leafRows[grainId] = stateName;
+            if (grainState.State is not ShardRootState row || Refuses?.Invoke(row) != true)
+                return _inner.WriteStateAsync(stateName, grainId, grainState);
+            Interlocked.Increment(ref _refusals);
+            throw new IOException("the write failed");
+        }
+
+        public Task ClearStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState) => _inner.ClearStateAsync(stateName, grainId, grainState);
+    }
+
     private sealed class Silo : ISiloConfigurator
     {
         public void Configure(ISiloBuilder siloBuilder)
         {
-            siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
+            siloBuilder.AddLattice((silo, name) => silo.Services.AddKeyedSingleton<IGrainStorage>(name, (_, _) => s_storage));
 
             // No leaf reads its log by itself while a test decides.
             siloBuilder.ConfigureLattice(static options => options.LeafSnapshotMaxCoverageLagSeconds = 0);

@@ -1533,6 +1533,8 @@ internal sealed partial class BPlusLeafGrain(
         {
             MarkLiveAppendApplied(applied, appendedOffset);
         }
+        if (isPrepared && !DeclaresKey(key))
+            await TellNewLeafOfPreparesAsync([key]);
         RecordCommitStep("apply", applyStartTicks);
 
         // step 3 (observer) - publish under a commit-log scope so a
@@ -2189,6 +2191,8 @@ internal sealed partial class BPlusLeafGrain(
         {
             MarkLiveAppendApplied(walEntries, count, appendedOffsets);
         }
+        if (isPrepared && HasDeclaredSpan)
+            await TellNewLeafOfPreparesAsync(entries.Select(static entry => entry.Key));
         RecordCommitStep("apply", applyStartTicks);
 
         // step 3 (observer) - publish each committed entry under a
@@ -2539,6 +2543,8 @@ internal sealed partial class BPlusLeafGrain(
         {
             MarkLiveAppendApplied(appliedDelete, deleteOffset);
         }
+        if (isPrepared && !DeclaresKey(key))
+            await TellNewLeafOfPreparesAsync([key]);
         RecordCommitStep("apply", applyStartTicks);
 
         LatticeMetrics.LeafTombstonesCreated.Add(1, LeafTreeTag(), LeafTenantTag());
@@ -4584,9 +4590,11 @@ internal sealed partial class BPlusLeafGrain(
     public Task MergeEntriesStampedAsync(Dictionary<string, LwwValue<byte[]>> entries, WalRoutingStamp routing) =>
         MergeEntriesCoreAsync(entries, StampedRouting(routing));
 
-    private async Task MergeEntriesCoreAsync(Dictionary<string, LwwValue<byte[]>> entries, WalRoutingStamp routing)
+    private async Task MergeEntriesCoreAsync(Dictionary<string, LwwValue<byte[]>> entries, WalRoutingStamp routing, SplitTransferScope.Notes seedNotes = default)
     {
         var notes = SplitTransferScope.TakeNotes();
+        if (notes.DeletesUnknownUpTo is null)
+            notes = seedNotes;
         using var routingMutation = EnterLeafRoutingMutation();
         await AwaitReplayBarrierAsync();
 

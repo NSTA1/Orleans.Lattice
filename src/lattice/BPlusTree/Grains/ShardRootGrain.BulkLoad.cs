@@ -1,3 +1,4 @@
+using Microsoft.Extensions.Logging;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 
@@ -529,6 +530,10 @@ internal sealed partial class ShardRootGrain
     {
         if (state.State.ReplacedRoot is not { } replaced) return null;
 
+        // Until the stored row names the loaded tree, the old root is the shard's only one, and must not be cleared.
+        if (_shownRootIsUnstored)
+            await StoreShownRootAsync();
+
         // The loaded root is published, so a batch write admitted from here on
         // routes into the loaded tree. Wait out the ones admitted before, which may
         // still reach the replaced root, so the read below sees every row any of
@@ -545,7 +550,23 @@ internal sealed partial class ShardRootGrain
         foreach (var leafId in leafIds)
         {
             var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
-            var (rows, leafFrontier) = await ReadReplacedLeafAsync(leaf);
+            List<LwwEntry> rows;
+            long[]? leafFrontier;
+            try
+            {
+                (rows, leafFrontier) = await ReadReplacedLeafAsync(leaf);
+            }
+            catch (LeafStateRowLostException ex)
+            {
+                // It will never answer, so waiting for it would refuse every load and split of the shard for good. The loaded
+                // leaves find in the log what it held, as far as they read it.
+                logger.LogError(
+                    ex,
+                    "The stored row of leaf {LeafId} is lost, so shard {ShardIndex} of tree '{TreeId}' cannot move what a batch write may have stored there before a bulk load replaced it. It goes on without. Compare the tree with a backup or another region (issue #7149).",
+                    leafId, MyShardIndex, TreeId);
+                (rows, leafFrontier) = ([], null);
+            }
+
             if (leafFrontier is null)
                 frontierKnown = false;
             else if (frontier is null)
@@ -561,18 +582,24 @@ internal sealed partial class ShardRootGrain
             }
         }
 
-        // One write says that the rows have moved and which leaves are to be cleared.
+        // One write says that the rows have moved and which leaves are to be cleared. No leaf is cleared before it: whoever
+        // finds the note reads them again.
+        List<GrainId> owed = [.. leafIds.Except(state.State.PendingLeafClears)];
         state.State.ReplacedRoot = null;
-        foreach (var leafId in leafIds)
+        state.State.PendingLeafClears.AddRange(owed);
+        try
         {
-            if (!state.State.PendingLeafClears.Contains(leafId))
-                state.State.PendingLeafClears.Add(leafId);
+            await WriteShardStateAsync();
+        }
+        catch
+        {
+            state.State.ReplacedRoot = replaced;
+            state.State.PendingLeafClears.RemoveAll(owed.Contains);
+            throw;
         }
 
-        if (leafIds.Count == 0)
-            await WriteShardStateAsync();
         foreach (var leafId in leafIds)
-            await ClearRemovedLeafAsync(leafId, "replaced bulk-load root");
+            await TryClearPendingLeafAsync(leafId, "replaced bulk-load root");
 
         return frontierKnown ? frontier : null;
 
@@ -723,7 +750,15 @@ internal sealed partial class ShardRootGrain
         while (next is { } id && leaves.Count < MaxReplacedRootLeaves)
         {
             leaves.Add(id);
-            next = await grainFactory.GetGrain<IBPlusLeafGrain>(id).GetNextSiblingAsync();
+            try
+            {
+                next = await grainFactory.GetGrain<IBPlusLeafGrain>(id).GetNextSiblingAsync();
+            }
+            catch (LeafStateRowLostException)
+            {
+                // Nobody knows any more what came after it.
+                break;
+            }
         }
 
         return leaves;
@@ -1937,7 +1972,7 @@ internal sealed partial class ShardRootGrain
     /// </summary>
     private async Task RelocateIntoGraftedLeavesAsync(PendingBulkGraft graft, List<LwwEntry> rows)
     {
-        var byLeaf = new Dictionary<GrainId, Dictionary<string, LwwValue<byte[]>>>();
+        var byLeaf = new Dictionary<GrainId, List<LwwEntry>>();
         foreach (var row in rows)
         {
             // The appended leaves are ordered by separator, and every row sorts at
@@ -1952,8 +1987,8 @@ internal sealed partial class ShardRootGrain
             }
 
             if (!byLeaf.TryGetValue(owner, out var batch))
-                byLeaf[owner] = batch = new Dictionary<string, LwwValue<byte[]>>(StringComparer.Ordinal);
-            batch[row.Key] = row.ToLwwValue();
+                byLeaf[owner] = batch = [];
+            batch.Add(row);
         }
 
         // #5812: relocated under the graft's still-open switch, as its seed was, so the
@@ -1969,20 +2004,20 @@ internal sealed partial class ShardRootGrain
             {
                 var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(current);
                 var chain = await leaf.GetKeyRangeAndNextSiblingAsync();
-                Dictionary<string, LwwValue<byte[]>>? beyond = null;
+                List<LwwEntry>? beyond = null;
                 if (walk.Reaches(current, chain) && chain is { KeyRange.HighKeyExclusive: { } high, NextSibling: not null })
                 {
-                    beyond = batch.Where(row => string.CompareOrdinal(row.Key, high) >= 0).ToDictionary(StringComparer.Ordinal);
-                    foreach (var key in beyond.Keys)
-                        batch.Remove(key);
+                    beyond = batch.FindAll(row => string.CompareOrdinal(row.Key, high) >= 0);
+                    batch = batch.FindAll(row => string.CompareOrdinal(row.Key, high) < 0);
                 }
 
-                if (batch.Count > 0)
-                {
-                    var seed = batch;
-                    await WalFenceSeamRetry.RunAsync(
-                        () => MergeBulkSeedAsync(leaf, seed, seedRouting), WalFenceSeamRetry.CallerShardCoordinator, TreeId);
-                }
+                // With what the old leaf knows of each: a change of a counter that came through it can be here already, and
+                // has the newer stamp. The two are joined then (issue #7149).
+                await CopyBatch.SendAsync(
+                    batch,
+                    int.MaxValue,
+                    seed => WalFenceSeamRetry.RunAsync(
+                        () => MergeBulkSeedAsync(leaf, seed, seedRouting), WalFenceSeamRetry.CallerShardCoordinator, TreeId));
 
                 if (beyond is not { Count: > 0 })
                     break;
