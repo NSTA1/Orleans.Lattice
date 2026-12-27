@@ -6,7 +6,7 @@ SUMMARY: a leaf opens without the range deletes
 PERTURBS: Reopen
 
 --- FIND
-    /\ row' = Opened.row
+          IN  /\ row' = s.row
 --- REPLACE
-    /\ row' = Commits(ReadLog(Start, 1), 1).row \* MUTATION
+          IN  /\ row' = Commits(ReadLog(Start, 1, {}), 1).row \* MUTATION
 --- END
