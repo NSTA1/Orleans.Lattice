@@ -3043,7 +3043,7 @@ internal sealed partial class LatticeGrain(
                 }
 
                 if (settled != all
-                    && firstFault.Task.Exception!.InnerException! is var fault
+                    && firstFault.Task.Exception?.InnerException is { } fault
                     && (IsRepeatedAfterRefusal(fault) || IsFullShard(fault)))
                 {
                     // Issue #7093. This fault does not reach the caller: the batch is
