@@ -234,7 +234,8 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// Call before an opening applies the end of <paramref name="batch"/>. A change that was prepared before the delete of a
     /// batch that is committed too never counts, but the ends come in any order, and a write in between can hide from the row
-    /// that the delete was applied before it. Asks only if a delete that was prepared later is open here.
+    /// that the delete was applied before it. Asks only if a delete that was prepared later is open here. What was changed
+    /// beside the open delete keeps the row from it, so then the change counts as it did on the running leaf.
     /// </summary>
     private async Task CancelChangesBeforeDecidedDeletesAsync(Guid batch)
     {
@@ -245,7 +246,7 @@ internal sealed partial class BPlusLeafGrain
             if (!prepared!.TryGetValue(key, out var change))
                 continue;
             foreach (var open in OpenDeletesOf(key).Where(open => IsBeforeBatchDelete(change, open.Delete)
-                && (IsPrepareOfOtherShards(batch, key) || !open.IsOtherShards)).ToArray())
+                && (IsPrepareOfOtherShards(batch, key) || !open.IsOtherShards) && !HoldsChangeBeside(key, open.Delete.Timestamp)).ToArray())
             {
                 TxStatus status;
                 try
@@ -268,6 +269,14 @@ internal sealed partial class BPlusLeafGrain
             }
         }
     }
+
+    /// <summary>
+    /// Whether the row holds a change that was made while the batch with this <paramref name="delete"/> was open. One that was
+    /// made after its commit names the delete.
+    /// </summary>
+    private bool HoldsChangeBeside(string key, HybridLogicalClock delete) =>
+        Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && row.Timestamp > delete && !(NotedDeleteUnder(key) >= delete)
+        && !HoldsOnlyWhatIsBelow(key, delete) && !HoldsUntoldCopy(key, row);
 
     /// <summary>Whether a batch's change of <paramref name="key"/> is not to be shown, because a delete that was prepared after it is decided too.</summary>
     private bool IsDeletedByDecidedBatch(string key, in LwwValue<byte[]> change, TxDecisionView view)

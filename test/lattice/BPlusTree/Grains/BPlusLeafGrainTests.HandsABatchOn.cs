@@ -135,6 +135,51 @@ public partial class BPlusLeafGrainTests
         Assert.That(await ReadCounterAsync(pair.Born.Grain, KeyHandedOn), Is.EqualTo(2), "opened again");
     }
 
+    /// <summary>While the leaf on the way hands on one key, it divides and loses its own one to the new leaf.</summary>
+    [Test]
+    public async Task A_key_that_a_division_takes_while_another_is_handed_on_goes_on_as_well()
+    {
+        const string far = "x1";
+        var pair = await PairWithBatchesAsync([]);
+        await pair.Donor.Grain.ApplyCrdtDeltaAsync(KeyHandedOn, LatticeMergeMode.GCounter, GCounterDeltaBytes("r8", 8));
+        pair.Donor.EditRow(row => (row.HighKeyExclusive, row.NextSibling) = ("t", ((IGrainBase)pair.Donor.Sibling).GrainContext.GrainId));
+        pair.Donor.Crash();
+        await pair.Donor.ActivateAsync();
+        var handedFar = new List<string>();
+        pair.Donor.Sibling.ApplyPreparedReplayCommitAsync(Arg.Any<Guid>(), Arg.Any<List<PendingMutationSnapshot>>(), Arg.Any<HybridLogicalClock>(), Arg.Any<int>())
+            .Returns(async call =>
+            {
+                var given = call.ArgAt<List<PendingMutationSnapshot>>(1);
+                if (given[0].Key != far)
+                {
+                    await pair.Born.Grain.ApplyPreparedReplayCommitAsync(call.ArgAt<Guid>(0), given, call.ArgAt<HybridLogicalClock>(2), call.ArgAt<int>(3));
+                    return;
+                }
+
+                handedFar.AddRange(given.Select(static one => one.Key));
+                for (var i = 0; i < 8 && pair.Donor.Row.HighKeyExclusive == "t"; i++)
+                    await pair.Donor.Grain.SetAsync($"a{i}", new byte[1024]);
+            });
+        var batch = Guid.NewGuid();
+        var (shape, delta) = (CrdtShape.ForGCounter(), GCounterDeltaBytes("r2", 2));
+        var sum = shape.CreateEmpty();
+        shape.MergeDelta(sum, shape.DeserializeDelta(delta));
+        var prepare = new PendingMutationSnapshot
+        {
+            TransactionId = batch, Key = KeyHandedOn, Value = shape.SerializeState(sum), Delta = delta, Mode = LatticeMergeMode.GCounter,
+            Timestamp = HybridLogicalClock.Tick(await pair.Donor.Grain.GetClockAsync()), StampIsOriginal = true,
+        };
+
+        await pair.Donor.Grain.ApplyPreparedReplayCommitAsync(batch, [prepare with { Key = far }, prepare], prepare.Timestamp);
+        Assert.That(string.CompareOrdinal(KeyHandedOn, pair.Donor.Row.HighKeyExclusive), Is.GreaterThanOrEqualTo(0), "precondition: the division took the key");
+        Assert.That(handedFar, Is.EqualTo(new[] { far }));
+        Assert.That((PreparesLogged(pair, batch), PreparesLogged(pair, batch, KeyHandedOn)), Is.EqualTo((1, 1)));
+        Assert.That(await ReadCounterAsync(pair.Born.Grain, KeyHandedOn), Is.EqualTo(10));
+        pair.Born.Crash();
+        await pair.Born.ActivateAsync();
+        Assert.That(await ReadCounterAsync(pair.Born.Grain, KeyHandedOn), Is.EqualTo(10), "opened again");
+    }
+
     /// <summary>The leaf on the way, or the owner, stops before or after the owner has stored the change. The old leaf sends it again.</summary>
     [Test]
     public async Task A_change_that_is_handed_on_arrives_once_whatever_stops_on_the_way(

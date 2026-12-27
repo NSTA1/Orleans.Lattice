@@ -788,7 +788,8 @@ internal sealed class SnapshotProjectionFolder(
 
     /// <summary>
     /// Call with the held-back records before the first is applied. A change that was prepared before the delete of a batch that
-    /// has ended too does not count, whichever of the ends was read first.
+    /// has ended too does not count, whichever of the ends was read first. As on the live leaf, it does count if the row holds
+    /// what was changed beside the open delete.
     /// </summary>
     public void CancelChangesBeforeDeletesOf(IEnumerable<LatticeMutation> ends)
     {
@@ -798,11 +799,15 @@ internal sealed class SnapshotProjectionFolder(
                 continue;
             foreach (var (key, value) in prepared)
             {
-                if (value.IsTombstone)
+                if (value.IsTombstone && !HoldsChangeBeside(key, value.Timestamp))
                     CancelChangesBeforeBatchDelete(key, value, _preparesOfOtherShards.Contains((end.TransactionId, key)));
             }
         }
     }
+
+    private bool HoldsChangeBeside(string key, HybridLogicalClock delete) =>
+        _entries.TryGetValue(key, out var row) && !row.IsTombstone && row.Timestamp > delete
+        && !(_deletesUnderRows.TryGetValue(key, out var under) && under >= delete) && !HoldsOnlyWhatIsBelow(key, delete) && !HoldsUntoldCopy(key, row);
 
     private void CancelChangesBeforeBatchDelete(string key, in LwwValue<byte[]> delete, bool isOtherShards)
     {
