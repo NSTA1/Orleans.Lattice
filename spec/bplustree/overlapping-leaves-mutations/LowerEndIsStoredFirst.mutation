@@ -1,0 +1,12 @@
+# Pairs with NothingIsThrownAway.
+MODULE: LowerEndIsStoredFirst
+TARGET: NothingIsThrownAway
+CLASS: Invariant
+SUMMARY: the leaf ends lower before a snapshot has its rows from there on
+PERTURBS: Ask
+
+--- FIND
+    /\ NextBegins = "right" /\ here # 0 => snap = here
+--- REPLACE
+    \* MUTATION
+--- END

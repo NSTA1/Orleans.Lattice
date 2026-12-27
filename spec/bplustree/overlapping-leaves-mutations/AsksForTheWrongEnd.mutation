@@ -1,0 +1,11 @@
+# Pairs with ScansSayWhatReadsSay.
+MODULE: AsksForTheWrongEnd
+TARGET: ScansSayWhatReadsSay
+CLASS: Invariant
+SUMMARY: of a next leaf without keys, its beginning counts
+
+--- FIND
+NextBegins == IF kind = "sound" \/ taken THEN "high" ELSE "right"
+--- REPLACE
+NextBegins == IF kind = "sound" \/ taken \/ twin THEN "high" ELSE "right" \* MUTATION
+--- END

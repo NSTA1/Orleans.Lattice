@@ -1,0 +1,13 @@
+# Pairs with TheOwnerIsCurrent.
+MODULE: OldRowIsHandedOn
+TARGET: TheOwnerIsCurrent
+CLASS: Invariant
+SUMMARY: the rows past the end are given to the next leaf
+PERTURBS: Ask
+
+--- FIND
+    /\ UNCHANGED <<kind, first, twin, up, stored, owner, moved, taken>>
+--- REPLACE
+    /\ owned' = Max(owned, here) \* MUTATION
+    /\ UNCHANGED <<kind, first, twin, up, stored, ver, gone, moved, taken>>
+--- END

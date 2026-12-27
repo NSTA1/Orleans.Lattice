@@ -1,0 +1,12 @@
+# Pairs with TheOwnerIsCurrent.
+MODULE: CleanUpTakesALiveRow
+TARGET: TheOwnerIsCurrent
+CLASS: Invariant
+SUMMARY: a row is cleaned up that was not deleted
+PERTURBS: CleanUp
+
+--- FIND
+    /\ gone /\ owned = 2
+--- REPLACE
+    /\ owned = 2 \* MUTATION
+--- END

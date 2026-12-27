@@ -1,0 +1,12 @@
+# Pairs with NothingIsThrownAway.
+MODULE: OpeningLeavesTheRowOut
+TARGET: NothingIsThrownAway
+CLASS: Invariant
+SUMMARY: the leaf opens without the rows it cannot be sure to own
+PERTURBS: Open
+
+--- FIND
+    /\ here' = IF end = "right" THEN 0 ELSE Readable
+--- REPLACE
+    /\ here' = 0 \* MUTATION
+--- END

@@ -639,7 +639,7 @@ internal sealed partial class BPlusLeafGrain
     /// </para>
     /// </summary>
     private bool HasWidenBlockingState()
-        => state.State.MovedAwaySlots is { Length: > 0 };
+        => state.State.MovedAwaySlots is { Length: > 0 } || _rowsPastTheEnd is not null;
 
     /// <summary>
     /// Compare-and-swap on this leaf's successor pointer: unlinks
@@ -808,6 +808,14 @@ internal sealed partial class BPlusLeafGrain
             var widens = prevHigh is not null
                 && (absorbHighKeyExclusive is null
                     || string.CompareOrdinal(absorbHighKeyExclusive, prevHigh) > 0);
+
+            // Issue #7087: with the successor's range, reads by key come here for its keys too, and would find old rows of them.
+            if (widens)
+            {
+                if (!await EndWhereTheNextLeafBeginsAsync(holdsGate: true)) return LeafUnlinkOutcome.DeclinedReclaimPending;
+                prevHigh = state.State.HighKeyExclusive;
+            }
+
             if (widens && HasWidenBlockingState()) return LeafUnlinkOutcome.DeclinedWidenSealed;
 
             // Issue #7040: a row above the old bound would be readable under the new one. The
@@ -815,6 +823,7 @@ internal sealed partial class BPlusLeafGrain
             if (widens && !await DropRowsAboveRangeAsync()) return LeafUnlinkOutcome.DeclinedReclaimPending;
 
             var prevNext = state.State.NextSibling;
+            var prevNextBegan = state.State.NextLeafBegan;
             var prevSplitKey = state.State.SplitKey;
             var prevSplitSiblingId = state.State.SplitSiblingId;
             var prevPendingSuccessorId = state.State.PendingReclaimSuccessorId;
@@ -833,6 +842,7 @@ internal sealed partial class BPlusLeafGrain
             if (widens)
             {
                 SetHighKeyExclusive(absorbHighKeyExclusive);
+                state.State.NextLeafBegan = null;
 
                 // And drop a split boundary this widen has just absorbed, in
                 // that same write, for the same reason the widen is in it.
@@ -852,6 +862,7 @@ internal sealed partial class BPlusLeafGrain
                 // boundary is part of the same decision and reverts with it.
                 state.State.NextSibling = prevNext;
                 SetHighKeyExclusive(prevHigh);
+                state.State.NextLeafBegan = prevNextBegan;
                 state.State.SplitKey = prevSplitKey;
                 state.State.SplitSiblingId = prevSplitSiblingId;
                 state.State.PendingReclaimSuccessorId = prevPendingSuccessorId;
@@ -885,6 +896,9 @@ internal sealed partial class BPlusLeafGrain
             // nothing to widen.
             if (current is null) return;
 
+            // The rows would be read again (issue #7087).
+            if (_rowsPastTheEnd is not null) return;
+
             // Widen only, and never narrow. A null argument widens to
             // unbounded (the successor was the chain tail); otherwise the
             // successor's bound is taken only when it is genuinely further
@@ -899,10 +913,12 @@ internal sealed partial class BPlusLeafGrain
             }
 
             var prevHighKey = current;
+            var prevNextBegan = state.State.NextLeafBegan;
             var prevSplitKey = state.State.SplitKey;
             var prevSplitSiblingId = state.State.SplitSiblingId;
 
             SetHighKeyExclusive(highKeyExclusive);
+            state.State.NextLeafBegan = null;
 
             // A widen can absorb a split boundary here too, on the resume
             // path, and it has to be cleared in the same persist for the same
@@ -923,6 +939,7 @@ internal sealed partial class BPlusLeafGrain
                 // reverts with it, so no observer can see one without the
                 // other.
                 SetHighKeyExclusive(prevHighKey);
+                state.State.NextLeafBegan = prevNextBegan;
                 state.State.SplitKey = prevSplitKey;
                 state.State.SplitSiblingId = prevSplitSiblingId;
                 throw;

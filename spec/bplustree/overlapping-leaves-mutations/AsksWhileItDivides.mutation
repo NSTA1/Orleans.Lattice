@@ -1,0 +1,12 @@
+# Pairs with NoMovedRowIsLost.
+MODULE: AsksWhileItDivides
+TARGET: NoMovedRowIsLost
+CLASS: Invariant
+SUMMARY: a leaf that divides takes the beginning of its new leaf for its end
+PERTURBS: Ask
+
+--- FIND
+    /\ kind # "divides"
+--- REPLACE
+    \* MUTATION
+--- END

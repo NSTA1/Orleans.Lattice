@@ -592,4 +592,12 @@ internal sealed class LeafNodeState : ILatticeBinaryPersistedState
     /// <see cref="SnapshotCoveredPartitions"/> has the partition. <see langword="null"/> for none.
     /// </summary>
     [Id(38)] public bool[]? HeldNothingAtPosition { get; set; }
+
+    /// <summary>
+    /// Whether the leaf has compared its upper bound with where its next leaf begins (issue #7087).
+    /// <see langword="null"/> for not yet, also after a write by a build that does not know it. Empty if the leaf ended
+    /// there. Otherwise v10.6.0 had left the bound too high, and this is where the next leaf began: the leaf can hold
+    /// rows from there on that are not its own, and no read may see them.
+    /// </summary>
+    [Id(39)] public string? NextLeafBegan { get; set; }
 }

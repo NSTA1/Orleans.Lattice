@@ -1,0 +1,12 @@
+# Pairs with NothingIsThrownAway.
+MODULE: OldRowIsDropped
+TARGET: NothingIsThrownAway
+CLASS: Invariant
+SUMMARY: the rows past the end are dropped
+PERTURBS: Open
+
+--- FIND
+    /\ aside' = IF end = "right" THEN Readable ELSE 0
+--- REPLACE
+    /\ aside' = 0 \* MUTATION
+--- END

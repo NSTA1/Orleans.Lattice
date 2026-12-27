@@ -49,6 +49,8 @@ internal sealed partial class BPlusLeafGrain
     internal async Task<LeafBaselineFreeze> FreezeProjectionAsync(CancellationToken cancellationToken)
     {
         await AwaitReplayBarrierAsync();
+        // A copy must not get an old row of a key that the next leaf has newer or deleted (issue #7087).
+        await CompareEndWithNextLeafAsync();
 
         cancellationToken.ThrowIfCancellationRequested();
 

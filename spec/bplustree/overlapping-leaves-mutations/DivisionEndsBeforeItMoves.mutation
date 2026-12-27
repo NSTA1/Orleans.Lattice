@@ -1,0 +1,12 @@
+# Pairs with TheOwnerIsCurrent.
+MODULE: DivisionEndsBeforeItMoves
+TARGET: TheOwnerIsCurrent
+CLASS: Invariant
+SUMMARY: the leaf ends below the key before the row has moved
+PERTURBS: EndDivision
+
+--- FIND
+    /\ kind = "divides" /\ up /\ end = "high" /\ moved
+--- REPLACE
+    /\ kind = "divides" /\ up /\ end = "high" \* MUTATION
+--- END

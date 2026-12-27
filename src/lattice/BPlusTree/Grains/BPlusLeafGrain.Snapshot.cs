@@ -1929,7 +1929,7 @@ internal sealed partial class BPlusLeafGrain
             // #1965). Starting a multi-persist division that cannot finish
             // before the deadline would leave a half-migrated split behind; the
             // next activation re-enters this seam and divides then.
-            if (coverageOverride is null && !cancellationToken.IsCancellationRequested)
+            if (coverageOverride is null && !_comparesItsEnd && !cancellationToken.IsCancellationRequested)
             {
                 await TrySplitForByteOverflowAsync(resolved.MaxLeafKeys, resolved.MaxLeafBytes);
             }
@@ -2002,7 +2002,8 @@ internal sealed partial class BPlusLeafGrain
             var offeredBefore = OfferSnapshotCoverage(perPartitionOffsets);
             var cacheRows = Cache.EnumerateRows();
             var rowCount = Cache.Count;
-            var buffer = ArrayPool<LeafSnapshotRow>.Shared.Rent(rowCount);
+            var rowsPastTheEnd = RowsPastTheEndToStore();
+            var buffer = ArrayPool<LeafSnapshotRow>.Shared.Rent(rowCount + rowsPastTheEnd.Count);
             IReadOnlyList<LeafSnapshotRow> legacyRows = Array.Empty<LeafSnapshotRow>();
             byte[]? encodedRows = null;
             var snapshotGrain = grainFactory.GetGrain<ILeafSnapshotStorageGrain>(
@@ -2025,6 +2026,9 @@ internal sealed partial class BPlusLeafGrain
                         leafClock = kv.Value.Timestamp;
                 }
 
+                foreach (var row in rowsPastTheEnd)
+                    buffer[written++] = row;
+
                 if (resolved.LeafSnapshotBinaryEncodingEnabled)
                 {
                     // Plan BEFORE encoding. Capture used to encode every row
@@ -2045,7 +2049,7 @@ internal sealed partial class BPlusLeafGrain
                     // no second walk and no per-row re-measure. The common
                     // small-leaf capture therefore pays one comparison.
                     var window = LeafSnapshotSegmentPlan.Window(resolved.LeafSnapshotSegmentBytes);
-                    var plannedCost = Cache.StateBytes + ((long)written * LeafSnapshotSegmentPlan.PerRowOverheadBytes);
+                    var plannedCost = Cache.StateBytes + _bytesPastTheEnd + ((long)written * LeafSnapshotSegmentPlan.PerRowOverheadBytes);
 
                     if (written > 0 && plannedCost > window)
                     {
@@ -2162,7 +2166,7 @@ internal sealed partial class BPlusLeafGrain
                 // by construction (the snapshot is a copy of the cache), so
                 // use the cache's incrementally-maintained running total
                 // rather than re-walking every row at capture time.
-                SnapshotBytes = Cache.StateBytes,
+                SnapshotBytes = Cache.StateBytes + _bytesPastTheEnd,
                 SnapshotOffsetsByPartition = perPartitionOffsets,
                 UnappliedReplayRecords = unappliedRecords,
                 DeletesUnderRows = deletesUnderRows,
@@ -4837,8 +4841,12 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
+        // Rows that are set aside stay (issue #7087).
+        var keptFrom = state.State.NextLeafBegan is { Length: > 0 } began ? began : null;
+        if (keptFrom is not null && string.CompareOrdinal(splitKey, keptFrom) >= 0)
+            return;
         List<string>? transferred = null;
-        foreach (var (key, _) in Cache.EnumerateRange(splitKey, null))
+        foreach (var (key, _) in Cache.EnumerateRange(splitKey, keptFrom))
         {
             (transferred ??= []).Add(key);
         }

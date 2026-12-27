@@ -2,6 +2,7 @@ using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.TestingHost;
 using System.Text;
+using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.Fakes;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
@@ -1148,7 +1149,13 @@ public class LeafReclaimConcurrencyIntegrationTests
         // restructured the chain-tiling check sat after the loss assertion and
         // so had never once been evaluated on a failing run, which is the only
         // kind of run whose tiling anyone wants to know about.
-        var tilingBreaks = await LeafChainTiling.FindBreaksAsync(_cluster.GrainFactory, shard);
+        //
+        // A write leaves its leaf's division to the shard root, which can still be at it here. Meanwhile the chain has the
+        // new leaf already, and the old one ends where it did before. A break that stays is a fault.
+        IReadOnlyList<string> tilingBreaks = [];
+        await TestPoll.TryUntilAsync(
+            async () => (tilingBreaks = await LeafChainTiling.FindBreaksAsync(_cluster.GrainFactory, shard)).Count == 0,
+            timeout: TimeSpan.FromSeconds(30));
         var postRebuildChain = await WalkChainAsync(shard);
 
         // Ground truth for the replay predicate. ShouldApplyDuringReplay is a

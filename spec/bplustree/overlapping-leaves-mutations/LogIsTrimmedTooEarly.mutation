@@ -1,0 +1,12 @@
+# Pairs with NothingIsThrownAway.
+MODULE: LogIsTrimmedTooEarly
+TARGET: NothingIsThrownAway
+CLASS: Invariant
+SUMMARY: the log is trimmed although no snapshot has the row
+PERTURBS: Trim
+
+--- FIND
+    /\ snap = first \/ end = "right"
+--- REPLACE
+    \* MUTATION
+--- END
