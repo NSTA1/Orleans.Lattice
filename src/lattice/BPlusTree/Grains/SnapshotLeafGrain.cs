@@ -798,7 +798,7 @@ internal sealed class SnapshotLeafGrain(
         // carry every Set/Delete, so each terminal's pending-bucket flip is
         // complete and each range tombstone iterates the full
         // pre-tombstone projection.
-        _folder.CancelChangesBeforeDeletesOf(deferred.Select(static d => d.Mutation));
+        _folder!.CancelChangesBeforeDeletesOf(deferred.Select(static d => d.Mutation));
         foreach (var d in deferred.OrderBy(static d => d.Mutation.DeleteScope is null))
         {
             cancellationToken.ThrowIfCancellationRequested();

@@ -60,6 +60,7 @@ internal sealed partial class BPlusLeafGrain
         _copiesTakenIn = null;
         _settledBySnapshot = null;
         _stampsBeforeEarlyCommits = null;
+        _changesRemovedByBatches = null;
         _rowsToTell = null;
         _pendingTxBatches = null;
         _pendingTxOffsets = null;

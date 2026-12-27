@@ -96,9 +96,10 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// Whether an opening has to hold this commit back to the end: a prepare of it is older than the newest delete known
     /// under its key, and does not name it. That delete, which says whether the batch came before it, may stand further
-    /// on in the log. A newer prepare came after the delete, also one of v10.6.0, which names none.
+    /// on in the log. One that has been read, and is <paramref name="held"/> back, says that at once. A newer prepare came
+    /// after the delete, also one of v10.6.0, which names none.
     /// </summary>
-    private bool WaitsForDeleteItDoesNotName(Guid batch)
+    private bool WaitsForDeleteItDoesNotName(Guid batch, List<DeferredTerminal> held)
     {
         if (_pendingTxDeltas?.TryGetValue(batch, out var changes) != true
             || _pendingTx?.TryGetValue(batch, out var prepared) != true)
@@ -109,7 +110,8 @@ internal sealed partial class BPlusLeafGrain
             // The delete is the row itself if the leaf's snapshot is ahead of what it has read.
             var known = Cache.TryPeekRow(key, out var row, out _) && row.IsTombstone ? row.Timestamp : NotedDeleteUnder(key);
             if (known is { } delete && prepared!.TryGetValue(key, out var prepare) && prepare.Timestamp < delete
-                && !(DeleteNamed(named, key) >= delete))
+                && !(DeleteNamed(named, key) >= delete)
+                && !held.Exists(read => read.Mutation.Timestamp == delete && IsScoped(read.Mutation) && read.Mutation.DeleteScope!.Covers(read.Mutation, key)))
                 return true;
         }
 

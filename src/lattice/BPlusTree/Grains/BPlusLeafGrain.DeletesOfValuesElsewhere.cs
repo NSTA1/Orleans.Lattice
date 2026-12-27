@@ -129,7 +129,7 @@ internal sealed partial class BPlusLeafGrain
         {
             NoteBatchSettledKey(batch, key);
             var delete = LwwValue<byte[]>.Tombstone(prepared.At);
-            CancelChanges(key, onlyOfOtherShards: false, change => IsBeforeBatchDelete(change, delete));
+            CancelChanges(key, onlyOfOtherShards: false, change => IsBeforeBatchDelete(change, delete), byABatch: true);
             SettleBatchesOpenElsewhereBefore(key, delete);
         }
 
