@@ -1904,11 +1904,12 @@ internal sealed partial class BPlusLeafGrain
             return;
 
         // An opening applies a batch's commit after this record, also if the batch ended before the key was deleted or
-        // expired. Its value has to meet a tombstone, or it comes back. The next clean-up takes the tombstone away.
-        if (IsKeyPending(mutation.Key))
+        // expired. Its value has to meet a tombstone, or it comes back. Compaction takes the tombstone away later.
+        if (HoldsPrepareOf(mutation.Key, onlyOfOtherShards: isOthers))
         {
+            _appliesOtherShardsRecord = isOthers;
             ReplaceWithDelete(mutation.Key, mutation.Timestamp);
-            CancelChangesPreparedBefore(mutation.Key, mutation.Timestamp);
+            CancelChangesPreparedBefore(mutation.Key, mutation.Timestamp, onlyOfOtherShards: isOthers);
         }
         else
         {

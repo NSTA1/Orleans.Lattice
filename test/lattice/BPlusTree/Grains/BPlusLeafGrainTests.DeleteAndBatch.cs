@@ -126,8 +126,6 @@ public partial class BPlusLeafGrainTests
             LatticeTransactionContext.Set(Guid.Empty);
         }
 
-        internal void Decide(Guid batch) => _committed.Add(batch);
-
         internal void LogCommit(Guid batch)
         {
             _committed.Add(batch);

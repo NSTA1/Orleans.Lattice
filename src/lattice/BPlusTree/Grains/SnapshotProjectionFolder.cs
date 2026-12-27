@@ -845,7 +845,8 @@ internal sealed class SnapshotProjectionFolder(
         // As on the live leaf: a batch's value that is applied later has to meet a tombstone.
         foreach (var (txId, prepared) in _pendingTx)
         {
-            if (!prepared.TryGetValue(mutation.Key, out var value))
+            if (!prepared.TryGetValue(mutation.Key, out var value)
+                || (IsOtherShards(mutation) && !_preparesOfOtherShards.Contains((txId, mutation.Key))))
                 continue;
             _entries[mutation.Key] = LwwValue<byte[]>.Tombstone(mutation.Timestamp) with { IsMigrated = existing.IsMigrated };
             if (value.Timestamp < mutation.Timestamp && _pendingTxDeltas.TryGetValue(txId, out var deltas))

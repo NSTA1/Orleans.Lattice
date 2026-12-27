@@ -168,15 +168,22 @@ internal sealed partial class BPlusLeafGrain
     private bool IsCrdtChange(Guid batch, string key) =>
         _pendingTxDeltas?.TryGetValue(batch, out var deltas) == true && deltas.ContainsKey(key);
 
+    /// <summary>Whether a batch waits on <paramref name="key"/>, or is about to: its prepare is being logged.</summary>
+    private bool IsAwaitedByBatch(string key) => IsKeyPending(key) || _preparesBeingLogged?.Exists(prepare => prepare.Keys.Contains(key)) == true;
+
+    private bool HoldsPrepareOf(string key, bool onlyOfOtherShards) =>
+        _pendingTx?.Any(batch => batch.Value.ContainsKey(key) && (!onlyOfOtherShards || IsPrepareOfOtherShards(batch.Key, key))) == true;
+
     /// <summary>Removes the open CRDT changes of <paramref name="key"/> whose prepare is older than <paramref name="stamp"/>, the stamp of the tombstone in its row.</summary>
-    private void CancelChangesPreparedBefore(string key, HybridLogicalClock stamp)
+    private void CancelChangesPreparedBefore(string key, HybridLogicalClock stamp, bool onlyOfOtherShards)
     {
         if (_pendingTxDeltas is not { Count: > 0 } || !Cache.TryGetRow(key, out var tombstone))
             return;
         foreach (var batch in _pendingTxDeltas.Keys)
         {
             if (IsCrdtChange(batch, key) && _pendingTx?.TryGetValue(batch, out var prepared) == true
-                && prepared.TryGetValue(key, out var change) && change.Timestamp < stamp)
+                && prepared.TryGetValue(key, out var change) && change.Timestamp < stamp
+                && (!onlyOfOtherShards || IsPrepareOfOtherShards(batch, key)))
                 CancelPrepare(batch, key, tombstone);
         }
     }

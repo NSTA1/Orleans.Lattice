@@ -9,17 +9,15 @@ public partial class BPlusLeafGrainTests
 {
     private static readonly LatticeMergeMode[] KindsOfABatch = [LatticeMergeMode.LwwRegister, LatticeMergeMode.GCounter, LatticeMergeMode.OrSet];
 
-    /// <summary>Removes the key, and waits until compaction would clean it up.</summary>
-    private static async Task RemoveAsync(DeletedBatchLeaf it, string how)
+    private static readonly long LongExpired = DateTime.UtcNow.AddMinutes(-1).Ticks;
+
+    /// <summary>Deletes the key, or writes it with a time to live that has passed.</summary>
+    private static Task RemoveAsync(DeletedBatchLeaf it, string how) => (how == "expired", it.IsPlain) switch
     {
-        if (how != "expired")
-            await it.DeleteAsync();
-        else if (it.IsPlain)
-            await it.Leaf.Grain.SetAsync(it.Key, [4], DateTime.UtcNow.AddMilliseconds(30).Ticks);
-        else
-            await it.WriteAsync(it.Key, 4, DateTime.UtcNow.AddMilliseconds(30).Ticks);
-        await Task.Delay(50);
-    }
+        (true, true) => it.Leaf.Grain.SetAsync(it.Key, [4], LongExpired),
+        (true, false) => it.WriteAsync(it.Key, 4, LongExpired),
+        _ => it.DeleteAsync(),
+    };
 
     private static async Task<byte[]> DigestOfRowsAsync(DeletedBatchLeaf it)
     {
@@ -73,4 +71,83 @@ public partial class BPlusLeafGrainTests
         await it.PadAsync();
         Assert.That(await ReadAfterAsync(it, "opens from the log", it.Key), Is.EqualTo(left));
     }
+
+    /// <summary>The row came from another shard while the batch was open, so its tombstone is marked as copied too.</summary>
+    [Test]
+    public async Task A_copied_row_that_was_cleaned_up_does_not_let_a_batchs_older_value_back(
+        [Values("opens from the log", "opens from a snapshot that claims less", "online snapshot")] string how, [Values(0, 1)] int readLast)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, false, 1, readLast);
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        await it.PrepareAsync(batch, 2);
+        var copy = LwwValue<byte[]>.CreateWithExpiry([4], HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), LongExpired);
+        await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = copy }, isCrossShardMigration: true);
+        await it.CommitAsync(batch);
+        Assert.That((await it.Leaf.Grain.GetRawEntryAsync(it.Key))?.Timestamp, Is.EqualTo(copy.Timestamp), "precondition: the copy is in the row");
+        await it.PadAsync();
+        await it.Leaf.Grain.CompactTombstonesAsync(TimeSpan.Zero);
+        Assert.That(await it.Leaf.Grain.GetRawEntryAsync(it.Key), Is.Null, "precondition: cleaned up");
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.Null);
+    }
+
+    /// <summary>The log also holds what shard 1 did to the key before it came here: a batch, a write that expired, and its clean-up.</summary>
+    [Test]
+    public async Task Another_shards_clean_up_counts_for_that_shards_batches_only(
+        [Values("nothing more", "written and range deleted there", "a batch here")] string then,
+        [Values("opens from the log", "opens from a snapshot that claims less", "online snapshot")] string how, [Values(0, 1)] int readLast)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, 0, readLast);
+        await it.OpenAsync();
+        if (then == "a batch here" && how != "opens from the log")
+            Assert.Ignore("the batch's value is in the rows then, and loses to the newer row like any other");
+        var (there, here) = (Guid.NewGuid(), Guid.NewGuid());
+        var stamp = await it.Leaf.Grain.GetClockAsync();
+        HybridLogicalClock Next() => stamp = HybridLogicalClock.Tick(stamp);
+        if (then == "a batch here")
+        {
+            await it.PrepareAsync(here, 7);
+            await it.CommitAsync(here);
+        }
+        else
+        {
+            Log(it.Leaf, 1, BuildPreparedSet(there, it.Key, [3]) with { Timestamp = Next(), ShardIndex = 1, PrepareStampOriginal = true });
+            Log(it.Leaf, 0, BuildTerminal(there, committed: true) with { ShardIndex = 1 });
+        }
+
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, [4]) with { Timestamp = Next(), ShardIndex = 1, ExpiresAtTicks = LongExpired });
+        Log(it.Leaf, 1, BuildDelete(it.Key, treeId: MaterialiserTreeId) with { Timestamp = stamp, ShardIndex = 1, Kind = MutationKind.Tombstone });
+        if (then.StartsWith("written"))
+        {
+            Log(it.Leaf, 1, BuildCommittedSet(it.Key, [5]) with { Timestamp = Next(), ShardIndex = 1 });
+            await LogDeleteOfAnotherShardAsync(it, 0, scoped: true);
+        }
+
+        await it.PadAsync();
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(then == "a batch here" ? 7 : (int?)null));
+    }
+
+    /// <summary>The batch has its stamp and is not known to have come when the key is deleted and compaction runs.</summary>
+    [Test]
+    public Task A_deleted_key_is_not_cleaned_up_while_a_batch_logs_a_change_of_it([Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(mode, false, 1, 0);
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        var batch = Guid.NewGuid();
+        var held = it.Leaf.Writer!.HoldReplies = new TaskCompletionSource();
+        var prepare = it.PrepareAsync(batch, 2);
+        it.Leaf.Writer!.HoldReplies = null;
+        await it.DeleteAsync();
+        await it.Leaf.Grain.CompactTombstonesAsync(TimeSpan.Zero);
+        Assert.That(await it.Leaf.Grain.GetRawEntryAsync(it.Key), Is.Not.Null, "left to a later pass");
+        held.SetResult();
+        await prepare;
+        await it.CommitAsync(batch);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(2), "the open leaf");
+        await it.PadAsync();
+
+        Assert.That(await ReadAfterAsync(it, "opens from the log", it.Key), Is.EqualTo(2));
+    });
 }

@@ -4256,7 +4256,7 @@ internal sealed partial class BPlusLeafGrain(
                     continue;
 
                 // A batch that waits on the key ends later, and an opening could not tell it from one that ended before.
-                if (IsKeyPending(key) || (wasExpired && _expiringRowsInChange?.Contains(key) == true))
+                if (IsAwaitedByBatch(key) || (wasExpired && _expiringRowsInChange?.Contains(key) == true))
                 {
                     heldBack = true;
                     continue;
