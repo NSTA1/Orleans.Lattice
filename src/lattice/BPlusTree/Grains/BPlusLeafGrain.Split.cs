@@ -1278,6 +1278,7 @@ internal sealed partial class BPlusLeafGrain
         // OldNextSibling and SplitSiblingId have reachable nulls during an
         // in-flight division. See LeafNodeState.SplitInFlight.
         state.State.SplitInFlight = true;
+        _handedOver = null;
 
         // #5837, O1-O4: under the pre-arm gate the sibling's marker opens concurrently with
         // the intent persist, since it need only precede the sibling's birth; the birth
@@ -1833,6 +1834,7 @@ internal sealed partial class BPlusLeafGrain
                 // the migrated payload is released rather than accumulating
                 // across batches. The rows are resident from the enumeration
                 // just above, so this costs no further hydration.
+                NoteHandedOver(batch.Keys, transferOptions.WalPartitions);
                 RemoveTransferredRows(batch);
 
                 // Issue #2796. Every batch that leaves the donor is an
@@ -1922,6 +1924,7 @@ internal sealed partial class BPlusLeafGrain
                 await WalFenceSeamRetry.RunAsync(
                     () => HandOverAsync(newLeaf, stragglers, transferOptions.LeafHydrationResidentBytes), WalFenceSeamRetry.CallerLeaf, state.State.TreeId);
             }
+            NoteHandedOver(stragglers.Keys, transferOptions.WalPartitions);
             RemoveTransferredRows(stragglers);
             BumpLocalRevision();
         }

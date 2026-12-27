@@ -1,7 +1,9 @@
 using NSubstitute;
+using NSubstitute.ExceptionExtensions;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -822,6 +824,110 @@ public partial class BPlusLeafGrainTests
             if (claimedBefore)
                 await AssertServesAsync(leaf, partition: 0, count: 4, "old");
         }
+    }
+
+    /// <summary>
+    /// A leaf that stops in the middle of its division may have handed over all its rows of a partition. They were its own, so
+    /// it does not say that it held nothing there, and an opening refuses when the log is gone past its position. Where it never
+    /// had a row it still says so, because the log is not held back for it there. Once the division is complete the new leaf
+    /// answers for the rows that moved.
+    /// </summary>
+    [Test]
+    public async Task Leaf_whose_division_was_interrupted_does_not_say_that_it_held_nothing([Values] bool interrupted)
+    {
+        const int moved = 0, kept = 1, never = 2;
+        static string Key(int partition, int n) => DeferredWorkKey(partition, n, partitions: 3);
+        var leaf = new DeferredWorkLeaf
+        {
+            Wal = [new(), new(), new()], WritesLog = true, DetectsTrim = true, PersistInterval = TimeSpan.FromHours(1),
+            MaxLeafKeys = 8, AsyncSplits = false,
+        };
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        leaf.Map = new ShardMap { Slots = [.. Enumerable.Range(0, LatticeConstants.DefaultVirtualShardCount).Select(_ => 0)] };
+        leaf.EditRow(row => (row.LowKeyInclusive, row.HighKeyExclusive) = ("key", "kez"));
+        var stamp = DateTimeOffset.UtcNow.Ticks;
+        leaf.Wal[moved].GrowTo(4, o => BuildCommittedSet(Key(moved, 1000 + (int)o), DeferredWorkValue("own"), stamp + o));
+        leaf.Wal[kept].GrowTo(4, o => BuildCommittedSet(Key(kept, (int)o), DeferredWorkValue("own"), stamp + o));
+        leaf.Wal[never].GrowTo(4, OtherLeafsRecord);
+        if (interrupted)
+            leaf.Sibling.SetCheckpointOffsetHintsAsync(Arg.Any<long[]>()).ThrowsAsync(new IOException("the new leaf is gone"));
+        await leaf.ActivateAsync();
+        await leaf.Grain.GetAsync(Key(kept, 1));
+
+        var write = async () => await leaf.Grain.SetAsync(Key(kept, 0), DeferredWorkValue("own"));
+        if (interrupted)
+            await Assert.ThatAsync(write, Throws.InstanceOf<IOException>(), "precondition: the division stops");
+        else
+            await write();
+        Assert.That(leaf.Row.SplitInFlight, Is.EqualTo(interrupted), "precondition");
+        var gone = Key(moved, 1001);
+        await leaf.Sibling.Received().MergeEntriesAsync(Arg.Is<Dictionary<string, LwwValue<byte[]>>>(rows => rows.ContainsKey(gone)));
+        await StopAsync();
+        Assert.That(leaf.Row.ProjectionCheckpointOffsetsByPartition, Has.All.GreaterThanOrEqualTo(4L), "precondition: the positions are stored");
+        Assert.That(leaf.Row.HeldNothingAtPosition, Is.EqualTo(new[] { !interrupted, false, true }));
+
+        // The next opening reads the rows again, so it does not say so either.
+        leaf.Wal[never].GrowTo(40, OtherLeafsRecord);
+        leaf.Wal[never].TrimThrough(35);
+        leaf.Wal[moved].GrowTo(10, OtherLeafsRecord);
+        await leaf.ActivateAsync();
+        Assert.That(await leaf.Grain.GetAsync(Key(kept, 2)), Is.EqualTo(DeferredWorkValue("own")));
+        await StopAsync();
+        Assert.That(leaf.Row.HeldNothingAtPosition, Is.EqualTo(new[] { !interrupted, false, true }));
+
+        leaf.Wal[moved].GrowTo(40, OtherLeafsRecord);
+        leaf.Wal[moved].TrimThrough(35);
+        if (interrupted)
+        {
+            await AssertRefusesToOpenAsync(leaf, "the leaf may still have to hand over the rows that are gone");
+            return;
+        }
+
+        await leaf.ActivateAsync();
+        Assert.That(await leaf.Grain.GetAsync(Key(kept, 2)), Is.EqualTo(DeferredWorkValue("own")));
+
+        Task StopAsync() => ((IGrainBase)leaf.Grain).OnDeactivateAsync(
+            new DeactivationReason(DeactivationReasonCode.ShuttingDown, "restart"), CancellationToken.None);
+    }
+
+    /// <summary>
+    /// A partition without a row and without a position is released to the log's trim, and that cannot be taken back. Not while
+    /// the leaf may still have to hand over the rows it had there: it would refuse to open once its position is stored.
+    /// </summary>
+    [Test]
+    public async Task Leaf_whose_division_was_interrupted_holds_the_log_of_the_rows_it_has_handed_over()
+    {
+        var rig = new LiveAdvanceRig(DeferredWorkPartitions);
+        rig.FenceGate.IsPreArmOpen = true;
+        await InitialiseOwnMarkerAsync(rig);
+        var leaf = new DeferredWorkLeaf(rig) { WritesLog = true, PersistInterval = TimeSpan.FromHours(1), MaxLeafKeys = 8, AsyncSplits = false };
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        // The log says that only this leaf has written to it. That is enough to divide, although the leaf has no position yet.
+        foreach (var wal in leaf.Wal)
+        {
+            wal.Shard.GetSplitCutAsync(Arg.Any<WalAppendStamp>(), Arg.Any<string?>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
+                .Returns(_ => Task.FromResult(new WalSplitCut(wal.Head, ForeignHigh: -1, UnstampedWatermark: -1)));
+        }
+
+        IReadOnlyList<MaterialiserPinReport>? pins = null;
+        leaf.Reporter.FlushDurableMaterialiserFrontierAsync(
+            Arg.Any<string>(), Arg.Do<IReadOnlyList<MaterialiserPinReport>>(reports => pins = reports), Arg.Any<CancellationToken>()).Returns(true);
+        leaf.Sibling.SetCheckpointOffsetHintsAsync(Arg.Any<long[]>()).ThrowsAsync(new IOException("the new leaf is gone"));
+        await leaf.ActivateAsync();
+
+        await Assert.ThatAsync(async () =>
+        {
+            for (var n = 0; n < 4; n++)
+                await leaf.Grain.SetStampedAsync(DeferredWorkKey(0, 1000 + n), DeferredWorkValue("own"), 0, LiveAdvanceRig.Routing);
+            for (var n = 0; n < 5; n++)
+                await leaf.Grain.SetStampedAsync(DeferredWorkKey(1, n), DeferredWorkValue("own"), 0, LiveAdvanceRig.Routing);
+        }, Throws.InstanceOf<IOException>(), "precondition: the division stops");
+        Assert.That(leaf.Grain.EntriesForTest.Keys, Has.None.GreaterThanOrEqualTo(DeferredWorkKey(0, 1000)), "precondition: the rows have moved");
+        Assert.That(leaf.Row.ProjectionCheckpointOffsetsByPartition ?? [-1, -1], Has.All.EqualTo(-1L), "precondition: no position is stored");
+
+        await leaf.Grain.FlushDurableMaterialiserFrontierAsync();
+
+        Assert.That(pins!.Select(static pin => pin.Frontier), Is.EqualTo(new[] { HybridLogicalClock.Zero, HybridLogicalClock.Zero }), "it holds both partitions");
     }
 
     [Test]

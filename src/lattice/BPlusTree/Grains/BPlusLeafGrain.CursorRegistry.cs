@@ -1313,7 +1313,8 @@ internal sealed partial class BPlusLeafGrain
     /// maximum, so an empty release published on its way out would lift the block
     /// of a leaf whose rows only the log holds, before the next activation has
     /// replayed them. A partition this leaf still owes a read above an open append
-    /// (<see cref="OwesReadAboveGap(int)"/>, issue #6979) is treated the same way.
+    /// (<see cref="OwesReadAboveGap(int)"/>, issue #6979) is treated the same way, and
+    /// so is one whose rows a division under way has handed over (<see cref="_handedOver"/>).
     /// </summary>
     private bool[] WithUnreplayedPartitionsLive(bool[] partitionsWithLiveData)
     {
@@ -1321,7 +1322,7 @@ internal sealed partial class BPlusLeafGrain
         {
             for (var p = 0; p < partitionsWithLiveData.Length; p++)
             {
-                partitionsWithLiveData[p] |= OwesReadAboveGap(p);
+                partitionsWithLiveData[p] |= OwesReadAboveGap(p) || HasHandedOver(p);
             }
 
             return partitionsWithLiveData;

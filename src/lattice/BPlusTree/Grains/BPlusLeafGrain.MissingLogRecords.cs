@@ -52,6 +52,14 @@ internal sealed partial class BPlusLeafGrain
 
     private long? _logGaveNoAnswerAt;
 
+    /// <summary>
+    /// The partitions in which the division under way has handed over rows. They were this leaf's own, and it may have to
+    /// hand them over again. So it does not say that it held nothing there, and goes on holding the log. In the other
+    /// partitions it goes on saying so: the log is not held back for it, and may be past the position it stores. An
+    /// opening reads the rows again, so memory is enough.
+    /// </summary>
+    private bool[]? _handedOver;
+
     /// <summary>The partitions this activation reads, or has read, from the log's start with nothing missing.</summary>
     private bool[]? _readWholeLog;
 
@@ -76,7 +84,8 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// Notes with the positions just set whether the leaf holds nothing in their partitions
     /// (<see cref="State.LeafNodeState.HeldNothingAtPosition"/>). A row or a batch that is not decided counts even above the
-    /// position; the leaf then only refuses more often than it has to.
+    /// position; the leaf then only refuses more often than it has to. So do rows
+    /// that a division has handed over (<see cref="_handedOver"/>).
     /// </summary>
     /// <param name="candidates">The partitions for which <see cref="MayHoldNothing"/> was true before.</param>
     /// <param name="partitions">The partitions whose position was set.</param>
@@ -86,7 +95,7 @@ internal sealed partial class BPlusLeafGrain
         bool[]? live = null;
         foreach (var partition in partitions)
         {
-            var nothing = candidates?.Contains(partition) == true && partition < partitionCount;
+            var nothing = candidates?.Contains(partition) == true && partition < partitionCount && !HasHandedOver(partition);
             if (nothing)
             {
                 live ??= ComputePartitionsWithLiveData(partitionCount);
@@ -103,6 +112,19 @@ internal sealed partial class BPlusLeafGrain
             flags[partition] = nothing;
             state.State.HeldNothingAtPosition = flags.Contains(true) ? flags : null;
         }
+    }
+
+    private bool HasHandedOver(int partition) =>
+        HasInterruptedSplit && _handedOver is { } flags && partition < flags.Length && flags[partition];
+
+    /// <summary>Notes the partitions of rows that a division takes out of this leaf (<see cref="_handedOver"/>).</summary>
+    private void NoteHandedOver(IEnumerable<string> keys, int walPartitions)
+    {
+        var partitions = Math.Max(1, walPartitions);
+        if (_handedOver is null || _handedOver.Length < partitions)
+            Array.Resize(ref _handedOver, partitions);
+        foreach (var key in keys)
+            _handedOver[WalPartitionHash.Compute(key, partitions)] = true;
     }
 
     /// <summary>

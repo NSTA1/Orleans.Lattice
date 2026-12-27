@@ -590,7 +590,8 @@ internal sealed class LeafNodeState : ILatticeBinaryPersistedState
     /// Per WAL partition, whether the leaf held nothing there when it stored its position (#7029). Such a leaf does not
     /// hold the log back until its first snapshot is stored, so the log may be trimmed past that position at any time.
     /// None of what goes then was the leaf's own, and it opens from the oldest record that is left. Without this it
-    /// refuses, as it does after a write by a build that does not know it. Counts no longer once
+    /// refuses, as it does after a write by a build that does not know it. Not set while a division is under way that
+    /// has handed over rows there. Counts no longer once
     /// <see cref="SnapshotCoveredPartitions"/> has the partition. <see langword="null"/> for none.
     /// </summary>
     [Id(38)] public bool[]? HeldNothingAtPosition { get; set; }

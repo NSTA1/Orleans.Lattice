@@ -107,7 +107,9 @@ that were tried or shipped before are mutations that fail:
   Production symbols: `BPlusLeafGrain.NoteBelowOldestRecordAsync`, `BPlusLeafGrain.HoldBackUncoveredHints`.
 - **What counts as holding something.** The model asks for records up to the position. Production sees rows and undecided
   batches, not where in the log they stand, so one above the position counts too. Such a leaf can still refuse although
-  nothing is missing, unless the mark says that only older records are gone.
+  nothing is missing, unless the mark says that only older records are gone. Rows that a division has handed
+  over count until it is complete (#7131): they were the leaf's own, and it may have to hand them over again. Pinned by
+  `BPlusLeafGrainTests.Leaf_whose_division_was_interrupted_does_not_say_that_it_held_nothing`.
   Production symbols: `BPlusLeafGrain.NoteHeldNothing`, `BPlusLeafGrain.ComputePartitionsWithLiveData`.
 - **A trim takes none of a leaf's own records before its first snapshot.** [`WalEmptyPin`](EmptyPinRefinement.md) checks that. So a
   leaf that says it holds nothing although it has records loses nothing here, and no mutation removes that condition of
