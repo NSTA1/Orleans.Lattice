@@ -165,6 +165,10 @@ internal sealed class LatticeCapabilityStrippingCallFilter : IIncomingGrainCallF
     /// deletes lie under the rows it gets (issue #7137); only a dividing leaf may assert them.
     /// </para>
     /// <para>
+    /// The start of a bulk call whose entries are sent again is included because a shard stamps the
+    /// entries with it (issue #7153); only the bulk load and append themselves may assert it.
+    /// </para>
+    /// <para>
     /// The author principal is included because a leaf records it on the
     /// write's history revision (issue #6394); only a trusted server-side writer
     /// that resolved the caller's authenticated subject may assert it.
@@ -207,6 +211,7 @@ internal sealed class LatticeCapabilityStrippingCallFilter : IIncomingGrainCallF
         LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey,
         LatticeEventConstants.CopyKindsRequestContextKey,
         LatticeEventConstants.CopyTreeKindRequestContextKey,
+        LatticeEventConstants.BulkSentAgainRequestContextKey,
         .. SplitTransferScope.Keys,
     ];
 

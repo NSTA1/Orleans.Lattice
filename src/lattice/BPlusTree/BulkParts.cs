@@ -1,5 +1,6 @@
 using System.Runtime.ExceptionServices;
 using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.Primitives;
 using Part = (int Shard, System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, byte[]>> Entries);
 
 namespace Orleans.Lattice.BPlusTree;
@@ -21,7 +22,8 @@ internal static class BulkParts
     /// <param name="operationId">Names the operation. The id of each part comes from it and from the part's keys.</param>
     /// <param name="parts">The entries by shard, in any order.</param>
     /// <param name="intoEmpty">
-    /// Whether each shard has to be empty before its first part. What is left for it after that is appended.
+    /// Whether each shard has to be empty before its first part. What is left for it after that is appended, and what
+    /// is sent again to another copy of the tree is merged.
     /// </param>
     /// <param name="cancellationToken">Ends the sending between two attempts.</param>
     /// <returns>The routing under which the last part was taken: the given one when nothing was refused.</returns>
@@ -31,7 +33,13 @@ internal static class BulkParts
     {
         var deadline = DateTime.UtcNow + Budget;
         var retry = new RefusedCallRetry();
+        var began = HybridLogicalClock.Tick(HybridLogicalClock.Zero);
         HashSet<int> loaded = [];
+
+        // What the tree's current copy has taken from this call. A copy that replaces it has that too if a resize made it,
+        // and lacks it if a restore did, so it is sent again. The shards in again get such keys.
+        List<KeyValuePair<string, byte[]>> stored = [];
+        HashSet<int> again = [];
         while (true)
         {
             var refusals = await Task.WhenAll(parts.ConvertAll(SendPartAsync));
@@ -48,14 +56,21 @@ internal static class BulkParts
             if (isSameCopy && Array.Find(refusals, static other => other is InvalidOperationException) is { } failure)
                 ExceptionDispatchInfo.Throw(failure);
 
-            // An append is passed on to the tree's new copy, a load is not.
-            var resend = intoEmpty && !isSameCopy ? parts : parts.Where((_, i) => refusals[i] is not null);
-            if (isSameCopy)
-                loaded.UnionWith(parts.Where((_, i) => refusals[i] is null).Select(static part => part.Shard));
-            else
+            var taken = parts.Where((_, i) => refusals[i] is null).ToList();
+            var refused = parts.Where((_, i) => refusals[i] is not null).ToList();
+            stored.AddRange(taken.SelectMany(static part => part.Entries));
+            loaded.UnionWith(taken.Select(static part => part.Shard));
+            List<KeyValuePair<string, byte[]>> left = [.. refused.SelectMany(static part => part.Entries)];
+            List<KeyValuePair<string, byte[]>> sentBefore = [.. refused.Where(part => again.Contains(part.Shard)).SelectMany(static part => part.Entries)];
+            if (!isSameCopy)
+            {
+                left.AddRange(stored);
+                sentBefore.AddRange(stored);
+                stored.Clear();
                 loaded.Clear();
+            }
 
-            List<KeyValuePair<string, byte[]>> left = [.. resend.SelectMany(static part => part.Entries)];
+            again = [.. sentBefore.Select(entry => fresh.Map.Resolve(entry.Key))];
             routing = fresh;
             var shards = fresh.Map.GetPhysicalShardIndices();
             parts = [];
@@ -71,7 +86,12 @@ internal static class BulkParts
             RequestContext.Set(LatticeEventConstants.BulkTreeIdRequestContextKey, treeId);
             var shard = grainFactory.GetGrain<IShardRootGrain>($"{routing.PhysicalTreeId}/{part.Shard}");
             var id = BulkPartId.For(operationId, part.Shard, part.Entries);
-            var isLoad = intoEmpty && !loaded.Contains(part.Shard);
+            var isAgain = again.Contains(part.Shard);
+            var isLoad = intoEmpty && !isAgain && !loaded.Contains(part.Shard);
+            if (isAgain)
+                RequestContext.Set(LatticeEventConstants.BulkSentAgainRequestContextKey, began);
+            else
+                RequestContext.Remove(LatticeEventConstants.BulkSentAgainRequestContextKey);
             try
             {
                 await ShardActivationRetry.RunAsync(

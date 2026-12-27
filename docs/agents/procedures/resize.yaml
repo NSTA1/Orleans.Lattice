@@ -46,9 +46,9 @@ steps:
     expects: "Returns resize status after the undo request."
     source: "src/lattice.api.abstractions/TreeAdmin/ILatticeTreeAdmin.cs#UndoTreeResizeAsync"
 postconditions:
-  - check: "The tree keeps serving ordinary reads and writes while a shadow tree is built and swapped; bulk loads and appends are not retried across the rejecting window."
+  - check: "The tree keeps serving reads, writes, bulk loads and bulk appends while a shadow tree is built and swapped."
     source: "docs/lattice/tree-sizing.md"
-  - check: "Bulk loads and appends force-refresh routing at call start, so a call made after the swap reaches the destination, but one already in flight when the alias swaps is applied to the old physical tree and removed by its purge."
+  - check: "A bulk load or append in flight when the alias swaps loses no confirmed key: the old physical tree refuses what it has not stored yet, and the call sends that to the destination for up to 60 seconds. This needs every silo on a version later than 10.6.0."
     source: "src/lattice/BPlusTree/Grains/LatticeGrain.BulkLoad.cs#LatticeGrain.BulkLoadAsync"
   - check: "The logical registry entry keeps the live alias, sizing, configuration overrides, and tombstone compaction schedule after the old physical copy is retired."
     source: "docs/lattice/tree-sizing.md"

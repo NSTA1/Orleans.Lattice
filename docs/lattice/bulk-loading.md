@@ -183,7 +183,8 @@ Two caller obligations make it safe to re-drive:
   and each shard records the last completed id, so re-driving the *same* chunk after a
   dropped connection reapplies nothing, even if its values are different this time. The
   hash of the keys is there because keys can move to another shard between two attempts:
-  a shard that gets other keys than before stores them (issue #7153). Re-driving an *older* chunk - one a
+  a shard that gets other keys than before stores them (issue #7153). A shard that keys have moved to does not know
+  the chunk: it skips entries it holds with the same value, and stores those whose values are different this time. Re-driving an *older* chunk - one a
   later chunk has already superseded on a shard, which is what a resumed
   stream does when it re-sends its whole unacknowledged window - is a no-op
   as well: when a shard already holds every entry at or below its highest
@@ -230,12 +231,17 @@ load or append runs. This applies to all three: `BulkLoadAsync` with a list, the
 - The call then reads the current shard map and sends these keys to where they are now. It tries for up to
   60 seconds, like every other write, and then fails with the refusal.
 - The streaming extension sends everything that follows straight to the new shards.
-- What the load had stored before a restore replaced the copy is gone, as every write before a restore is. Only
-  what follows goes to the restored copy, so begin such a load again.
+- While an online resize or an online snapshot copies the tree, the old copy passes on what it takes to the new one.
+- When a restore replaces the copy, a call that is still running also sends again what the old copy had taken from it.
+  That replaces older rows, but no row and no delete that is newer than the start of the call. `BulkLoadAsync` with a
+  list fails if a shard whose part the old copy had refused holds data in the restored one.
+- What earlier chunks had stored before a restore is gone, as every write before a restore is. This also holds for the
+  chunks a streaming load had finished, so begin such a load again.
 
 **Up to 10.6.0 such keys were stored on the old shard, confirmed, and could not be read**
 ([#7153](https://github.com/NSTA1/Orleans.Lattice/issues/7153)). A streaming load lost every key of the moved
-part from the end of the move on. This needs every silo upgraded: a shard on a v10.6.0 silo refuses nothing.
+part from the end of the move on. This needs every silo upgraded: a shard on a v10.6.0 silo refuses nothing, and passes no
+`BulkLoadAsync` of a list on to a copy that is being made.
 A caller on v10.6.0 does not follow the keys. It gets the refusal as an error, and nothing of that part is
 stored.
 

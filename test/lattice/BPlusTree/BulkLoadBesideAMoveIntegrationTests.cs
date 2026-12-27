@@ -1,7 +1,10 @@
+using System.Collections.Concurrent;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.TestingHost;
 
@@ -28,6 +31,7 @@ public sealed class BulkLoadBesideAMoveIntegrationTests
         var builder = new TestClusterBuilder { Options = { InitialSilosCount = 1 } };
         builder.UseSharedInMemoryWal();
         builder.AddSiloBuilderConfigurator<SiloConfigurator>();
+        builder.AddClientBuilderConfigurator<ClientConfigurator>();
         _cluster = builder.Build();
         await _cluster.DeployAsync();
     }
@@ -99,7 +103,10 @@ public sealed class BulkLoadBesideAMoveIntegrationTests
             for (var next = await _cluster.Client.GetGrain<IShardRootGrain>($"{copy}/{shard}").GetLeftmostLeafIdAsync(); next is { } id;)
             {
                 var leaf = _cluster.Client.GetGrain<IBPlusLeafGrain>(id);
-                var link = await leaf.GetKeyRangeAndNextSiblingAsync();
+                // While a leaf divides it still names its old bound, and says so.
+                LeafChainLink link = default;
+                await TestPoll.UntilAsync(
+                    async () => !(link = await leaf.GetKeyRangeAndNextSiblingAsync()).NextBeginsBelowHigh, "the leaf has divided");
                 var range = link.KeyRange;
                 Assert.That(range.LowKeyInclusive, Is.EqualTo(begins), "a leaf begins where the one before it ends");
                 Assert.That(
@@ -243,6 +250,146 @@ public sealed class BulkLoadBesideAMoveIntegrationTests
         await AssertHoldsAsync(tree, 200);
     }
 
+    public enum Call { List, Append, Stream }
+
+    private Task SendAsync(Call how, ILattice tree, int count)
+    {
+        return how switch
+        {
+            Call.List => tree.BulkLoadAsync(Entries(0, count)),
+            Call.Append => tree.BulkAppendChunkAsync("chunk", Entries(0, count)),
+            _ => tree.BulkLoadAsync(StreamAsync(), _cluster.Client),
+        };
+
+        async IAsyncEnumerable<KeyValuePair<string, byte[]>> StreamAsync()
+        {
+            foreach (var entry in Entries(0, count))
+                yield return entry;
+            await Task.CompletedTask;
+        }
+    }
+
+    public enum ResizeEnds { AfterTheCall, BetweenTheParts, UndoneWhileItCopies, UndoneBetweenTheParts, UndoneWhenTheCopyIsAsked }
+
+    /// <summary>
+    /// One shard has taken its part when a resize begins, so the tree is copied. The other gets its part when it has been
+    /// copied already, after the resize, or once the resize is undone.
+    /// </summary>
+    [Test]
+    public async Task A_load_loses_nothing_beside_a_resize([Values] Call how, [Values] ResizeEnds ends)
+    {
+        var (id, tree) = await CreateAsync(Move.None);
+        var resize = Task.CompletedTask;
+        using var copied = new BeforeBulkCall.Hold(ends == ResizeEnds.AfterTheCall ? $"{id}/1" : null, nameof(IShardRootGrain.MarkDrainedAsync));
+        BeforeBulkCall.OnBulkCall = async (shard, call) =>
+        {
+            if (shard == $"{id}/1" && call == 1)
+            {
+                await BeforeBulkCall.TakenAsync($"{id}/0");
+                if (ends == ResizeEnds.UndoneWhileItCopies)
+                    await tree.ResizeAsync(2 * Leaf, 16);
+                else
+                    resize = Task.Run(() => MoveAsync(Move.Resize, id, tree));
+                await (ends == ResizeEnds.AfterTheCall ? Task.WhenAny(copied.Reached, resize) : resize);
+                if (ends is ResizeEnds.UndoneWhileItCopies or ResizeEnds.UndoneBetweenTheParts)
+                    await tree.UndoResizeAsync();
+            }
+            else if (ends == ResizeEnds.UndoneWhenTheCopyIsAsked && !shard.StartsWith($"{id}/0") && !shard.StartsWith($"{id}/1") && call == 1 && shard.EndsWith("/1"))
+            {
+                await tree.UndoResizeAsync();
+            }
+        };
+
+        await SendAsync(how, tree, 200);
+        copied.Release();
+        await resize;
+
+        Assert.That(BeforeBulkCall.Seen, Has.Member($"{id}/1"), "precondition: the part was held");
+        var live = (await tree.GetRoutingAsync(forceRefresh: true)).PhysicalTreeId;
+        Assert.That(live == id, Is.EqualTo(ends >= ResizeEnds.UndoneWhileItCopies), "precondition: the copy the tree has now");
+        await AssertHoldsAsync(tree, 200);
+    }
+
+    /// <summary>The same for the copy that an online snapshot makes: it has what the tree has confirmed when it is done.</summary>
+    [Test]
+    public async Task What_is_loaded_beside_an_online_snapshot_is_in_it([Values] Call how)
+    {
+        var (id, tree) = await CreateAsync(Move.None);
+        using var copied = new BeforeBulkCall.Hold($"{id}/1", nameof(IShardRootGrain.MarkDrainedAsync));
+        BeforeBulkCall.OnBulkCall = async (shard, call) =>
+        {
+            if (shard != $"{id}/1" || call != 1)
+                return;
+            await BeforeBulkCall.TakenAsync($"{id}/0");
+            await tree.SnapshotAsync($"{id}-snapshot", SnapshotMode.Online);
+            await copied.Reached;
+        };
+
+        await SendAsync(how, tree, 200);
+        copied.Release();
+        await TestPoll.UntilAsync(() => tree.IsSnapshotCompleteAsync(), "the snapshot has ended");
+
+        await AssertHoldsAsync(_cluster.Client.GetGrain<ILattice>($"{id}-snapshot"), 200);
+    }
+
+    public enum Restored { Empty, WithANewerWrite, WithANewerDelete, WithAnOlderRow, WithDataWhereAPartIsMissing }
+
+    /// <summary>
+    /// The old copy refuses before the name moves. The call then sends the refused part to the same copy once more, and only
+    /// after that to the new one. What the old copy had taken from the call has to go there too, and replaces nothing newer.
+    /// </summary>
+    [Test]
+    public async Task A_call_is_complete_in_a_restored_copy_when_the_name_moves_late([Values(Call.List, Call.Append)] Call how, [Values] Restored restored)
+    {
+        var (id, tree) = await CreateAsync(Move.None);
+        var (copy, map) = await tree.GetRoutingAsync(forceRefresh: true);
+        string InShard(int shard) => Enumerable.Range(0, 200).Select(Key).First(key => map.Resolve(key) == shard);
+        var (stored, refused, asked) = (InShard(0), InShard(1), 0);
+        BeforeBulkCall.OnBulkCall = async (shard, call) =>
+        {
+            if (shard != $"{id}/1")
+                return;
+            asked = call;
+            await BeforeBulkCall.TakenAsync($"{id}/0");
+            if (call == 1)
+            {
+                await RefuseForAsync(id, copy, map);
+                if (restored is Restored.WithAnOlderRow or Restored.WithDataWhereAPartIsMissing)
+                    await _cluster.Client.GetGrain<IShardRootGrain>($"{id}-restored/{(restored == Restored.WithAnOlderRow ? 0 : 1)}").MergeManyAsync(
+                        new() { [restored == Restored.WithAnOlderRow ? stored : refused] = LwwValue<byte[]>.Create([9], new() { WallClockTicks = 1 }) });
+                return;
+            }
+
+            await MoveNameAsync(id);
+            if (restored == Restored.WithANewerWrite)
+                await tree.SetAsync(stored, [9]);
+            if (restored == Restored.WithANewerDelete)
+            {
+                await tree.SetAsync(stored, [9]);
+                await tree.DeleteAsync(stored);
+            }
+        };
+
+        var sent = SendAsync(how, tree, 200);
+
+        if (how == Call.List && restored == Restored.WithDataWhereAPartIsMissing)
+        {
+            Assert.That(() => sent, Throws.InvalidOperationException);
+            return;
+        }
+
+        await sent;
+        Assert.That(asked, Is.EqualTo(2), "precondition: the old copy was asked twice");
+        if (restored is Restored.Empty or Restored.WithAnOlderRow or Restored.WithDataWhereAPartIsMissing)
+        {
+            await AssertHoldsAsync(tree, 200);
+            return;
+        }
+
+        Assert.That((await tree.GetAsync(stored))?[0], Is.EqualTo(restored == Restored.WithANewerWrite ? 9 : (int?)null), "what is newer than the call stays");
+        Assert.That(await tree.CountAsync(), Is.EqualTo(restored == Restored.WithANewerWrite ? 200 : 199));
+    }
+
     public enum Swap { UndoneResize, Cutover }
 
     /// <summary>
@@ -297,13 +444,20 @@ public sealed class BulkLoadBesideAMoveIntegrationTests
         }
 
         // As a restore does it: the copy that is replaced redirects the tree's calls, then the name moves.
-        var registry = _cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
         var (copy, map) = await tree.GetRoutingAsync(forceRefresh: true);
-        var restored = $"{id}-restored";
-        await registry.RegisterAsync(restored, new TreeRegistryEntry { ShardCount = 2, MaxLeafKeys = Leaf, DerivedFrom = id });
-        await AliasCutoverShardMaps.ArmRedirectsAsync(_cluster.Client, copy, map, restored, id, "restore", CancellationToken.None);
-        await registry.SetAliasAsync(id, restored);
+        await RefuseForAsync(id, copy, map);
+        await MoveNameAsync(id);
     }
+
+    private ILatticeRegistry Registry => _cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
+
+    private async Task RefuseForAsync(string id, string copy, ShardMap map)
+    {
+        await Registry.RegisterAsync($"{id}-restored", new TreeRegistryEntry { ShardCount = 2, MaxLeafKeys = Leaf, DerivedFrom = id });
+        await AliasCutoverShardMaps.ArmRedirectsAsync(_cluster.Client, copy, map, $"{id}-restored", id, "restore", CancellationToken.None);
+    }
+
+    private Task MoveNameAsync(string id) => Registry.SetAliasAsync(id, $"{id}-restored");
 
     private sealed class SiloConfigurator : ISiloConfigurator
     {
@@ -315,6 +469,13 @@ public sealed class BulkLoadBesideAMoveIntegrationTests
         }
     }
 
+    /// <summary>A streaming load sends its calls from the client.</summary>
+    private sealed class ClientConfigurator : IClientBuilderConfigurator
+    {
+        public void Configure(IConfiguration configuration, IClientBuilder clientBuilder) =>
+            clientBuilder.Services.AddSingleton<IOutgoingGrainCallFilter, BeforeBulkCall>();
+    }
+
     /// <summary>Holds the bulk calls to the shards of one tree, before they are sent, until what was asked for has run, once.</summary>
     private sealed class BeforeBulkCall : IOutgoingGrainCallFilter
     {
@@ -323,7 +484,52 @@ public sealed class BulkLoadBesideAMoveIntegrationTests
 
         internal static void Once(string tree, Func<Task> run) => (_run, _tree) = (new(() => Task.Run(run)), tree);
 
-        internal static void Reset() => (_tree, _run, _failing) = (null, null, null);
+        internal static void Reset()
+        {
+            (_tree, _run, _failing, OnBulkCall, _hold) = (null, null, null, null, null);
+            _calls.Clear();
+            _taken.Clear();
+        }
+
+        /// <summary>Runs before a bulk call is sent. It gets the shard, and how many bulk calls that has got with this one.</summary>
+        internal static Func<string, int, Task>? OnBulkCall { get; set; }
+
+        private static readonly ConcurrentDictionary<string, int> _calls = new();
+        private static readonly ConcurrentDictionary<string, TaskCompletionSource> _taken = new();
+
+        private static TaskCompletionSource Taken(string shard) =>
+            _taken.GetOrAdd(shard, static _ => new(TaskCreationOptions.RunContinuationsAsynchronously));
+
+        internal static ICollection<string> Seen => _calls.Keys;
+
+        /// <summary>Ends when the shard has taken a bulk call.</summary>
+        internal static Task TakenAsync(string shard) => Taken(shard).Task;
+
+        private static Hold? _hold;
+
+        /// <summary>Holds the calls of one method to one shard before they are sent, until released. No shard: holds nothing.</summary>
+        internal sealed class Hold : IDisposable
+        {
+            private readonly TaskCompletionSource _reached = new(TaskCreationOptions.RunContinuationsAsynchronously), _released = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            private readonly string? _shard;
+            private readonly string _method;
+
+            internal Hold(string? shard, string method) => (_shard, _method, _hold) = (shard, method, this);
+
+            internal Task Reached => _reached.Task;
+
+            internal void Release() => _released.TrySetResult();
+
+            public void Dispose() => Release();
+
+            internal Task PassAsync(string shard, string? method)
+            {
+                if (shard != _shard || method != _method)
+                    return Task.CompletedTask;
+                _reached.TrySetResult();
+                return _released.Task;
+            }
+        }
 
         private static string? _failing;
 
@@ -343,6 +549,18 @@ public sealed class BulkLoadBesideAMoveIntegrationTests
                 && context.TargetId.Key.ToString()!.StartsWith(tree + "/", StringComparison.Ordinal))
             {
                 await run.Value;
+            }
+
+            if (_hold is { } hold)
+                await hold.PassAsync(context.TargetId.Key.ToString()!, context.InterfaceMethod?.Name);
+
+            if (OnBulkCall is { } onBulkCall && context.InterfaceMethod?.Name is (nameof(IShardRootGrain.BulkLoadAsync) or nameof(IShardRootGrain.BulkAppendAsync)))
+            {
+                var shard = context.TargetId.Key.ToString()!;
+                await onBulkCall(shard, _calls.AddOrUpdate(shard, 1, static (_, calls) => calls + 1));
+                await context.Invoke();
+                Taken(shard).TrySetResult();
+                return;
             }
 
             await context.Invoke();

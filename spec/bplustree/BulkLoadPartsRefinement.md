@@ -71,7 +71,8 @@ here; the cluster test did.
 - **Keys that move.** The model has one shard, and it keeps its keys. In production a split, merge, reshard or
   resize can end between the caller's look at the shard map and its call (#7153). The shard then refuses the call before it
   stores anything, and the caller sends the keys to where they are now. No step of a move runs between the steps of
-  a load, because both are serial turns of the shard. Tests check this, no model:
+  a load, because both are serial turns of the shard. A load also passes its rows on to the copy that an online
+  resize makes, and is sent to a restored copy in full, where a newer row stays. Tests check this, no model:
   `BulkLoadBesideAMoveIntegrationTests`.
   Production symbols: `ShardRootGrain.ThrowIfBulkKeysMoved`, `BulkParts.SendAsync`.
 - **A shard that nobody calls.** It is not active, so it clears nothing until the next call, or a purge.

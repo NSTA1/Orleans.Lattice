@@ -2072,7 +2072,7 @@ invariants:
       - "src/lattice.api.abstractions/TreeAdmin/ILatticeTreeAdmin.cs"
   - id: tree-resize-shadow-swap
     name: "Tree resize shadow swap"
-    description: "An online resize drains into a new physical tree, shadow-forwards live writes, fences the old physical tree before the alias swap, atomically swaps the registry alias, and leaves ordinary reads and writes retrying transparently until the alias flip lands; bulk loads and appends are not retried across the rejecting window, so a call made after the swap reaches the destination but one already in flight when the alias swaps lands on the old physical tree and is removed by its purge."
+    description: "An online resize drains into a new physical tree, shadow-forwards live writes, fences the old physical tree before the alias swap, atomically swaps the registry alias, and leaves reads, writes, bulk loads and bulk appends retrying transparently until the alias flip lands. A bulk load or append gives up after 60 seconds with the refusal; what the old physical tree took before the fence is mirrored to the destination."
     scope:
       packages:
         - "Orleans.Lattice"

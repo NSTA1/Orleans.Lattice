@@ -132,7 +132,8 @@ a small gap there (`OpenDivisionIsNotNamed`).
 - **Keys that move.** The model has one shard, and it keeps its keys. In production a split, merge, reshard or
   resize can end between the caller's look at the shard map and its call (#7153). The shard then refuses the call before it
   stores anything, and the caller sends the keys to where they are now. No step of a move runs between the steps of
-  an append, because both are serial turns of the shard. Tests check this, no model:
+  an append, because both are serial turns of the shard. What is sent again to another copy of the tree is merged,
+  not appended. Tests check this, no model:
   `BulkLoadBesideAMoveIntegrationTests`.
   Production symbols: `ShardRootGrain.ThrowIfBulkKeysMoved`, `BulkParts.SendAsync`.
 - **A row on its way.** After the leaf has narrowed and before its rows are in the new leaf, a read of

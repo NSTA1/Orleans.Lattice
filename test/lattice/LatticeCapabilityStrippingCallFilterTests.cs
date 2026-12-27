@@ -58,6 +58,7 @@ public sealed class LatticeCapabilityStrippingCallFilterTests
         LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey,
         LatticeEventConstants.CopyKindsRequestContextKey,
         LatticeEventConstants.CopyTreeKindRequestContextKey,
+        LatticeEventConstants.BulkSentAgainRequestContextKey,
         .. SplitTransferScope.Keys,
     ];
 

@@ -156,6 +156,7 @@ internal sealed partial class ShardRootGrain
             // longer known, so the leaves keep reading from the log's start, which
             // reaches any row it held; the switch is closed without the hint.
             await FinishCompletedBulkLoadAsync(operationId);
+            await MirrorAppliedRowsAsync(MirroredKeys(sortedEntries), joinCrdt: false, MissingRow.OmitAfterRetry);
             return;
         }
 
@@ -187,6 +188,9 @@ internal sealed partial class ShardRootGrain
 
             return batch;
         });
+
+        // An online resize may have copied this shard already, as empty (issue #7153).
+        await MirrorAppliedRowsAsync(MirroredKeys(sortedEntries), joinCrdt: false);
     }
 
     private async Task BulkLoadRawCoreAsync(
@@ -1023,6 +1027,23 @@ internal sealed partial class ShardRootGrain
             ThrowIfMovedForKey(keyOf(entry));
     }
 
+    /// <summary>
+    /// Stores entries that another copy of the tree may have taken before, stamped with the start of their call: a row or
+    /// a delete that is newer stays (issue #7153). Doing it twice changes nothing, so the operation is not remembered.
+    /// </summary>
+    private async Task MergeSentAgainAsync(List<KeyValuePair<string, byte[]>> entries, HybridLogicalClock began)
+    {
+        await EnsureRootAsync(forWrite: true);
+        await ResumePendingPromotionAsync();
+        var rows = new Dictionary<string, LwwValue<byte[]>>(entries.Count, StringComparer.Ordinal);
+        foreach (var (key, value) in entries)
+            rows[key] = LwwValue<byte[]>.Create(value, began);
+
+        await MergeRoutedAsync(rows, isCrossShardMigration: false, WalRoutingStamp.Unstamped);
+        await ForwardMergedRowsToSplitShadowIfNeededAsync(rows.Keys);
+        await MirrorRowsAsync(rows, joinCrdt: false);
+    }
+
     public async Task BulkAppendAsync(string operationId, List<KeyValuePair<string, byte[]>> sortedEntries)
     {
         EnsureInternalOrigin(LatticeOperation.BulkLoad);
@@ -1066,6 +1087,12 @@ internal sealed partial class ShardRootGrain
         }
 
         if (sortedEntries.Count == 0) return;
+
+        if (RequestContext.Get(LatticeEventConstants.BulkSentAgainRequestContextKey) is HybridLogicalClock began)
+        {
+            await MergeSentAgainAsync(sortedEntries, began);
+            return;
+        }
 
         // The stamped rows, kept only while a resize mirror is active.
         var mirrored = TryGetShadowTarget() is null

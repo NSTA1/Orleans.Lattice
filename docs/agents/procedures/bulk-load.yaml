@@ -130,9 +130,9 @@ concurrency:
     source: "docs/lattice.api.treeadmin/README.md"
   - rule: "The facade checks key order only within a chunk and tracks no chunk index beyond rejecting a negative one; cross-chunk order is the caller's obligation."
     source: "src/lattice.api.treeadmin/LatticeTreeAdmin.cs#LatticeTreeAdmin.AppendBulkLoadAsync"
-  - rule: "Each append force-refreshes the tree's physical routing, so chunks follow a resize, reshard, restore or alias swap that completed before the call."
+  - rule: "Each append force-refreshes the tree's physical routing and follows keys that move while it runs, so chunks follow a split, merge, resize, reshard, restore or alias swap. What was appended before a restore replaced the tree's copy is gone: begin the load again."
     source: "docs/lattice/bulk-loading.md"
-  - rule: "An Online snapshot of the tree does not forward bulk appends to its destination."
+  - rule: "An Online snapshot of the tree forwards bulk appends to its destination."
     source: "docs/lattice.api.treeadmin/README.md"
 sources:
   - "src/lattice.api.abstractions/TreeAdmin/ILatticeTreeAdmin.cs"

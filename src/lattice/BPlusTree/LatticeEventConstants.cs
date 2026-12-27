@@ -673,6 +673,13 @@ public static class LatticeEventConstants
     internal const string BulkTreeIdRequestContextKey = "ol.blt";
 
     /// <summary>
+    /// Orleans <c>RequestContext</c> key of a bulk append whose entries another copy of the tree may have taken before
+    /// (issue #7153). It carries the stamp at which the call began, and the shard merges the entries under it, so that
+    /// they replace no row and no delete that is newer. A shard on an earlier build appends them as new.
+    /// </summary>
+    internal const string BulkSentAgainRequestContextKey = "ol.bsa";
+
+    /// <summary>
     /// Orleans <c>RequestContext</c> key carrying the registry lineage (a boxed
     /// <see cref="Guid"/>) of the incarnation a <c>LatticeGrain</c> activation
     /// routed an operation under (issue #6903). Stamped beside
