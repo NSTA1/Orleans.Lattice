@@ -18,6 +18,14 @@ every append that is unsettled at that moment, and opens. Its checkpoint, its sn
 claim, its log pin and a division's start all stay below the readable end, so the next drive
 or restart reads the stretch again and finds what has landed there since.
 
+**Before a delete or a conditional write it reads again.** A silo wrongly taken for dead can
+finish an append, and tell its client so, after the leaf has opened elsewhere. A read may miss
+that write until the next drive. A delete that finds nothing would log nothing and be undone,
+and a conditional write would replace the value (#7097). So the leaf remembers the highest
+offset that such an append can have, and until its read position has passed it these calls read
+what is stored there first. An append still open at that moment has told nobody, so the call
+does not wait for it.
+
 These ways to get it wrong are mutations that fail:
 
 - `OpensAtTheReadableEnd` is production before the fix.
@@ -28,6 +36,10 @@ These ways to get it wrong are mutations that fail:
 - `UnsettledRowsApplied` serves a row that the storage provider may still undo.
 - `OpeningWaitsForTheGap` is safe, but an append that was given up may never settle, and the
   leaf then never opens.
+- `DecidedWithoutTheOwedRead` is production before #7097. `CallTakenAsRead`,
+  `EarlierReadIsEnough`, `OwedReadStopsAtTheGap` and `OpenAppendIsNotOwed` read too early or
+  not far enough, and miss the write as well.
+- `DecisionWaitsForTheGap` is safe, but such a call may then never end.
 
 One leaf uses one partition of three offsets, which it shares with other writers. Two faults
 may happen, each a stop of the leaf or an append that is given up.
@@ -40,6 +52,8 @@ may happen, each a stop of the leaf or an append that is given up.
 | `st` | The state of each append. | An entry of `WalShardGrain._inFlight` while it is open, an unsettled window of `WalAbandonedFlushRegistry` once it is given up, and a stored record, or a hole, after that. |
 | `own` | The offsets the leaf wrote. | The records `BPlusLeafGrain.OwnsReplayedRecord` accepts. |
 | `sent` | Its appends whose activation still waits for the answer. | The awaited append of a live `BPlusLeafGrain` activation. |
+| `old` | The same for an activation that was replaced and is still alive. | A `BPlusLeafGrain` activation on a silo that the cluster has declared dead. |
+| `late` | The writes such an activation told of after the leaf took its cut. | Not production state. |
 | `promised` | Its appends that a client was told are durable. | Not production state. |
 | `high` | The highest stored offset. | `WalShardGrain._highestStored`. |
 | `tail` | The oldest offset the log still serves. | The trimmed end of the log partition. |
@@ -47,6 +61,10 @@ may happen, each a stop of the leaf or an append that is given up.
 | `cache` | The records its rows hold. | The leaf's row cache. |
 | `rp` | Its read position. | `BPlusLeafGrain.GetCurrentCheckpointForPartition`. |
 | `cutEnd`, `cutHigh` | The readable end and the highest stored offset it took. | The readable head that `WalSplitCut` carries, and `WalSplitCut.HighestStored`. |
+| `owed` | The highest offset at or above the readable end that may be its own, or -1. | `BPlusLeafGrain._readOwedAboveGap`, which `BPlusLeafGrain.NoteReadOwedAboveGap` sets. |
+| `call` | How far a delete or a conditional write has come. | A call in `BPlusLeafGrain.ReadOwedBeforeDecidingAsync`. |
+| `must` | The writes promised before that call that the leaf did not hold then. | Not production state. |
+| `blind` | Whether a call has decided without one of them. | Not production state. |
 | `cp`, `snap` | The stored checkpoint, and the stored snapshot's claim and rows. | The persisted `LeafNodeState` and `LeafSnapshotBlob`. |
 | `sib` | A sibling born from a division: where it starts to read, and its rows. | The new leaf of a division. |
 | `faults` | Environment faults spent. | A bound of the instance. |
@@ -70,20 +88,25 @@ may happen, each a stop of the leaf or an append that is given up.
 | `PersistCheckpoint` | The leaf stores its read position. | The write of the leaf's row, `BPlusLeafGrain.PersistAsync`. | Yes: `BPlusLeafGrainTests.Opening_leaf_holds_what_is_stored_above_an_open_append_and_does_not_count_it_as_read`. |
 | `Capture` | The leaf stores a snapshot that claims its read position. It may hold records above it. | `BPlusLeafGrain.CaptureSnapshotCoreAsync`. | Yes: `LeafRestartBelowInFlightAppendIntegrationTests.Acknowledged_records_survive_what_a_leaf_does_while_an_earlier_append_is_in_flight`. |
 | `Divide` | The leaf divides. The sibling takes its rows and starts to read at its position. | `BPlusLeafGrain.SplitAsync`. | Yes: `LeafRestartBelowInFlightAppendIntegrationTests.Acknowledged_records_survive_what_a_leaf_does_while_an_earlier_append_is_in_flight`. |
-| `Stop` | The activation ends at any step, and nobody waits for its appends any more. | The end of the activation. **Environment action.** | Yes: `LeafRestartBelowInFlightAppendIntegrationTests.An_acknowledged_write_survives_a_leaf_restart_while_an_earlier_append_is_in_flight`. |
+| `Ask` | A delete or a conditional write arrives. | `BPlusLeafGrain.DeleteCoreAsync`, `BPlusLeafGrain.DeleteRangeCoreAsync`, `BPlusLeafGrain.GetOrSetCoreAsync`, `BPlusLeafGrain.SetIfVersionCoreAsync` and `BPlusLeafGrain.SetManyWherePredicateCoreAsync`. | Yes: `BPlusLeafGrainTests.Call_that_decides_by_what_the_leaf_holds_sees_an_append_that_landed_after_it_opened`. |
+| `ReadOwed` | It applies its settled records as far as it owes, without the appends that are unsettled now. Its read position stays. | `BPlusLeafGrain.ReadOwedAfterAsync`: a drive that also runs `BPlusLeafGrain.ReplaySettledAboveGapAsync`. | Yes: `BPlusLeafGrainTests.Call_that_decides_by_what_the_leaf_holds_sees_an_append_that_landed_after_it_opened`. |
+| `Decide` | The call decides by what the leaf holds. | The rest of each of those methods. | Yes: `BPlusLeafGrainTests.Call_that_decides_by_what_the_leaf_holds_sees_an_append_that_landed_after_it_opened`. |
+| `Stop(alive)` | The activation ends at any step, and nobody waits for its appends any more, unless it was only taken for dead. | The end of the activation, or its replacement by another. **Environment action.** | Yes: `LeafRestartBelowInFlightAppendIntegrationTests.An_acknowledged_write_survives_a_leaf_restart_while_an_earlier_append_is_in_flight`. |
 | `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock. | Not applicable: a modelling device with no production step. | Not applicable |
 
 ## Property mapping
 
 | Spec property | Code-level property it abstracts | Detector |
 |---------------|----------------------------------|----------|
-| `OpenLeafServesPromised` | An open leaf serves every write that a client was told is durable. | Yes: `LeafRestartBelowInFlightAppendIntegrationTests.An_acknowledged_write_survives_a_leaf_restart_while_an_earlier_append_is_in_flight`. |
+| `OpenLeafServesPromised` | An open leaf serves every write that a client was told is durable, unless a replaced activation told it after the leaf took its cut. | Yes: `LeafRestartBelowInFlightAppendIntegrationTests.An_acknowledged_write_survives_a_leaf_restart_while_an_earlier_append_is_in_flight`. |
+| `DecisionKnowsPromised` | A delete or a conditional write decides only if the leaf holds every write that a client was told is durable before the call came. | Yes: `BPlusLeafGrainTests.Call_that_decides_by_what_the_leaf_holds_sees_an_append_that_landed_after_it_opened`. |
 | `PromisedRecoverable` | Such a write is always in the stored snapshot, or in the log above what the snapshot claims. | Yes: `LeafRestartBelowInFlightAppendIntegrationTests.Acknowledged_records_survive_what_a_leaf_does_while_an_earlier_append_is_in_flight`. |
 | `NothingSkipped` | A leaf holds every record of its own at or below its read position, one that landed late included. | Yes: `BPlusLeafGrainTests.Opening_leaf_holds_what_is_stored_above_an_open_append_and_does_not_count_it_as_read`. |
 | `OnlySettledServed` | A leaf neither serves nor stores a record whose append has not settled. | Yes: `WalShardGrainTests.ReadSettledAsync_leaves_out_a_stored_record_whose_append_is_still_open`. |
 | `SiblingMissesNothing` | A sibling holds what landed below the position it starts to read at. | Yes: `LeafRestartBelowInFlightAppendIntegrationTests.Acknowledged_records_survive_what_a_leaf_does_while_an_earlier_append_is_in_flight`. |
 | `LeafOpens` | A leaf opens even if an append below its records never settles. | Yes: `BPlusLeafGrainTests.Opening_leaf_holds_what_is_stored_above_an_open_append_and_does_not_count_it_as_read`. |
 | `LandedRecordServed` | A record that landed is served once nothing below it is open. | Yes: `BPlusLeafGrainTests.Timer_reads_an_append_that_landed_after_the_leaf_opened_where_the_leaf_has_no_row_and_no_checkpoint`. |
+| `CallEnds` | Such a call ends, even if an append below its records never settles. | Yes: `BPlusLeafGrainTests.Call_that_decides_by_what_the_leaf_holds_sees_an_append_that_landed_after_it_opened`. |
 
 ## Excluded properties
 
@@ -111,7 +134,7 @@ may happen, each a stop of the leaf or an append that is given up.
   Production symbols: `WalShardGrain.OnActivateAsync`, `WalAbandonedFlushRegistry`.
 - **One activation at a time.** The store keeps the snapshot that claims more. In the model a leaf starts from its
   snapshot and only reads on, so it never offers one that claims less, and no mutation removes that rule. In production
-  an activation that was replaced can still store its own.
+  an activation that was replaced can still store its own. In the model such an activation only finishes its appends.
   Production symbols: `LeafSnapshotStorageGrain.MergeMonotone`.
 - **An empty partition.** A partition counts as empty only if no offset was ever assigned in
   it. A readable end of 0 is no proof, because the first append may be open.
@@ -123,6 +146,15 @@ may happen, each a stop of the leaf or an append that is given up.
   Load shedding defers the timer's other drives, not this one.
   Production symbols: `BPlusLeafGrain.TryDriveReadOwedAboveGapAsync`,
   `LatticeOptions.LeafSnapshotMaxCoverageLagSeconds`.
+- **A read that takes long.** The model's read before a decision is one step. In production a call waits for it up to
+  a limit and is then refused, and so are the next ones until it has ended. A refused call has changed nothing. Pinned by
+  `BPlusLeafGrainTests.Call_is_refused_when_what_the_leaf_owes_cannot_be_read_in_time`.
+  Production symbols: `BPlusLeafGrain.ReadOwedBeforeDecidingAsync`, `BPlusLeafGrain.OwedReadWait`.
+- **A leaf born while its old leaf still owes a read.** The new leaf starts to read at the old one's position, so it
+  finds a write that lands later. Until it has read that far it does not know that it owes a read, and a delete or a
+  conditional write there can still miss the write. That takes a division in the short time between the opening and that
+  read. The model has no call at the sibling.
+  Production symbols: `BPlusLeafGrain.OwesReadAboveGap`, `BPlusLeafGrain.CapAtOwnReadFrontier`.
 - **An older silo.** A log shard or replay coordinator of an earlier build does not give the
   highest stored offset. The leaf then opens at the readable end, as before the fix. Pinned
   by `BPlusLeafGrainTests.Opening_leaf_reads_to_the_head_when_an_older_silo_answers`.

@@ -18,7 +18,7 @@ cores in the product assembly, and a Coyote model that executes those cores.
 | [`WalAppendEpoch.tla`](WalAppendEpoch.tla) | The append-epoch fence of the fenced live checkpoint advance (epic #5605): one leaf's activations claiming an epoch at a WAL partition in three steps - the epoch row's conditional write, the durable entry's max-merge and the in-memory raise that returns the claim head - the bump on a refusal, and the shard refusing a superseded or retired activation's append, against a WAL shard restart, another leaf's retirement and the leaf's three-step clear. The first module promoted from the design draft below. See [below](#walappendepoch). |
 | [`WalHandOffFence.tla`](WalHandOffFence.tla) | The hand-off fence of the fenced live checkpoint advance (epic #5605): a foreign author's writes to a range the owner leaf owns - opened under the owner's durable marker, stamped at admission, and closed by a fence that re-claims the initiator's generation and records the allocator head - with point and batch writes, another shard's range-delete walk and rule 3's re-stamp, a WAL shard restart, and a hand-off in flight across the fence gate's opening. The second module promoted from the design draft. See [below](#walhandofffence). |
 | [`WalRangeDeleteWindow.tla`](WalRangeDeleteWindow.tla) | One range-delete token for a burst of deletes (#6941): the shard's marker and the fence's own row read together, a shard that joins while the window is open, coalesced closes, a take-over of the fence by an older build that does not know the window, and `WalHandOffFence`'s bound over the view of both rows. See [below](#walrangedeletewindow). |
-| [`WalReopenPastGap.tla`](WalReopenPastGap.tla) | A leaf that opens while an earlier append of its log partition is still open or was given up (#6979): the readable end and the highest stored offset, the replay to the one, the read past the gap to the other, an append that lands late, and the checkpoint, the snapshot and a division that all stay below the gap. See [below](#walreopenpastgap). |
+| [`WalReopenPastGap.tla`](WalReopenPastGap.tla) | A leaf that opens while an earlier append of its log partition is still open or was given up (#6979): the readable end and the highest stored offset, the replay to the one, the read past the gap to the other, an append that lands late, the checkpoint, the snapshot and a division that all stay below the gap, and a delete or a conditional write that first reads what the leaf owes (#7097). See [below](#walreopenpastgap). |
 | [`WalDeleteOrder.tla`](WalDeleteOrder.tla) | Counter changes, plain writes, single and range deletes and a batch that overlap on one leaf (#7006, #7021, #7022, #7027, #7036, #7046, #7057), which is stopped at any moment and opens from its log. See [below](#waldeleteorder). |
 | [`WalCarriedPrepares.tla`](WalCarriedPrepares.tla) | Batches whose prepares bring their stamp from another leaf, shard or cluster, and range deletes over their keys (#7006, #7043): what a leaf records of them, so that an opening from its log neither brings a deleted value back nor loses a later one. See [below](#walcarriedprepares). |
 | [`WalBirthPosition.tla`](WalBirthPosition.tla) | When a leaf may open, and where it reads the log from (#7003, #7009): its birth position, where the log ended when its shard was born, half-saved snapshots, trims up to its pin, past it and while it reads, lost snapshots, operator rebuilds, and silos of an older build. See [below](#walbirthposition). |
@@ -67,7 +67,7 @@ and its mutations as the record each module took its own from.
 | `WalAppendEpoch` | 5 | 0 | 17 | 23 | 20 | 150,706 |
 | `WalHandOffFence` | 6 | 1 | 37 | 48 | 42 | 8,826 |
 | `WalRangeDeleteWindow` | 5 | 0 | 25 | 29 | 28 | 53,317 |
-| `WalReopenPastGap` | 6 | 2 | 17 | 19 | 23 | 556,109 |
+| `WalReopenPastGap` | 7 | 3 | 20 | 25 | 28 | 556,109 |
 | `WalDeleteOrder` | 4 | 0 | 22 | 39 | 24 | 207,807 |
 | `WalCarriedPrepares` | 5 | 0 | 12 | 19 | 15 | 2,724,664 |
 | `WalBirthPosition` | 7 | 0 | 20 | 44 | 25 | 6,029,680 |
@@ -929,23 +929,28 @@ A log partition shows a reader only the offsets below its first unsettled append
 that restarted behind one opened without its own acknowledged writes above it. Now it
 reads past the gap, without the appends that are unsettled at that moment, and counts
 nothing there as read. `WalReopenPastGap` checks that this loses nothing and never waits.
+A replaced activation that is still alive can tell a client of a write after that. A delete or
+a conditional write therefore reads again before it decides, as far as such a write may lie.
 
 | Property | Kind | Meaning |
 |----------|------|---------|
 | `TypeOK` | Invariant | State stays well-typed. |
-| `OpenLeafServesPromised` | Invariant | An open leaf serves every write that a client was told is durable. |
+| `OpenLeafServesPromised` | Invariant | An open leaf serves every write that a client was told is durable, unless a replaced activation told it after the leaf took its cut. |
+| `DecisionKnowsPromised` | Invariant | A delete or a conditional write decides only if the leaf holds every write that a client was told is durable before the call came. |
 | `PromisedRecoverable` | Invariant | Such a write is always in the stored snapshot, or in the log above what the snapshot claims. |
 | `NothingSkipped` | Invariant | A leaf holds every record of its own at or below its read position, one that landed late included. |
 | `OnlySettledServed` | Invariant | A leaf neither serves nor stores a record whose append has not settled. |
 | `SiblingMissesNothing` | Invariant | A sibling holds what landed below the position it starts to read at. |
 | `LeafOpens` | Liveness | A leaf opens even if an append below its records never settles. |
 | `LandedRecordServed` | Liveness | A record that landed is served once nothing below it is open. |
+| `CallEnds` | Liveness | Such a call ends, even if an append never settles. |
 
 ### Defects on this path
 
 | Issue | Defect | Mutations |
 |-------|--------|-----------|
 | #6979 | A leaf that restarted behind an open append served its own acknowledged writes as absent. **Fixed**: it reads past the gap before it opens. | `OpensAtTheReadableEnd`, `HighestStoredNotAsked` |
+| #7097 | A delete was undone, or a conditional write replaced an acknowledged value, when a replaced activation finished an append after the leaf had opened. **Fixed**: these calls first read what the leaf owes. | `DecidedWithoutTheOwedRead`, `OwedReadStopsAtTheGap`, `OpenAppendIsNotOwed` |
 
 ### What it covers, and what it does not
 

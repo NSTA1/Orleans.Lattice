@@ -6,8 +6,8 @@ SUMMARY: a late record moves the read position past itself
 PERTURBS: LateLand
 
 --- FIND
-    /\ UNCHANGED <<next, own, tail, clients, memory, stored, sib, faults>>
+    /\ UNCHANGED <<next, own, tail, clients, memory, calls, stored, sib, faults>>
 --- REPLACE
     /\ rp' = IF phase = "open" THEN Max({rp, o}) ELSE rp \* MUTATION
-    /\ UNCHANGED <<next, own, tail, clients, phase, cache, cutEnd, cutHigh, stored, sib, faults>>
+    /\ UNCHANGED <<next, own, tail, clients, phase, cache, cutEnd, cutHigh, owed, calls, stored, sib, faults>>
 --- END

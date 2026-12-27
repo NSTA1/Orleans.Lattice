@@ -6,8 +6,8 @@ SUMMARY: the leaf applies its append before it is durable
 PERTURBS: Append
 
 --- FIND
-    /\ UNCHANGED <<high, tail, promised, memory, stored, sib, faults>>
+    /\ UNCHANGED <<high, tail, old, promised, late, memory, calls, stored, sib, faults>>
 --- REPLACE
     /\ cache' = IF mine THEN cache \cup {next} ELSE cache \* MUTATION
-    /\ UNCHANGED <<high, tail, promised, phase, rp, cutEnd, cutHigh, stored, sib, faults>>
+    /\ UNCHANGED <<high, tail, old, promised, late, phase, rp, cutEnd, cutHigh, owed, calls, stored, sib, faults>>
 --- END

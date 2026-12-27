@@ -217,7 +217,7 @@ replication change feed. Its operations, described by behaviour:
 | Batch append | Appends a contiguous batch of captured records under a single grain hop and returns the dense per-input offsets in input order (the offset at position `i` is the one assigned to the record at position `i`). An empty batch returns an empty list and performs no provider work. The whole batch coalesces into one provider flush when under `WalMaxBatchEntries` / `WalMaxBatchBytes`; an over-budget batch cuts over across multiple flushes using the same in-flight cap as the single append. |
 | Page read | Reads a contiguous page from a starting offset, clamped to the durable gap-free prefix: no offset above a lower offset whose flush is still in flight, or whose abandoned flush may still land, is returned, so a cursor-advancing reader never skips a prefix hole a write can still fill. Returns the entries and the offset to resume from. A negative starting offset or a page size below one is refused with `ArgumentOutOfRangeException`; a read at or beyond the durable prefix returns an empty page that resumes from the requested offset. |
 | Filtered replay read | The leaf replay read (issue #3565). Examines at most the requested number of entries of an inclusive offset window, clamped like the page read to the durable gap-free prefix, and returns those the reader's `WalKeyFilter` does not exclude, plus the last examined entry routing-only (key and kind, no payload) when it is excluded. The resume offset therefore still moves past everything examined, and an empty page still means an empty window. The grain re-applies the rule to whatever the storage provider yields, so no excluded payload crosses the grain boundary. Validates its arguments like the page read. |
-| Settled read | For an opening leaf only ([#6979](https://github.com/NSTA1/Orleans.Lattice/issues/6979)). Returns the stored records at or above a starting offset, filtered like the replay read, and leaves out every record of an append that is still in flight or whose abandoned flush may still land. It can therefore return records above a lower offset that is still open, so nothing it returns may move a read position. |
+| Settled read | For an opening leaf ([#6979](https://github.com/NSTA1/Orleans.Lattice/issues/6979)), and for one that opened behind an open append until it has read past it ([#7097](https://github.com/NSTA1/Orleans.Lattice/issues/7097)). Returns the stored records at or above a starting offset, filtered like the replay read, and leaves out every record of an append that is still in flight or whose abandoned flush may still land. It can therefore return records above a lower offset that is still open, so nothing it returns may move a read position. |
 | Next offset | Returns the offset the next append will use. |
 | Readable head | Returns the head a reader may resume from: one past the highest offset a read would expose. Lower than the next offset while a flush is in flight, while an abandoned flush may still land, or while a trailing hole sits above every stored entry (issue #4621). |
 | Trim watermark | Returns the partition's trim watermark when a reader may trust it, otherwise `null`. See [Abandoned flushes, holes and the trim watermark](#abandoned-flushes-holes-and-the-trim-watermark). |
@@ -848,6 +848,17 @@ behind a first append that is still open. Up to and including v10.6.0 a leaf ope
 so it could miss its own acknowledged writes and deletes while an earlier append was slow.
 During a rolling upgrade a leaf does so still when its log partition runs on an older silo
 ([#6979](https://github.com/NSTA1/Orleans.Lattice/issues/6979)).
+
+**Deletes and conditional writes read first.** A silo that was wrongly taken for dead can still
+finish an append, and tell its caller so, after the leaf has opened on another silo. A read of
+that key can miss the value until the coverage-lag timer has read it. A delete, a range delete,
+`GetOrSetAsync`, `SetIfVersionAsync` and `SetManyWherePredicateAsync` must not decide without
+it: the delete would be undone, and the write would replace the value. While a leaf still owes
+such a read, these calls read the log first. A call waits up to 2 seconds and is then refused
+with a retryable `LatticeSaturatedException`; nothing was applied. Until that read has ended,
+the next of these calls are refused at once, because some of them hold the leaf's turn. A leaf
+that owes nothing makes no extra call. Up to and including v10.6.0 these calls did not wait
+([#7097](https://github.com/NSTA1/Orleans.Lattice/issues/7097)).
 
 When a leaf grain activates, it rebuilds its in-memory projection by
 replaying the WAL through a per-partition replay coordinator, seeding the

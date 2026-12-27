@@ -1,0 +1,15 @@
+# Pairs with CallEnds. That is safe, but a given-up append may never end, and every such call then hangs.
+MODULE: DecisionWaitsForTheGap
+TARGET: CallEnds
+CLASS: Temporal
+SUMMARY: a call waits until nothing is owed
+PERTURBS: ReadOwed
+
+--- FIND
+    /\ Owes
+    /\ call' = "read"
+--- REPLACE
+    /\ Owes
+    /\ ReadableEnd > owed \* MUTATION: the gap must close first
+    /\ call' = "read"
+--- END

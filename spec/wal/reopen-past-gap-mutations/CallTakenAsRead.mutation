@@ -1,0 +1,13 @@
+# Pairs with DecisionKnowsPromised. The read must follow the call: only what was promised before the
+# call is sure to be stored by then.
+MODULE: CallTakenAsRead
+TARGET: DecisionKnowsPromised
+CLASS: Invariant
+SUMMARY: a call counts as one whose read is already done
+PERTURBS: Ask
+
+--- FIND
+    /\ call' = "asked"
+--- REPLACE
+    /\ call' = "read" \* MUTATION: nothing has been read for it
+--- END

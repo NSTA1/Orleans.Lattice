@@ -1,0 +1,12 @@
+# Pairs with DecisionKnowsPromised. What was told between that read and the call is missed.
+MODULE: EarlierReadIsEnough
+TARGET: DecisionKnowsPromised
+CLASS: Invariant
+SUMMARY: a call relies on what an earlier read has found above the gap
+PERTURBS: Decide
+
+--- FIND
+(call = "asked" /\ ~Owes)
+--- REPLACE
+(call = "asked" /\ (~Owes \/ \E o \in cache : o > rp))
+--- END

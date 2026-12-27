@@ -1014,6 +1014,8 @@ internal sealed partial class BPlusLeafGrain(
             return new GetOrSetResult { ExistingValue = existing.Value };
         }
 
+        await ReadOwedBeforeDecidingAsync();
+
         // The leaf that commits the write must be the one that finds the key absent
         // (issue #6951): a division can have moved the row, and a plain set forwarded to
         // where it went would overwrite an acknowledged value.
@@ -1052,6 +1054,7 @@ internal sealed partial class BPlusLeafGrain(
         await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
 
         EnsureInternalOrigin(LatticeOperation.Write);
+        await ReadOwedBeforeDecidingAsync();
 
         // As GetOrSetCoreAsync: the leaf that commits is the one that checks the version
         // (issue #6951).
@@ -1699,6 +1702,7 @@ internal sealed partial class BPlusLeafGrain(
         await AwaitReplayBarrierAsync();
 
         EnsureInternalOrigin(LatticeOperation.Write);
+        await ReadOwedBeforeDecidingAsync();
         using var _mutationScope = EnterMutationScope();
         ArgumentNullException.ThrowIfNull(entries);
         if (entries.Count == 0)
@@ -2303,7 +2307,12 @@ internal sealed partial class BPlusLeafGrain(
         EnsureInternalOrigin(LatticeOperation.Delete);
         var isPrepared = LatticePreparedContext.Current;
         if (!isPrepared)
+        {
             await ApplyDecidedBatchesAsync(key, endExclusive: null);
+            if (OwesReadAboveGap() && (!Cache.TryGetRow(key, out var held) || held.IsTombstone))
+                await ReadOwedBeforeDecidingAsync();
+        }
+
         using var _mutationScope = EnterMutationScope();
 
         // Recovery: complete an interrupted split before routing, as SetCoreAsync
@@ -2596,6 +2605,7 @@ internal sealed partial class BPlusLeafGrain(
 
         EnsureInternalOrigin(LatticeOperation.RangeDelete);
         await ApplyDecidedBatchesAsync(startInclusive, endExclusive);
+        await ReadOwedBeforeDecidingAsync();
         using var _mutationScope = EnterMutationScope();
         await HandOnBeforePassingOnAsync();
         // A ranged walk cannot observe the upper bound. Probe separately so

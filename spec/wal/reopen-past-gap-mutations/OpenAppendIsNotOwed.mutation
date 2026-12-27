@@ -1,0 +1,13 @@
+# Pairs with DecisionKnowsPromised. The append that is told later is still open when the leaf opens,
+# so it is not among what is stored.
+MODULE: OpenAppendIsNotOwed
+TARGET: DecisionKnowsPromised
+CLASS: Invariant
+SUMMARY: the leaf owes only what was stored when it opened
+PERTURBS: TakeCut
+
+--- FIND
+owed' = Max({-1} \cup {o \in own : o >= ReadableEnd})
+--- REPLACE
+owed' = Max({-1} \cup {o \in Mine(Offs) : o >= ReadableEnd})
+--- END

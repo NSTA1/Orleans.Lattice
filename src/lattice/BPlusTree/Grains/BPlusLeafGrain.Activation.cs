@@ -6358,6 +6358,21 @@ internal sealed partial class BPlusLeafGrain
                     NotePass(partition, partitionCount, replayCut.HighestStored.Value, replayOwnership.Value.Map, judgedFrom);
                 }
             }
+            else if (isDrive && !readCap.IsSet && _readOwedAboveGap is { } owed && partition < owed.Length
+                && owed[partition] > perPartitionMaxScanned[partition])
+            {
+                // Issue #7097: what has settled above the gap since the leaf opened.
+                var cut = await ReplaySliceReader.AwaitProviderReadAsync(
+                    ProbeReplayHeadAsync(treeId, partition, atActivation: true, cancellationToken), cancellationToken);
+                _owedReadIncomplete |= cut.HighestStored is null;
+                var through = Math.Min(cut.HighestStored ?? -1, owed[partition]);
+                if (through > perPartitionMaxScanned[partition])
+                {
+                    replayOwnership ??= LeafReplayOwnership.Capture(state.State, await ResolveReplayShardMapAsync(treeId));
+                    await ReplaySettledAboveGapAsync(
+                        treeId, partition, perPartitionMaxScanned[partition] + 1, cut with { HighestStored = through }, replayOwnership.Value, deferredTerminals, resolvedOptions, cancellationToken);
+                }
+            }
 
             // The warm-cache proof needs this partition's window read whole, and
             // a filtered replay (issue #3565) cannot show that by density: its
