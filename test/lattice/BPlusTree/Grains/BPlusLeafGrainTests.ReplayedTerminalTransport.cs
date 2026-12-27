@@ -157,7 +157,7 @@ public partial class BPlusLeafGrainTests
 
     [TestCase(false)]
     [TestCase(true)]
-    public async Task Replayed_commit_follows_a_span_narrowed_during_its_WAL_append(bool exhaustBound)
+    public async Task Replayed_commit_follows_a_span_narrowed_during_its_WAL_append(bool olderLeafHasSpentItsLimit)
     {
         var writer = Substitute.For<ICommitLogWriter>();
         var appended = new TaskCompletionSource();
@@ -185,7 +185,7 @@ public partial class BPlusLeafGrainTests
             TransactionId = Guid.NewGuid(), Key = "z", Timestamp = stamp, Value = [42],
         };
         var delivery = grain.ApplyPreparedReplayCommitAsync(
-            prepare.TransactionId, [prepare], stamp, remainingForwards: exhaustBound ? 0 : 64);
+            prepare.TransactionId, [prepare], stamp, remainingForwards: olderLeafHasSpentItsLimit ? 0 : 64);
         await appended.Task.WaitAsync(TimeSpan.FromSeconds(5));
         try
         {
@@ -194,22 +194,12 @@ public partial class BPlusLeafGrainTests
         finally
         {
             release.TrySetResult();
-            if (exhaustBound)
-                Assert.ThrowsAsync<InvalidOperationException>(async () => await delivery);
-            else
-                await delivery;
-        }
-        if (exhaustBound)
-        {
-            Assert.That(await grain.GetPendingKeysViaCacheRefreshAsync(), Is.EquivalentTo(new[] { "z" }));
-            await target.DidNotReceive().ApplyPreparedReplayCommitAsync(
-                Arg.Any<Guid>(), Arg.Any<List<PendingMutationSnapshot>>(), Arg.Any<HybridLogicalClock>(), Arg.Any<int>());
-            await grain.ApplyPreparedReplayCommitAsync(prepare.TransactionId, [prepare], stamp);
+            await delivery;
         }
         Assert.That(grain.EntriesForTest, Is.Empty);
         Assert.That(successor.EntriesForTest["z"].Value, Is.EqualTo(new byte[] { 42 }));
         await target.Received(1).ApplyPreparedReplayCommitAsync(
-            prepare.TransactionId, Arg.Any<List<PendingMutationSnapshot>>(), stamp, 63);
+            prepare.TransactionId, Arg.Any<List<PendingMutationSnapshot>>(), stamp, 64);
     }
 
     [TestCase(false)]

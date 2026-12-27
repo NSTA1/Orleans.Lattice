@@ -13,7 +13,7 @@ internal sealed partial class BPlusLeafGrain
     }
 
     private async Task ApplyReplayTxCommitAsync(
-        Guid transactionId, HybridLogicalClock terminalTimestamp, int remainingForwards = 64)
+        Guid transactionId, HybridLogicalClock terminalTimestamp)
     {
         await CancelChangesBeforeDecidedDeletesAsync(transactionId);
         HashSet<string>? forwarded = null;
@@ -42,8 +42,6 @@ internal sealed partial class BPlusLeafGrain
 
             if (targets is null)
                 break;
-            if (remainingForwards == 0)
-                throw new InvalidOperationException("The prepared replay commit exceeded its leaf-forwarding bound.");
 
             // Keep the source bucket and its checkpoint clamp until every
             // destination has durably accepted its typed prepares and commit.
@@ -57,9 +55,9 @@ internal sealed partial class BPlusLeafGrain
             var suspended = SuspendReplayPermit();
             try
             {
-                foreach (var (target, mutations) in targets)
+                foreach (var (owner, neighbour, mutations) in await FindOwnersAsync(targets))
                 {
-                    await HandOnReplayCommitAsync(target, transactionId, mutations, terminalTimestamp, remainingForwards);
+                    await HandOnReplayCommitAsync(owner, neighbour, transactionId, mutations, terminalTimestamp);
                     forwarded ??= new HashSet<string>(StringComparer.Ordinal);
                     foreach (var mutation in mutations)
                         forwarded.Add(mutation.Key);
@@ -78,15 +76,19 @@ internal sealed partial class BPlusLeafGrain
         await LogRowsLeftByCommitsAsync();
     }
 
+    /// <summary>
+    /// Gives the batch to <paramref name="owner"/>. A division of this leaf has moved the keys to <paramref name="neighbour"/>,
+    /// and the log notes them under that one.
+    /// </summary>
     private Task HandOnReplayCommitAsync(
-        GrainId target, Guid transactionId, List<PendingMutationSnapshot> mutations, HybridLogicalClock terminalTimestamp, int remainingForwards)
+        GrainId owner, GrainId neighbour, Guid transactionId, List<PendingMutationSnapshot> mutations, HybridLogicalClock terminalTimestamp)
     {
-        var destination = grainFactory.GetGrain<IBPlusLeafGrain>(target);
+        var destination = grainFactory.GetGrain<IBPlusLeafGrain>(owner);
         return WalFenceSeamRetry.RunAsync(
             () => WalForwardChain.ForwardAsync(
                 WalForwardChain.KeyOf(context.GrainId),
-                WalForwardChain.KeyOf(target),
-                () => destination.ApplyPreparedReplayCommitAsync(transactionId, mutations, terminalTimestamp, remainingForwards - 1)),
+                WalForwardChain.KeyOf(neighbour),
+                () => destination.ApplyPreparedReplayCommitAsync(transactionId, mutations, terminalTimestamp)),
             WalFenceSeamRetry.CallerLeaf,
             state.State.TreeId);
     }
@@ -99,7 +101,7 @@ internal sealed partial class BPlusLeafGrain
     /// it is sent again.
     /// </summary>
     private async Task<List<PendingMutationSnapshot>> HandOnToOwnersAsync(
-        Guid transactionId, List<PendingMutationSnapshot> mutations, HybridLogicalClock terminalTimestamp, int remainingForwards)
+        Guid transactionId, List<PendingMutationSnapshot> mutations, HybridLogicalClock terminalTimestamp)
     {
         // A division can take more of them meanwhile.
         while (true)
@@ -123,10 +125,8 @@ internal sealed partial class BPlusLeafGrain
 
             if (others is null)
                 return own;
-            if (remainingForwards == 0)
-                throw new InvalidOperationException("The prepared replay commit exceeded its leaf-forwarding bound.");
-            foreach (var (target, theirs) in others)
-                await HandOnReplayCommitAsync(target, transactionId, theirs, terminalTimestamp, remainingForwards);
+            foreach (var (owner, neighbour, theirs) in await FindOwnersAsync(others))
+                await HandOnReplayCommitAsync(owner, neighbour, transactionId, theirs, terminalTimestamp);
             mutations = own;
         }
     }
@@ -224,7 +224,7 @@ internal sealed partial class BPlusLeafGrain
 
         if (overLongAgo is not null)
             preparedMutations = preparedMutations.FindAll(mutation => !overLongAgo.Contains(mutation.Key));
-        preparedMutations = await HandOnToOwnersAsync(transactionId, preparedMutations, terminalTimestamp, remainingForwards);
+        preparedMutations = await HandOnToOwnersAsync(transactionId, preparedMutations, terminalTimestamp);
 
         // Issue #5706 (review S1 of #5702): the prepared records below are data-keyed
         // and applied after their append, so a narrow or a division must wait for
@@ -294,7 +294,7 @@ internal sealed partial class BPlusLeafGrain
             ((ILeafProjection)this).Apply(WalRecordConverter.FromWalRecord(record));
         }
         beingLogged.Dispose();
-        await ApplyReplayTxCommitAsync(transactionId, terminalTimestamp, remainingForwards);
+        await ApplyReplayTxCommitAsync(transactionId, terminalTimestamp);
         var visibleStamp = HybridLogicalClock.Zero;
         foreach (var record in records)
             if (record.IsPrepared && DeclaresKey(record.Key)

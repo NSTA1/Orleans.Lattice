@@ -95,6 +95,9 @@ public partial class BPlusLeafGrainTests
         /// <summary>Runs once a leaf has taken rows of a division, and before the one that sent them hears of it.</summary>
         internal Func<Task>? OnHandedOver { get; set; }
 
+        /// <summary>By name, how often leaves, parents and caches have been called.</summary>
+        internal Dictionary<string, int> Calls { get; } = [];
+
         /// <summary>Whether the armed cut has struck.</summary>
         internal bool WasCut { get; private set; }
 
@@ -245,6 +248,7 @@ public partial class BPlusLeafGrainTests
 
         private object? Call(MethodInfo method, object?[] args, Func<object> grain, Task opening)
         {
+            Calls[method.Name] = Calls.GetValueOrDefault(method.Name) + 1;
             var changes = !Questions.Any(method.Name.StartsWith);
             if (changes && Strikes())
                 return Failed(method.ReturnType);

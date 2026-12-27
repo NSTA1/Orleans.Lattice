@@ -1629,6 +1629,10 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     /// owner and commits them with replay stamping. Preserves tombstones,
     /// expiry, original prepare stamps, batch membership and typed CRDT deltas.
     /// </summary>
+    /// <remarks>
+    /// <c>remainingForwards</c> is for leaves of v10.6.0 and earlier, which hand the batch from neighbour to neighbour and stop
+    /// after so many. A leaf of this version finds the owner first and needs no limit (issue #7177), so it always sends the default.
+    /// </remarks>
     Task ApplyPreparedReplayCommitAsync(
         Guid transactionId,
         List<PendingMutationSnapshot> preparedMutations,

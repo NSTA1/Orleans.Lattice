@@ -791,6 +791,13 @@ logs a warning that names the leaf, the key and the batch. Write the key again t
 end that. Deleting it again helps too, but only until the clean-up removes the
 deleted key. Scans and counts give up by themselves after ten seconds.
 
+If a leaf stops while a batch is open on it, and its shard then grows by more than 64
+leaves to the right of it, a leaf of v10.6.0 cannot open any more: it hands the batch on
+from leaf to leaf, and gives up after 64. Its keys then cannot be read or written, and
+scans and counts of the tree fail. The data is still stored. A leaf of this version opens
+([#7177](https://github.com/NSTA1/Orleans.Lattice/issues/7177)), so upgrading the silos
+ends that.
+
 A copy that a restore or a remediation made before v10 does not name its tree, so
 its leaves still ask under their own id. Resize such a tree online once: the new
 copy has the name.

@@ -330,6 +330,7 @@ internal sealed partial class BPlusLeafGrain
         var cts = new CancellationTokenSource();
         _replayBarrierCts = cts;
         _replayRetainedSignal = null;
+        _leavesPassed = null;
         _replayBarrierArmedAt = ReplayBarrierClock.GetTimestamp();
         NoteReplayBarrierProgress();
 
@@ -853,6 +854,7 @@ internal sealed partial class BPlusLeafGrain
                 throw new OperationCanceledException("The activation was given up while this attempt ran.");
 
             _replayBarrierSatisfied = true;
+            _leavesPassed = null;
             NoteOpenedWhileDividing();
             _settledBySnapshot = null;
             _replayRangeWaitSpent = false;
