@@ -1,12 +1,17 @@
-# Pairs with NothingComesBack.
+# Pairs with NothingComesBack. Either rule alone keeps the deleted amount away, so both are taken out.
 MODULE: OldSnapshotIsTrusted
 TARGET: NothingComesBack
 CLASS: Invariant
-SUMMARY: a change that an old snapshot cannot judge is added to a newer row
+SUMMARY: a change that an old snapshot cannot judge is added to a newer row, and the delete then leaves that row alone
 BOUNDS: OldSnapshots = TRUE
 
 --- FIND
     \/ s.below = 0 /\ c.ts <= s.unsure /\ Live(s.row["count"]) /\ c.ts < s.row["count"].ts
 --- REPLACE
     \/ FALSE \* MUTATION
+--- END
+--- FIND
+    IN  Live(r) /\ r.ts >= t /\ s.below < t /\ s.was = 0 /\ r.ts > s.unsure
+--- REPLACE
+    IN  FALSE \* MUTATION
 --- END

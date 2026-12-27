@@ -6,7 +6,9 @@ SUMMARY: a record is acknowledged and not stored
 PERTURBS: StoreRecord
 
 --- FIND
+    /\ call' = [call EXCEPT ![i].phase = "logged"]
     /\ wal' = Append(wal, i)
 --- REPLACE
+    /\ call' = [call EXCEPT ![i].phase = "logged"]
     /\ wal' = wal \* MUTATION
 --- END
