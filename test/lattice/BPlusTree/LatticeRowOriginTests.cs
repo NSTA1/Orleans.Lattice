@@ -16,6 +16,10 @@ public sealed class LatticeRowOriginTests
         Assert.That(LatticeRowOrigin.FromRecord("west", "west"), Is.Null);
 
     [Test]
+    public void The_stamp_of_a_record_for_this_clusters_leaves_only_becomes_null() =>
+        Assert.That(LatticeRowOrigin.FromRecord(LatticeRowOrigin.LeafOnly, "west"), Is.Null);
+
+    [Test]
     public void The_empty_single_cluster_stamp_becomes_null() =>
         Assert.That(LatticeRowOrigin.FromRecord(string.Empty, string.Empty), Is.Null);
 

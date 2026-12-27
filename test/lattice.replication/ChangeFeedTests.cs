@@ -1,3 +1,4 @@
+using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -431,6 +432,17 @@ public partial class ChangeFeedTests
         var entries = await CollectAsync(feed.Subscribe(Tree, HybridLogicalClock.Zero));
 
         Assert.That(entries.Select(e => e.Key), Is.EqualTo(new[] { "before", "after" }));
+    }
+
+    /// <summary>The feed of v10.6.0 goes by the origin alone.</summary>
+    [Test]
+    public async Task Subscribe_leaves_out_a_record_for_this_clusters_leaves_only([Values] bool includeLocalOrigin)
+    {
+        var (feed, factory) = CreateFeed(partitions: 1);
+        var grain = Grain(Entry("row", Hlc(2)) with { OriginClusterId = LatticeRowOrigin.LeafOnly });
+        factory.GetGrain<IWalShardGrain>($"{Tree}/0").Returns(grain);
+
+        Assert.That(await CollectAsync(feed.Subscribe(Tree, HybridLogicalClock.Zero, includeLocalOrigin)), Is.Empty);
     }
 
     // --- Foreign-origin (apply-installed) filtering ---

@@ -90,6 +90,9 @@ public partial class BPlusLeafGrainTests
         internal DeferredWorkWriter? Writer { get; private set; }
         internal LatticeMergeMode? MergeMode { get; init; }
 
+        /// <summary>The id of the leaf's cluster, which the log writes into its own records. Empty as in a single cluster.</summary>
+        internal string ClusterId { get; init; } = string.Empty;
+
         /// <summary>When set, the shard all keys are routed to. Without a map a leaf reads only its own shard's records of a key.</summary>
         internal int? RoutedTo { get; set; }
 
@@ -272,7 +275,7 @@ public partial class BPlusLeafGrainTests
             services.AddSingleton(new LeafResidentWorkingSet(1L << 30));
             Cuts?.Register(services);
             if (WritesLog)
-                services.AddSingleton<ICommitLogWriter>(Writer = new DeferredWorkWriter(Wal, ReportsOffsets, MergeMode ?? LatticeMergeMode.LwwRegister));
+                services.AddSingleton<ICommitLogWriter>(Writer = new DeferredWorkWriter(Wal, ReportsOffsets, MergeMode ?? LatticeMergeMode.LwwRegister) { ClusterId = ClusterId });
             if (Shapes is not null)
                 services.AddSingleton(Shapes);
             if (MergeMode is { } mode)
@@ -326,8 +329,9 @@ public partial class BPlusLeafGrainTests
             Factory = factory;
             if (Map is not null)
                 factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).GetShardMapAsync(Arg.Any<string>()).Returns(_ => Task.FromResult<ShardMap?>(Map));
-            Grain = new BPlusLeafGrain(context, State, factory, options,
-                TestMutationObservers.NoObservers(), TestOriginClusterIdResolver.Default());
+            var origin = Substitute.For<ILatticeOriginClusterIdResolver>();
+            origin.Resolve(Arg.Any<string>()).Returns(ClusterId);
+            Grain = new BPlusLeafGrain(context, State, factory, options, TestMutationObservers.NoObservers(), origin);
             await LeafActivationHarness.ActivateAsync(Grain, CancellationToken.None);
         }
 

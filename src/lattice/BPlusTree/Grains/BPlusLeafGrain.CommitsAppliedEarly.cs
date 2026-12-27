@@ -147,7 +147,7 @@ internal sealed partial class BPlusLeafGrain
             Value = row.Value,
             Timestamp = row.Timestamp,
             ExpiresAtTicks = row.ExpiresAtTicks,
-            OriginClusterId = row.OriginClusterId,
+            OriginClusterId = RowOrigin(row.OriginClusterId) ?? (string.IsNullOrEmpty(LocalOrigin) ? null : LatticeRowOrigin.LeafOnly),
             VectorClock = row.VectorClock,
             Category = MutationCategory.Maintenance,
             Mode = IsCrdtTree ? kind : LatticeMergeMode.LwwRegister,

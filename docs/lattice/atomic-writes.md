@@ -1682,7 +1682,7 @@ record to its log at the commit, with the whole value that the key then holds.
 It needs that to open again with the right amount. The record stays inside
 the cluster: views, incremental backups, the entry history, the change feed
 and other regions do not get it. While silos of v10.6.0 are still in the
-cluster, one of them can show it in the history or send it to another region.
+cluster, one of them can show it in the history of an entry.
 
 Two concurrent staged CRDT writes to the **same key** - whether in the
 same cluster or on different clusters - converge by the **per-replica
