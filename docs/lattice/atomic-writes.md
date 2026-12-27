@@ -1677,6 +1677,11 @@ merge mode it stores the merged value last-writer-wins, as it always has, and
 a change that came between staging and commit can be lost. This lasts until
 the last silo is upgraded, and until each region is.
 
+If the key was deleted between staging and commit, the leaf writes one more
+record to its log at the commit, with the whole value that the key then holds.
+It needs that to open again with the right amount. The record stays inside
+the cluster: views, backups, the change feed and other regions do not get it.
+
 Two concurrent staged CRDT writes to the **same key** - whether in the
 same cluster or on different clusters - converge by the **per-replica
 typed-delta union**, identical to the live (non-atomic) accessor path.

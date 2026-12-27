@@ -1,0 +1,184 @@
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.BPlusTree.Grains;
+
+/// <summary>
+/// Commits that an opening applies before it has read every delete (issue #7031). It holds the newest ones back, but only
+/// so many (<see cref="RecentCommitsHeld"/>). One that a range delete overtook, and that stands before it in the log,
+/// would be deleted with the row or hide what the delete had removed.
+/// <para>
+/// So a prepare names the newest delete under its key (<see cref="WalRecord.BuildsOnDelete"/>). A commit that lands above
+/// one its prepare did not name logs the row it leaves. An opening then knows the delete from that record, and holds such
+/// a commit back to the end.
+/// </para>
+/// </summary>
+/// <remarks>
+/// The model is <c>spec/wal/WalDeleteOrder.tla</c>, variant <c>EarlyCommits</c>. A leaf that stops between a commit and
+/// that record, and a commit that a silo of v10.6.0 applied, leave the opening as it was.
+/// </remarks>
+internal sealed partial class BPlusLeafGrain
+{
+    /// <summary>The delete that each open CRDT change of a batch names, by batch and key.</summary>
+    private Dictionary<Guid, Dictionary<string, HybridLogicalClock>>? _deletesUnderPrepares;
+
+    /// <summary>
+    /// The stamp each row had before an opening applied a commit to it ahead of the deletes, or the default if there was
+    /// none. The commit gives the row a newer one, and what a delete removed is older than that.
+    /// </summary>
+    private Dictionary<string, HybridLogicalClock>? _stampsBeforeEarlyCommits;
+
+    /// <summary>The rows that commits have left above a delete their prepare did not name, until they are logged.</summary>
+    private List<WalRecord>? _rowsToTell;
+
+    /// <summary>The delete a CRDT change of <paramref name="key"/> that is prepared now has to name. Notes nothing, as the change is not in the row yet.</summary>
+    private HybridLogicalClock? DeleteUnderPrepare(string key)
+    {
+        var known = NotedDeleteUnder(key);
+        if (Cache.TryPeekRow(key, out var row, out _))
+            return row.IsTombstone && !(known >= row.Timestamp) ? row.Timestamp : known;
+
+        foreach (var (passed, tombstone) in _recentDeletes ?? [])
+        {
+            if (!(known >= tombstone.Timestamp) && passed.DeleteScope!.Covers(passed, key))
+                known = tombstone.Timestamp;
+        }
+
+        return known;
+    }
+
+    private static HybridLogicalClock? DeleteNamed(Dictionary<string, HybridLogicalClock>? named, string key) =>
+        named?.TryGetValue(key, out var delete) == true ? delete : null;
+
+    private void NoteDeleteUnderPrepare(Guid batch, string key, HybridLogicalClock? delete)
+    {
+        if (delete is not { } named)
+            return;
+        _deletesUnderPrepares ??= [];
+        if (!_deletesUnderPrepares.TryGetValue(batch, out var keys))
+            _deletesUnderPrepares[batch] = keys = new(StringComparer.Ordinal);
+        keys[key] = named;
+    }
+
+    /// <summary>
+    /// What is older than the delete that the prepare names was gone when the change was made. The opening may not have
+    /// read that delete yet.
+    /// </summary>
+    private void DropWhatThePrepareWasMadeOn(string key, HybridLogicalClock? delete)
+    {
+        if (delete is not { } named)
+            return;
+        if (Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && (row.Timestamp < named || WasOlderBeforeEarlyCommit(key, named)))
+            ReplaceWithDelete(key, named);
+        NoteDeleteUnder(key, named);
+    }
+
+    private bool WasOlderBeforeEarlyCommit(string key, HybridLogicalClock delete) =>
+        _stampsBeforeEarlyCommits?.TryGetValue(key, out var before) == true && before != default && before < delete;
+
+    /// <summary>
+    /// Whether a commit was applied to the row ahead of <paramref name="delete"/>, which <paramref name="change"/> names,
+    /// so that the row's stamp does not tell what the delete removed. The row that a commit has left takes the place of
+    /// one that does not know this delete.
+    /// </summary>
+    private bool HidesWhatWasDeleted(in LatticeMutation change, HybridLogicalClock? known, HybridLogicalClock delete) =>
+        _stampsBeforeEarlyCommits?.ContainsKey(change.Key) == true && Cache.TryPeekRow(change.Key, out var row, out _) && !row.IsTombstone
+        && (IsLeftByCommit(change) ? !(known >= delete) : WasOlderBeforeEarlyCommit(change.Key, delete));
+
+    private static bool IsLeftByCommit(in LatticeMutation record) => record is { KnowsDeletes: true, IsMerge: false, IsMigrated: false };
+
+    /// <summary>Puts the tombstone in the row's place, also if the row is newer.</summary>
+    private void ReplaceWithDelete(string key, HybridLogicalClock delete)
+    {
+        var isMigrated = Cache.TryPeekRow(key, out var row, out _) && row.IsMigrated;
+        RemoveEntry(key);
+        MergeIntoProjection(key, LwwValue<byte[]>.Tombstone(delete) with { IsMigrated = isMigrated });
+        _stampsBeforeEarlyCommits?.Remove(key);
+    }
+
+    /// <summary>
+    /// Whether an opening has to hold this commit back to the end: a prepare of it does not name the newest delete known
+    /// under its key. That delete, which says whether the batch came before it, may stand further on in the log.
+    /// </summary>
+    private bool WaitsForDeleteItDoesNotName(Guid batch)
+    {
+        if (_deletesUnderRows is not { Count: > 0 } || _pendingTxDeltas?.TryGetValue(batch, out var changes) != true)
+            return false;
+        var named = _deletesUnderPrepares?.GetValueOrDefault(batch);
+        foreach (var key in changes!.Keys)
+        {
+            if (NotedDeleteUnder(key) is { } delete && !(named is not null && named.TryGetValue(key, out var on) && on >= delete))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Call before an opening applies this commit ahead of deletes it has not read.</summary>
+    private void NoteStampsBeforeEarlyCommit(Guid batch)
+    {
+        if (_pendingTxDeltas?.TryGetValue(batch, out var changes) != true)
+            return;
+        foreach (var key in changes!.Keys)
+        {
+            var isLive = Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone;
+            if (_stampsBeforeEarlyCommits?.TryGetValue(key, out var before) != true || before == default)
+                (_stampsBeforeEarlyCommits ??= new(StringComparer.Ordinal))[key] = isLive ? row.Timestamp : default;
+        }
+    }
+
+    /// <summary>
+    /// Call once a commit has added its change to the row of <paramref name="key"/>. If the row stands on a delete that
+    /// the prepare did not name, it has to be logged, with <see cref="LogRowsLeftByCommitsAsync"/>.
+    /// </summary>
+    private void NoteRowLeftByCommit(string key, LatticeMergeMode kind, HybridLogicalClock? named)
+    {
+        if (!_replayBarrierSatisfied || NotedDeleteUnder(key) is not { } delete || named >= delete
+            || !Cache.TryGetRow(key, out var row) || row.IsTombstone)
+            return;
+
+        // As maintenance, since views, backups and other regions get the change from the prepare and the commit.
+        (_rowsToTell ??= []).Add(new WalRecord
+        {
+            TreeId = state.State.TreeId ?? string.Empty,
+            ShardIndex = state.State.ShardIndex ?? 0,
+            Op = MutationKind.Set,
+            Key = key,
+            Value = row.Value,
+            Timestamp = row.Timestamp,
+            ExpiresAtTicks = row.ExpiresAtTicks,
+            OriginClusterId = row.OriginClusterId,
+            VectorClock = row.VectorClock,
+            Category = MutationCategory.Maintenance,
+            Mode = IsCrdtTree ? kind : LatticeMergeMode.LwwRegister,
+            JoinedAs = kind,
+            BuildsOnDelete = delete,
+            KnowsDeletes = true,
+            IsCarriedStamp = true, // Such a stamp is not measured against how far the log partition's clock has gone.
+        });
+    }
+
+    /// <summary>Logs the rows that commits have left. If that fails they are kept, and logged with the next commit or when this one is sent again.</summary>
+    private async ValueTask LogRowsLeftByCommitsAsync()
+    {
+        if (_rowsToTell is not { Count: > 0 } rows)
+            return;
+        _rowsToTell = null;
+        if (ResolveCommitLogWriter() is not { } writer)
+            return;
+
+        IReadOnlyList<long> offsets;
+        try
+        {
+            offsets = await AppendManyRoutedAsync(writer, rows, StampedRouting(WalRoutingStamp.None));
+        }
+        catch
+        {
+            (_rowsToTell ??= []).InsertRange(0, rows);
+            throw;
+        }
+
+        foreach (var row in rows)
+            NoteDeleteNamed(row.Key, row.BuildsOnDelete);
+        MarkLiveAppendApplied(rows, offsets);
+    }
+}

@@ -221,6 +221,17 @@ public sealed partial class LeafReReplayerTests
             Assert.That(sink.LastEntries.Single().Timestamp, Is.EqualTo(Hlc(150)));
         });
     }
+    /// <summary>It is for this cluster's own leaf only (issue #7031).</summary>
+    [Test]
+    public async Task ReplayAsync_excludes_a_row_that_a_batchs_commit_has_left()
+    {
+        var read = new WalReReplayReadResult { Entries = [Entry("b", ticks: 150) with { KnowsDeletes = true, BuildsOnDelete = Hlc(140) }] };
+
+        var (outcome, _) = await RunAsync(read, [Range("a", "m")], peerCursor: Hlc(100));
+
+        Assert.That(outcome.SkipReason, Is.EqualTo(LeafReReplaySkipReason.RangeEmpty));
+    }
+
     [Test]
     public async Task ReplayAsync_excludes_foreign_origin_entries()
     {

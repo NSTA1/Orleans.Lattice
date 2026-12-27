@@ -439,6 +439,7 @@ internal sealed partial class BPlusLeafGrain
     /// <param name="mode">The value merge mode.</param>
     /// <param name="transactionId">The transaction owning the prepared mutation.</param>
     /// <param name="replayedFromShard">The shard that logged the record, when the prepare is read from the log.</param>
+    /// <param name="deleteUnder">The delete that the prepare's CRDT change names.</param>
     private void AddPreparedMutation(
         Guid transactionId,
         string key,
@@ -448,7 +449,8 @@ internal sealed partial class BPlusLeafGrain
         LatticeMergeMode mode = LatticeMergeMode.LwwRegister,
         (int Size, int Index) batch = default,
         bool stampOriginal = false,
-        int? replayedFromShard = null)
+        int? replayedFromShard = null,
+        HybridLogicalClock? deleteUnder = null)
     {
         if (transactionId == Guid.Empty)
         {
@@ -533,6 +535,7 @@ internal sealed partial class BPlusLeafGrain
             // delta join is commutative, associative, and idempotent), so
             // last-write-here is safe under re-delivery.
             deltaBucket[key] = (delta, mode);
+            NoteDeleteUnderPrepare(transactionId, key, deleteUnder);
         }
 
         if (batch.Size > 0)
@@ -712,6 +715,8 @@ internal sealed partial class BPlusLeafGrain
         // fold instead.
         Dictionary<string, (byte[] Delta, LatticeMergeMode Mode)>? deltaBucket = null;
         _pendingTxDeltas?.Remove(transactionId, out deltaBucket);
+        Dictionary<string, HybridLogicalClock>? deletesNamed = null;
+        _deletesUnderPrepares?.Remove(transactionId, out deletesNamed);
         _pendingTxBatches?.Remove(transactionId);
         foreach (var (key, change) in deltaBucket ?? [])
         {
@@ -759,6 +764,7 @@ internal sealed partial class BPlusLeafGrain
                 if (deltaBucket is not null
                     && deltaBucket.TryGetValue(kvp.Key, out var dm))
                 {
+                    DropWhatThePrepareWasMadeOn(kvp.Key, DeleteNamed(deletesNamed, kvp.Key));
                     // CRDT-mode prepared entry: fold the typed delta into
                     // this leaf's current visible state rather than installing
                     // the prepared merged-state value last-writer-wins. The
@@ -802,6 +808,7 @@ internal sealed partial class BPlusLeafGrain
                     // (whose byte-row write evicts any prior recorded mode) so a
                     // snapshot capture labels the committed key faithfully.
                     Cache.SetMergeMode(kvp.Key, dmMode.Mode);
+                    NoteRowLeftByCommit(kvp.Key, dmMode.Mode, DeleteNamed(deletesNamed, kvp.Key));
                 }
                 AdvanceProjectionClock(toStore.Timestamp);
             }
@@ -952,11 +959,13 @@ internal sealed partial class BPlusLeafGrain
                 if (deltaBucket is not null
                     && deltaBucket.TryGetValue(kvp.Key, out var dmFg))
                 {
+                    DropWhatThePrepareWasMadeOn(kvp.Key, DeleteNamed(deletesNamed, kvp.Key));
                     var foldedFg = FoldPreparedCrdtDelta(kvp.Key, dmFg.Delta, dmFg.Mode, terminalStamp);
                     StoreEntry(kvp.Key, kvp.Value with { Value = foldedFg, Timestamp = terminalStamp });
                     // CRDT commit: record the per-key merge mode after StoreEntry
                     // so a snapshot capture labels the committed key faithfully.
                     Cache.SetMergeMode(kvp.Key, dmFg.Mode);
+                    NoteRowLeftByCommit(kvp.Key, dmFg.Mode, DeleteNamed(deletesNamed, kvp.Key));
                     continue;
                 }
 
@@ -1233,6 +1242,7 @@ internal sealed partial class BPlusLeafGrain
         // staged delta never became visible, so the abort discards it exactly
         // as it discards the pending LWW value.
         _pendingTxDeltas?.Remove(transactionId);
+        _deletesUnderPrepares?.Remove(transactionId);
         _pendingTxBatches?.Remove(transactionId);
         _preparesOfOtherShards?.RemoveWhere(prepare => prepare.Batch == transactionId);
         RemovePendingTxOffsetsForTransaction(transactionId, committed: false);
@@ -2705,7 +2715,10 @@ internal sealed partial class BPlusLeafGrain
         // is already covered (in the bucket - which is null on the
         // alreadyFlipped path - or in the per-key backstopped set).
         if (MigrationTerminalCore.IsNoOpRedelivery(alreadyFlipped, hadPending, missingKeys is not null))
+        {
+            await LogRowsLeftByCommitsAsync();
             return;
+        }
 
         // Span admission (issue #4335): a missing key this leaf does not
         // declare - routed here by a descent that predates a split's
@@ -3203,6 +3216,8 @@ internal sealed partial class BPlusLeafGrain
         // visibility window for this leaf, and any shadow marker
         // installed for a different saga's txid is untouched.
         ClearSagaShadow(transactionId);
+
+        await LogRowsLeftByCommitsAsync();
 
         // Forward the projection-hash delta from any drained pending
         // bucket and / or per-key backstop writes to the parent

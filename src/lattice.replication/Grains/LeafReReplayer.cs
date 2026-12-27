@@ -103,7 +103,8 @@ internal static class LeafReReplayer
         for (var i = 0; i < entries.Count; i++)
         {
             var e = entries[i];
-            if (!string.Equals(e.OriginClusterId, originClusterId, StringComparison.Ordinal))
+            // A row that a batch's commit has left is never sent (issue #7031).
+            if (e.IsRowLeftByCommit || !string.Equals(e.OriginClusterId, originClusterId, StringComparison.Ordinal))
             {
                 continue;
             }
