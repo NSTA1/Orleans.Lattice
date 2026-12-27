@@ -76,10 +76,18 @@ public sealed class ReshardOfAnEmptyTreeIntegrationTests
         var write = tree.SetManyAsync([.. keys.Select(static key => KeyValuePair.Create(key, new byte[] { 1 }))]);
         await reached.Task.WaitAsync(Limit);
 
-        // Shard 3 is asked whether it is empty again after its fence: then the batch goes on.
+        // The shards are asked again only once all of them refuse their slots: then the batch goes on.
+        Hook.Once(nameof(IShardRootGrain.FenceMovedSlotsAsync), _ =>
+        {
+            Hook.Once(nameof(IShardRootGrain.AnyBoundedAsync), _ =>
+            {
+                go.TrySetResult();
+                return Task.CompletedTask;
+            });
+            return Task.CompletedTask;
+        });
         var reshard = ReshardAsync(tree, target);
-        await Task.WhenAny(reshard, Task.Delay(TimeSpan.FromSeconds(3)));
-        go.TrySetResult();
+        await go.Task.WaitAsync(Limit);
         await write.WaitAsync(Limit);
         await reshard;
 
