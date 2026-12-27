@@ -39,6 +39,12 @@ internal sealed partial class BPlusLeafGrain
     private Dictionary<Guid, (HashSet<string> Keys, long RecordedAtTicks)>? _terminalWitness;
     private Dictionary<Guid, (HashSet<string> Keys, long RecordedAtTicks)>? _pendingWitnessAdds;
     private HashSet<Guid>? _pendingWitnessRemoves;
+
+    /// <summary>What sidecar writes that are under way store. They can overlap.</summary>
+    private List<Dictionary<Guid, (HashSet<string> Keys, long RecordedAtTicks)>>? _witnessAddsBeingStored;
+
+    /// <summary>How many keys a snapshot carries at most, about 60 KB. With more the sidecar is written first.</summary>
+    internal const int MaxWitnessKeysInSnapshot = 1_000;
     private bool _terminalWitnessHydrated;
     private long _lastTerminalWitnessPruneTicks;
 
@@ -164,6 +170,8 @@ internal sealed partial class BPlusLeafGrain
         var removes = _pendingWitnessRemoves;
         _pendingWitnessAdds = null;
         _pendingWitnessRemoves = null;
+        if (adds is not null)
+            (_witnessAddsBeingStored ??= []).Add(adds);
         try
         {
             await sidecar.ApplyAsync(ToWitnesses(adds), removes is { Count: > 0 } ? removes.ToArray() : null);
@@ -172,6 +180,40 @@ internal sealed partial class BPlusLeafGrain
         {
             RestorePendingWitness(adds, removes);
             throw;
+        }
+        finally
+        {
+            if (adds is not null)
+                _witnessAddsBeingStored!.Remove(adds);
+        }
+    }
+
+    private bool HasManyUnstoredWitnesses => _pendingWitnessAdds?.Values.Sum(static witness => witness.Keys.Count) > MaxWitnessKeysInSnapshot;
+
+    /// <summary>
+    /// The witnesses the sidecar may not have yet, for a snapshot of these rows (issue #7141). It can be stored before the
+    /// leaf's row, and claim the end of a batch. If the leaf stops then, an end that comes once more would bring back a
+    /// change that was deleted. Call in the turn that copies the rows: a witness without the row would be as wrong.
+    /// </summary>
+    private AppliedTerminalWitness[]? CaptureUnstoredWitnesses()
+    {
+        Dictionary<Guid, (HashSet<string> Keys, long RecordedAtTicks)>? unstored = null;
+        foreach (var adds in (_witnessAddsBeingStored ?? []).Append(_pendingWitnessAdds ?? []))
+        {
+            foreach (var (txid, witness) in adds)
+                GetOrAddWitness(ref unstored, txid, witness.RecordedAtTicks).UnionWith(witness.Keys);
+        }
+
+        return ToWitnesses(unstored);
+    }
+
+    /// <summary>Those of the snapshot the leaf opens from. The next write of its row stores them in the sidecar.</summary>
+    private void AdoptWitnesses(AppliedTerminalWitness[]? witnesses)
+    {
+        foreach (var (txid, keys, recordedAtTicks) in witnesses ?? [])
+        {
+            foreach (var key in keys ?? [])
+                AddWitnessKey(txid, key, recordedAtTicks);
         }
     }
 

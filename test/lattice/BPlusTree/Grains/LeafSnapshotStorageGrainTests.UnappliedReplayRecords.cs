@@ -68,6 +68,23 @@ public sealed partial class LeafSnapshotStorageGrainTests
         Assert.That((await grain.LoadAsync(CancellationToken.None))!.CarriedPreparesUpTo, Is.EqualTo(olderSideNamesNone ? new long[] { 30, 35 } : [90, 35]));
     }
 
+    /// <summary>The merged rows have the ends of batches of either side, and each batch is named once (issue #7141).</summary>
+    [Test]
+    public async Task Merged_capture_keeps_the_ends_of_batches_of_both_sides([Values] bool storedNamesNone)
+    {
+        var (both, one) = (Guid.NewGuid(), Guid.NewGuid());
+        var (stored, offered) = (UnappliedBlob(100, 50), UnappliedBlob(200, 40));
+        stored.UnstoredWitnesses = storedNamesNone ? null : [new(both, ["k", "a"], 7)];
+        offered.UnstoredWitnesses = [new(both, ["k", "b"], 9), new(one, ["k"], 9)];
+        var (grain, _) = CreateGrain();
+        await grain.SaveAsync(stored, CancellationToken.None);
+        await grain.SaveAsync(offered, CancellationToken.None);
+
+        Assert.That(
+            (await grain.LoadAsync(CancellationToken.None))!.UnstoredWitnesses!.Select(witness => (witness.TransactionId, string.Concat(witness.Keys.Order()))),
+            Is.EquivalentTo(new[] { (both, storedNamesNone ? "bk" : "abk"), (one, "k") }));
+    }
+
     /// <summary>A key whose batch was open elsewhere is kept if either side names it (issue #7043).</summary>
     [Test]
     public async Task Merged_capture_keeps_the_batches_open_elsewhere_of_both_sides([Values] bool offeredNamesNone)

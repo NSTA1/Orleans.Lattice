@@ -39,6 +39,12 @@ public partial class BPlusLeafGrainTests
             init => Leaf = new(value) { WritesLog = true, MergeMode = Leaf.MergeMode };
         }
 
+        /// <summary>The leaf's row is written rarely.</summary>
+        internal bool WritesRowRarely
+        {
+            init => Leaf = value ? new() { WritesLog = true, MergeMode = Leaf.MergeMode, Cap = Leaf.Cap, PersistInterval = TimeSpan.FromHours(1) } : Leaf;
+        }
+
         private readonly HashSet<Guid> _committed = [];
 
         /// <summary>The key both touch, in partition 1.</summary>

@@ -421,6 +421,14 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     [Id(19)] public Dictionary<string, Guid[]>? SettledChangesOfDeletedKeys { get; set; }
 
     /// <summary>
+    /// The atomic batches whose end the rows have, by key, as far as the leaf had not stored that yet beside its row
+    /// (<see cref="Grains.ILeafTerminalWitnessGrain"/>, issue #7141). A leaf that opens from here adds them to those it has
+    /// stored. At most about <see cref="Grains.BPlusLeafGrain.MaxWitnessKeysInSnapshot"/> keys. <see langword="null"/> for
+    /// none, and from a build that does not record them.
+    /// </summary>
+    [Id(20)] public AppliedTerminalWitness[]? UnstoredWitnesses { get; set; }
+
+    /// <summary>
     /// Those of <see cref="BatchesOpenElsewhere"/> whose original prepare stamp is known (issue #7010), or
     /// <see langword="null"/> for none. Without it a read would wait for a value that the key's row already holds.
     /// </summary>

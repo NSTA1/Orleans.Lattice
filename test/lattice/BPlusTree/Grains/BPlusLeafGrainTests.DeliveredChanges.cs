@@ -1,5 +1,6 @@
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
@@ -59,6 +60,77 @@ public partial class BPlusLeafGrainTests
             return;
         await EndAsync(it, batch, staged);
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the end once more");
+    }
+
+    /// <summary>
+    /// The snapshot has the change, and the leaf's row was not written since. The leaf stops, and the end that comes once
+    /// more has to find that its change was added.
+    /// </summary>
+    [Test]
+    public async Task What_was_deleted_stays_deleted_when_the_end_comes_again_after_a_snapshot_and_a_stop(
+        [Values] bool undeclared, [Values] bool range, [Values] bool staged, [Values] bool deletedBefore, [Values] bool increased)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range, 1, 1) { Undeclared = undeclared, WritesRowRarely = true };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        var batch = Guid.NewGuid();
+        var change = await StageAsync(it, 2);
+        if (staged)
+            await PrepareAsync(it, batch, change);
+        await EndAsync(it, batch, change);
+        if (deletedBefore)
+            await it.DeleteAsync();
+        await it.Leaf.Grain.CaptureSnapshotAsync();
+        await StoreSnapshotAsync(it);
+        if (!deletedBefore)
+            await it.DeleteAsync();
+        if (increased)
+            await it.WriteAsync(it.Key, 4);
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        await EndAsync(it, batch, change);
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(increased ? 4 : (int?)null));
+    }
+
+    /// <summary>The leaf's row was being written when the snapshot was taken, and is not when the leaf stops.</summary>
+    [Test]
+    public async Task What_was_deleted_stays_deleted_when_the_row_was_being_written_at_the_snapshot()
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 1, 1) { WritesRowRarely = true };
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        var change = await StageAsync(it, 2);
+        await PrepareAsync(it, batch, change);
+        await EndAsync(it, batch, change);
+        await it.DeleteAsync();
+        it.Leaf.HoldWitnesses = new TaskCompletionSource();
+        var writing = it.Leaf.Grain.FlushTerminalWitnessAsync();
+        await StoreSnapshotAsync(it);
+        it.Leaf.Crash();
+        it.Leaf.HoldWitnesses.SetResult();
+        await Assert.ThatAsync(() => writing, Throws.InstanceOf<IOException>(), "precondition: the write is lost");
+        it.Leaf.HoldWitnesses = null;
+        await it.Leaf.ActivateAsync();
+        await EndAsync(it, batch, change);
+
+        Assert.That(await it.ReadAsync(it.Key), Is.Null);
+    }
+
+    /// <summary>Many batches end before the leaf's row is written again. The snapshot does not grow with them.</summary>
+    [Test]
+    public async Task A_snapshot_carries_only_so_many_ends_of_batches()
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 1, 1) { WritesRowRarely = true };
+        await it.OpenAsync();
+        await it.GoOnAsync(10);
+        await StoreSnapshotAsync(it);
+        var few = it.Leaf.Stored!.UnstoredWitnesses!.Sum(static witness => witness.Keys.Length);
+        await it.GoOnAsync(BPlusLeafGrain.MaxWitnessKeysInSnapshot);
+        await StoreSnapshotAsync(it);
+
+        Assert.That((few, it.Leaf.Stored!.UnstoredWitnesses), Is.EqualTo((10, (AppliedTerminalWitness[]?)null)));
+        Assert.That(it.Leaf.Witnesses, Has.Count.EqualTo(BPlusLeafGrain.MaxWitnessKeysInSnapshot + 10), "all are stored beside the row");
     }
 
     [Test]
