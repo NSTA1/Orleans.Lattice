@@ -83,6 +83,8 @@ public sealed class ReflectionSeamAuditTests
             "Census: PersistAsync is the shared write funnel behind dozens of unconditional call sites, so one reflected call stands for every ungated persist at once; the sibling tests in the same file drive the public SetParentAsync / SetNextSiblingAsync / SetPrevSiblingAsync interleavings through the same persist-write gate.",
         ["test/lattice/BPlusTree/Grains/BPlusLeafGrainTests.MultiPartitionMaterialiser.cs"] =
             "Split-recovery helper; sibling BPlusLeafGrain fixtures drive the public split path.",
+        ["test/lattice/BPlusTree/Grains/BPlusLeafGrainTests.StoryShard.cs"] =
+            "No private production member: the rig forwards calls of public and internal grain interfaces to the grain they name, and reflects only to close its own generic AnswerOnceOpenAsync<T>. Every story drives the shard root's, leaves' and registry's own methods.",
         ["test/lattice/BPlusTree/Grains/BPlusLeafGrainTests.UnlinkedSplit.cs"] =
             "TrySplitForByteOverflowAsync is called unconditionally by the capture seam; the reflected call reproduces a capture nested in a gated foreground split (#4918), an interleaving no public call can schedule deterministically. Capture_divides_a_leaf_that_is_already_over_the_byte_bound drives the same seam through public CaptureSnapshotAsync.",
         ["test/lattice/BPlusTree/Grains/BPlusLeafGrainTests.SplitByteBound.cs"] =

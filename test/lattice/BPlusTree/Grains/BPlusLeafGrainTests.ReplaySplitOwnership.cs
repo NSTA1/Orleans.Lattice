@@ -9,6 +9,12 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
 public partial class BPlusLeafGrainTests
 {
+    /// <summary>
+    /// A slice of the log is read, a division moves the rows, and only then is the slice applied. That can happen to a read that a
+    /// delete waits for. An ordinary drive is stopped before the first row leaves (issue #7047), and applies nothing of its slice.
+    /// In production the WAL clean-up asks a leaf that holds the log again, and so does the leaf's own timer; the second drive
+    /// here stands for them. The end is the same.
+    /// </summary>
     [TestCase(MutationKind.Set, false)]
     [TestCase(MutationKind.Delete, false)]
     [TestCase(MutationKind.Tombstone, false)]
@@ -20,9 +26,14 @@ public partial class BPlusLeafGrainTests
     [TestCase(MutationKind.Delete, true, true, true)]
     [TestCase(MutationKind.Set, true, true, true, true)]
     [TestCase(MutationKind.Delete, true, true, true, true)]
+    [TestCase(MutationKind.Set, false, false, false, false, true)]
+    [TestCase(MutationKind.Delete, true, false, false, false, true)]
+    [TestCase(MutationKind.Set, true, true, false, false, true)]
+    [TestCase(MutationKind.Set, true, true, true, false, true)]
+    [TestCase(MutationKind.Delete, true, true, true, true, true)]
     public async Task Resident_replay_does_not_restore_rows_moved_by_an_interleaved_split(
         MutationKind kind, bool prepared, bool preparedBeforeSplit = false, bool failFirstDelivery = false,
-        bool coldRetry = false)
+        bool coldRetry = false, bool ordinaryDrive = false)
     {
         var wal = new GrowingWal();
         var (siblingGrain, _, _, _) = CreateGrainWithMaterialiser(
@@ -100,7 +111,7 @@ public partial class BPlusLeafGrainTests
             reading.TrySetResult();
             return release.Task;
         };
-        var drive = grain.DriveStarvedCheckpointAsync();
+        var drive = ReadAsync();
         await reading.Task.WaitAsync(TimeSpan.FromSeconds(5));
         if (preparedBeforeSplit)
             Assert.That(await grain.GetPendingKeysViaCacheRefreshAsync(), Is.EquivalentTo(new[] { "k1", "k2", "k3", "k4", "k5" }));
@@ -124,11 +135,19 @@ public partial class BPlusLeafGrainTests
         finally
         {
             release.TrySetResult();
-            if (failFirstDelivery)
-                Assert.ThrowsAsync<InvalidOperationException>(async () => await drive);
-            else
-                await drive;
         }
+
+        if (ordinaryDrive)
+        {
+            Assert.That(await (Task<LeafStarvationDriveOutcome>)drive, Is.EqualTo(LeafStarvationDriveOutcome.AlreadyDriving), "the division has stopped it");
+            Assert.That(deliveries, Is.Zero);
+            drive = ReadAsync();
+        }
+
+        if (failFirstDelivery)
+            Assert.ThrowsAsync<InvalidOperationException>(async () => await drive);
+        else
+            await drive;
         if (failFirstDelivery)
         {
             Assert.That(await grain.GetPendingKeysViaCacheRefreshAsync(), Is.EquivalentTo(new[] { "k1", "k2", "k3", "k4", "k5" }),
@@ -143,7 +162,7 @@ public partial class BPlusLeafGrainTests
                 await ActivateAsync(grain);
             }
             else
-                await grain.DriveStarvedCheckpointAsync();
+                await ReadAsync();
             Assert.That(deliveries, Is.EqualTo(2));
             Assert.That(await grain.GetPendingKeysViaCacheRefreshAsync(), Is.Empty);
         }
@@ -177,6 +196,8 @@ public partial class BPlusLeafGrainTests
                         Assert.That(Encoding.UTF8.GetString(value.Value!), Is.EqualTo($"committed-v{key[1..]}"));
             }
         });
+
+        Task ReadAsync() => ordinaryDrive ? grain.DriveStarvedCheckpointAsync() : grain.ReadLogForADeleteForTestAsync();
     }
 
     [TestCase(null, "k3", null, new[] { "k3", "k4", "k5" })]
