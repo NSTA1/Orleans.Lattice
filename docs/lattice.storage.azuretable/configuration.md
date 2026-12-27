@@ -182,7 +182,7 @@ When `false`, the default, an append returns only after its own completion is st
 
 > **Warning:** `true` can lose acknowledged writes. An append then returns while its own completion is still open, and when that completion does not land, the batch can be deleted by recovery without an error to its caller. See [Acknowledged writes lost under pipelining](architecture.md#acknowledged-writes-lost-under-pipelining-issue-7016). The provider logs a warning at start while the option is on.
 
-The default costs a single append the wait for its completion, including `PhaseTwoCoalescingWindow`. Under load the shard commits all waiting batches in one transaction, so appends in flight together share that cost. Calls still wait longer: on local storage emulators, beside heavy batches and range deletes, point writes, atomic batches and scans took 1.3 to 1.7 times as long as before the default changed ([#7016](https://github.com/NSTA1/Orleans.Lattice/issues/7016)). Not measured on Azure.
+The default costs a single append the wait for its completion. Under load the shard commits all waiting batches in one transaction, so appends in flight together share that cost. Calls still wait longer: on local storage emulators, beside heavy batches and range deletes, point writes, atomic batches and scans took 1.3 to 1.7 times as long as before the default changed ([#7016](https://github.com/NSTA1/Orleans.Lattice/issues/7016)). Not measured on Azure.
 
 With `true` there is also a bounded read visibility lag: the trailing batch on a shard is not readable until its completion lands. The reported highest offset does not lag. Callers that need read-after-write in that mode await the provider's phase-two flush barrier; see [Architecture](architecture.md#read-visibility-lag-under-pipelining).
 
@@ -208,7 +208,7 @@ siloBuilder.AddAzureTableWalStorage(o =>
 
 ### `PhaseTwoCoalescingWindow`
 
-Maximum wait after the first pending completion arrives so more completions can be coalesced into the same Azure Table transaction. Default is 5 ms. Must be non-negative. Use `TimeSpan.Zero` to commit as soon as work is available.
+Maximum wait after the first pending completion arrives so more completions can be coalesced into the same Azure Table transaction. The completion waits only while another append of the same shard is writing its entry rows, and leaves once all of those have arrived ([#7113](https://github.com/NSTA1/Orleans.Lattice/issues/7113)). With `PipelinePhaseTwoCommits` on, it always waits the full time. Default is 5 ms. Must be non-negative. Use `TimeSpan.Zero` to commit as soon as work is available.
 
 ### `PhaseTwoCommitTimeout`
 

@@ -241,8 +241,7 @@ public sealed class AzureTableWalStorageOptions
     /// </para>
     /// <para>
     /// <b>Cost of the default.</b> A single append waits for both
-    /// phases, one after the other, plus
-    /// <see cref="PhaseTwoCoalescingWindow"/>. Under load the per-shard
+    /// phases, one after the other. Under load the per-shard
     /// worker commits all waiting batches in one transaction, so several
     /// appends in flight share that cost.
     /// </para>
@@ -405,13 +404,11 @@ public sealed class AzureTableWalStorageOptions
     /// transaction is full.
     /// </para>
     /// <para>
-    /// <b>Cost.</b> The window adds up to this much wall-time to the
-    /// inline phase-2 latency of an isolated batch (one arrival, no
-    /// follow-up). Under burst load the cost is amortised because
-    /// multiple commits collapse into one round-trip; under steady
-    /// load with no follow-up arrivals the cost is paid every batch.
-    /// Pick a value smaller than the observed phase-2 commit
-    /// duration p50 so the steady-state-loss case stays bounded.
+    /// <b>Cost.</b> The commit waits only while another append of the
+    /// shard is writing its entry rows, and leaves once all of those have
+    /// arrived, so an append that is alone pays nothing (issue #7113).
+    /// With <see cref="PipelinePhaseTwoCommits"/> on it always waits the
+    /// full time, because no append waits for its own commit then.
     /// Must be non-negative.
     /// </para>
     /// <para>

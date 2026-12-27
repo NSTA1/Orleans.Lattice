@@ -539,6 +539,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         var batchPartitionKey = BuildBatchPartitionKey(treeId, shardIndex, firstOffset);
         var phaseOneActions = new List<TableTransactionAction>(entries.Count);
         EncodeEntriesForBatch(batchPartitionKey, entries, phaseOneActions, out var compressionStats);
+        activity.PhaseOne.Enter();
         var phaseOneTask = SubmitPhaseOneAsync(table, phaseOneActions, treeId, shardIndex, cancellationToken);
 
         // Await both before enqueueing phase 2 so a failure in either
@@ -561,7 +562,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         // upserts TAIL to the group's highest endOffsetInclusive.
         await AwaitPhaseTwoDispatchAsync(
             activity,
-            DispatchPhaseTwoAsync(manifestPartitionKey, treeId, shardIndex, firstOffset, endOffsetInclusive, hasCandidateRow: !eliminateCandidateRow, compressionStats.StoredBytes, generation, cancellationToken),
+            DispatchPhaseTwoAsync(activity, manifestPartitionKey, treeId, shardIndex, firstOffset, endOffsetInclusive, hasCandidateRow: !eliminateCandidateRow, compressionStats.StoredBytes, generation, cancellationToken),
             firstOffset,
             endOffsetInclusive).ConfigureAwait(false);
     }
@@ -665,6 +666,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
             ? Task.CompletedTask
             : WriteCandidateRowAsync(
                 table, manifestPartitionKey, firstOffset, endOffsetInclusive, cancellationToken);
+        activity.PhaseOne.Enter();
         var phaseOneTask = SubmitPhaseOneAsync(table, phaseOneActions, treeId, shardIndex, cancellationToken);
         await AwaitPhaseZeroAndOneAsync(activity, candidateTask, phaseOneTask, firstOffset, endOffsetInclusive).ConfigureAwait(false);
 
@@ -672,7 +674,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
 
         await AwaitPhaseTwoDispatchAsync(
             activity,
-            DispatchPhaseTwoAsync(manifestPartitionKey, treeId, shardIndex, firstOffset, endOffsetInclusive, hasCandidateRow: !eliminateCandidateRow, compressionStats.StoredBytes, generation, cancellationToken),
+            DispatchPhaseTwoAsync(activity, manifestPartitionKey, treeId, shardIndex, firstOffset, endOffsetInclusive, hasCandidateRow: !eliminateCandidateRow, compressionStats.StoredBytes, generation, cancellationToken),
             firstOffset,
             endOffsetInclusive).ConfigureAwait(false);
     }
@@ -720,7 +722,8 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// cancelled, timed out, or failed with a fault that leaves its outcome open is
     /// recorded too (issue #6669): its rows may be durable, and the unknown-outcome
     /// settle records the batch only once its probe settles, which a reissue at the
-    /// same offsets can outrun. Only the fault path does any work.
+    /// same offsets can outrun. Only the fault path does any work; it also takes the append
+    /// off <see cref="WalShardActivity.PhaseOne"/>, which otherwise ends with the hand-over.
     /// </summary>
     internal static async Task AwaitPhaseZeroAndOneAsync(
         WalShardActivity activity,
@@ -733,9 +736,14 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         {
             await AwaitBothAsync(candidateTask, phaseOneTask).ConfigureAwait(false);
         }
-        catch (Exception) when (PhaseOneMayHaveLanded(phaseOneTask))
+        catch (Exception)
         {
-            activity.FailedBatches.Add(firstOffset, endOffsetInclusive);
+            if (PhaseOneMayHaveLanded(phaseOneTask))
+            {
+                activity.FailedBatches.Add(firstOffset, endOffsetInclusive);
+            }
+
+            activity.PhaseOne.Exit();
             throw;
         }
     }
@@ -1461,6 +1469,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// </para>
     /// </summary>
     private Task DispatchPhaseTwoAsync(
+        WalShardActivity activity,
         string manifestPartitionKey,
         string treeId,
         int shardIndex,
@@ -1471,8 +1480,17 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         long generation,
         CancellationToken cancellationToken)
     {
-        var worker = GetOrCreatePhaseTwoWorker(treeId, shardIndex);
-        var currentTask = worker.EnqueueAsync(firstOffset, endOffsetInclusive, hasCandidateRow, payloadBytes, generation);
+        Task currentTask;
+        try
+        {
+            currentTask = GetOrCreatePhaseTwoWorker(treeId, shardIndex)
+                .EnqueueAsync(firstOffset, endOffsetInclusive, hasCandidateRow, payloadBytes, generation);
+        }
+        finally
+        {
+            // Not before the hand-over, or a commit waiting for this one would leave without it.
+            activity.PhaseOne.Exit();
+        }
 
         if (!_options.PipelinePhaseTwoCommits)
         {
@@ -2923,7 +2941,9 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
             _options.PhaseTwoCommitTimeout,
             fence: GetShardActivity(manifestPartitionKey).Fence,
             failedBatches: GetShardActivity(manifestPartitionKey).FailedBatches,
-            retained: GetShardActivity(manifestPartitionKey).Retained);
+            retained: GetShardActivity(manifestPartitionKey).Retained,
+            // Pipelined, nobody waits for the window, so it stays as it was.
+            phaseOne: _options.PipelinePhaseTwoCommits ? null : GetShardActivity(manifestPartitionKey).PhaseOne);
         if (_phaseTwoWorkers.TryAdd(manifestPartitionKey, created))
         {
             return created;

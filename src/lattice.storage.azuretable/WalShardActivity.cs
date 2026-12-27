@@ -15,6 +15,12 @@ internal sealed class WalShardActivity
     internal WalShardWriteTracker Writes { get; } = new();
 
     /// <summary>
+    /// Appends that write their entry rows and have not handed their commit to the
+    /// phase-2 worker yet: the ones a waiting commit can still take along (issue #7113).
+    /// </summary>
+    internal WalShardWriteTracker PhaseOne { get; } = new();
+
+    /// <summary>
     /// Serialises <see cref="AzureTableWalStorageProvider.ReconcileAsync"/>
     /// passes against the shard, so two failure-path resyncs cannot
     /// plan against each other's half-applied commits.

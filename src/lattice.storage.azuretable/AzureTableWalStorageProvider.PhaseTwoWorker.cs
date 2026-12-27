@@ -185,6 +185,13 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
     private readonly TimeSpan _coalescingWindow;
 
     /// <summary>
+    /// The appends that may still join a waiting commit (issue #7113), or <see langword="null"/>
+    /// to wait the whole <see cref="_coalescingWindow"/> for them. An append that starts to write
+    /// its rows later comes too late for this commit, unless storage answers within the window.
+    /// </summary>
+    private readonly WalShardWriteTracker? _phaseOne;
+
+    /// <summary>
     /// Optional finite per-commit deadline applied around the Azure
     /// Tables <c>SubmitTransactionAsync</c> round-trip inside
     /// <see cref="CommitBatchAsync"/>. Captured from
@@ -237,7 +244,8 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
         TimeSpan? abandonedSubmitSettleCap = null,
         WalShardCommitFence? fence = null,
         WalShardFailedBatches? failedBatches = null,
-        WalShardRetainedBytes? retained = null)
+        WalShardRetainedBytes? retained = null,
+        WalShardWriteTracker? phaseOne = null)
         : this(
             async (actions, cancellationToken) =>
             {
@@ -261,7 +269,8 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
             },
             fence,
             failedBatches,
-            retained)
+            retained,
+            phaseOne)
     {
     }
 
@@ -349,12 +358,14 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
         Func<IReadOnlyList<TableTransactionAction>, CancellationToken, Task<PhaseTwoReplayProof>>? verifyReplay = null,
         WalShardCommitFence? fence = null,
         WalShardFailedBatches? failedBatches = null,
-        WalShardRetainedBytes? retained = null)
+        WalShardRetainedBytes? retained = null,
+        WalShardWriteTracker? phaseOne = null)
     {
         _submit = submit;
         _fence = fence;
         _failedBatches = failedBatches;
         _retained = retained;
+        _phaseOne = phaseOne;
         _verifyReplay = verifyReplay;
         _manifestPartitionKey = manifestPartitionKey;
         _treeTag = new KeyValuePair<string, object?>(LatticeMetrics.TagTree, treeId);
@@ -721,14 +732,24 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
                 // transaction. Gated on the buffer being below the
                 // per-transaction ceiling (no point waiting once 49
                 // commits are already queued) and on the window
-                // being positive (default Zero short-circuits to the
-                // historical drain-on-first-signal behaviour). The
+                // being positive (Zero short-circuits to the
+                // historical drain-on-first-signal behaviour). It
+                // ends early once every append whose rows are being
+                // written has arrived. The
                 // post-delay TryRead loop folds in arrivals that
                 // landed during the wait. OperationCanceledException
                 // from Task.Delay falls through to the outer catch.
                 if (_coalescingWindow > TimeSpan.Zero && _pending.Count < MaxBatchedManifestRows)
                 {
-                    await Task.Delay(_coalescingWindow, cancellationToken).ConfigureAwait(false);
+                    if (_phaseOne?.WhenIdleAsync() is not { } arrived)
+                    {
+                        await Task.Delay(_coalescingWindow, cancellationToken).ConfigureAwait(false);
+                    }
+                    else if (!arrived.IsCompleted)
+                    {
+                        await (await Task.WhenAny(arrived, Task.Delay(_coalescingWindow, cancellationToken)).ConfigureAwait(false)).ConfigureAwait(false);
+                    }
+
                     while (_arrivals.Reader.TryRead(out var late))
                     {
                         _pending.Add(late);
