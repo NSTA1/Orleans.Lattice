@@ -555,6 +555,7 @@ internal sealed partial class ShardRootGrain
         }
 
         var leafIds = await CollectReplacedLeavesAsync(replaced.RootId, replaced.WasLeaf);
+        await PassOnOpenPreparesAsync(leafIds);
         long[]? frontier = null;
         var frontierKnown = true;
         for (var i = 0; i < leafIds.Count; i++)
@@ -631,6 +632,27 @@ internal sealed partial class ShardRootGrain
 
             // A copy that was begun since the rows were stored has not got them.
             await MirrorAppliedRowsAsync(HasShadowTarget() ? [.. moved.Keys] : [], missing: MissingRow.OmitAfterRetry);
+        }
+    }
+
+    /// <summary>
+    /// Gives the loaded leaves what atomic batches have prepared on the replaced root and not ended yet, as a split gives it to
+    /// its new shard. A row does not say which batches are open. A delete that came before the loaded leaf had read the
+    /// prepare in the log did not name the batch, and took the change that was confirmed later with it (issue #7149).
+    /// Before the rows are copied, so that a batch which ends in between is in them or known.
+    /// </summary>
+    private async Task PassOnOpenPreparesAsync(List<GrainId> leafIds)
+    {
+        if (leafIds.Count == 0)
+            return;
+        try
+        {
+            // One slot for all keys: the root was replaced as a whole.
+            await PreparedBucketSweep.RunAsync(grainFactory, TreeId, leafIds[0], this, [0], 1, new PreparedBucketSweepProgress(), carryOriginalStamps: true);
+        }
+        catch (LeafStateRowLostException)
+        {
+            // Reported when its rows are read. The loaded leaves find the prepares in the log.
         }
     }
 

@@ -291,6 +291,9 @@ stamp (issues #5610 and #5642):
   replaces are merged into the loaded tree before that root is retired. If the load
   fails right before that, or its silo stops, the next call that reads the shard
   moves them.
+  An atomic batch that is still open on that root is passed on as well, before the
+  rows. So a delete in the loaded tree leaves alone what the batch adds when it is
+  confirmed later.
 
 **An old root that does not answer does not close the shard.** Reads and plain writes go on without
 the rows that are still there. `DeleteAsync`, `DeleteRangeAsync`, `GetOrSetAsync` and conditional writes

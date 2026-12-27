@@ -25,6 +25,12 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 public sealed class RowsBesideABulkCallIntegrationTests
 {
     private const string Late = "m0005-late";
+
+    /// <summary>
+    /// A key of the last loaded leaf, the only one with room. A full one has to divide when it is given a row, and reads its log
+    /// for that, in the background. So it often knows by itself what this one has to be told.
+    /// </summary>
+    private const string InRoomyLeaf = "m0033-counter";
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(60);
     private static readonly Storage s_storage = new();
     private TestCluster _cluster = null!;
@@ -106,6 +112,210 @@ public sealed class RowsBesideABulkCallIntegrationTests
         Assert.That(await ReadAsync(), Is.EqualTo(changedBefore ? 8 : 5), "after an opening");
 
         async Task<long> ReadAsync() => ((GCounter)CrdtShape.ForGCounter().DeserializeState((await tree.GetAsync("m0006-counter"))!)).Value;
+    }
+
+    /// <summary>
+    /// A batch is still open on the root that the load replaces. The key is deleted in the loaded tree, then the batch is
+    /// confirmed. Its change comes after the delete and is kept, whether its end brings the values or not, and also if the leaf
+    /// reads the prepare in its log before the end arrives. A load that breaks off has passed the batch on and does so again.
+    /// </summary>
+    [Test]
+    public async Task A_batch_that_is_open_on_a_replaced_root_keeps_its_change_over_a_delete(
+        [Values(null, "peer")] string? cluster, [Values] bool endBringsValues, [Values] bool loadBreaksOff, [Values] bool deletesTheKey,
+        [Values] bool leafReadsItsLog, [Values("m0006-counter", InRoomyLeaf)] string key)
+    {
+        var (tree, shard) = await StartAsync();
+        var batch = await OpenBatch.BeginAsync(_cluster.Client, tree, shard, key, cluster);
+        await LoadAsync(tree, shard, batch.StageOnAsync, loadBreaksOff);
+
+        Assert.That(await batch.ReadAsync(), Is.EqualTo(8), "precondition");
+        if (deletesTheKey)
+            Assert.That(await tree.DeleteAsync(key), Is.True);
+        if (leafReadsItsLog)
+            await ReadLogsAsync(shard);
+        await batch.EndAsync(committed: true, endBringsValues);
+
+        await AssertReadsAsync(batch, deletesTheKey ? 2 : 10);
+    }
+
+    [Test]
+    public async Task A_batch_that_is_open_on_a_replaced_root_can_be_aborted([Values] bool loadBreaksOff, [Values] bool deletesTheKey)
+    {
+        var (tree, shard) = await StartAsync();
+        var batch = await OpenBatch.BeginAsync(_cluster.Client, tree, shard, InRoomyLeaf, cluster: null);
+        await LoadAsync(tree, shard, batch.StageOnAsync, loadBreaksOff);
+        if (deletesTheKey)
+            Assert.That(await tree.DeleteAsync(batch.Key), Is.True);
+
+        await batch.EndAsync(committed: false, bringsValues: false);
+
+        await AssertReadsAsync(batch, deletesTheKey ? null : 8);
+    }
+
+    /// <summary>
+    /// The batch ends on the old root once it has been passed on, and before the rows are copied. The change is in the row, and
+    /// the loaded leaf still takes the batch for open. A delete that comes later removes it for good.
+    /// </summary>
+    [Test]
+    public async Task A_batch_that_ends_before_its_row_moves_is_deleted_with_it(
+        [Values(null, "peer")] string? cluster, [Values] bool loadBreaksOff, [Values] bool endComesAgain)
+    {
+        var (tree, shard) = await StartAsync();
+        var batch = await OpenBatch.BeginAsync(_cluster.Client, tree, shard, InRoomyLeaf, cluster);
+        await LoadAsync(tree, shard, StageAsync, loadBreaksOff);
+        Assert.That(Calls.OncePassedOn is null, Is.True, "precondition: it ended in between");
+
+        Assert.That(await batch.ReadAsync(), Is.EqualTo(10));
+        Assert.That(await tree.DeleteAsync(batch.Key), Is.True);
+        if (endComesAgain)
+            await batch.EndAsync(committed: true, bringsValues: true);
+
+        await AssertReadsAsync(batch, null);
+
+        async Task StageAsync(IBPlusLeafGrain root)
+        {
+            await batch.StageOnAsync(root);
+            Calls.OncePassedOn = async () =>
+            {
+                await batch.DecideAsync(committed: true);
+                await root.ApplyTxTerminalAsync(batch.Id, committed: true);
+            };
+        }
+    }
+
+    /// <summary>
+    /// A prepare was given up while it was being logged, and reaches the old root only when that has passed on what was open.
+    /// Nobody was told of it, so its batch sends it again, to the loaded tree, before it is confirmed.
+    /// </summary>
+    [Test]
+    public async Task A_prepare_that_reaches_a_replaced_root_too_late_counts_once_it_is_sent_again([Values] bool loadBreaksOff, [Values] bool deletesTheKey)
+    {
+        var (tree, shard) = await StartAsync();
+        var batch = await OpenBatch.BeginAsync(_cluster.Client, tree, shard, InRoomyLeaf, cluster: null);
+        await LoadAsync(tree, shard, StageAsync, loadBreaksOff);
+        Assert.That(Calls.OncePassedOn is null, Is.True, "precondition: it came in between");
+        Assert.That(await batch.ReadAsync(), Is.EqualTo(8), "precondition");
+
+        await batch.PrepareAsync(shard.SetAsync);
+        if (deletesTheKey)
+            Assert.That(await tree.DeleteAsync(batch.Key), Is.True);
+        await batch.EndAsync(committed: true, bringsValues: false);
+
+        await AssertReadsAsync(batch, deletesTheKey ? 2 : 10);
+
+        async Task StageAsync(IBPlusLeafGrain root)
+        {
+            await batch.WriteAsync(root);
+            Calls.OncePassedOn = () => batch.PrepareAsync(root.SetAsync);
+        }
+    }
+
+    /// <summary>The same for a bulk append. The old last leaf stays, and tells the new one of the batch when it gives its rows away.</summary>
+    [Test]
+    public async Task A_batch_that_is_open_beside_an_append_keeps_its_change_over_a_delete(
+        [Values(null, "peer")] string? cluster, [Values] bool endBringsValues, [Values] bool leafReadsItsLog)
+    {
+        var (tree, shard) = await StartAsync();
+        await tree.SetAsync("a", [1]);
+        var last = _cluster.Client.GetGrain<IBPlusLeafGrain>((await shard.GetLeftmostLeafIdAsync())!.Value);
+        var batch = await OpenBatch.BeginAsync(_cluster.Client, tree, shard, "x-counter", cluster);
+        Calls.OnceLeavesAreBorn = () => batch.StageOnAsync(last);
+        await shard.BulkAppendAsync("op", Entries);
+        Assert.That(Calls.OnceLeavesAreBorn is null, Is.True, "precondition: it was prepared");
+
+        Assert.That(await batch.ReadAsync(), Is.EqualTo(8), "precondition");
+        Assert.That(await tree.DeleteAsync(batch.Key), Is.True);
+        if (leafReadsItsLog)
+            await ReadLogsAsync(shard);
+        await batch.EndAsync(committed: true, endBringsValues);
+
+        await AssertReadsAsync(batch, 2);
+    }
+
+    /// <summary>Every leaf of the shard reads its log on, as a timer has it do.</summary>
+    private async Task ReadLogsAsync(IShardRootGrain shard)
+    {
+        for (var next = await shard.GetLeftmostLeafIdAsync(); next is { } id;)
+        {
+            var leaf = _cluster.Client.GetGrain<IBPlusLeafGrain>(id);
+            await TestPoll.UntilAsync(
+                async () => await leaf.DriveStarvedCheckpointAsync() is LeafStarvationDriveOutcome.Lifted or LeafStarvationDriveOutcome.NoAdvance,
+                "the leaf has read its log",
+                Limit);
+            next = await leaf.GetNextSiblingAsync();
+        }
+    }
+
+    private async Task AssertReadsAsync(OpenBatch batch, long? expected)
+    {
+        Assert.That(await batch.ReadAsync(), Is.EqualTo(expected));
+        await CollectAsync();
+        Assert.That(await batch.ReadAsync(), Is.EqualTo(expected), "after an opening");
+    }
+
+    /// <summary>What happens on the old root does so once the loaded leaves are there. Before that, each reads it from the log when it opens.</summary>
+    private async Task LoadAsync(ILattice tree, IShardRootGrain shard, Func<IBPlusLeafGrain, Task> onTheOldRoot, bool breaksOff)
+    {
+        await tree.CountAsync();
+        var oldRoot = (await shard.GetLeftmostLeafIdAsync())!.Value;
+        Calls.OnceLeavesAreBorn = () => onTheOldRoot(_cluster.Client.GetGrain<IBPlusLeafGrain>(oldRoot));
+        if (breaksOff)
+            await BreakOffAsync(tree, shard, entries: Entries[..35]);
+        else
+            await shard.BulkLoadAsync("op", Entries[..35]);
+        Assert.That(Calls.OnceLeavesAreBorn is null, Is.True, "precondition: it was prepared");
+        Assert.That(await shard.GetLeftmostLeafIdAsync(), Is.Not.EqualTo(oldRoot), "precondition: the root is replaced");
+    }
+
+    /// <summary>A batch that adds 2 to a counter which holds 8.</summary>
+    private sealed class OpenBatch(ILattice tree, IShardRootGrain shard, ITxRegistryGrain registry, string key, string? cluster)
+    {
+        internal Guid Id { get; private init; }
+        internal string Key => key;
+
+        internal static async Task<OpenBatch> BeginAsync(IGrainFactory grains, ILattice tree, IShardRootGrain shard, string key, string? cluster)
+        {
+            var id = Guid.NewGuid();
+            var registry = TxRegistryRouting.GetRegistry(grains, tree.GetPrimaryKeyString(), id);
+            await registry.RegisterParticipantAsync(id, 0);
+            return new(tree, shard, registry, key, cluster) { Id = id };
+        }
+
+        internal Task WriteAsync(IBPlusLeafGrain root) => root.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, Amount("a", 8));
+
+        internal async Task StageOnAsync(IBPlusLeafGrain root)
+        {
+            await WriteAsync(root);
+            await PrepareAsync(root.SetAsync);
+        }
+
+        internal async Task PrepareAsync(Func<string, byte[], Task> set)
+        {
+            using var origin = LatticeOriginContext.With(cluster);
+            using var delta = LatticeDeltaContext.With(Amount("b", 2));
+            using var kind = LatticeStagedKindContext.With(key, LatticeMergeMode.GCounter);
+
+            // As the tree does: it says that the leaf gives the prepare its own stamp.
+            using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
+            LatticeOriginalPrepareStampContext.StampPreparedRoute(shard.GetPrimaryKeyString());
+            LatticeTransactionContext.Set(Id);
+            using (LatticePreparedContext.BeginScope())
+                await set(key, "staged"u8.ToArray());
+            LatticeTransactionContext.Set(Guid.Empty);
+        }
+
+        internal Task DecideAsync(bool committed) => committed ? registry.MarkCommittedAsync(Id) : registry.MarkAbortedAsync(Id);
+
+        internal async Task EndAsync(bool committed, bool bringsValues)
+        {
+            await DecideAsync(committed);
+            using var origin = LatticeOriginContext.With(cluster);
+            using var changes = LatticeTerminalChangeContext.With(bringsValues ? new() { [key] = (Amount("b", 2), LatticeMergeMode.GCounter) } : null);
+            await shard.AppendTxTerminalAsync(Id, committed, bringsValues ? new Dictionary<string, byte[]> { [key] = Amount("b", 2) } : null);
+        }
+
+        internal async Task<long?> ReadAsync() =>
+            await tree.GetAsync(key) is { } value ? ((GCounter)CrdtShape.ForGCounter().DeserializeState(value)).Value : null;
     }
 
     /// <summary>A batch write with a condition finds the value it asks for on the old root, also if it is the first call since.</summary>
@@ -460,7 +670,8 @@ public sealed class RowsBesideABulkCallIntegrationTests
     }
 
     /// <summary>A batch write runs beside the load, before that shows its tree, and the load fails when it reads the old root.</summary>
-    private async Task<GrainId> BreakOffAsync(ILattice tree, IShardRootGrain shard, Func<IBPlusLeafGrain, Task>? alsoOnTheOldRoot = null)
+    private async Task<GrainId> BreakOffAsync(
+        ILattice tree, IShardRootGrain shard, Func<IBPlusLeafGrain, Task>? alsoOnTheOldRoot = null, List<KeyValuePair<string, byte[]>>? entries = null)
     {
         await tree.CountAsync();
         var oldRoot = (await shard.GetLeftmostLeafIdAsync())!.Value;
@@ -471,7 +682,7 @@ public sealed class RowsBesideABulkCallIntegrationTests
                 await alsoOnTheOldRoot(_cluster.Client.GetGrain<IBPlusLeafGrain>(oldRoot));
             Calls.FailsToRead = oldRoot;
         };
-        Assert.That(async () => await shard.BulkLoadAsync("op", Entries), Throws.InstanceOf<IOException>(), "precondition: the load breaks off");
+        Assert.That(async () => await shard.BulkLoadAsync("op", entries ?? Entries), Throws.InstanceOf<IOException>(), "precondition: the load breaks off");
         Assert.That(await shard.GetLeftmostLeafIdAsync(), Is.Not.EqualTo(oldRoot), "precondition: its tree is there");
         Calls.FailsToRead = null;
         return oldRoot;
@@ -483,6 +694,13 @@ public sealed class RowsBesideABulkCallIntegrationTests
     {
         internal static Func<Task>? BeforeFirstLeaf;
         internal static Func<Task>? BeforeRowsAreGiven;
+
+        /// <summary>Runs once the new leaves are there, before the load has a root for them or the append narrows the old last leaf.</summary>
+        internal static Func<Task>? OnceLeavesAreBorn;
+
+        /// <summary>Runs once the open batches of a replaced root have been read, before its rows are.</summary>
+        internal static Func<Task>? OncePassedOn;
+        private static bool s_isPassedOn;
         private static bool s_isNarrowed;
         internal static GrainId? FailsToRead;
         internal static int FailedReads;
@@ -495,7 +713,7 @@ public sealed class RowsBesideABulkCallIntegrationTests
         internal static void Reset()
         {
             LetAppendsGo();
-            FailedReads = 0;
+            (FailedReads, OnceLeavesAreBorn, OncePassedOn, s_isPassedOn) = (0, null, null, false);
             (BeforeFirstLeaf, BeforeRowsAreGiven, s_isNarrowed, FailsToRead, HoldsAppendsOf) = (null, null, false, null, null);
             Holding = new(TaskCreationOptions.RunContinuationsAsynchronously);
             s_goes = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -505,6 +723,12 @@ public sealed class RowsBesideABulkCallIntegrationTests
         {
             if (context.MethodName == nameof(IBPlusLeafGrain.InitializeSiblingAsync) && Interlocked.Exchange(ref BeforeFirstLeaf, null) is { } before)
                 await before();
+            if (((context.InterfaceMethod.DeclaringType == typeof(IBPlusInternalGrain) && context.MethodName.StartsWith("Initialize", StringComparison.Ordinal)) || context.MethodName == nameof(IBPlusLeafGrain.NarrowHighKeyAsync))
+                && Interlocked.Exchange(ref OnceLeavesAreBorn, null) is { } born)
+                await born();
+            s_isPassedOn |= context.MethodName == nameof(IBPlusLeafGrain.GetPendingMutationsForSlotsAndNextSiblingAsync);
+            if (context.MethodName == nameof(IBPlusLeafGrain.CopyRowsForBulkLoadAsync) && s_isPassedOn && Interlocked.Exchange(ref OncePassedOn, null) is { } between)
+                await between();
             if (context.MethodName == nameof(IBPlusLeafGrain.CopyRowsForBulkLoadAsync) && FailsToRead == context.TargetId)
             {
                 Interlocked.Increment(ref FailedReads);

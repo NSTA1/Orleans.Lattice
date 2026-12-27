@@ -98,6 +98,8 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
         // A leaf of a replaced root that holds no row, with an uncapping frontier.
         leaf.CopyRowsForBulkLoadAsync()
             .Returns(_ => Task.FromResult(new LeafNarrowResult { ReadFrontier = UncappedFrontier }));
+        leaf.GetPendingMutationsForSlotsAndNextSiblingAsync(Arg.Any<int[]>(), Arg.Any<int>())
+            .Returns(_ => Task.FromResult(new LeafPendingMutationsPage { Mutations = [] }));
         return leaf;
     }
 

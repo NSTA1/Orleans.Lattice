@@ -57,9 +57,13 @@ internal sealed partial class ShardRootGrain
         (_replacedRootIsQuiet, _replacedRootFailures, _replacedRootTryFrom, _replacedRootRefusesUntil) = (false, 0, 0, 0);
     }
 
+    /// <summary>Set in what the move itself does. It uses the shard's own methods, and they must not wait for it.</summary>
+    private static readonly AsyncLocal<bool> IsMovingReplacedRoot = new();
+
     /// <summary>Whether a call that reads has to wait for the move, or to begin it.</summary>
     private bool AwaitsReplacedRoot =>
         state.State.ReplacedRoot is not null
+        && !IsMovingReplacedRoot.Value
         && (_replacedRootMove is { IsCompleted: false } ? !_replacedRootWaitSpent : Environment.TickCount64 >= _replacedRootTryFrom);
 
     /// <summary>Moves the rows if any are noted, or waits for the one that does. Never throws, and waits no longer than <see cref="ReplacedRootWait"/>.</summary>
@@ -86,7 +90,7 @@ internal sealed partial class ShardRootGrain
     /// <exception cref="LatticeSaturatedException">The rows of the replaced root are not here yet. Nothing was applied.</exception>
     private async ValueTask EnsureNoRowIsOnReplacedRootAsync(bool forAsLongAsItTakes = false)
     {
-        if (state.State.ReplacedRoot is null)
+        if (state.State.ReplacedRoot is null || IsMovingReplacedRoot.Value)
             return;
         await TryMoveReplacedRootAsync();
         if (state.State.ReplacedRoot is { } owed
@@ -230,6 +234,7 @@ internal sealed partial class ShardRootGrain
             // Not under what the caller has set for its own writes, such as the batch it prepares.
             RequestContext.Clear();
             using var system = LatticeAccessGateContext.EnterSystemOrigin();
+            IsMovingReplacedRoot.Value = true;
             BeginRoutingMutation();
             try
             {
