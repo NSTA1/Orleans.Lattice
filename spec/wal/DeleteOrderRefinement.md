@@ -203,7 +203,7 @@ with the new leaf's birth.
   comes to the leaf again, and compaction leaves a key alone that a batch waits on. Pinned by
   `BPlusLeafGrainTests.A_cleaned_up_key_of_a_batch_stays_gone_when_its_leaf_reads_the_log_again` and
   `BPlusLeafGrainTests.A_deleted_key_is_cleaned_up_once_no_batch_waits_on_it`.
-  Production symbols: `BPlusLeafGrain.ApplyTombstoneReap`, `SnapshotProjectionFolder.ApplyTombstoneReap` and
+  Production symbols: `BPlusLeafGrain.ApplyTombstoneReap`, `SnapshotProjectionFolder.ApplyTombstoneReap`,
   `BPlusLeafGrain.CompactTombstonesCoreAsync`.
 - **Caches, expiry and the digest are left out.** A caller that reads through a cache needs every
   change of a row to raise its stamp.
