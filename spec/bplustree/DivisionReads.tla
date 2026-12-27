@@ -678,8 +678,14 @@ ConditionalAnsweredAtSibling ==
 \* What the log says of a batch that has ended is stored at the donor like any other record. Handed on, it would be
 \* lost if the sibling was told of the batch at its birth. Such a value can be older than the sibling's row. So no
 \* snapshot is taken while rows may be away: without one, the donor reads the newer record back as well.
+\* The donor goes by its stored row: it takes snapshots again once that no longer says that a division is on.
 HandsOnWhileOpening == FALSE
 SnapshotWhileRowsAreAway == FALSE
+
+SnapshotLacksTheRow ==
+    \/ durable = "narrowed"
+    \/ durable = "idle" /\ phase # "idle" /\ srow >= log
+    \/ SnapshotWhileRowsAreAway /\ srow >= log
 
 Crash(replayed) ==
     /\ crashes < MaxCrashes
@@ -688,7 +694,7 @@ Crash(replayed) ==
     /\ chained' = chainDur
     /\ run' = FALSE
     /\ copied' = 0
-    /\ replayed \/ durable = "narrowed" \/ (SnapshotWhileRowsAreAway /\ srow >= log)
+    /\ replayed \/ SnapshotLacksTheRow
     /\ drow' = IF durable = "narrowed" THEN 0
                 ELSE IF ~replayed THEN IF bst = "logged" THEN bver ELSE 0
                 ELSE IF HandsOnWhileOpening /\ given = "told" /\ chainDur THEN 0

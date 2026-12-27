@@ -16,7 +16,7 @@ PERTURBS: WriteForwarded
     /\ tombs' = tombs
     /\ srow' = 0
     /\ log' = last + 1
-    /\ UNCHANGED <<drow, copied>>
+    /\ UNCHANGED <<drow, copied, given>>
     /\ wst' = "idle"
     /\ unborn' 
 --- END

@@ -15,7 +15,7 @@ PERTURBS: WriteLands
     /\ acked' = last + 1
     /\ tombs' = IF del THEN tombs \cup {last + 1} ELSE tombs
     /\ drow' = last + 1
-    /\ UNCHANGED <<log, srow, copied>>
+    /\ UNCHANGED <<log, srow, copied, given>>
     /\ wst' = "idle"
 
 --- END

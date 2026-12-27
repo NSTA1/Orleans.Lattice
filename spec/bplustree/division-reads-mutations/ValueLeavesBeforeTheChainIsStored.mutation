@@ -2,10 +2,16 @@
 MODULE: ValueLeavesBeforeTheChainIsStored
 TARGET: AcknowledgedKeyNeverAbsent
 CLASS: Invariant
-SUMMARY: a value goes to the sibling as soon as the donor's chain pointer names it in memory, before the pointer is stored
+SUMMARY: a value goes to the sibling as soon as the donor's chain pointer names it in memory, before the pointer is stored, and a snapshot is taken then
 
 --- FIND
 Left == phase = "narrowed" \/ (phase = "intent" /\ chainDur /\ drow = 0)
 --- REPLACE
 Left == phase = "narrowed" \/ (phase = "intent" /\ chained /\ drow = 0) \* MUTATION
+--- END
+
+--- FIND
+    \/ SnapshotWhileRowsAreAway /\ srow >= log
+--- REPLACE
+    \/ ~chainDur /\ srow >= log \* MUTATION
 --- END
