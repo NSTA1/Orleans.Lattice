@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
@@ -23,15 +22,17 @@ public partial class BPlusLeafGrainTests
     {
         // Two partitions of twenty slices, a tenth of a second each: four seconds.
         var budget = TimeSpan.FromMilliseconds(rangeReads ? 1000 : 500);
-        var leaf = await SlowLeafAsync(budget, _ => Task.Delay(100));
+        var work = new SlowWork(TimeSpan.FromMilliseconds(100));
+        var opening = new SlowOpening(await SlowLeafAsync(budget, _ => work.DoAsync(), clock: work.Clock), work, budget, rangeReads);
 
-        var (attempts, refusals) = await CallUntilOpenAsync(leaf, rangeReads);
+        await opening.RunAsync();
 
         Assert.Multiple(() =>
         {
-            Assert.That(attempts, Is.EqualTo(1));
-            Assert.That(refusals, Is.Not.Empty, "precondition: the replay outlived a caller's budget");
-            Assert.That(refusals, Is.All.LessThan(budget + TimeSpan.FromSeconds(2)), "callers are refused at their own deadline as before");
+            Assert.That(opening.Attempts, Is.EqualTo(1));
+            Assert.That(opening.Took, Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(4)), "precondition: it took longer than its age would have allowed");
+            Assert.That(opening.Refusals[0], Is.EqualTo(budget), "the first caller is refused at its own deadline");
+            Assert.That(opening.Refusals.Skip(1), Is.Not.Empty.And.All.EqualTo(TimeSpan.Zero), "and the later ones at once");
         });
     }
 
@@ -39,30 +40,23 @@ public partial class BPlusLeafGrainTests
     public async Task Replay_that_stops_moving_half_way_is_still_given_up([Values] bool rangeReads)
     {
         var budget = TimeSpan.FromMilliseconds(500);
-        var stoppedAt = 0L;
-        var stuck = new TaskCompletionSource();
+        var work = new SlowWork(TimeSpan.FromMilliseconds(100));
         using var log = new ColdReplayLoopCapturingLoggerFactory();
-        var leaf = await SlowLeafAsync(budget, loggerFactory: log, beforeRead: read =>
-        {
-            if (read != 6)
-                return read < 6 ? Task.Delay(100) : Task.CompletedTask;
-            stoppedAt = Stopwatch.GetTimestamp();
-            return stuck.Task;
-        });
+        var leaf = await SlowLeafAsync(budget, loggerFactory: log, clock: work.Clock, beforeRead: read =>
+            read < 6 ? work.DoAsync() : read == 6 ? work.StopAsync() : Task.CompletedTask);
+        var opening = new SlowOpening(leaf, work, budget, rangeReads);
         var original = leaf.ReplayBarrierForTest;
 
         while (ReferenceEquals(leaf.ReplayBarrierForTest, original))
-            await CallAsync(leaf, rangeReads);
+            await opening.StepAsync();
 
         var allowed = budget * (rangeReads ? 1 : BPlusLeafGrain.ReplayBarrierAbandonMultiple);
-        Assert.That(
-            Stopwatch.GetElapsedTime(stoppedAt),
-            Is.InRange(allowed - TimeSpan.FromMilliseconds(50), allowed + (budget * 2)),
-            "given up once it has stood still for that long, by the next caller to notice");
+        Assert.That(work.HasStoodStillFor, Is.EqualTo(allowed), "given up by the first caller to come once it has stood still for that long");
         Assert.That(log.At(LogLevel.Information).Where(l => l.Contains("gave up its catch-up")), Has.One.Matches(
-            $@"rule: {(rangeReads ? "second range read" : "four wait budgets")}\). It had stood still for 00:00:0\d\S* and was 00:00:0\d\S* old. "
+            $@"rule: {(rangeReads ? "second range read" : "four wait budgets")}\). It had stood still for {allowed} and was {allowed + budget} old. "
             + @"The leaf's checkpoints were -?\d+,-?\d+, and this activation had applied \d+ records."));
-        await CallUntilOpenAsync(leaf, rangeReads);
+        work.GoOn();
+        await opening.RunAsync();
     }
 
     [Test]
@@ -70,12 +64,11 @@ public partial class BPlusLeafGrainTests
     {
         // Three seconds for the first partition, and nothing of it is applied until both are read.
         var budget = TimeSpan.FromMilliseconds(500);
-        var leaf = await SlowLeafAsync(budget, _ => Task.Delay(150), record: o =>
+        var work = new SlowWork(TimeSpan.FromMilliseconds(150));
+        var leaf = await SlowLeafAsync(budget, _ => work.DoAsync(), clock: work.Clock, record: o =>
             BuildDeleteRange($"x{o:D3}", $"y{o:D3}", hlcPhysical: 500, treeId: BarrierTreeId));
 
-        var (attempts, _) = await CallUntilOpenAsync(leaf, rangeReads: false);
-
-        Assert.That(attempts, Is.EqualTo(1));
+        await OpensInOneAttemptAsync(new(leaf, work, budget, rangeReads: false));
     }
 
     [Test]
@@ -83,22 +76,17 @@ public partial class BPlusLeafGrainTests
     {
         // The log is read at once; what takes long is the registry, one batch after another.
         var budget = TimeSpan.FromMilliseconds(500);
+        var work = new SlowWork(TimeSpan.FromMilliseconds(100));
         var registry = Substitute.For<ITxRegistryGrain>();
         registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns(async _ =>
         {
-            await Task.Delay(100);
+            await work.DoAsync();
             return TxStatus.InFlight;
         });
         var leaf = await SlowLeafAsync(budget, _ => Task.CompletedTask, registry, offset =>
-            BuildPreparedSet(Guid.NewGuid(), $"k{offset:D3}", [1], treeId: BarrierTreeId));
+            BuildPreparedSet(Guid.NewGuid(), $"k{offset:D3}", [1], treeId: BarrierTreeId), clock: work.Clock);
 
-        var (attempts, refusals) = await CallUntilOpenAsync(leaf, rangeReads: false);
-
-        Assert.Multiple(() =>
-        {
-            Assert.That(attempts, Is.EqualTo(1));
-            Assert.That(refusals, Has.Count.GreaterThanOrEqualTo(BPlusLeafGrain.ReplayBarrierAbandonMultiple), "precondition: it took longer than the age rule allowed");
-        });
+        await OpensInOneAttemptAsync(new(leaf, work, budget, rangeReads: false));
     }
 
     [Test]
@@ -107,15 +95,136 @@ public partial class BPlusLeafGrainTests
         // The log is read at once. Most range deletes found no room in the list, so in the last
         // phase the checkpoint is stored after each of them.
         var budget = TimeSpan.FromMilliseconds(500);
-        var leaf = await SlowLeafAsync(budget, _ => Task.CompletedTask, slowWrites: true);
+        var work = new SlowWork(TimeSpan.FromMilliseconds(100));
+        var leaf = await SlowLeafAsync(budget, _ => Task.CompletedTask, slowWrite: work.DoAsync, clock: work.Clock);
 
-        var (attempts, refusals) = await CallUntilOpenAsync(leaf, rangeReads: false);
+        await OpensInOneAttemptAsync(new(leaf, work, budget, rangeReads: false));
+    }
+
+    private static async Task OpensInOneAttemptAsync(SlowOpening opening)
+    {
+        await opening.RunAsync();
 
         Assert.Multiple(() =>
         {
-            Assert.That(attempts, Is.EqualTo(1));
-            Assert.That(refusals, Has.Count.GreaterThanOrEqualTo(BPlusLeafGrain.ReplayBarrierAbandonMultiple), "precondition: it took longer than the age rule allowed");
+            Assert.That(opening.Attempts, Is.EqualTo(1));
+            Assert.That(opening.Took, Is.GreaterThan(opening.Budget * BPlusLeafGrain.ReplayBarrierAbandonMultiple), "precondition: it took longer than the age rule allowed");
         });
+    }
+
+    /// <summary>What a replay waits for, one piece after the other. Each takes its time on a clock that only the test moves.</summary>
+    private sealed class SlowWork(TimeSpan takes)
+    {
+        private TaskCompletionSource? _piece;
+        private long? _stoppedAt;
+
+        internal ManualTimeProvider Clock { get; } = new();
+
+        /// <summary>Whether time can go on: the replay waits, for a piece or for good.</summary>
+        internal bool IsAwaited => Volatile.Read(ref _piece) is not null || _stoppedAt is not null;
+
+        internal TimeSpan HasStoodStillFor => Clock.GetElapsedTime(_stoppedAt!.Value);
+
+        internal Task DoAsync()
+        {
+            var piece = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            Volatile.Write(ref _piece, piece);
+            return piece.Task;
+        }
+
+        /// <summary>A piece that never ends.</summary>
+        internal Task StopAsync()
+        {
+            _stoppedAt = Clock.GetTimestamp();
+            return new TaskCompletionSource().Task;
+        }
+
+        /// <summary>The replay no longer waits for the piece that never ends.</summary>
+        internal void GoOn() => _stoppedAt = null;
+
+        /// <summary>The time of one piece passes, and the one that is awaited ends.</summary>
+        internal void Pass()
+        {
+            Clock.Advance(takes);
+            Interlocked.Exchange(ref _piece, null)?.SetResult();
+        }
+    }
+
+    /// <summary>Callers that ask a leaf again and again while it opens: whenever a piece of work ends, unless one still waits.</summary>
+    private sealed class SlowOpening(BPlusLeafGrain leaf, SlowWork work, TimeSpan budget, bool rangeReads)
+    {
+        private readonly HashSet<Task> _attempts = new(ReferenceEqualityComparer.Instance);
+        private readonly long _began = work.Clock.GetTimestamp();
+        private Task<bool>? _call;
+        private long _calledAt;
+
+        internal TimeSpan Budget => budget;
+        internal int Attempts => _attempts.Count;
+        internal TimeSpan Took => work.Clock.GetElapsedTime(_began);
+
+        /// <summary>How long each refused caller had waited.</summary>
+        internal List<TimeSpan> Refusals { get; } = [];
+
+        internal async Task RunAsync()
+        {
+            while (!await StepAsync())
+                Assert.That(Took, Is.LessThan(TimeSpan.FromMinutes(1)), $"the leaf does not open, {Attempts} attempts so far (on the test's clock)");
+        }
+
+        /// <summary>One piece of the replay's work. Returns whether a caller was answered.</summary>
+        internal async Task<bool> StepAsync()
+        {
+            Note();
+            if (_call is null)
+            {
+                _calledAt = work.Clock.GetTimestamp();
+                _call = IsAnsweredAsync();
+            }
+
+            await TestPoll.UntilAsync(() => _call.IsCompleted || work.Clock.ArmedTimers > 0 || HasOpened(), "the caller to wait or to be refused");
+            Note();
+            if (_call.IsCompleted && await EndCallAsync())
+                return true;
+            if (leaf.ReplayBarrierForTest is null)
+                return false; // That caller gave the replay up.
+
+            await TestPoll.UntilAsync(() => work.IsAwaited || HasOpened(), "the replay to wait for its next piece of work");
+            work.Pass();
+            if (_call is null || work.Clock.GetElapsedTime(_calledAt) < budget)
+                return false;
+            await TestPoll.UntilAsync(() => _call.IsCompleted, "the caller's deadline to end its wait");
+            return await EndCallAsync();
+        }
+
+        private bool HasOpened() => leaf.ReplayBarrierForTest is not { IsCompleted: false };
+
+        private async Task<bool> EndCallAsync()
+        {
+            var answered = await _call!;
+            _call = null;
+            if (!answered)
+                Refusals.Add(work.Clock.GetElapsedTime(_calledAt));
+            return answered;
+        }
+
+        private async Task<bool> IsAnsweredAsync()
+        {
+            try
+            {
+                await (rangeReads ? leaf.CountAsync("a", "z") : (Task)leaf.GetAsync("any"));
+                return true;
+            }
+            catch (LatticeSaturatedException)
+            {
+                return false;
+            }
+        }
+
+        private void Note()
+        {
+            if (leaf.ReplayBarrierForTest is { } attempt)
+                _attempts.Add(attempt);
+        }
     }
 
     /// <summary>
@@ -137,7 +246,7 @@ public partial class BPlusLeafGrainTests
                 return read is 6 or 30 or 31 ? stuck.Task : Task.CompletedTask;
             });
 
-            var (attempts, _) = await CallUntilOpenAsync(leaf, rangeReads: false);
+            var attempts = await CallUntilOpenAsync(leaf);
 
             Assert.Multiple(() =>
             {
@@ -178,14 +287,14 @@ public partial class BPlusLeafGrainTests
             var opening = leaf.ReplayBarrierForTest!;
 
             while (ReferenceEquals(leaf.ReplayBarrierForTest, opening))
-                await CallAsync(leaf, rangeReads: false);
+                await CallAsync(leaf);
 
             Assert.That(async () => await opening.WaitAsync(TimeSpan.FromSeconds(10)), Throws.InstanceOf<OperationCanceledException>());
             Assert.That(other!.IsCompleted, Is.True, "precondition: another replay got the permit");
             gate.Release(held + 1);
             (held, other) = (0, null);
 
-            await CallUntilOpenAsync(leaf, rangeReads: false);
+            await CallUntilOpenAsync(leaf);
             Assert.That(gate.CurrentCount, Is.EqualTo(baseline), "the opening that ended without its permit returned none");
         }
         finally
@@ -209,13 +318,13 @@ public partial class BPlusLeafGrainTests
         try
         {
             var leaf = await SlowLeafAsync(budget, read => read == 1 ? Task.Delay(budget * 2) : Task.CompletedTask);
-            var opening = CallUntilOpenAsync(leaf, rangeReads: false);
+            var opening = CallUntilOpenAsync(leaf);
             await Task.Delay(budget * budgetsInTheQueue);
             Assert.That(leaf.ReplayParkedForPermitForTest, Is.True, "precondition: a replay is queued");
             gate.Release(held);
             held = 0;
 
-            Assert.That((await opening).Attempts, Is.EqualTo(expectedAttempts));
+            Assert.That(await opening, Is.EqualTo(expectedAttempts));
         }
         finally
         {
@@ -226,8 +335,8 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>A leaf with two partitions to read, half of their records range deletes, and room for ten of them.</summary>
     private static async Task<BPlusLeafGrain> SlowLeafAsync(
-        TimeSpan budget, Func<int, Task> beforeRead, ITxRegistryGrain? registry = null, Func<int, LatticeMutation>? record = null, bool slowWrites = false,
-        ILoggerFactory? loggerFactory = null)
+        TimeSpan budget, Func<int, Task> beforeRead, ITxRegistryGrain? registry = null, Func<int, LatticeMutation>? record = null, Func<Task>? slowWrite = null,
+        ILoggerFactory? loggerFactory = null, TimeProvider? clock = null)
     {
         var reads = 0;
         record ??= o => o % 2 == 0
@@ -246,8 +355,8 @@ public partial class BPlusLeafGrainTests
         });
         var state = new FakePersistentState<LeafNodeState>();
         state.State.TreeId = BarrierTreeId;
-        if (slowWrites)
-            state.BeforeWrite = () => Task.Delay(100);
+        if (slowWrite is not null)
+            state.BeforeWrite = slowWrite;
         var (grain, _) = BuildResumableLeaf(
             state, coordinator, new InMemorySnapshotStore().Stub, reclassifyEveryN: 1, maxDurableUnresolvedReplayWork: 10, registry: registry, loggerFactory: loggerFactory,
             configureOptions: o =>
@@ -255,15 +364,17 @@ public partial class BPlusLeafGrainTests
                 o.WalPartitions = 2;
                 o.LeafReplayBarrierWaitBudget = budget;
             });
+        if (clock is not null)
+            grain.ReplayBarrierClock = clock;
         await ((IGrainBase)grain).OnActivateAsync(CancellationToken.None);
         return grain;
     }
 
-    private static async Task<bool> CallAsync(BPlusLeafGrain leaf, bool rangeReads)
+    private static async Task<bool> CallAsync(BPlusLeafGrain leaf)
     {
         try
         {
-            await (rangeReads ? leaf.CountAsync("a", "z") : (Task)leaf.GetAsync("any"));
+            await leaf.GetAsync("any");
             return true;
         }
         catch (LatticeSaturatedException)
@@ -274,26 +385,23 @@ public partial class BPlusLeafGrainTests
         }
     }
 
-    private static async Task<(int Attempts, List<TimeSpan> Refusals)> CallUntilOpenAsync(BPlusLeafGrain leaf, bool rangeReads)
+    /// <summary>How many times the leaf began to open until it was open.</summary>
+    private static async Task<int> CallUntilOpenAsync(BPlusLeafGrain leaf)
     {
         var attempts = new HashSet<Task>(ReferenceEqualityComparer.Instance);
-        var refusals = new List<TimeSpan>();
         await TestPoll.UntilAsync(
             async () =>
             {
                 Note();
-                var call = Stopwatch.StartNew();
-                var opened = await CallAsync(leaf, rangeReads);
+                var opened = await CallAsync(leaf);
 
                 // An attempt that a call starts can also open the leaf within that call.
                 Note();
-                if (!opened)
-                    refusals.Add(call.Elapsed);
                 return opened;
             },
             "the leaf to open",
             timeout: TimeSpan.FromMinutes(2));
-        return (attempts.Count, refusals);
+        return attempts.Count;
 
         void Note()
         {

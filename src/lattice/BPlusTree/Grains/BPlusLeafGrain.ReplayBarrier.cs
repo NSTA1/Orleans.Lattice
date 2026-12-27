@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -75,15 +74,18 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private CancellationTokenSource? _replayBarrierCts;
 
+    /// <summary>What callers' waits for the replay, and the time it has stood still, are measured with. A test sets it by hand.</summary>
+    internal TimeProvider ReplayBarrierClock { get; set; } = TimeProvider.System;
+
     /// <summary>
-    /// <see cref="Stopwatch.GetTimestamp"/> when the current replay was armed, so a
+    /// Time on <see cref="ReplayBarrierClock"/> when the current replay was armed, so a
     /// request whose wait budget fires can tell a replay merely queued behind a busy
     /// permit gate from one parked for many budgets (issue #6447).
     /// </summary>
     private long _replayBarrierArmedAt;
 
     /// <summary>
-    /// <see cref="Stopwatch.GetTimestamp"/> when the replay last moved on, or was armed
+    /// Time on <see cref="ReplayBarrierClock"/> when the replay last moved on, or was armed
     /// (issue #7011). A replay is given up for the time it has stood still, never for its
     /// age: while the leaf's list of deferred records is full a replay that is cut keeps
     /// next to nothing, so one that needs longer than the age allowed never opened the leaf.
@@ -95,7 +97,7 @@ internal sealed partial class BPlusLeafGrain
     /// Notes that the replay moved on: it was given its permit, read a slice, came to the next
     /// record to apply, or heard from the registry how a batch stands.
     /// </summary>
-    private void NoteReplayBarrierProgress() => _replayBarrierProgressAt = Stopwatch.GetTimestamp();
+    private void NoteReplayBarrierProgress() => _replayBarrierProgressAt = ReplayBarrierClock.GetTimestamp();
 
     /// <summary>
     /// How many <see cref="LatticeOptions.LeafReplayBarrierWaitBudget"/> periods a
@@ -328,7 +330,7 @@ internal sealed partial class BPlusLeafGrain
         var cts = new CancellationTokenSource();
         _replayBarrierCts = cts;
         _replayRetainedSignal = null;
-        _replayBarrierArmedAt = Stopwatch.GetTimestamp();
+        _replayBarrierArmedAt = ReplayBarrierClock.GetTimestamp();
         NoteReplayBarrierProgress();
 
         // Until this replay's start decision anchors the cache - a snapshot
@@ -440,7 +442,7 @@ internal sealed partial class BPlusLeafGrain
         // out; another inline wait would only repeat that, once per cold leaf and
         // once per retry of the walk, so a range read is refused at once.
         if (refuseWhileParkedForPermit && !barrier.IsCompleted
-            && Stopwatch.GetElapsedTime(_replayBarrierArmedAt) is var stalledFor && stalledFor >= budget)
+            && ReplayBarrierClock.GetElapsedTime(_replayBarrierArmedAt) is var stalledFor && stalledFor >= budget)
         {
             // Keep the abandon rule a waiting request would have applied, so a
             // range-only workload still re-arms a replay parked for good. Issue
@@ -451,7 +453,7 @@ internal sealed partial class BPlusLeafGrain
             // several budgets while it waits that out. Only admitted replays
             // reach here, so a replay queued for a permit keeps its position. One
             // that still moves is slow rather than lost, and is kept (issue #7011).
-            var stillFor = Stopwatch.GetElapsedTime(_replayBarrierProgressAt);
+            var stillFor = ReplayBarrierClock.GetElapsedTime(_replayBarrierProgressAt);
             var abandonStalled = stillFor >= budget * ReplayBarrierAbandonMultiple
                 || (stillFor >= budget && ReferenceEquals(_replayStallRefusedBarrier, barrier));
             if (abandonStalled)
@@ -476,13 +478,13 @@ internal sealed partial class BPlusLeafGrain
         // page. The re-armed replay keeps running in the background; the range
         // read is refused at once.
         if (refuseWhileParkedForPermit && _replayRangeWaitSpent && !barrier.IsCompleted)
-            throw CreateRearmedReplayRefusal(Stopwatch.GetElapsedTime(_replayBarrierArmedAt));
+            throw CreateRearmedReplayRefusal(ReplayBarrierClock.GetElapsedTime(_replayBarrierArmedAt));
 
         if (refuseOnceWaitSpent && _replayWaitSpent && !barrier.IsCompleted)
         {
             // Nobody waits here any more, so the rule for a replay that stands still applies here.
-            var pendingFor = Stopwatch.GetElapsedTime(_replayBarrierArmedAt);
-            var givenUp = Stopwatch.GetElapsedTime(_replayBarrierProgressAt) >= budget * ReplayBarrierAbandonMultiple;
+            var pendingFor = ReplayBarrierClock.GetElapsedTime(_replayBarrierArmedAt);
+            var givenUp = ReplayBarrierClock.GetElapsedTime(_replayBarrierProgressAt) >= budget * ReplayBarrierAbandonMultiple;
             if (givenUp)
                 GiveUpReplay("four wait budgets");
             throw CreateWaitSpentRefusal(pendingFor, givenUp);
@@ -516,8 +518,8 @@ internal sealed partial class BPlusLeafGrain
         // unbounded: a replay parked in its permit wait parks this request, and,
         // because leaf calls do not interleave, every request queued behind it,
         // for as long as the activation lives. The budget bounds each request.
-        using var budgetCts = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-        budgetCts.CancelAfter(budget);
+        using var expiry = new CancellationTokenSource(budget, ReplayBarrierClock);
+        using var budgetCts = CancellationTokenSource.CreateLinkedTokenSource(cancellation, expiry.Token);
 
         RetainedReplayRefusal? retainedWhileWaiting = null;
         var parkedWhileWaiting = false;
@@ -549,9 +551,9 @@ internal sealed partial class BPlusLeafGrain
             // cancelled and disarmed so the next request arms a fresh one. Replay
             // application is idempotent, so the abandoned attempt costs only work.
             _replayWaitSpent = !_replayBarrierSatisfied;
-            var pending = Stopwatch.GetElapsedTime(_replayBarrierArmedAt);
+            var pending = ReplayBarrierClock.GetElapsedTime(_replayBarrierArmedAt);
             var abandoned = ReferenceEquals(_replayBarrier, barrier)
-                && Stopwatch.GetElapsedTime(_replayBarrierProgressAt) >= budget * ReplayBarrierAbandonMultiple;
+                && ReplayBarrierClock.GetElapsedTime(_replayBarrierProgressAt) >= budget * ReplayBarrierAbandonMultiple;
             if (abandoned)
                 GiveUpReplay("four wait budgets");
 
@@ -655,8 +657,8 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Cancels the replay for a caller, so that the next request starts another, and says why.</summary>
     private void GiveUpReplay(string rule)
     {
-        var stoodStill = Stopwatch.GetElapsedTime(_replayBarrierProgressAt);
-        var age = Stopwatch.GetElapsedTime(_replayBarrierArmedAt);
+        var stoodStill = ReplayBarrierClock.GetElapsedTime(_replayBarrierProgressAt);
+        var age = ReplayBarrierClock.GetElapsedTime(_replayBarrierArmedAt);
         _replayBarrier = null;
         CancelReplayBarrier();
         ResolveLogger()?.LogInformation(

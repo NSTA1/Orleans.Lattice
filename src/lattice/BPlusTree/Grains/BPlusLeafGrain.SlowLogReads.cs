@@ -1,5 +1,3 @@
-using System.Diagnostics;
-
 namespace Orleans.Lattice.BPlusTree.Grains;
 
 /// <summary>
@@ -29,7 +27,7 @@ internal sealed partial class BPlusLeafGrain
             }
             catch (ReplaySliceReadDeadlineExceededException) when (
                 _replayBarrierArmed && !_replayBarrierSatisfied && DriveSliceReadDeadline.Value is null
-                && Stopwatch.GetElapsedTime(_replayBarrierProgressAt) < allowed)
+                && ReplayBarrierClock.GetElapsedTime(_replayBarrierProgressAt) < allowed)
             {
             }
 
