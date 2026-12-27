@@ -450,12 +450,11 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     [Id(24)] public Dictionary<string, HybridLogicalClock>? UnplacedChanges { get; set; }
 
     /// <summary>
-    /// By key, the stamp of an open atomic batch's delete that all in the row is older than, although the row has a newer
-    /// stamp, because a batch that was prepared before the delete has ended first (issue #7162). The delete then removes the
-    /// row when its batch ends. <see langword="null"/> for none, as in nearly every snapshot, and from a build that does not
+    /// By key, what says that all in the row is older than an open atomic batch's delete, although the row has a newer
+    /// stamp (issue #7162). The delete then removes the row when its batch ends. <see langword="null"/> for none, as in nearly every snapshot, and from a build that does not
     /// record them. Without it such a delete leaves the row alone.
     /// </summary>
-    [Id(23)] public Dictionary<string, HybridLogicalClock>? RowsBelowOpenDeletes { get; set; }
+    [Id(23)] public Dictionary<string, RowBelowOpenDelete>? RowsBelowOpenDeletes { get; set; }
 
     /// <summary>
     /// <see langword="true"/> when this blob is a segmented manifest whose rows

@@ -4563,7 +4563,7 @@ internal sealed partial class BPlusLeafGrain(
                 if (lww.Timestamp <= callerClock) continue;
                 var slot = ShardMap.GetVirtualSlot(key, virtualShardCount);
                 if (Array.BinarySearch(sortedMovedSlots, slot) < 0) continue;
-                changed[key] = lww;
+                changed[key] = InItsPlace(key, lww);
             }
         }
 
@@ -5311,7 +5311,7 @@ internal sealed partial class BPlusLeafGrain(
                     // (pre-saga visibility). See GetWithPendingAsync.
                 }
                 if (lww.IsTombstone || lww.IsExpired(nowTicks)) continue;
-                result.Add(new LwwEntry(key, lww, Cache.GetMergeModeWithoutHydrating(key)) { DeletedUpTo = DeletedUpTo(key, lww) });
+                result.Add(new LwwEntry(key, InItsPlace(key, lww), Cache.GetMergeModeWithoutHydrating(key)) { DeletedUpTo = DeletedUpTo(key, lww) });
             }
         }
         foreach (var (key, pending) in pendingKeys)
@@ -5819,7 +5819,9 @@ internal sealed partial class BPlusLeafGrain(
                     if (!isTold && value.Timestamp != sent)
                         NoteCopyUnder(key, sent);
                     var wasKnown = IsCrdtRow(key);
+                    var below = NoteThatOutlives(key, sent);
                     StoreAdmittedEntry(key, value, ref stranded, isMerge: true);
+                    NoteRowBelowOpenDelete(key, below);
                     appliedAny = true;
                     if (value.IsTombstone || !joinCrdt || !Cache.TryPeekRow(key, out row, out _) || row.IsTombstone)
                         continue;

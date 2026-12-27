@@ -137,7 +137,7 @@ internal sealed partial class BPlusLeafGrain
             || !Cache.TryGetRow(key, out var row) || row.IsTombstone)
             return;
 
-        (_rowsToTell ??= []).Add(RowLeftByCommit(key, row, kind, delete));
+        (_rowsToTell ??= []).Add(RowLeftByCommit(key, InItsPlace(key, row), kind, delete));
     }
 
     /// <summary>The record of a row as a commit has left it. As maintenance, since views, backups and other regions get the change from the prepare and the commit.</summary>

@@ -250,12 +250,13 @@ with the new leaf's birth.
 - **A batch's delete is left out.** The model's batch changes both keys and deletes none. A batch that deletes a
   counter, set or map records nothing about other batches (#7162). There the stamps of the two prepares decide: a change that
   was prepared before the delete is deleted with the key, whichever end is applied first. If such a change ends
-  first, its row gets a newer stamp than the delete, so the leaf and its snapshot note that all in the row is older. One
+  first, its row gets a newer stamp than the delete, so the leaf and its snapshot note that all in the row is older, and
+  another leaf gets the row with the stamp it would have from the log. One
   order is not settled: a change that begins between the delete's prepare and its decision, and lands first. The delete
   then leaves the row alone. Pinned by
   `BPlusLeafGrainTests.A_batchs_delete_removes_what_came_before_it_and_nothing_else` and
   `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events`.
-  Production symbols: `BPlusLeafGrain.DeleteWhatCameBefore`, `BPlusLeafGrain.CancelChangesBelowLandedDeletes` and
+  Production symbols: `BPlusLeafGrain.DeleteWhatCameBefore`, `BPlusLeafGrain.CancelChangesBelowLandedDeletes`,
   `SnapshotProjectionFolder.CancelChangesBeforeBatchDelete`.
 - **The clean-up is left out.** Compaction removes a tombstone, or an expired row, and logs that. An opening reads
   this record before the end of a batch that came before it, and the batch's value then met no row and was back

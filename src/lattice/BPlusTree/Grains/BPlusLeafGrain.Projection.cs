@@ -1615,10 +1615,12 @@ internal sealed partial class BPlusLeafGrain
                 // A batch's value ends the row's expiry, as it does on the open leaf.
                 ExpiresAtTicks = mutation.IsBackstop ? 0 : Math.Max(incoming.ExpiresAtTicks, joinedWith.ExpiresAtTicks),
             };
+            var below = OpenDeleteAboveLogged(mutation) ?? NoteThatOutlives(mutation.Key, mutation.Timestamp);
             MergeIntoProjection(mutation.Key, incoming);
             if (!SaysWhatWasDeleted(mutation))
                 NoteUnplacedChange(mutation.Key, mutation.Timestamp);
             Cache.SetMergeMode(mutation.Key, joinedAs);
+            NoteRowBelowOpenDelete(mutation.Key, below);
             if (mutation.IsMigrated || mutation.KnowsDeletes)
                 NoteWhatTheCopySaid(mutation.Key, mutation.KnowsDeletes);
             AdvanceProjectionClock(incoming.Timestamp);
@@ -1627,7 +1629,9 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
+        var note = mutation is { IsTombstone: false, JoinedAs: { } and not LatticeMergeMode.LwwRegister } ? OpenDeleteAboveLogged(mutation) : null;
         MergeIntoProjection(mutation.Key, mutation.IsMerge ? incoming : SettledAgainstDeletes(mutation.Key, incoming));
+        NoteRowBelowOpenDelete(mutation.Key, note);
         if (!meetsValue && mutation is { IsMerge: true, JoinedAs: { } told and not LatticeMergeMode.LwwRegister }
             && Cache.TryPeekRow(mutation.Key, out var stored, out _) && !stored.IsTombstone)
             Cache.SetMergeMode(mutation.Key, told);
@@ -1708,7 +1712,10 @@ internal sealed partial class BPlusLeafGrain
         AdvanceProjectionClock(mutation.Timestamp);
         // As for a replayed set: the terminal settled this key here (issue #6990).
         if (mutation.IsBackstop)
+        {
             RecordTerminalWitness(mutation.TransactionId, mutation.Key);
+            DeleteWhatCameBefore(mutation.Key, tombstone, IsOtherShards(mutation));
+        }
     }
 
     /// <summary>
