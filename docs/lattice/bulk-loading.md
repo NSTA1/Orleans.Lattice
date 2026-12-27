@@ -300,6 +300,9 @@ replace it. Another bulk load and a split of the shard are refused until the row
 row of the old root itself is lost, it never answers: the shard then logs an error that names the leaf, and
 goes on without it at once.
 
+If the old root divides while it waits, the leaves it makes are emptied and cleared with it. They never become
+part of the loaded tree, where a scan would not find them.
+
 Up to 10.6.0 the new leaves could miss such rows without knowing it, in both cases: until they had read the
 log, reads did not find a confirmed key, a delete left it in place, and a create-only write replaced it
 ([#7149](https://github.com/NSTA1/Orleans.Lattice/issues/7149)). While a rolling upgrade from 10.6.0 is under

@@ -1023,6 +1023,9 @@ internal sealed partial class ShardRootGrain
     private async Task<List<SplitResult>?> LinkOneLockedAsync(LinkWork item)
     {
         var split = item.Split;
+        if (await IsLeftToTheReplacedRootAsync(item))
+            return null;
+
         if (item.Height < 0 || RootIsLeafTyped)
         {
             if (RootIsLeafTyped && item.Height != 0)
@@ -1172,6 +1175,7 @@ internal sealed partial class ShardRootGrain
             var intent = NewPendingChildLink(work[i].Split);
             work[i] = work[i] with { Intent = intent };
             state.State.PendingChildLinks.Add(intent);
+            NoteDonorBesideReplacedRoot(intent, work[i].Split.Donor);
             if (trackInFlight)
             {
                 _inFlightChildLinks.Add(intent);

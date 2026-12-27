@@ -266,6 +266,80 @@ public sealed class RowsBesideABulkCallIntegrationTests
         await shard.AbortSplitAsync();
     }
 
+    public enum OldRootDivides { WhenTheLogIsCleanedUp, WhenItsMoveIsTriedAgain, ForABatchBesideTheLoad }
+
+    /// <summary>
+    /// The old root still has the whole range. Once it is awake it takes in what it finds in the log of the loaded keys, has far too
+    /// many and divides. The leaves that it makes are not the loaded tree's: a key written to one of them would be found by its
+    /// name, and by no scan.
+    /// </summary>
+    [Test]
+    public async Task What_a_replaced_root_divides_into_does_not_become_part_of_the_loaded_tree([Values] OldRootDivides why)
+    {
+        var (tree, shard) = await StartAsync();
+        var expected = Entries.Select(static entry => entry.Key).Append(Late).ToList();
+        GrainId oldRoot;
+        if (why == OldRootDivides.ForABatchBesideTheLoad)
+        {
+            await tree.CountAsync();
+            oldRoot = (await shard.GetLeftmostLeafIdAsync())!.Value;
+            var many = Enumerable.Range(0, 25).Select(static i => KeyValuePair.Create(InPartition($"x{i:D2}", 0), new byte[] { 7 })).ToList();
+            var batch = Task.CompletedTask;
+            Calls.OnceLeavesAreBorn = async () =>
+            {
+                await tree.SetManyAsync([new(Late, [7])]);
+                Calls.HoldsAppendsOf = many[0].Key;
+                batch = tree.SetManyAsync(many);
+                await Calls.Holding.Task.WaitAsync(Limit);
+            };
+            var load = shard.BulkLoadAsync("op", Entries);
+            await TestPoll.UntilAsync(() => s_storage.ReplacedRoots.ContainsKey(oldRoot), "the loaded root is stored", Limit);
+            Calls.LetAppendsGo();
+            await batch;
+            await load;
+            expected.AddRange(many.Select(static entry => entry.Key));
+        }
+        else
+        {
+            // It takes the whole log in when it opens.
+            oldRoot = await BreakOffAsync(tree, shard);
+            await CollectAsync();
+            if (why == OldRootDivides.WhenTheLogIsCleanedUp)
+            {
+                await _cluster.Client.GetGrain<IBPlusLeafGrain>(oldRoot).DriveStarvedCheckpointAsync();
+            }
+            else
+            {
+                s_storage.Refuses = static row => row.ReplacedRoot is null;
+                await tree.CountAsync();
+            }
+
+            // Four loaded leaves and the old root, which makes four more of 41 keys.
+            await TestPoll.UntilAsync(() => s_storage.LeavesOf(tree.GetPrimaryKeyString()).Count >= 9, "it has divided as often as it has to", TimeSpan.FromSeconds(20));
+            s_storage.Refuses = null;
+        }
+
+        string[] later = [.. Enumerable.Range(0, 8).Select(static i => $"m{(i * 5) + 1:D4}-later"), "n"];
+        foreach (var key in later)
+            await tree.SetAsync(key, [5]);
+        expected.AddRange(later);
+
+        for (var opened = 0; opened < 2; opened++)
+        {
+            Assert.That(await tree.ScanKeysAsync().ToListAsync(), Is.EqualTo(expected.Order(StringComparer.Ordinal)), $"opened {opened}");
+            Assert.That(await tree.CountAsync(), Is.EqualTo(expected.Count), $"opened {opened}");
+            foreach (var key in expected)
+                Assert.That(await tree.GetAsync(key), Is.Not.Null, key);
+            await CollectAsync();
+        }
+
+        await TestPoll.UntilAsync(() => !s_storage.Has(oldRoot), "the old root is cleared", Limit);
+        var chain = new List<GrainId>();
+        for (var next = await shard.GetLeftmostLeafIdAsync(); next is { } id; next = await _cluster.Client.GetGrain<IBPlusLeafGrain>(id).GetNextSiblingAsync())
+            chain.Add(id);
+        Assert.That(s_storage.LeavesOf(tree.GetPrimaryKeyString()).Select(static leaf => leaf.Id), Is.EquivalentTo(chain), "no leaf is left over");
+    }
+
     /// <summary>A shard that is purged before the rows have moved clears the old root as well.</summary>
     [Test]
     public async Task A_purge_clears_a_replaced_root()
@@ -476,6 +550,23 @@ public sealed class RowsBesideABulkCallIntegrationTests
 
         internal bool Has(GrainId leaf) => _leafRows.TryGetValue(leaf, out var name) && _inner.GrainIds(name).Contains(leaf);
 
+        /// <summary>The old roots that a stored row of a shard has named.</summary>
+        internal ConcurrentDictionary<GrainId, bool> ReplacedRoots { get; } = new();
+
+        internal List<(GrainId Id, LeafNodeState Row)> LeavesOf(string tree)
+        {
+            var leaves = new List<(GrainId, LeafNodeState)>();
+            foreach (var (id, name) in _leafRows)
+            {
+                var row = new GrainState<LeafNodeState>();
+                _inner.ReadStateAsync(name, id, row).GetAwaiter().GetResult();
+                if (row.RecordExists && row.State?.TreeId == tree)
+                    leaves.Add((id, row.State));
+            }
+
+            return leaves;
+        }
+
         internal void Lose(GrainId leaf) => _inner.ClearStateAsync(_leafRows[leaf], leaf, new GrainState<LeafNodeState>());
 
         public Task ReadStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState) => _inner.ReadStateAsync(stateName, grainId, grainState);
@@ -484,6 +575,8 @@ public sealed class RowsBesideABulkCallIntegrationTests
         {
             if (grainState.State is LeafNodeState)
                 _leafRows[grainId] = stateName;
+            if (grainState.State is ShardRootState { ReplacedRoot: { } replaced })
+                ReplacedRoots[replaced.RootId] = true;
             if (grainState.State is not ShardRootState row || Refuses?.Invoke(row) != true)
                 return _inner.WriteStateAsync(stateName, grainId, grainState);
             Interlocked.Increment(ref _refusals);

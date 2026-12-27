@@ -330,7 +330,17 @@ internal sealed partial class ShardRootGrain
             await BeginBulkSwitchAsync(operationId, null, withHint: false);
         }
 
-        PublishBulkLoadRoot(operationId, planPrefix, root, rootIsLeaf, seededRoot);
+        // Not while a leaf of the old root is being linked: the link would go on in the loaded tree.
+        await _splitLinkGate.WaitAsync().ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext);
+        try
+        {
+            PublishBulkLoadRoot(operationId, planPrefix, root, rootIsLeaf, seededRoot);
+        }
+        finally
+        {
+            _splitLinkGate.Release();
+        }
+
         await WriteShardStateAsync();
         var readFrontier = await MoveReplacedRootAsync();
 
@@ -547,8 +557,9 @@ internal sealed partial class ShardRootGrain
         var leafIds = await CollectReplacedLeavesAsync(replaced.RootId, replaced.WasLeaf);
         long[]? frontier = null;
         var frontierKnown = true;
-        foreach (var leafId in leafIds)
+        for (var i = 0; i < leafIds.Count; i++)
         {
+            var leafId = leafIds[i];
             var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
             List<LwwEntry> rows;
             long[]? leafFrontier;
@@ -580,10 +591,15 @@ internal sealed partial class ShardRootGrain
                     await CopyBatch.SendAsync(rows, int.MaxValue, MergeAsync);
                 RecordBulkRelocation(rows.Count, LatticeMetrics.BulkRelocationReplacedRoot);
             }
+
+            // If it has divided since it was found, the rest of its rows are on a new leaf.
+            if (await NextOfReplacedLeafAsync(leafId) is { } next && !leafIds.Contains(next))
+                leafIds.Insert(i + 1, next);
         }
 
         // One write says that the rows have moved and which leaves are to be cleared. No leaf is cleared before it: whoever
         // finds the note reads them again.
+        var links = DropLinksOfReplacedRoot(leafIds);
         List<GrainId> owed = [.. leafIds.Except(state.State.PendingLeafClears)];
         state.State.ReplacedRoot = null;
         state.State.PendingLeafClears.AddRange(owed);
@@ -595,9 +611,11 @@ internal sealed partial class ShardRootGrain
         {
             state.State.ReplacedRoot = replaced;
             state.State.PendingLeafClears.RemoveAll(owed.Contains);
+            state.State.PendingChildLinks.AddRange(links);
             throw;
         }
 
+        _donorsBesideReplacedRoot = null;
         foreach (var leafId in leafIds)
             await TryClearPendingLeafAsync(leafId, "replaced bulk-load root");
 
@@ -721,17 +739,15 @@ internal sealed partial class ShardRootGrain
     /// <summary>
     /// The leaves of the tree rooted at <paramref name="root"/>, the root a bulk
     /// load replaced: the root itself when it is a leaf, otherwise its leftmost
-    /// leaf and every leaf on the chain to its right. That chain is not linked to
+    /// leaf, and every leaf on the chain to its right. A root that is a leaf has one if it
+    /// has divided since. That chain is not linked to
     /// the loaded leaves, which the load chains among themselves.
     /// </summary>
     private async Task<List<GrainId>> CollectReplacedLeavesAsync(GrainId root, bool rootIsLeaf)
     {
-        if (rootIsLeaf)
-            return [root];
-
         var nodeId = root;
-        GrainId leftmost;
-        while (true)
+        var leftmost = root;
+        while (!rootIsLeaf)
         {
             var routing = await grainFactory.GetGrain<IBPlusInternalGrain>(nodeId).GetRoutingTableAsync();
             if (routing.ChildIds is not { Length: > 0 })
@@ -750,18 +766,23 @@ internal sealed partial class ShardRootGrain
         while (next is { } id && leaves.Count < MaxReplacedRootLeaves)
         {
             leaves.Add(id);
-            try
-            {
-                next = await grainFactory.GetGrain<IBPlusLeafGrain>(id).GetNextSiblingAsync();
-            }
-            catch (LeafStateRowLostException)
-            {
-                // Nobody knows any more what came after it.
-                break;
-            }
+            next = await NextOfReplacedLeafAsync(id);
         }
 
         return leaves;
+    }
+
+    private async Task<GrainId?> NextOfReplacedLeafAsync(GrainId leafId)
+    {
+        try
+        {
+            return await grainFactory.GetGrain<IBPlusLeafGrain>(leafId).GetNextSiblingAsync();
+        }
+        catch (LeafStateRowLostException)
+        {
+            // Nobody knows any more what came after it.
+            return null;
+        }
     }
 
     /// <summary>

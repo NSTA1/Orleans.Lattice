@@ -130,6 +130,82 @@ internal sealed partial class ShardRootGrain
         }
     }
 
+    /// <summary>The leaf that made each link which is owed while a replaced root is noted, as far as this activation was told.</summary>
+    private Dictionary<PendingChildLink, GrainId>? _donorsBesideReplacedRoot;
+
+    private void NoteDonorBesideReplacedRoot(PendingChildLink link, GrainId? donor)
+    {
+        if (state.State.ReplacedRoot is not null && donor is { } leaf)
+            (_donorsBesideReplacedRoot ??= new(ReferenceEqualityComparer.Instance))[link] = leaf;
+    }
+
+    /// <summary>
+    /// Whether the new leaf that <paramref name="item"/> reports is not linked now, because it may not be the loaded tree's.
+    /// Call under the link gate.
+    /// <para>
+    /// A leaf of the replaced root still has its old range. Once it is awake it takes in what the log holds of the loaded keys, is
+    /// far too full and divides. Linked into the loaded tree, its new leaf would get later writes of that range: a read by
+    /// key would find them, and no scan. It is not forbidden to divide, since a leaf that is far too full may only then be
+    /// able to store its snapshot, and it can be on a silo of v10.6.0.
+    /// </para>
+    /// <para>
+    /// So a new leaf is linked only if the tree leads to the leaf that made it. Any other link stays owed until the rows have
+    /// moved, and then it is known which leaves were the old root's (<see cref="DropLinksOfReplacedRoot"/>).
+    /// </para>
+    /// </summary>
+    private async Task<bool> IsLeftToTheReplacedRootAsync(LinkWork item)
+    {
+        if (item.Height != 0 || !item.Split.ChildIsLeaf)
+            return false;
+        if (state.State.ReplacedRoot is null)
+        {
+            // Its rows had been read when it divided, and it is about to be cleared.
+            if (item.Split.Donor is not { } cleared || !state.State.PendingLeafClears.Contains(cleared))
+                return false;
+            state.State.PendingLeafClears.Add(item.Split.NewSiblingId);
+            await ClearPendingChildLinkAsync(item.Intent);
+            return true;
+        }
+
+        var owner = RootIsLeafTyped ? state.State.RootNodeId : await FindLeafForLinkAsync(item.Split.PromotedKey);
+        if (owner is not null && (owner == item.Split.Donor || owner == item.Split.NewSiblingId))
+            return false;
+        if (item.Intent is { } link)
+        {
+            _inFlightChildLinks.Remove(link);
+            NoteDonorBesideReplacedRoot(link, item.Split.Donor);
+        }
+
+        return true;
+    }
+
+    private async Task<GrainId> FindLeafForLinkAsync(string key)
+    {
+        var path = await DescendForLinkAsync(key);
+        return (await ResolveInternalGrain(path[^1]).GetRoutingTableAsync()).Route(key).ChildId;
+    }
+
+    /// <summary>
+    /// Takes out the owed links to leaves that <paramref name="oldLeaves"/> made, and adds those leaves. Returns the links, in case
+    /// the write fails that stores this.
+    /// </summary>
+    private List<PendingChildLink> DropLinksOfReplacedRoot(List<GrainId> oldLeaves)
+    {
+        List<PendingChildLink> dropped = [];
+        while (state.State.PendingChildLinks.Find(IsOld) is { } link)
+        {
+            state.State.PendingChildLinks.Remove(link);
+            dropped.Add(link);
+            if (!oldLeaves.Contains(link.ChildId))
+                oldLeaves.Add(link.ChildId);
+        }
+
+        return dropped;
+
+        bool IsOld(PendingChildLink link) => link.ChildIsLeaf
+            && (oldLeaves.Contains(link.ChildId) || (_donorsBesideReplacedRoot?.TryGetValue(link, out var donor) == true && oldLeaves.Contains(donor)));
+    }
+
     private LatticeSaturatedException CreateReplacedRootRefusal(ReplacedRoot owed) => new(
         $"Shard {MyShardIndex} of tree '{TreeId}' has not moved the rows yet that a batch write stored on root {owed.RootId} before a bulk load replaced it. "
         + "Refusing the request before it applied anything, because it could miss one of them. Retry with backoff.",
