@@ -983,7 +983,7 @@ internal sealed class LatticeSnapshotProvider(
                         IsTombstone = isTombstone,
                         ExpiresAtTicks = record.ExpiresAtTicks,
                         Delta = record.Delta,
-                        Mode = record.ChangeKind,
+                        Mode = record.Mode,
                     };
                 }
 

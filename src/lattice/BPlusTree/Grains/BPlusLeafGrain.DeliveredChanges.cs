@@ -27,7 +27,9 @@ internal sealed partial class BPlusLeafGrain
         {
             if (more is null)
                 return this;
-            foreach (var (key, change) in ByKey ?? more)
+            if (ByKey is null)
+                return new(more);
+            foreach (var (key, change) in ByKey)
                 more[key] = change;
             return new(more);
         }

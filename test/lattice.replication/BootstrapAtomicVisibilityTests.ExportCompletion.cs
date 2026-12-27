@@ -85,6 +85,39 @@ public partial class BootstrapAtomicVisibilityTests
     }
 
     [Test]
+    public async Task A_batch_open_at_the_export_adds_its_change_on_the_receiver_when_the_tree_declares_no_kind()
+    {
+        // The change of an open batch says itself that it is for a counter (issue #7094). Stored as a plain value it
+        // would lose to what the receiver has counted since the export. Such a tree takes changes in batches only.
+        var suffix = Guid.NewGuid().ToString("N");
+        var (sourceTree, receiverTree) = ($"snap-kind-src-{suffix}", $"snap-kind-rcv-{suffix}");
+        var source = _cluster.Client.GetGrain<ILattice>(sourceTree);
+        await AddAsync(sourceTree, "before", 8);
+        var staged = await source.GCounter("n").StageIncrementAsync("batch", 2);
+        var batch = Guid.NewGuid();
+        await _cluster.Client.GetGrain<IReplicationApplyGrain>(sourceTree).ApplyPreparedSetAsync(
+            "n", staged.Value, Hlc(DateTime.UtcNow.Ticks), ClusterId, sourceVectorClock: null, expiresAtTicks: 0,
+            batch, atomicBatchSize: 1, atomicBatchIndex: 0, staged.Delta, staged.Mode);
+
+        var entries = await ExportAsync(sourceTree);
+        Assert.That(entries.Count(entry => entry.IsPrepared && entry.TransactionId == batch), Is.EqualTo(1), "precondition: the batch is open");
+        await ImportAsync(entries, receiverTree);
+        var receiver = _cluster.Client.GetGrain<ILattice>(receiverTree);
+        await AddAsync(receiverTree, "since", 4);
+        await _cluster.Client.GetGrain<IReplicationApplyGrain>(receiverTree).ApplyTxTerminalAsync(
+            batch, committed: true, LatticeSharding.GetShardIndex("n", LatticeConstants.DefaultShardCount), Hlc(DateTime.UtcNow.Ticks), PreCutOrigin);
+
+        Assert.That(await receiver.GCounter("n").ValueAsync(), Is.EqualTo(14));
+
+        async Task AddAsync(string tree, string by, long amount)
+        {
+            var change = await _cluster.Client.GetGrain<ILattice>(tree).GCounter("n").StageIncrementAsync(by, amount);
+            Assert.That(await _cluster.Client.BeginAtomicWrite($"{by}-{suffix}").ForTree(tree).Set(change).CommitAsync(),
+                Is.EqualTo(CrossTreeAtomicWriteOutcome.Committed));
+        }
+    }
+
+    [Test]
     public async Task Export_never_ships_part_of_a_saga_that_decides_after_the_prepared_pass_so_the_receiver_never_serves_it_split()
     {
         // A saga absent from snap0 stages its prepares after the prepared pass

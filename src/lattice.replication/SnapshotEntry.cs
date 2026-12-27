@@ -175,8 +175,9 @@ public readonly record struct SnapshotEntry
     [Id(10)] public byte[]? Delta { get; init; }
 
     /// <summary>
-    /// The merge mode of the prepared mutation's tree. Mirrors
-    /// <c>WalRecord.Mode</c>.
+    /// The merge mode of the prepared mutation's tree, or in a tree that
+    /// declares none the kind of value its <see cref="Delta"/> is for. A
+    /// receiver of v10.6.0 reads neither: it goes by its own tree's mode.
     /// <see cref="Orleans.Lattice.LatticeMergeMode.LwwRegister"/> (the
     /// default, and the decode value for legacy senders) keeps the entry
     /// on the unchanged LWW path; any CRDT mode pairs with
