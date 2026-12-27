@@ -1999,6 +1999,7 @@ internal sealed partial class BPlusLeafGrain
             var deletesUnderRows = CaptureDeletesUnderRows();
             var rowsOfOtherShards = CaptureRowsOfOtherShards();
             var copiesUnderRows = CaptureCopiesUnderRows();
+            var unplacedChanges = CaptureUnplacedChanges();
             var carriedPreparesUpTo = CaptureCarriedPreparesUpTo();
             var batchesOpenElsewhere = CaptureBatchesOpenElsewhere();
             var stampsOfBatches = StampsOf(batchesOpenElsewhere);
@@ -2183,6 +2184,7 @@ internal sealed partial class BPlusLeafGrain
                 DeletesUnknownUpTo = deletesUnknownUpTo,
                 RowsOfOtherShards = rowsOfOtherShards,
                 CopiesUnderRows = copiesUnderRows,
+                UnplacedChanges = unplacedChanges,
                 CarriedPreparesUpTo = carriedPreparesUpTo,
                 BatchesOpenElsewhere = batchesOpenElsewhere,
                 StampsOfBatchesOpenElsewhere = stampsOfBatches,
@@ -4802,6 +4804,7 @@ internal sealed partial class BPlusLeafGrain
         AdoptDeletesUnderRows(blob);
         AdoptClock(blob, newestStamp);
         _copiesUnderRows = blob.CopiesUnderRows is { Count: > 0 } copies ? new(copies) : null;
+        _unplacedChanges = blob.UnplacedChanges is { Count: > 0 } unplaced ? new(unplaced, StringComparer.Ordinal) : null;
         _rowsOfOtherShards = blob.RowsOfOtherShards is { } others ? [.. others] : null;
         for (var p = 0; p < (blob.CarriedPreparesUpTo?.Length ?? 0); p++)
             RaiseCarriedPreparesUpTo(p, blob.CarriedPreparesUpTo![p]);

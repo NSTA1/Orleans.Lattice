@@ -173,6 +173,8 @@ public partial class BPlusLeafGrainTests
 
         var rows = it.Leaf.Writer!.Appended.Where(static record => record.IsRowLeftByCommit).ToList();
 
+        Assert.That(it.Leaf.Writer!.Appended.Where(static record => record.Delta is not null).Select(static record => record.IsRowLeftByCommit),
+            Is.All.False, "a change goes to other regions");
         Assert.That(rows, Has.Count.EqualTo(preparedFirst && !it.IsPlain ? 1 : 0));
         Assert.That(rows.Select(row => (row.Key, it.Decode(row.Value!), row.Category)), Is.All.EqualTo((it.Key, 3, MutationCategory.Maintenance)));
     }

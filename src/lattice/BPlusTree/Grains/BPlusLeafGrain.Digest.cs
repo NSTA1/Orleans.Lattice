@@ -124,6 +124,8 @@ internal sealed partial class BPlusLeafGrain
             {
                 var mergedNoDigest = LwwValue<byte[]>.Merge(existingNoDigest, incoming);
                 StoreMergedRow(key, mergedNoDigest, incoming);
+                if (mergedNoDigest.Timestamp != existingNoDigest.Timestamp || mergedNoDigest.IsTombstone != existingNoDigest.IsTombstone)
+                    ForgetLateChange(key, mergedNoDigest.IsTombstone);
                 BumpDeliverySequenceFor(key);
                 return mergedNoDigest;
             }
@@ -137,6 +139,8 @@ internal sealed partial class BPlusLeafGrain
         {
             var merged = LwwValue<byte[]>.Merge(existing, incoming);
             StoreMergedRow(key, merged, incoming);
+            if (merged.Timestamp != existing.Timestamp || merged.IsTombstone != existing.IsTombstone)
+                ForgetLateChange(key, merged.IsTombstone);
             // No-op merges (incoming dominated by existing) leave the
             // entry's contribution bytes unchanged; the equality check
             // inside UpdateProjectionHash skips both XORs and avoids
@@ -178,6 +182,7 @@ internal sealed partial class BPlusLeafGrain
     {
         _rowsOfOtherShards?.Remove(key);
         _copiesUnderRows?.Remove(key);
+        ForgetLateChange(key, isDeleted: true);
         if (!Cache.TryGetRow(key, out var existing))
         {
             return false;

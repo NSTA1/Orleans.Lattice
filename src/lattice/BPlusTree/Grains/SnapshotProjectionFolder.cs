@@ -144,8 +144,10 @@ internal sealed class SnapshotProjectionFolder(
 
     private void NoteCopyUnder(string key)
     {
-        if (GetMode(key) is null && _entries.TryGetValue(key, out var row) && !row.IsTombstone)
-            _copiesUnderRows[key] = row.Timestamp;
+        if (GetMode(key) is not null || !_entries.TryGetValue(key, out var row) || row.IsTombstone)
+            return;
+        _copiesUnderRows[key] = row.Timestamp;
+        NoteUnplacedChange(key, row.Timestamp);
     }
 
     private void NoteCopyUnder(string key, HybridLogicalClock stamp)
@@ -157,6 +159,90 @@ internal sealed class SnapshotProjectionFolder(
     private bool IsOlderThanCopyUnder(in LatticeMutation copy) =>
         copy is { JoinedAs: LatticeMergeMode.LwwRegister, KnowsDeletes: false } && _copiesUnderRows.TryGetValue(copy.Key, out var newest) && copy.Timestamp < newest
         && GetMode(copy.Key) is not null && _entries.TryGetValue(copy.Key, out var row) && !row.IsTombstone;
+
+    // As on the live leaf (issue #7082, see BPlusLeafGrain.LateChanges).
+    private readonly Dictionary<string, (HybridLogicalClock Delete, LwwValue<byte[]> Row, LatticeMergeMode? Kind)> _rowsBeforeLateChanges = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, HybridLogicalClock> _unplacedChanges = new(StringComparer.Ordinal);
+
+    /// <summary>Whether a delete is old enough for its tombstones to have been cleaned up. Not needed by a fold that reads the log from its start.</summary>
+    public Func<HybridLogicalClock, bool>? MayHaveBeenCleanedUp { get; init; }
+
+    /// <summary>What the leaf did not know of the seeded rows. Call after the last <see cref="SeedRow"/>.</summary>
+    public void SeedUnplacedChanges(Dictionary<string, HybridLogicalClock>? changes)
+    {
+        foreach (var (key, stamp) in changes ?? [])
+            NoteUnplacedChange(key, stamp);
+    }
+
+    private void NoteUnplacedChange(string key, HybridLogicalClock stamp)
+    {
+        if (!_unplacedChanges.TryGetValue(key, out var held) || held < stamp)
+            _unplacedChanges[key] = stamp;
+    }
+
+    private void AddChange(in LatticeMutation change)
+    {
+        var key = change.Key;
+        var before = _entries.GetValueOrDefault(key);
+        var kind = GetMode(key);
+        var earlier = _rowsBeforeLateChanges.TryGetValue(key, out var noted) ? noted : ((HybridLogicalClock Delete, LwwValue<byte[]> Row, LatticeMergeMode? Kind)?)null;
+        MergeIntoEntries(key, BuildFoldedCrdtSet(change));
+        RecordMode(key, change.Mode);
+
+        var isOthers = LatticeRowOrigin.FromRecord(change.OriginClusterId, _localOrigin) is not null || IsOtherShards(change);
+        if (isOthers || !BPlusLeafGrain.SaysWhatWasDeleted(change))
+            NoteUnplacedChange(key, change.Timestamp);
+        if (!isOthers && _deletesUnderRows.TryGetValue(key, out var delete) && !(change.BuildsOnDelete >= delete) && !HoldsUntoldCopy(key, before))
+            _rowsBeforeLateChanges[key] = earlier?.Delete == delete ? earlier.Value : (delete, before, kind);
+    }
+
+    private bool IsNewerCrdtRow(string key, HybridLogicalClock delete, out LwwValue<byte[]> row) =>
+        _entries.TryGetValue(key, out row) && !row.IsTombstone && row.Timestamp >= delete && GetMode(key) is not null;
+
+    private bool HidesLateChange(string key, HybridLogicalClock delete) =>
+        !(_deletesUnderRows.TryGetValue(key, out var known) && known >= delete) && IsNewerCrdtRow(key, delete, out var row)
+        && string.IsNullOrEmpty(row.OriginClusterId) && !row.IsMigrated && !_copiedRows.Contains(key) && !HoldsUntoldCopy(key, row) && !_rowsOfOtherShards.Contains(key)
+        && !(_unplacedChanges.TryGetValue(key, out var unplaced) && unplaced >= delete);
+
+    private bool HidesLateChangeInAnyOrder(string key, HybridLogicalClock delete) =>
+        HidesLateChange(key, delete) && MayHaveBeenCleanedUp?.Invoke(delete) != true;
+
+    private void RemoveRow(string key)
+    {
+        _entries.Remove(key);
+        _modes.Remove(key);
+        _rowsBeforeLateChanges.Remove(key);
+        _unplacedChanges.Remove(key);
+    }
+
+    private void StoreDelete(in LatticeMutation delete, string key, in LwwValue<byte[]> tombstone)
+    {
+        var isSingle = delete.EndExclusiveKey is null;
+        var isOwn = BPlusLeafGrain.IsOwnDeleteWithScope(delete) && string.IsNullOrEmpty(tombstone.OriginClusterId) && !IsOtherShards(delete);
+        if (isOwn && isSingle && _rowsBeforeLateChanges.TryGetValue(key, out var before) && before.Delete == delete.Timestamp)
+        {
+            RemoveRow(key);
+            _entries[key] = before.Row.Timestamp == default ? tombstone : before.Row;
+            if (before.Kind is { } kind && before.Row is { IsTombstone: false } && before.Row.Timestamp != default)
+                RecordMode(key, kind);
+            return;
+        }
+
+        if (isOwn && (isSingle ? HidesLateChange(key, delete.Timestamp) : HidesLateChangeInAnyOrder(key, delete.Timestamp)))
+        {
+            RemoveRow(key);
+        }
+        else if (IsNewerCrdtRow(key, delete.Timestamp, out var row) && row.Timestamp > delete.Timestamp)
+        {
+            // The row stays, and what kind of value it is.
+            if (isOwn && row.Timestamp > _deletesUnknownUpTo && !(_deletesUnderRows.TryGetValue(key, out var known) && known >= delete.Timestamp))
+                _deletesUnderRows[key] = delete.Timestamp;
+            return;
+        }
+
+        MergeIntoEntries(key, tombstone);
+        _modes.Remove(key);
+    }
 
     /// <summary>The seeded rows the leaf had only from another shard's records.</summary>
     public void SeedRowsOfOtherShards(string[]? keys) => _rowsOfOtherShards.UnionWith(keys ?? []);
@@ -257,14 +343,15 @@ internal sealed class SnapshotProjectionFolder(
                 else if (mutation.Mode != LatticeMergeMode.LwwRegister && mutation.Delta is not null)
                 {
                     DropWhatWasDeletedUnder(mutation);
-                    MergeIntoEntries(mutation.Key, BuildFoldedCrdtSet(mutation));
-                    RecordMode(mutation.Key, mutation.Mode);
+                    AddChange(mutation);
                 }
                 else if ((mutation.JoinedAs is LatticeMergeMode.LwwRegister ? GetMode(mutation.Key) : mutation.JoinedAs) is { } joinedAs)
                 {
                     DropWhatWasDeletedUnder(mutation);
                     var isJoined = TryBuildJoined(mutation, joinedAs, out var copied);
                     MergeIntoEntries(mutation.Key, copied);
+                    if (!BPlusLeafGrain.SaysWhatWasDeleted(mutation))
+                        NoteUnplacedChange(mutation.Key, mutation.Timestamp);
                     if (isJoined)
                         RecordMode(mutation.Key, joinedAs);
                     else if (ReferenceEquals(_entries[mutation.Key].Value, copied.Value))
@@ -281,8 +368,7 @@ internal sealed class SnapshotProjectionFolder(
                     AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: true), stampedHere: mutation.PrepareStampOriginal && !mutation.IsMigrated);
                 else if (mutation.DeleteScope?.Covers(mutation, mutation.Key) != false)
                 {
-                    MergeIntoEntries(mutation.Key, BuildLww(mutation, isTombstone: true));
-                    _modes.Remove(mutation.Key);
+                    StoreDelete(mutation, mutation.Key, BuildLww(mutation, isTombstone: true));
                     CancelPreparesSettledBefore(mutation);
                 }
                 break;
@@ -372,7 +458,12 @@ internal sealed class SnapshotProjectionFolder(
         var hasRow = _entries.TryGetValue(change.Key, out var row);
         if (change.BuildsOnDelete is { } delete)
         {
-            if (hasRow && (row.Timestamp < delete || (!row.IsTombstone && row.Timestamp == delete && GetMode(change.Key) is not null
+            if (!change.IsMerge && !IsOtherShards(change) && HidesLateChangeInAnyOrder(change.Key, delete))
+            {
+                RemoveRow(change.Key);
+                _entries[change.Key] = LwwValue<byte[]>.Tombstone(delete);
+            }
+            else if (hasRow && (row.Timestamp < delete || (!row.IsTombstone && row.Timestamp == delete && GetMode(change.Key) is not null
                 && !HoldsUntoldCopy(change.Key, row) && !(_deletesUnderRows.TryGetValue(change.Key, out var own) && own == delete))))
                 MergeIntoEntries(change.Key, LwwValue<byte[]>.Tombstone(BPlusLeafGrain.StampToDropAt(change, delete, row)) with { IsMigrated = row.IsMigrated });
         }
@@ -446,7 +537,15 @@ internal sealed class SnapshotProjectionFolder(
     {
         if (_entries.TryGetValue(key, out var existing))
         {
-            _entries[key] = LwwValue<byte[]>.Merge(existing, incoming);
+            var merged = LwwValue<byte[]>.Merge(existing, incoming);
+            if (merged.Timestamp != existing.Timestamp || merged.IsTombstone != existing.IsTombstone)
+            {
+                _rowsBeforeLateChanges.Remove(key);
+                if (merged.IsTombstone)
+                    _unplacedChanges.Remove(key);
+            }
+
+            _entries[key] = merged;
         }
         else
         {
@@ -557,8 +656,7 @@ internal sealed class SnapshotProjectionFolder(
 
         foreach (var key in toRewrite)
         {
-            MergeIntoEntries(key, tombstone);
-            _modes.Remove(key);
+            StoreDelete(mutation, key, tombstone);
         }
     }
 
@@ -840,8 +938,9 @@ internal sealed class SnapshotProjectionFolder(
         if (!existing.IsTombstone && !existing.IsExpired(nowTicks)
             && (existing.Timestamp == mutation.Timestamp || !(existing.IsMigrated || _copiedRows.Contains(mutation.Key) || _modes.ContainsKey(mutation.Key))))
             return;
-        _entries.Remove(mutation.Key);
-        _modes.Remove(mutation.Key);
+        RemoveRow(mutation.Key);
+        if (!IsOtherShards(mutation))
+            NoteUnplacedChange(mutation.Key, mutation.Timestamp);
         // As on the live leaf: a batch's value that is applied later has to meet a tombstone.
         foreach (var (txId, prepared) in _pendingTx)
         {

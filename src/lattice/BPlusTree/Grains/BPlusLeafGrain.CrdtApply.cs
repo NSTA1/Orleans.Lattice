@@ -502,7 +502,7 @@ internal sealed partial class BPlusLeafGrain
                     key,
                     mode,
                     postMergeEntry,
-                    deltaBytes) with { BuildsOnDelete = buildsOnDelete };
+                    deltaBytes) with { BuildsOnDelete = buildsOnDelete, KnowsDeletes = true };
                 if (batch is null)
                 {
                     crdtOffset = await AppendRoutedAsync(writer, record, routing);
@@ -580,7 +580,7 @@ internal sealed partial class BPlusLeafGrain
                     key,
                     mode,
                     postMergeEntry,
-                    deltaBytes) with { BuildsOnDelete = buildsOnDelete };
+                    deltaBytes) with { BuildsOnDelete = buildsOnDelete, KnowsDeletes = true };
                 if (batch is null)
                 {
                     crdtOffset = await AppendRoutedAsync(writer, record, routing);
@@ -1081,6 +1081,7 @@ internal sealed partial class BPlusLeafGrain
         object typedState,
         long serializedLength)
     {
+        ForgetLateChange(key, isDeleted: false);
         Cache.StoreDeferredRow(
             key,
             in metadataRow,

@@ -30,11 +30,10 @@ public partial class BPlusLeafGrainTests
     private static readonly string[] WholeRowDeclaredSteps = ["a adds", "m adds", "z adds", "a batch adds", LandsLate, LandsNewer];
 
     /// <summary>
-    /// An increase stamped above a delete that is made later brings back what the delete removed, and one above a plain
-    /// value that is stored later hides it, with a division or without (issue #7082).
+    /// An increase stamped above a plain value that is stored later hides it, with a division or without. A delete that is
+    /// made later removes what it has to all the same (issue #7082).
     /// </summary>
-    private static bool IsStampedAboveALaterWrite(string[] story) =>
-        story.Contains(LandsNewer) && story.Any(s => s is "a batch stores" || s.StartsWith("deleted", StringComparison.Ordinal));
+    private static bool IsStampedAboveALaterWrite(string[] story) => story.Contains(LandsNewer) && story.Contains("a batch stores");
 
     /// <summary>Every order of three steps, with the old leaf's read position after each of them.</summary>
     [Test]
@@ -135,7 +134,7 @@ public partial class BPlusLeafGrainTests
                         log.GrowTo(Math.Max(1, log.NewestOffset + 1), _ => new()
                         {
                             TreeId = MaterialiserTreeId, Kind = MutationKind.Set, Key = WholeRowKey, Mode = LatticeMergeMode.GCounter,
-                            Delta = GCounterDeltaBytes("x", total),
+                            Delta = GCounterDeltaBytes("x", total), KnowsDeletes = true,
                             Timestamp = step == LandsLate ? older with { Counter = older.Counter + (int)amount }
                                 : older with { WallClockTicks = older.WallClockTicks + TimeSpan.TicksPerMinute + amount },
                         });

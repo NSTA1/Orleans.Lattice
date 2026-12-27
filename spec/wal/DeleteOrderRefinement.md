@@ -59,6 +59,10 @@ stands behind it. An opening from a snapshot that knows the delete reads the lat
 at the delete's record. For a range delete it cannot, because that stands in another partition: there the late
 change can count although it had landed first. The amount that was deleted does not come back in any case.
 
+If a delete leaves a newer row alone when it is read, the leaf notes it under the row, so that the next change names it. For
+a row of an old snapshot it does so once it has read the whole log, since a newer delete can still follow.
+Otherwise that change, which is confirmed, would look like a late one to the opening after.
+
 A delete that finds no counter while such a change has already landed leaves no word of it in the log, and the next
 opening shows the change, although its caller may have had the answer first (#7166). The property allows that. It takes
 two activations of one leaf at the same time. If the leaf still had older amounts, the delete has a record, and takes the
@@ -138,7 +142,7 @@ with the new leaf's birth.
 | `CopyPrepare(i)` | A shard split hands the undecided batch to the new shard, which logs its prepare a second time. The old shard's leaf reads both when it opens. | The new shard's record of the prepare, and `BPlusLeafGrain.AddPreparedMutation`. | Yes: `BPlusLeafGrainTests.What_a_delete_removed_stays_removed_when_the_log_also_holds_the_prepare_another_shard_got`. |
 | `Decide(i)` | The batch is decided, and its end is on its way to the leaf. A read shows its value already. | The mark in the batch's registry, which a read asks (`BPlusLeafGrain.ApplyTxTerminalAsync` comes later). | Yes: `BPlusLeafGrainTests.A_delete_removes_what_a_batch_had_committed_before_its_end_arrived`. |
 | `Commit(i)` | The batch's end arrives. Its change waits for a delete of its key and is added; its plain value keeps its stamp. Above a delete its prepare does not name, the row it leaves is logged. | `BPlusLeafGrain.AwaitDeletesUnderCommitAsync`, `BPlusLeafGrain.FoldPreparedCrdtDelta` and `BPlusLeafGrain.LogRowsLeftByCommitsAsync`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left`, `BPlusLeafGrainTests.A_commit_logs_its_row_only_above_a_delete_its_prepare_does_not_name` and `BPlusLeafGrainTests.A_change_that_lands_after_a_batch_of_changes_counts_beside_it`. |
-| `Reopen` | The leaf stops at any moment, and opens from its log. | `BPlusLeafGrain.ReplayWalSinceCheckpointAsync`, with `BPlusLeafGrain.ApplySet`, `BPlusLeafGrain.ApplyDeleteRange`, `BPlusLeafGrain.DropWhatWasDeletedUnder` and `BPlusLeafGrain.CancelPreparesSettledBefore`. For commits applied early `BPlusLeafGrain.WaitsForDeleteItDoesNotName` and `BPlusLeafGrain.NoteStampsBeforeEarlyCommit`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left`, `BPlusLeafGrainTests.Two_changes_count_in_either_order_in_the_log` and `BPlusLeafGrainTests.A_batch_that_commits_while_a_range_delete_is_being_logged_opens_with_its_change_alone`. |
+| `Reopen` | The leaf stops at any moment, and opens from its log. | `BPlusLeafGrain.ReplayWalSinceCheckpointAsync`, with `BPlusLeafGrain.ApplySet`, `BPlusLeafGrain.ApplyDeleteRange`, `BPlusLeafGrain.DropWhatWasDeletedUnder` and `BPlusLeafGrain.CancelPreparesSettledBefore`. For late changes `BPlusLeafGrain.StoreReplayedDelete`, `BPlusLeafGrain.HidesLateChange` and `BPlusLeafGrain.NoteLateChange`, and `SnapshotProjectionFolder.StoreDelete` in an online snapshot. For commits applied early `BPlusLeafGrain.WaitsForDeleteItDoesNotName` and `BPlusLeafGrain.NoteStampsBeforeEarlyCommit`. | Yes: `BPlusLeafGrainTests.A_leaf_opens_again_with_exactly_what_a_delete_and_a_batch_left`, `BPlusLeafGrainTests.Two_changes_count_in_either_order_in_the_log` and `BPlusLeafGrainTests.A_batch_that_commits_while_a_range_delete_is_being_logged_opens_with_its_change_alone`. |
 | `StoreLateRecord(i)` | A change that was still being logged when the leaf opened on another silo lands in the log, with a stamp the leaf does not know. | An append of the activation before, which the WAL shard takes until the new one has claimed the partition (`IWalShardGrain.ClaimAppendEpochAsync`). | Yes: `BPlusLeafGrainTests.A_deleted_amount_stays_deleted_beside_a_late_increase_of_a_silo_whose_clock_was_ahead`. |
 | `Snapshot(keyed, ranged, settled)` | A snapshot is stored. Its claim may lag. | `BPlusLeafGrain.CaptureSnapshotCoreAsync`, with `BPlusLeafGrain.CaptureDeletesUnderRows` and `BPlusLeafGrain.CaptureSettledChanges`. | Yes: `BPlusLeafGrainTests.A_deleted_change_stays_deleted_when_the_snapshot_claims_less_than_it_holds`, `BPlusLeafGrainTests.A_deleted_change_of_a_batch_stays_deleted_when_only_the_deletes_partition_was_passed` and `BPlusLeafGrainTests.A_write_with_a_stamp_from_before_a_range_delete_reads_the_same_after_an_opening`. |
 | `Reread(i)` | The running leaf reads a record again that its rows have absorbed. | `BPlusLeafGrain.DriveStarvedCheckpointAsync`, with `BPlusLeafGrain.WasDeletedSince`. | Yes: `BPlusLeafGrainTests.A_deleted_change_a_running_leaf_reads_again_stays_deleted`. |
@@ -225,6 +229,21 @@ with the new leaf's birth.
   [`DivisionTransfer`](../bplustree/DivisionTransferRefinement.md) has that rule, and its
   `OnlyTheFirstChangeNames` shows why.
   Production symbols: `BPlusLeafGrain.DeleteUnder`.
+- **Changes that do not say what they know.** In the model every confirmed change names the delete it was made on, so one
+  that does not is late (#7082). In production some confirmed changes do not: those of v10.6.0, those from another region
+  or shard, one on a key whose tombstone was cleaned up, and a plain value that a counter goes on from. For a range delete,
+  or one that a later change names, the
+  order in the log does not tell on which side they were. The leaf notes them, and such a delete leaves the row alone, as
+  before: the change counts, and a deleted amount can come back beside it. A snapshot takes the notes along
+  (`LeafSnapshotBlob.UnplacedChanges`). It is the same with a range delete that the leaf reads only after the grace period for
+  tombstones, and with a delete of v10.6.0 or from another region, neither of which tells what it left alone. A row that
+  a division hands over goes by its stamp, too. In the test with the plain value the deleted amount can come back in any case (#7169). Pinned by
+  `BPlusLeafGrainTests.An_increase_that_can_have_come_after_the_delete_is_not_taken_for_a_late_one`,
+  `BPlusLeafGrainTests.A_plain_value_that_a_counter_goes_on_from_is_not_taken_for_a_late_increase`,
+  `BPlusLeafGrainTests.A_snapshot_in_the_middle_of_an_opening_says_which_increases_can_have_come_after_a_delete` and
+  `BPlusLeafGrainTests.What_this_shard_acknowledged_stays_beside_an_older_delete_of_another_shard`.
+  Production symbols: `BPlusLeafGrain.NoteUnplacedChange`, `BPlusLeafGrain.CaptureUnplacedChanges`, `LeafSnapshotBlob.UnplacedChanges`, `WalRecord.KnowsDeletes`,
+  `BPlusLeafGrain.MayHaveBeenCleanedUp`.
 - **A write ends within two minutes.** The model forgets a delete only when no older write is under
   way. Production forgets it after two minutes, well past the time an append may take.
   Production symbols: `BPlusLeafGrain.RememberDelete`.

@@ -1,10 +1,12 @@
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using NSubstitute;
 using Orleans.Lattice.Primitives;
 using Orleans.Lattice.Replication;
 using Orleans.Lattice.Replication.Grains;
+using Orleans.Serialization;
 
 namespace Orleans.Lattice.Replication.Tests;
 
@@ -432,6 +434,37 @@ public partial class ChangeFeedTests
         var entries = await CollectAsync(feed.Subscribe(Tree, HybridLogicalClock.Zero));
 
         Assert.That(entries.Select(e => e.Key), Is.EqualTo(new[] { "before", "after" }));
+    }
+
+    /// <summary>
+    /// A change of a counter and a row that a commit has left both say that they know their deletes (issue #7082). Only the
+    /// change has a delta. Without it the change would never reach another region.
+    /// </summary>
+    [Test]
+    public async Task Subscribe_tells_a_change_of_a_counter_from_a_row_that_a_commit_has_left()
+    {
+        WalRecord Change(string key, int at) => WalRecordBuilder.ForCrdtDelta(
+            Tree, 0, key, LatticeMergeMode.GCounter, LwwValue<byte[]>.Create([1], Hlc(at)) with { OriginClusterId = LocalCluster }, [2]) with { KnowsDeletes = true };
+        WalRecord[] logged =
+        [
+            Change("change", 1),
+            Change("staged", 2) with { IsPrepared = true, TransactionId = Guid.NewGuid(), StagedAs = LatticeMergeMode.GCounter },
+            Entry("row", Hlc(3)) with { KnowsDeletes = true, JoinedAs = LatticeMergeMode.GCounter },
+        ];
+        using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
+        var encoder = new OrleansBinaryWalRecordEncoder(services.GetRequiredService<Serializer<WalRecord>>());
+        var (feed, factory) = CreateFeed(partitions: 1);
+        var grain = Grain([.. logged.Select(record =>
+        {
+            var stored = new System.Buffers.ArrayBufferWriter<byte>();
+            encoder.Encode(record, stored);
+            return WalRecordConverter.ToWalRecord(WalRecordConverter.FromWalRecord(encoder.Decode(stored.WrittenSpan, Tree)), record.Mode, LocalCluster);
+        })]);
+        factory.GetGrain<IWalShardGrain>($"{Tree}/0").Returns(grain);
+
+        var entries = await CollectAsync(feed.Subscribe(Tree, HybridLogicalClock.Zero));
+
+        Assert.That(entries.Select(e => e.Key), Is.EqualTo(new[] { "change", "staged" }));
     }
 
     /// <summary>The feed of v10.6.0 goes by the origin alone.</summary>
