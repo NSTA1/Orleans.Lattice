@@ -24,6 +24,10 @@ depend on that order: a deleted value came back, or a confirmed delete did nothi
   is not added again once a delete has removed it (#7044, `BatchDeleteCatchUpForgetsWhatIsSettled`). Nor is one that was in the
   row another leaf gave it: the row does not name its changes, but their prepares stand below its own record
   (`BatchDeleteGivenRowIsNotPlaced`).
+- An opening applies the older ends before it has read all. The change then gets a stamp just above its own prepare and row, not
+  above the clock (`BatchDeleteEarlyEndGoesAboveTheClock`). It waits if a delete that its prepare does not name lies over it
+  (`BatchDeleteEarlyEndDoesNotWait`). The row that an older change left in the log is passed over once the batch that
+  deletes it has been applied (`BatchDeleteRemovedChangeComesBack`).
 
 The search for this module found that the logged row has to name its batch. That a given row does not name its changes was
 found by a stress run of the whole cluster, since the first version of the module had no leaf that reads while it is open.
@@ -52,7 +56,7 @@ found by a stress run of the whole cluster, since the first version of the modul
 | `Abort(b)` | The batch is aborted, and the leaf drops its prepare. | `BPlusLeafGrain.ApplyTxAbort`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_removes_what_came_before_it_and_nothing_else` and `BPlusLeafGrainTests.A_batchs_delete_on_a_new_leaf_is_not_hidden_by_an_aborted_one_before_it`. |
 | `End(b)` | The end of a confirmed batch reaches the leaf. | `BPlusLeafGrain.ApplyTxTerminalAsync`, with `BPlusLeafGrain.OpenDeleteAbove` for the note, `BPlusLeafGrain.DeleteWhatCameBefore` for a delete and `BPlusLeafGrain.NoteRowLeftByCommit` for the logged row. | Yes: `BPlusLeafGrainTests.A_batchs_delete_removes_what_came_before_it_and_nothing_else`, `BPlusLeafGrainTests.A_batchs_delete_removes_a_change_that_ended_over_an_ordinary_delete` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events`. |
 | `Save` | A snapshot is stored, with the note. | `BPlusLeafGrain.CaptureRowsBelowOpenDeletes`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_removes_a_change_that_ended_over_an_ordinary_delete`. |
-| `Open` | The leaf stops and opens from its snapshot and the log. It applies the ends in any order. | `BPlusLeafGrain.CancelChangesBeforeDecidedDeletesAsync`, `BPlusLeafGrain.OpenDeleteAboveLogged` and `BPlusLeafGrain.SelfTerminaliseResolvedPreparesAsync`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_removes_an_older_change_although_a_write_hides_it`, `BPlusLeafGrainTests.A_batchs_delete_removes_a_change_that_ended_over_an_ordinary_delete` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events`. |
+| `Open` | The leaf stops and opens from its snapshot and the log. It applies the ends in any order, and one of them before it has read all. | `BPlusLeafGrain.CancelChangesBeforeDecidedDeletesAsync`, `BPlusLeafGrain.OpenDeleteAboveLogged`, `BPlusLeafGrain.WasLoggedForRemovedChange` and `BPlusLeafGrain.SelfTerminaliseResolvedPreparesAsync`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_removes_an_older_change_although_a_write_hides_it`, `BPlusLeafGrainTests.A_batchs_delete_that_is_applied_early_removes_the_row_that_an_older_change_left`, `BPlusLeafGrainTests.A_delete_removes_an_older_change_whose_batch_has_another_key_with_later_changes`, `BPlusLeafGrainTests.A_batchs_delete_removes_a_change_that_ended_over_an_ordinary_delete` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events`. |
 | `Move` | The key moves to a new leaf, which logs the row it is given. It is told which batches are open, and reads the log from a position the old leaf had read to. | `BPlusLeafGrain.InitializeSiblingAsync` and `BPlusLeafGrain.MergeEntriesAsync`, with `BPlusLeafGrain.NoteCopyTakenIn`. | Yes: `BPlusLeafGrainTests.A_leaf_that_reads_its_log_again_adds_no_change_that_was_in_a_row_it_was_given_and_was_deleted_since` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_when_its_leaf_divides_at_any_point`. |
 | `ReadOn` | An open leaf reads its log again as far as some position, and applies the ends it then knows. | `BPlusLeafGrain.DriveStarvedCheckpointAsync`, with `BPlusLeafGrain.IsSettledChange` and `BPlusLeafGrain.WasInRemovedCopy`. | Yes: `BPlusLeafGrainTests.A_leaf_that_reads_its_log_again_adds_no_change_that_was_in_a_row_it_was_given_and_was_deleted_since` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_when_its_leaf_divides_at_any_point`. |
 | `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock. | Not applicable: a modelling device with no production step. | Not applicable |
@@ -82,11 +86,15 @@ found by a stress run of the whole cluster, since the first version of the modul
   delete then leaves the row alone.
   Pinned by `BPlusLeafGrainTests.A_batchs_delete_keeps_its_place_in_the_order_when_the_leaf_divides_before_the_ends`.
   Production symbols: `BPlusLeafGrain.InItsPlace`, `BPlusLeafGrain.SettleElsewhere`.
-- **Ends that are applied before all is read.** An opening leaf holds only the newest 64 commits back. One that waits on a
-  tombstone its prepare does not name is held to the end, and a note stays although its delete has not been read yet.
-  `WalDeleteOrder` has early commits, without a batch that deletes.
+- **More than one early end.** An opening leaf holds only the newest 64 commits back and applies the older ones before it has
+  read all. The model applies one such end, at any place after the batch was confirmed. One that waits on a tombstone its prepare
+  does not name is held to the end.
   Pinned by `BPlusLeafGrainTests.A_leaf_that_opens_from_before_a_change_in_a_row_it_was_given_does_not_add_it_to_the_delete`.
   Production symbols: `BPlusLeafGrain.WaitsForDeleteItDoesNotName`, `BPlusLeafGrain.OpenDeleteAbove`.
+- **Batches of several keys.** The model has one key, whose stamp comes from its own prepare and row alone. That another key of the
+  batch does not raise it is checked by test. The mutation `BatchDeleteEarlyEndGoesAboveTheClock` shows what a raised stamp does.
+  Pinned by `BPlusLeafGrainTests.A_delete_removes_an_older_change_whose_batch_has_another_key_with_later_changes`.
+  Production symbols: `BPlusLeafGrain.ApplyTxCommit`.
 - **Snapshots of a shard.** An offline snapshot and the frozen baseline fold the log with the same rules in a second place, and
   look at the ends they have read instead of asking.
   Pinned by `BPlusLeafGrainTests.A_batchs_delete_removes_an_older_change_although_a_write_hides_it`.

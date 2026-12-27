@@ -8,11 +8,17 @@
     "invariants": 3,
     "properties": 0,
     "actions": 12,
-    "mutations": 20,
+    "mutations": 23,
     "behaviourRows": 13,
     "distinctStates": 56511
   },
   "variants": {
+    "EarlyEnd": {
+      "distinctStates": 367155
+    },
+    "EarlyEndMovedRow": {
+      "distinctStates": 25806
+    },
     "FourCalls": {
       "distinctStates": 120884
     },

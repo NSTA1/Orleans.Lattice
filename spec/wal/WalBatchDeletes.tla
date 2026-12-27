@@ -22,6 +22,10 @@ EXTENDS Integers, FiniteSets, Sequences
 \* - A running leaf reads its log again, from where its snapshot or its birth says, and not always to the end. The row it
 \*   has can be ahead of that. A change that it has settled itself, or that was in the row it was given by another leaf, is
 \*   not added again once it has been deleted: it may not have read the delete.
+\* - An opening can apply a batch's end before it has read all. The change then gets a stamp just above its own prepare and
+\*   its own row, not above what the leaf's clock says, or a later delete that is read after it would leave it. It waits if a
+\*   delete that its prepare does not name lies over it. And the row that an older change's end left, read after a batch's
+\*   delete has been applied, is passed over.
 \*
 \* One leaf and one key of its log, up to MaxCalls calls of each kind. A write or a prepare that begins while a
 \* batch's delete is undecided has no certain place in the order, and is left out. WalDeleteOrder has what goes on
@@ -32,7 +36,8 @@ CONSTANTS
     MaxSaves,   \* how many snapshots it stores
     MaxMoves,   \* how often the key moves to a new leaf
     MaxReads,   \* how often an open leaf reads its log again
-    Lags        \* 1 if a snapshot can claim less of the log than its row holds, 0 if not
+    Lags,       \* 1 if a snapshot can claim less of the log than its row holds, 0 if not
+    Early       \* 1 if an opening can apply one batch's end before it has read all of the log, 0 if not
 
 Calls == 1..MaxCalls
 Kinds == {"change", "delete", "staged", "removal"}    \* the last two: what a batch prepares
@@ -42,7 +47,8 @@ ReadsAgain == MaxMoves + MaxReads + Lags > 0    \* otherwise nothing is read twi
 
 VARIABLES
     n,       \* the calls begun so far
-    call,    \* per call: its kind, its phase, its stamp, and the delete its prepare names (0: none)
+    call,    \* per call: its kind, its phase, its stamp, the delete its prepare names (0: none), and how long
+             \* the log was when it was confirmed (at, kept only for early ends)
     clock,   \* the leaf's clock
     leaf,    \* the row (stamp, deleted, the calls it shows), the open delete that all in it is older than (below, 0:
              \* none), the delete under it (under), the batches whose prepare the leaf holds (held), those whose change
@@ -57,7 +63,7 @@ VARIABLES
 counts == <<opens, saves, moves, reads>>
 vars == <<n, call, clock, leaf, log, snap, truth, gone, counts>>
 
-NoCall == [kind |-> "none", phase |-> "done", ts |-> 0, on |-> 0]
+NoCall == [kind |-> "none", phase |-> "done", ts |-> 0, on |-> 0, at |-> 0]
 NoLeaf == [ts |-> 0, deleted |-> FALSE, shows |-> {}, below |-> 0, under |-> 0, held |-> {}, ended |-> {},
            given |-> [at |-> 0, ts |-> 0]]
 Tombstone(s, ts) == [s EXCEPT !.ts = ts, !.deleted = TRUE, !.shows = {}, !.below = 0, !.under = 0]
@@ -71,7 +77,8 @@ LeafType(s) ==
     /\ s.deleted => s.shows = {}
 TypeOK ==
     /\ n \in 0..MaxCalls
-    /\ \A i \in Calls : IF i <= n THEN call[i].kind \in Kinds /\ call[i].phase \in Phases ELSE call[i] = NoCall
+    /\ \A i \in Calls : IF i <= n THEN call[i].kind \in Kinds /\ call[i].phase \in Phases /\ call[i].at \in 0..Len(log)
+                                 ELSE call[i] = NoCall
     /\ LeafType(leaf) /\ LeafType(snap.leaf)
     /\ snap.read \in 0..Len(log)
     /\ \A i \in 1..Len(log) : log[i].kind \in RecordKinds /\ log[i].call \in 0..n /\ log[i].set \subseteq 1..n
@@ -150,7 +157,11 @@ IsDone(s, b, p) ==
 \* The row has been deleted since a record stamped ts, which names the delete on, was logged.
 IsDeletedSince(s, ts, on) == s.ts >= ts /\ (s.deleted \/ (s.under > ts /\ on < s.under))
 
-Read(s, r, p) ==
+\* The row that a change's end left, while the end of a delete that was prepared later has been applied already (first).
+IsLeftForRemoved(r, first) ==
+    first # 0 /\ r.call # first /\ call[first].kind = "removal" /\ call[r.call].ts < call[first].ts
+
+Read(s, r, p, first) ==
     CASE r.kind = "prepare" ->
             IF call[r.call].phase = "aborted" \/ IsDone(s, r.call, p) THEN s ELSE [s EXCEPT !.held = @ \cup {r.call}]
       [] r.kind = "change" ->
@@ -173,17 +184,15 @@ Read(s, r, p) ==
             LET joins == Live(s) /\ s.under = r.on
                 was == IF joins THEN s ELSE Tombstone(s, r.on)
                 shows == was.shows \cup r.set
-            IN  IF (s.deleted /\ s.ts > r.ts) \/ (s.ts >= r.ts /\ s.under > r.on) THEN s
+            IN  IF (s.deleted /\ s.ts > r.ts) \/ (s.ts >= r.ts /\ s.under > r.on) \/ IsLeftForRemoved(r, first) THEN s
                 ELSE [s EXCEPT !.ts = IF shows = r.set \/ shows = s.shows THEN Max(s.ts, r.ts) ELSE Max(s.ts, r.ts) + 1,
                                !.deleted = FALSE, !.shows = shows,
                                !.below = IF r.call \in s.held THEN NoteAfter(was, r.call)
                                          ELSE IF joins /\ shows = s.shows THEN s.below ELSE 0,
                                !.under = r.on]
 
-RECURSIVE ReadThrough(_, _, _)
-ReadThrough(s, i, last) == IF i > last THEN s ELSE ReadThrough(Read(s, log[i], i), i + 1, last)
-HasRead ==
-    ReadThrough([snap.leaf EXCEPT !.held = {b \in @ : call[b].phase # "aborted"}], snap.read + 1, Len(log))
+RECURSIVE ReadThrough(_, _, _, _)
+ReadThrough(s, i, last, first) == IF i > last THEN s ELSE ReadThrough(Read(s, log[i], i, first), i + 1, last, first)
 
 \* The end of a batch that is applied once the log has been read. The leaf asks first.
 LandInOpening(s, b) ==
@@ -191,9 +200,24 @@ LandInOpening(s, b) ==
     ELSE IF \E d \in Later(s, b) : call[d].phase = "confirmed" THEN Without(s, {b})
     ELSE LandChange(s, b, Max(MadeOn(s, call[b].on).ts, call[b].ts) + 1)
 
+\* A change waits for the end of the log if a delete lies over it that its prepare does not name.
+Waits(s, b) ==
+    LET over == IF s.deleted THEN s.ts ELSE s.under
+    IN  call[b].kind = "staged" /\ call[b].ts < over /\ call[b].on < over
+
+\* The leaf once it has read all. It may have applied the end of one batch at a position p, not before the end was logged.
+HasRead ==
+    LET start == [snap.leaf EXCEPT !.held = {b \in @ : call[b].phase # "aborted"}]
+        early(p) ==
+            LET s == ReadThrough(start, snap.read + 1, p, 0)
+            IN  {ReadThrough(LandInOpening(s, b), p + 1, Len(log), b) : b \in {x \in Confirmed(s) : call[x].at <= p /\ ~Waits(s, x)}}
+    IN  {ReadThrough(start, snap.read + 1, Len(log), 0)}
+        \cup (IF Early = 1 THEN UNION {early(p) : p \in snap.read..(Len(log) - 1)} ELSE {})
+
 \* All that can come out, as it applies the ends in any order.
 RECURSIVE Opened(_)
 Opened(s) == IF Confirmed(s) = {} THEN {s} ELSE UNION {Opened(LandInOpening(s, b)) : b \in Confirmed(s)}
+Openings == UNION {Opened(s) : s \in HasRead}
 
 ---------------------------------------------------------------------------
 \* The properties. Whatever the order of the ends that are still to come, the key shows what it has to.
@@ -201,7 +225,7 @@ Opened(s) == IF Confirmed(s) = {} THEN {s} ELSE UNION {Opened(LandInOpening(s, b
 RECURSIVE Ends(_)
 Ends(r) == IF Confirmed(r.leaf) = {} THEN {r.leaf} ELSE UNION {Ends(Land(r, b)) : b \in Confirmed(r.leaf)}
 LeafIsRight == \A s \in Ends(Now) : s.shows = truth
-OpeningIsRight == \A s \in Opened(HasRead) : s.shows = truth
+OpeningIsRight == \A s \in Openings : s.shows = truth
 
 Init ==
     /\ n = 0
@@ -220,7 +244,7 @@ Init ==
 ---------------------------------------------------------------------------
 Begin(kind, phase, ts, on) ==
     /\ n' = n + 1
-    /\ call' = [call EXCEPT ![n + 1] = [kind |-> kind, phase |-> phase, ts |-> ts, on |-> on]]
+    /\ call' = [call EXCEPT ![n + 1] = [kind |-> kind, phase |-> phase, ts |-> ts, on |-> on, at |-> 0]]
 NoDeleteUndecided == \A i \in Calls : ~(call[i].kind = "removal" /\ call[i].phase = "open")
 Under(s) == IF s.deleted THEN s.ts ELSE s.under
 
@@ -279,7 +303,7 @@ Delete ==
 \* A batch is confirmed. A delete takes with it all that was there, and the changes prepared before it.
 Confirm(b) ==
     /\ call[b].phase = "open"
-    /\ call' = [call EXCEPT ![b].phase = "confirmed"]
+    /\ call' = [call EXCEPT ![b].phase = "confirmed", ![b].at = IF Early = 1 THEN Len(log) ELSE 0]
     /\ IF call[b].kind = "removal"
        THEN /\ truth' = {}
             /\ gone' = gone \cup {i \in Calls : call[i].kind = "staged" /\ call[i].phase = "open" /\ call[i].ts < call[b].ts}
@@ -300,17 +324,17 @@ End(b) ==
        IN  leaf' = r.leaf /\ clock' = r.clock /\ log' = r.log
     /\ UNCHANGED <<n, call, snap, truth, gone, counts>>
 
-\* A snapshot is stored. It holds the row as it is, and can claim less.
+\* A snapshot is stored. It holds the row as it is, and can claim less. It does not say where the row it was given stands.
 Save ==
     /\ saves < MaxSaves
-    /\ \E p \in (IF Lags = 1 THEN snap.read ELSE Len(log))..Len(log) : snap' = [leaf |-> leaf, read |-> p]
+    /\ \E p \in (IF Lags = 1 THEN snap.read ELSE Len(log))..Len(log) : snap' = [leaf |-> [leaf EXCEPT !.given = NoLeaf.given], read |-> p]
     /\ saves' = saves + 1
     /\ UNCHANGED <<n, call, clock, leaf, log, truth, gone, opens, moves, reads>>
 
 \* The leaf stops and opens again.
 Open ==
     /\ opens < MaxOpens
-    /\ leaf' \in Opened(HasRead)
+    /\ leaf' \in Openings
     /\ clock' = Next8(Max(clock, leaf'.ts))
     /\ opens' = opens + 1
     /\ UNCHANGED <<n, call, log, snap, truth, gone, saves, moves, reads>>
@@ -332,7 +356,7 @@ Move ==
 \* An open leaf reads its log again as far as some position, and applies the ends it then knows.
 ReadOn ==
     /\ reads < MaxReads
-    /\ \E p \in (snap.read + 1)..Len(log) : leaf' \in Opened(ReadThrough(leaf, snap.read + 1, p))
+    /\ \E p \in (snap.read + 1)..Len(log) : leaf' \in Opened(ReadThrough(leaf, snap.read + 1, p, 0))
     /\ clock' = Max(clock, leaf'.ts)
     /\ reads' = reads + 1
     /\ UNCHANGED <<n, call, log, snap, truth, gone, opens, saves, moves>>
