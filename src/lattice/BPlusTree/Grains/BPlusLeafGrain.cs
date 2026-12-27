@@ -4255,7 +4255,8 @@ internal sealed partial class BPlusLeafGrain(
                 if (!IsStillCondemned(key, reapAt, wasExpired))
                     continue;
 
-                // A batch that waits on the key ends later, and an opening could not tell it from one that ended before.
+                // A batch's change that waits on the key is added later, and an opening could not tell it from one that was
+                // added before.
                 if (IsAwaitedByBatch(key) || (wasExpired && _expiringRowsInChange?.Contains(key) == true))
                 {
                     heldBack = true;
@@ -4299,13 +4300,18 @@ internal sealed partial class BPlusLeafGrain(
                     var condemned = IsStillCondemned(key, reapAt, wasExpired);
                     NoteRemoved(reapAt);
                     if (condemned)
+                    {
+                        DropPreparesBelowRow(key);
                         RemoveEntry(key);
+                    }
+
                     MarkLiveAppendApplied(entry, reapOffset);
                     if (!condemned)
                         continue;
                 }
                 else
                 {
+                    DropPreparesBelowRow(key);
                     RemoveEntry(key);
                 }
 

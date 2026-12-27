@@ -168,8 +168,33 @@ internal sealed partial class BPlusLeafGrain
     private bool IsCrdtChange(Guid batch, string key) =>
         _pendingTxDeltas?.TryGetValue(batch, out var deltas) == true && deltas.ContainsKey(key);
 
-    /// <summary>Whether a batch waits on <paramref name="key"/>, or is about to: its prepare is being logged.</summary>
-    private bool IsAwaitedByBatch(string key) => IsKeyPending(key) || _preparesBeingLogged?.Exists(prepare => prepare.Keys.Contains(key)) == true;
+    /// <summary>
+    /// Whether an open batch's CRDT change of <paramref name="key"/> still counts once its batch is committed, or may do so:
+    /// of a prepare that is being logged the kind is not known. A plain value that is older than the row never does.
+    /// </summary>
+    private bool IsAwaitedByBatch(string key) =>
+        _pendingTxDeltas?.Values.Any(changes => changes.ContainsKey(key)) == true || _preparesBeingLogged?.Exists(prepare => prepare.Keys.Contains(key)) == true;
+
+    /// <summary>
+    /// Takes out the prepared values of <paramref name="key"/> that lose to its row whatever becomes of their batches. Call
+    /// before the row is cleaned up: without it a batch that is committed later would bring its value back.
+    /// </summary>
+    private void DropPreparesBelowRow(string key)
+    {
+        foreach (var (batch, prepared) in _pendingTx ?? [])
+        {
+            if (!prepared.TryGetValue(key, out var value) || !IsPrepareSupersededByRow(key, batch, value))
+                continue;
+            prepared.Remove(key);
+            NoteBatchSettledKey(batch, key);
+            SettleReplayWorkOfPrepare(batch, key);
+            // The batch's end can bring the value along, and it is not to be stored then.
+            _backstoppedTerminals ??= [];
+            if (!_backstoppedTerminals.TryGetValue(batch, out var settled))
+                _backstoppedTerminals[batch] = settled = new(StringComparer.Ordinal);
+            settled.Add(key);
+        }
+    }
 
     private bool HoldsPrepareOf(string key, bool onlyOfOtherShards) =>
         _pendingTx?.Any(batch => batch.Value.ContainsKey(key) && (!onlyOfOtherShards || IsPrepareOfOtherShards(batch.Key, key))) == true;

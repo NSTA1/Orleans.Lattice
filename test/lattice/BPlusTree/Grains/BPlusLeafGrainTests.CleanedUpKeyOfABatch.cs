@@ -48,8 +48,9 @@ public partial class BPlusLeafGrainTests
         Assert.That(await DigestOfRowsAsync(it), Is.EqualTo(digest), "the digest of the rows");
     }
 
+    /// <summary>A plain value from before the delete can never win again, so it does not hold the key back. A change of a counter can still count.</summary>
     [Test]
-    public async Task A_deleted_key_is_cleaned_up_once_no_batch_waits_on_it(
+    public async Task A_deleted_key_is_cleaned_up_once_no_change_of_a_batch_waits_on_it(
         [ValueSource(nameof(KindsOfABatch))] LatticeMergeMode mode, [Values("deleted", "range deleted", "expired")] string removed, [Values] bool commits, [Values] bool reopens)
     {
         var it = new DeletedBatchLeaf(mode, removed.StartsWith("range"), 1, 0);
@@ -59,10 +60,18 @@ public partial class BPlusLeafGrainTests
         await it.PrepareAsync(batch, 2);
         await RemoveAsync(it, removed);
         await it.Leaf.Grain.CompactTombstonesAsync(TimeSpan.Zero);
-        Assert.That(await it.Leaf.Grain.GetRawEntryAsync(it.Key), Is.Not.Null, "the batch waits");
+        Assert.That(await it.Leaf.Grain.GetRawEntryAsync(it.Key) is null, Is.EqualTo(it.IsPlain), "only a change holds it back");
 
         await (commits ? it.CommitAsync(batch) : it.AbortAsync(batch));
         var left = await it.ReadAsync(it.Key);
+        if (it.IsPlain)
+        {
+            Assert.That(left, Is.Null, "the delete is newer than the batch's value");
+            if (commits)
+                await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = [2] });
+            Assert.That(await it.ReadAsync(it.Key), Is.Null, "the end again, with the value");
+        }
+
         await it.Leaf.Grain.CompactTombstonesAsync(TimeSpan.Zero);
         Assert.That(await it.Leaf.Grain.GetRawEntryAsync(it.Key) is null, Is.EqualTo(left is null), "cleaned up if it is still deleted");
         if (!reopens)
@@ -70,6 +79,27 @@ public partial class BPlusLeafGrainTests
 
         await it.PadAsync();
         Assert.That(await ReadAfterAsync(it, "opens from the log", it.Key), Is.EqualTo(left));
+    }
+
+    /// <summary>The batch never ends. An opening reads its prepare again, and the key is cleaned up once more.</summary>
+    [Test]
+    public async Task A_batch_that_never_ends_does_not_keep_a_deleted_key([Values] bool prepareSaysItsStamp)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, false, 1, 0);
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        if (prepareSaysItsStamp)
+            await it.PrepareAsync(Guid.NewGuid(), 2);
+        else
+            await PrepareAsync(it.Leaf.Grain, Guid.NewGuid(), [2], it.Key);
+        await it.DeleteAsync();
+        for (var opening = 0; opening < 3; opening++)
+        {
+            await it.Leaf.Grain.CompactTombstonesAsync(TimeSpan.Zero);
+            Assert.That(await it.Leaf.Grain.GetRawEntryAsync(it.Key), Is.Null, $"cleaned up after {opening} openings");
+            await it.PadAsync();
+            Assert.That(await ReadAfterAsync(it, "opens from the log", it.Key), Is.Null);
+        }
     }
 
     /// <summary>The row came from another shard while the batch was open, so its tombstone is marked as copied too.</summary>

@@ -200,9 +200,10 @@ with the new leaf's birth.
 - **The clean-up is left out.** Compaction removes a tombstone, or an expired row, and logs that. An opening reads
   this record before the end of a batch that came before it, and the batch's value then met no row and was back
   (#7159). So while a batch has a value of the key, the record leaves a tombstone, which compaction takes when it
-  comes to the leaf again, and compaction leaves a key alone that a batch waits on. Pinned by
+  comes to the leaf again. Compaction leaves a key alone while a batch's change of a counter, set or map waits on it,
+  and takes a plain value from before the delete out with the row. Pinned by
   `BPlusLeafGrainTests.A_cleaned_up_key_of_a_batch_stays_gone_when_its_leaf_reads_the_log_again` and
-  `BPlusLeafGrainTests.A_deleted_key_is_cleaned_up_once_no_batch_waits_on_it`.
+  `BPlusLeafGrainTests.A_deleted_key_is_cleaned_up_once_no_change_of_a_batch_waits_on_it`.
   Production symbols: `BPlusLeafGrain.ApplyTombstoneReap`, `SnapshotProjectionFolder.ApplyTombstoneReap`,
   `BPlusLeafGrain.CompactTombstonesCoreAsync`.
 - **Caches, expiry and the digest are left out.** A caller that reads through a cache needs every
