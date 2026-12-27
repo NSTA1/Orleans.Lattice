@@ -614,7 +614,7 @@ TLC's own state counts.
 | `ShardOwnershipCutover` | 3 | 1 | 14 | 15 | 16 | 2,088 |
 | `ShardOwnershipFold` | 8 | 3 | 19 | 35 | 28 | 1,283,849 |
 | `ShardOwnershipReuse` | 4 | 0 | 6 | 9 | 8 | 151 |
-| `ShardOwnershipRangeDelete` | 7 | 1 | 22 | 39 | 28 | 1,329,150 |
+| `ShardOwnershipRangeDelete` | 7 | 1 | 22 | 39 | 28 | 1,327,368 |
 | `ShardOwnershipCounter` | 7 | 1 | 21 | 42 | 27 | 116,183 |
 | `ShardOwnershipCounterBase` | 9 | 0 | 22 | 38 | 29 | 54,415 |
 | `ShardOwnershipAdmission` | 6 | 2 | 26 | 38 | 32 | 2,000,815 |
