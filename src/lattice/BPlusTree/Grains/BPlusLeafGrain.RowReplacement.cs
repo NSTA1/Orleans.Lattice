@@ -57,6 +57,7 @@ internal sealed partial class BPlusLeafGrain
         _pendingTxDeltas = null;
         _deletesUnderPrepares = null;
         _settledChanges = null;
+        _copiesTakenIn = null;
         _settledBySnapshot = null;
         _stampsBeforeEarlyCommits = null;
         _rowsToTell = null;
