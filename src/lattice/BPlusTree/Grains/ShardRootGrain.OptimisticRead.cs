@@ -481,6 +481,7 @@ internal sealed partial class ShardRootGrain : IIncomingGrainCallFilter
             && s.RootNodeId is not null
             && s.PendingPromotion is null
             && s.PendingBulkGraft is null
+            && s.ReplacedRoot is null
             && s.PendingChildLinks.Count == 0
             && s.SplitInProgress is null;
     }

@@ -280,8 +280,26 @@ stamp (issues #5610 and #5642):
   such a row is held by both leaves, and a count or scan taken then can
   include it twice, as a key being moved by a leaf split can. Point reads
   return it once throughout.
+
+  The leaf first waits ten seconds for the writes it is still storing. If they
+  take longer, its rows move all the same, and each of those writes is stored on
+  the new leaf before it is answered. The new leaves then read their rows from the
+  start of the log when they open, which takes longer.
 - **Rows a batch write stored during a `BulkLoadAsync`** on the root the load
-  replaces are merged into the loaded tree before that root is retired.
+  replaces are merged into the loaded tree before that root is retired. If the load
+  fails right before that, or its silo stops, the next call that reads the shard
+  moves them.
+
+**An old root that does not answer does not close the shard.** Reads and plain writes go on without
+the rows that are still there. `DeleteAsync`, `DeleteRangeAsync`, `GetOrSetAsync` and conditional writes
+would decide without them, so they fail with `LatticeSaturatedException` and can be tried again, for up to
+ten minutes. After that they go on as well: a delete can then miss such a row, and a create-only write can
+replace it. Another bulk load and a split of the shard are refused until the rows have moved.
+
+Up to 10.6.0 the new leaves could miss such rows without knowing it, in both cases: until they had read the
+log, reads did not find a confirmed key, a delete left it in place, and a create-only write replaced it
+([#7149](https://github.com/NSTA1/Orleans.Lattice/issues/7149)). While a rolling upgrade from 10.6.0 is under
+way, this can still happen on a shard whose root or last leaf is on a silo that is not upgraded yet.
 
 **A last leaf that has divided is linked first.** When a batch write fails right after it
 divided a shard's last leaf, the shard may not route to the new half yet. The append then

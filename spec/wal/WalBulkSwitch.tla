@@ -24,8 +24,8 @@
 (*    persisted. N reads from the log's start until Finish.               *)
 (*  - Narrow: O drains the commits it admitted (#5706), narrows its bound  *)
 (*    and links N in one persist (#5654), and hands back a copy of its     *)
-(*    rows in the range. A drain past its deadline narrows nothing and    *)
-(*    the graft takes the 10.2.0 path (NarrowTimeout): no hint applied.   *)
+(*    rows in the range. A drain past its deadline narrows all the same,   *)
+(*    but reports no frontier (NarrowTimeout, #7149): no hint applied.     *)
 (*  - Deliver, Drop: the copy is merged into N, and only then dropped from *)
 (*    O (#5610: relocate, never refuse; copy, deliver, drop).             *)
 (*  - Finish: N's read position becomes the hint capped at O's read      *)
@@ -254,14 +254,17 @@ CommitAlloc ==
                    bulkAt, copied, relocOk, nUp, heldN, rpN, crashed>>
     /\ UNCHANGED <<seedVars, fenceVars>>
 
-(* CommitStore: the admitted commit is stored on O. After a narrow it lies *)
-(* outside O's declared span, where nothing reads it or relocates it.      *)
+(* CommitStore: the admitted commit is stored, and answered. After a       *)
+(* narrow O does not declare K any more and stores the row on N, which     *)
+(* does (#7047).                                                           *)
 CommitStore ==
     /\ cst = "flight"
     /\ cst' = "stored"
-    /\ rowsO' = rowsO \cup {CHOOSE o \in Offs : author[o] = "c"}
+    /\ LET c == CHOOSE o \in Offs : author[o] = "c"
+       IN /\ rowsO' = IF narrowed THEN rowsO ELSE rowsO \cup {c}
+          /\ heldN' = IF narrowed THEN heldN \cup {c} ELSE heldN
     /\ UNCHANGED <<next, author, rpO, fO, narrowed, cCounted, phase, hint, tokOpen, prevOpen, prevHint,
-                   runActive, bulkAt, copied, relocOk, nUp, heldN, rpN, crashed>>
+                   runActive, bulkAt, copied, relocOk, nUp, rpN, crashed>>
     /\ UNCHANGED <<seedVars, fenceVars>>
 
 (* ReplayO: O replays the next record. While it declares K's range it    *)
@@ -443,8 +446,11 @@ Narrow ==
     /\ UNCHANGED <<oUp, midLoad, skip, seedSt, seedGen, gen, wm, closeHead, seedUnder, aborted>>
     /\ UNCHANGED fenceVars
 
-(* NarrowTimeout: the drain misses its deadline, nothing is narrowed, and  *)
-(* the graft takes the 10.2.0 path: it links N and applies no hint.        *)
+(* NarrowTimeout: the drain misses its deadline. O narrows and hands its    *)
+(* rows back all the same, but reports no frontier, so no hint is applied:  *)
+(* N reads the commit in flight from the log's start if O dies before it    *)
+(* stores it. Until #7149 it narrowed nothing, and N lacked O's rows        *)
+(* without knowing it.                                                     *)
 NarrowTimeout ==
     /\ WithTimeout
     /\ phase = "created"
@@ -453,10 +459,12 @@ NarrowTimeout ==
     /\ seedSt = "done"
     /\ ~narrowed
     /\ cst = "flight" /\ cCounted
+    /\ narrowed' = TRUE
+    /\ copied' = rowsO
     /\ relocOk' = FALSE
-    /\ phase' = "dropped"
-    /\ UNCHANGED <<next, author, rowsO, rpO, fO, narrowed, cst, cCounted, hint, tokOpen, prevOpen, prevHint,
-                   runActive, bulkAt, copied, nUp, heldN, rpN, crashed>>
+    /\ phase' = "narrowed"
+    /\ UNCHANGED <<next, author, rowsO, rpO, fO, cst, cCounted, hint, tokOpen, prevOpen, prevHint,
+                   runActive, bulkAt, nUp, heldN, rpN, crashed>>
     /\ published' = TRUE
     /\ UNCHANGED <<oUp, midLoad, skip, seedSt, seedGen, gen, wm, closeHead, seedUnder, aborted>>
     /\ UNCHANGED fenceVars
@@ -612,6 +620,15 @@ Spec == Init /\ [][Next]_vars
 (* hold: from its birth, when the read position becomes the hint and the  *)
 (* relocated rows are held, through its replay.                           *)
 BulkHintBound == nUp => \A o \in Allocated : o <= rpN => o \in heldN
+
+(* #7149: once the switch is finished, N holds every row of its range that  *)
+(* O held, and every write that was answered. BulkHintBound alone lets N    *)
+(* lack one above its read position. N reads it from the log some day, but  *)
+(* a delete or a create-only write that comes first decides without it.     *)
+ConfirmedRowsReachN ==
+    phase = "finished" =>
+        /\ rowsO \subseteq heldN
+        /\ \A o \in Allocated : (author[o] = "p" \/ (author[o] = "c" /\ cst = "stored")) => o \in heldN
 
 (* The contested key (#5610). The entry at offset o has version Ver(o).    *)
 (* The bulk entry is stamped on the shard root's clock when its chunk is   *)

@@ -866,7 +866,9 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     /// <see cref="GraftEntry.AttachOnlyAtEnd"/>, such a leaf changes nothing and names the
     /// new half in <see cref="LeafNarrowResult.Successor"/>. It decides while it holds its
     /// division gate, so no division can come in between. Asked this way it never returns
-    /// <see langword="null"/>: at a missed drain deadline it links without narrowing itself.
+    /// <see langword="null"/>: at a missed drain deadline it narrows and hands its rows back all the
+    /// same, but reports no <see cref="LeafNarrowResult.ReadFrontier"/> (issue #7149). A write that
+    /// ends later is stored on the leaf that has its key by then.
     /// </para>
     /// <para>
     /// The result also carries the leaf's replay frontier when this call narrowed it

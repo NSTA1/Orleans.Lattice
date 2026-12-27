@@ -1,0 +1,21 @@
+# Pairs with ConfirmedRowsReachN. Production before #7149: a leaf whose drain missed its
+# deadline narrowed nothing and handed nothing back, so its rows of the appended range
+# stayed where no read or write of them goes any more.
+MODULE: ConfirmedRowsReachNTimeoutDoesNotNarrow
+TARGET: ConfirmedRowsReachN
+CLASS: Invariant
+SUMMARY: a drain past its deadline leaves the old leaf's rows of the range where they are
+PERTURBS: NarrowTimeout
+
+--- FIND
+    /\ narrowed' = TRUE
+    /\ copied' = rowsO
+    /\ relocOk' = FALSE
+    /\ phase' = "narrowed"
+--- REPLACE
+\* MUTATION: nothing is narrowed or copied.
+    /\ narrowed' = narrowed
+    /\ copied' = {}
+    /\ relocOk' = FALSE
+    /\ phase' = "dropped"
+--- END

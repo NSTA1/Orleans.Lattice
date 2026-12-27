@@ -248,7 +248,7 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
-    public async Task Graft_narrow_whose_drain_misses_its_deadline_links_without_narrowing_when_the_leaf_is_the_last()
+    public async Task Graft_narrow_whose_drain_misses_its_deadline_narrows_without_a_frontier_when_the_leaf_is_the_last()
     {
         var state = new FakePersistentState<LeafNodeState>();
         var commitLog = new FakeCommitLogWriter();
@@ -273,7 +273,7 @@ public partial class BPlusLeafGrainTests
         Assert.Multiple(() =>
         {
             Assert.That(result, Is.Not.Null.And.Property(nameof(LeafNarrowResult.ReadFrontier)).Null);
-            Assert.That(state.State.HighKeyExclusive, Is.Null, "nothing is narrowed without a drain");
+            Assert.That(state.State.HighKeyExclusive, Is.EqualTo("m"), "the new leaf has the range (issue #7149)");
             Assert.That(state.State.NextSibling, Is.EqualTo(GraftFirst));
         });
     }

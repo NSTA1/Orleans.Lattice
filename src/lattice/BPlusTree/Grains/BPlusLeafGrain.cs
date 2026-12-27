@@ -3435,10 +3435,13 @@ internal sealed partial class BPlusLeafGrain(
         // outside the split gate, which a mutation may itself be waiting for, and
         // only when this call would narrow: a leaf a first attempt already narrowed
         // forwards every later out-of-span write, so it has nothing to wait for.
-        // A drain that misses its deadline narrows nothing and returns null, and
-        // the graft takes the 10.2.0 path (review B1 of #5702): a slow commit never
-        // fails a bulk chunk that succeeded on 10.2.0. A graft that attaches at the end
-        // only has that path taken here, under the gate (issue #7090).
+        // A slow commit never fails a bulk chunk (review B1 of #5702). When the drain
+        // misses its deadline, a graft that attaches only at the end is told of no
+        // frontier, so its leaves take no hint and read those records from the log's
+        // start. The leaf narrows all the same: the new leaves would otherwise miss rows
+        // without knowing it (issue #7149). A commit that applies later is stored on the
+        // leaf that has its key by then. An older shard root gets null, and links
+        // without narrowing.
         var onlyAtEnd = nextSibling is not null && relocationTargets is [{ AttachOnlyAtEnd: true }, ..];
         var drained = false;
         if (WouldNarrowHighKey(highKeyExclusive))
@@ -3473,18 +3476,11 @@ internal sealed partial class BPlusLeafGrain(
             var prevHighKey = state.State.HighKeyExclusive;
             var prevNext = state.State.NextSibling;
             var narrow = WouldNarrowHighKey(highKeyExclusive);
-            var undrained = narrow && !drained;
-            if (undrained)
+            if (narrow && !drained && !onlyAtEnd)
             {
                 // The drain missed its deadline, or a widening (a reclaim absorbing a
-                // neighbour) ran between the check above and the gate. Nothing is
-                // narrowed without a drain.
-                if (!onlyAtEnd)
-                {
-                    return null;
-                }
-
-                narrow = false;
+                // neighbour) ran between the check above and the gate.
+                return null;
             }
 
             // Issue #5654: the successor is linked in the same persist that narrows
@@ -3501,7 +3497,7 @@ internal sealed partial class BPlusLeafGrain(
             // advances past them, which is why the frontier is never read later (and
             // why a call that finds the leaf already narrowed reports none).
             long[]? frontier = null;
-            if (narrow)
+            if (narrow && drained)
             {
                 frontier = new long[partitionCount];
                 for (var p = 0; p < frontier.Length; p++)
@@ -3528,11 +3524,6 @@ internal sealed partial class BPlusLeafGrain(
                     state.State.NextSibling = prevNext;
                     throw;
                 }
-            }
-
-            if (undrained)
-            {
-                return new LeafNarrowResult();
             }
 
             // Issue #5610: a copy of every row at or above the bound, tombstones
@@ -3631,7 +3622,7 @@ internal sealed partial class BPlusLeafGrain(
         List<LwwEntry>? rows = null;
         foreach (var (key, lww) in Cache.EnumerateRange(keyInclusive, null))
         {
-            (rows ??= []).Add(new LwwEntry(key, lww));
+            (rows ??= []).Add(new LwwEntry(key, lww, Cache.GetMergeMode(key)) { DeletedUpTo = DeletedUpTo(key, lww) });
         }
 
         return rows ?? [];

@@ -91,6 +91,7 @@ internal sealed partial class ShardRootGrain
         using var unnamed = LatticeFoldOperationContext.With(null);
 
         await PrepareForOperationAsync();
+        await EnsureNoRowIsOnReplacedRootAsync(forAsLongAsItTakes: true);
 
         var existing = state.State.SplitInProgress;
         if (existing is not null && HasSameAim(existing, targetShardIndex, movedSlots, virtualShardCount))

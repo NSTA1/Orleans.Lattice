@@ -2145,10 +2145,11 @@ covers the key, would both skip it. So the old rightmost leaf, before it narrows
 bulk append's low bound, and a dividing leaf, after it reads the heads that become its
 sibling's read position and before its intent is persisted, both wait for the writes
 they admitted earlier to finish ([#5706](https://github.com/NSTA1/Orleans.Lattice/issues/5706)).
-The wait is bounded. A narrow that times out narrows nothing, and the append links its
-leaves without narrowing and applies no hint, exactly as 10.2.0 does, so a slow write
-never fails a bulk chunk; a leaf an earlier attempt already narrowed forwards its later
-out-of-span writes and does not wait. A
+The wait is bounded, so a slow write never fails a bulk chunk. A narrow that times out
+still narrows and hands over its rows, but its new leaves get no read position and read
+their range from the log's start; a write that ends later is stored on the new leaf before
+it is answered ([#7149](https://github.com/NSTA1/Orleans.Lattice/issues/7149)). A leaf an
+earlier attempt already narrowed forwards its later out-of-span writes and does not wait. A
 division that times out is declined (split_attempts outcome commits_in_flight)
 and tried again: the leaf asks for it with a pause that grows from 1 to 30 seconds, and
 so does its next write. A division resumed from its persisted intent cannot

@@ -167,8 +167,9 @@ a small gap there (`OpenDivisionIsNotNamed`).
 - **A leaf on an older build.** One on v10.6.0 cannot refuse. The shard root looks at it right before it
   attaches, and a division between the two calls goes unseen. `OpenDivisionIsNotNamed` shows it.
   Production symbols: `ShardRootGrain.AttachBulkGraftAsync`.
-- **A leaf that cannot drain in time.** It then links the new leaf without narrowing. The model has no such
-  step. [`WalBulkSwitch`](../wal/BulkSwitchRefinement.md) has it, for the log positions.
+- **A leaf that cannot drain in time.** It gives its rows to the new leaf all the same, and a write that ends
+  later is stored there too (#7149). One on v10.6.0 links the new leaf without narrowing. The model has no such
+  wait. [`WalBulkSwitch`](../wal/BulkSwitchRefinement.md) has it, for the log positions.
   Production symbols: `BPlusLeafGrain.NarrowHighKeyAsync`.
 - **A new leaf waits until it is attached.** The model takes for granted that it does not divide before that, and
   `DividesBeforeItIsAttached` shows what follows if it does: the parent takes the half of a leaf that is not

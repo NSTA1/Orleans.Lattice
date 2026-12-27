@@ -7,8 +7,8 @@ SUMMARY: an admitted commit is never stored on the old leaf
 PERTURBS: CommitStore
 
 --- FIND
-    /\ rowsO' = rowsO \cup {CHOOSE o \in Offs : author[o] = "c"}
+       IN /\ rowsO' = IF narrowed THEN rowsO ELSE rowsO \cup {c}
 --- REPLACE
 \* MUTATION: the commit's row is not stored.
-    /\ rowsO' = rowsO
+       IN /\ rowsO' = rowsO
 --- END

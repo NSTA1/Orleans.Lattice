@@ -510,6 +510,7 @@ internal sealed partial class ShardRootGrain
             state.State.PendingPromotionRootWasLeaf = false;
             state.State.PendingBulkGraft = null;
             state.State.BulkLoadsBegun = null;
+            state.State.ReplacedRoot = null;
             state.State.DirtyLeavesSinceLastCompaction.Clear();
             state.State.LeafAccessModel = null;
             state.State.StrandedScanLeafId = null;
