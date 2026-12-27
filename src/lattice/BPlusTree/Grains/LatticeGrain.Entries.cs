@@ -388,6 +388,16 @@ internal sealed partial class LatticeGrain
         }
     }
 
+    /// <summary>
+    /// Who has <paramref name="slots"/> now that <paramref name="retired"/>, which the scan was reading
+    /// them from, has been merged away. A shard is retired only after the map stopped naming it.
+    /// </summary>
+    private async Task<IEnumerable<KeyValuePair<int, int[]>>> FindNewOwnersAsync(int retired, int[] slots, ShardMap known)
+    {
+        var map = await grainFactory.GetLatticeRegistry().GetShardMapAsync(TreeId) ?? known;
+        return GroupSlotsByOwner([.. slots], map).Where(part => part.Key != retired);
+    }
+
     private static bool HasNewMovedSlots(
         HashSet<int> movedReported,
         HashSet<int> coveredSlots,
@@ -420,9 +430,10 @@ internal sealed partial class LatticeGrain
         // already passed: its position was scanned earlier (and filtered), so
         // re-surfacing it now would emit it behind already-yielded keys.
         var suppressBehindFrontier = predicate is not null && frontier is not null;
-        var byOwner = GroupSlotsByOwner(needSlots, shardMapNow);
-        foreach (var (owner, sortedSlots) in byOwner)
+        var parts = new Queue<KeyValuePair<int, int[]>>(GroupSlotsByOwner(needSlots, shardMapNow));
+        while (parts.TryDequeue(out var part))
         {
+            var (owner, sortedSlots) = part;
             var shard = GetShardGrainByIndex(physicalTreeId, owner);
             string? continuation = null;
             string? resumeFrom = null;
@@ -438,6 +449,12 @@ internal sealed partial class LatticeGrain
                         continue;
                     if (yielded is null || !yielded.Contains(entry.Key))
                         buffer.Add(entry);
+                }
+
+                if (page.MovedAwaySlots is not null)
+                {
+                    foreach (var next in await FindNewOwnersAsync(owner, sortedSlots, shardMapNow)) parts.Enqueue(next);
+                    break;
                 }
 
                 if (!page.HasMore) break;

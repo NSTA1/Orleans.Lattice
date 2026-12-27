@@ -3653,6 +3653,13 @@ internal sealed partial class ShardRootGrain(
     private bool IsRetiredForRangeRead => state.State.IsRetired && !state.State.IsDeleted;
 
     /// <summary>
+    /// The slots a retired shard names with its empty scan page, so that the scan reads them from
+    /// their new owner at once. Without them it finds the keys only when it has listed everything
+    /// else, and a reader that continues from its last key never gets them (issue #7164).
+    /// </summary>
+    private int[] SlotsGivenAway() => [.. state.State.MovedAwaySlots.Keys.Order()];
+
+    /// <summary>
     /// <see cref="Orleans.Lattice.BPlusTree.Grains.ShardRootGrain.PrepareForOperationAsync()"/> for an entry point that writes
     /// data. A write is the deliberate reuse of an id that issue #3940 defines:
     /// when this shard seeds and the tree has no registry row - a tree never
@@ -4379,7 +4386,7 @@ internal sealed partial class ShardRootGrain(
         string? resumeFromKey = null)
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
-        if (IsRetiredForRangeRead) return Task.FromResult(new KeysPage { Keys = [], HasMore = false });
+        if (IsRetiredForRangeRead) return Task.FromResult(new KeysPage { Keys = [], HasMore = false, MovedAwaySlots = SlotsGivenAway() });
         using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedKeysBatchAsync));
 #if LATTICE_DIAG
@@ -4633,7 +4640,7 @@ internal sealed partial class ShardRootGrain(
         string? resumeFromKey = null)
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
-        if (IsRetiredForRangeRead) return Task.FromResult(new KeysPage { Keys = [], HasMore = false });
+        if (IsRetiredForRangeRead) return Task.FromResult(new KeysPage { Keys = [], HasMore = false, MovedAwaySlots = SlotsGivenAway() });
         using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedKeysBatchReverseAsync));
         return GuardScanPageAsync(
@@ -4849,7 +4856,7 @@ internal sealed partial class ShardRootGrain(
         string? resumeFromKey = null)
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
-        if (IsRetiredForRangeRead) return Task.FromResult(new EntriesPage { Entries = [], HasMore = false });
+        if (IsRetiredForRangeRead) return Task.FromResult(new EntriesPage { Entries = [], HasMore = false, MovedAwaySlots = SlotsGivenAway() });
         using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedEntriesBatchAsync));
 #if LATTICE_DIAG
@@ -5040,7 +5047,7 @@ internal sealed partial class ShardRootGrain(
         string? resumeFromKey = null)
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
-        if (IsRetiredForRangeRead) return Task.FromResult(new EntriesPage { Entries = [], HasMore = false });
+        if (IsRetiredForRangeRead) return Task.FromResult(new EntriesPage { Entries = [], HasMore = false, MovedAwaySlots = SlotsGivenAway() });
         using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedEntriesBatchReverseAsync));
         return GuardScanPageAsync(
@@ -5253,7 +5260,7 @@ internal sealed partial class ShardRootGrain(
         string? resumeFromKey = null)
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
-        if (IsRetiredForRangeRead) return Task.FromResult(new KeysPage { Keys = [], HasMore = false });
+        if (IsRetiredForRangeRead) return Task.FromResult(new KeysPage { Keys = [], HasMore = false, MovedAwaySlots = SlotsGivenAway() });
         using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedKeysBatchForSlotsAsync));
         return GuardScanPageAsync(
@@ -5400,7 +5407,7 @@ internal sealed partial class ShardRootGrain(
         string? resumeFromKey = null)
     {
         EnsureInternalOrigin(LatticeOperation.RangeRead);
-        if (IsRetiredForRangeRead) return Task.FromResult(new EntriesPage { Entries = [], HasMore = false });
+        if (IsRetiredForRangeRead) return Task.FromResult(new EntriesPage { Entries = [], HasMore = false, MovedAwaySlots = SlotsGivenAway() });
         using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetSortedEntriesBatchForSlotsAsync));
         return GuardScanPageAsync(

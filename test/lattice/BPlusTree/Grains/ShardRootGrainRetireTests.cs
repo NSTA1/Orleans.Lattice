@@ -161,6 +161,26 @@ public partial class ShardRootGrainRetireTests
         Assert.That(h.State.State.RootNodeId, Is.Null);
     }
 
+    /// <summary>Issue #7164: without the slots a scan takes the shard for one that has no more keys.</summary>
+    [Test]
+    public async Task A_retired_shard_names_the_slots_it_gave_away_with_every_scan_page()
+    {
+        var h = CreateHarness();
+        await h.Grain.RetireAsync();
+
+        int[]?[] named =
+        [
+            (await h.Grain.GetSortedKeysBatchAsync(null, null, 10)).MovedAwaySlots,
+            (await h.Grain.GetSortedKeysBatchReverseAsync(null, null, 10)).MovedAwaySlots,
+            (await h.Grain.GetSortedKeysBatchForSlotsAsync(null, null, 10, null, [1], VirtualShardCount)).MovedAwaySlots,
+            (await h.Grain.GetSortedEntriesBatchAsync(null, null, 10)).MovedAwaySlots,
+            (await h.Grain.GetSortedEntriesBatchReverseAsync(null, null, 10)).MovedAwaySlots,
+            (await h.Grain.GetSortedEntriesBatchForSlotsAsync(null, null, 10, null, [1], VirtualShardCount)).MovedAwaySlots,
+        ];
+
+        Assert.That(named, Has.All.EqualTo(new[] { 1, 3 }));
+    }
+
     [Test]
     public async Task A_retired_shard_answers_range_reads_with_empty_pages()
     {

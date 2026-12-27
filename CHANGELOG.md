@@ -46,6 +46,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 
 ### Fixed
 
+- **Core - A reader misses no key when a shard is merged away during its scan.** Some keys came late and out of order, so a reader that stopped and continued from its last key never got them. In rare cases the scan itself left keys out. v10.6.0 does this too. ([#7164](https://github.com/NSTA1/Orleans.Lattice/issues/7164)) (`Orleans.Lattice`)
 - **Core - A tree can be listed again after a shard split.** Once a shard with a few thousand rows had been split, by itself or by a reshard, every key or entry scan failed with "exceeded 3 retries". This also stopped view and tag index rebuilds and the first copy to a new peer. ([#7161](https://github.com/NSTA1/Orleans.Lattice/issues/7161)) (`Orleans.Lattice`)
 - **Atomic action - An undone tree-write step no longer stays written or comes back.** If its batch failed, or only its answer was lost, the action reported `Compensated` although the value was there or was written later. It now settles the batch before it undoes anything. ([#7154](https://github.com/NSTA1/Orleans.Lattice/issues/7154)) (`Orleans.Lattice`)
 - **Core - A leaf that cannot open no longer blocks the rest of its shard.** After one caller has waited in vain for the leaf, reads, writes and deletes of its keys are refused at once until it is open. Before, each one waited up to 15 seconds and held up the shard. ([#7015](https://github.com/NSTA1/Orleans.Lattice/issues/7015)) (`Orleans.Lattice`)

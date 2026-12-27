@@ -414,9 +414,10 @@ internal sealed partial class LatticeGrain
         // already passed: its position was scanned earlier (and filtered), so
         // re-surfacing it now would emit it behind already-yielded keys.
         var suppressBehindFrontier = predicate is not null && frontier is not null;
-        var byOwner = GroupSlotsByOwner(needSlots, shardMapNow);
-        foreach (var (owner, sortedSlots) in byOwner)
+        var parts = new Queue<KeyValuePair<int, int[]>>(GroupSlotsByOwner(needSlots, shardMapNow));
+        while (parts.TryDequeue(out var part))
         {
+            var (owner, sortedSlots) = part;
             var shard = GetShardGrainByIndex(physicalTreeId, owner);
             string? continuation = null;
             string? resumeFrom = null;
@@ -434,6 +435,12 @@ internal sealed partial class LatticeGrain
                     // skip it so the injected cursor never re-yields.
                     if (yielded is null || !yielded.Contains(k))
                         buffer.Add(k);
+                }
+
+                if (page.MovedAwaySlots is not null)
+                {
+                    foreach (var next in await FindNewOwnersAsync(owner, sortedSlots, shardMapNow)) parts.Enqueue(next);
+                    break;
                 }
 
                 if (!page.HasMore) break;

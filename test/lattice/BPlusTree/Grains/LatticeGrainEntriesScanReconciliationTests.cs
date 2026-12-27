@@ -312,6 +312,62 @@ public class LatticeGrainEntriesScanReconciliationTests
         Assert.That(keys, Is.EqualTo(new[] { "a", "b", "c" }));
     }
 
+    /// <summary>
+    /// The shard that the starting map names has been merged back into its source between two of its
+    /// pages. The source lists the slots only from where the scan has got to, so the keys in between
+    /// come from the slots that the retired shard names.
+    /// </summary>
+    [Test]
+    public async Task A_shard_that_was_merged_away_between_two_pages_leaves_no_gap()
+    {
+        var h = CreateGrain(new LatticeOptions { PrefetchEntriesScan = false, PrefetchKeysScan = false, MaxScanRetries = 1 });
+        var merged = false;
+        h.Registry.GetShardMapAsync(Arg.Any<string>()).Returns(_ => Task.FromResult<ShardMap?>(
+            merged ? SingleShardMap(version: 3, 0, 0, 0, 0) : SingleShardMap(version: 2, 0, 1, 1, 1)));
+        var retired = OtherShard(h, 1);
+        ScriptPages(h.Shard,
+            Page(["a", "c"], hasMore: true, movedAwaySlots: [1]),
+            Page(["e"], hasMore: true, movedAwaySlots: [1]),
+            Page(["g", "h"], hasMore: false));
+        h.Shard.GetSortedEntriesBatchForSlotsAsync(default, default, default, default, default!, default).ReturnsForAnyArgs(Page(["b", "d", "f", "h"]));
+        var calls = 0;
+        retired.GetSortedEntriesBatchAsync(default, default, default, default, default, default).ReturnsForAnyArgs(_ =>
+        {
+            merged = calls++ > 0;
+            return merged ? Page(movedAwaySlots: [1, 2, 3]) : Page(["b", "d"], hasMore: true);
+        });
+
+        var keys = await DrainKeysAsync(h.Grain.EntriesAsync());
+
+        Assert.That(string.Concat(keys), Is.EqualTo("abcdefgh"));
+    }
+
+    /// <summary>
+    /// The new owner of a moved slot is itself merged away while the scan reads the slot from it. What
+    /// it had not given yet comes from the shard that has the slot now.
+    /// </summary>
+    [Test]
+    public async Task A_shard_that_is_merged_away_while_its_slots_are_read_again_loses_no_key()
+    {
+        var h = CreateGrain(new LatticeOptions { PrefetchEntriesScan = false, PrefetchKeysScan = false });
+        var maps = 0;
+        h.Registry.GetShardMapAsync(Arg.Any<string>()).Returns(_ => Task.FromResult<ShardMap?>(maps++ switch
+        {
+            0 => SingleShardMap(version: 1, 0, 0, 0, 0),
+            1 => SingleShardMap(version: 2, 0, 1, 0, 0),
+            _ => SingleShardMap(version: 3, 0, 2, 0, 0),
+        }));
+        ScriptPages(h.Shard, Page(["a"], hasMore: false, movedAwaySlots: [1]));
+        OtherShard(h, 1).GetSortedEntriesBatchForSlotsAsync(default, default, default, default, default!, default)
+            .ReturnsForAnyArgs(Page(["b"], hasMore: true), Page(movedAwaySlots: [1]));
+        OtherShard(h, 2).GetSortedEntriesBatchForSlotsAsync(default, default, default, default, default!, default)
+            .ReturnsForAnyArgs(Page(["b", "c"]));
+
+        var keys = await DrainKeysAsync(h.Grain.EntriesAsync());
+
+        Assert.That(string.Concat(keys), Is.EqualTo("abc"));
+    }
+
     private static IShardRootGrain OtherShard(Harness h, int index)
     {
         var shard = Substitute.For<IShardRootGrain>();

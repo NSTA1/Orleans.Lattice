@@ -254,6 +254,13 @@ earlier split left on its source are left out as well, but the map the scan
 started with already names their new owner, whose own cursor delivers them, so
 they cost no retry ([#7161](https://github.com/NSTA1/Orleans.Lattice/issues/7161)).
 
+A shard that a merge has retired has no rows left. It answers with an empty page
+that names every slot it gave away, so the scan reads the rest of them from the
+shard that has them now and keeps its order
+([#7164](https://github.com/NSTA1/Orleans.Lattice/issues/7164)). A shard on a v10.6.0 silo
+names none. During an upgrade such keys can still come late, so finish the upgrade
+before you reduce the number of shards.
+
 #### Snapshot scans - pinned-map slot ownership in the snapshot leaf
 
 A snapshot-isolated scan (`OpenSnapshotEntryCursorAsync` /
