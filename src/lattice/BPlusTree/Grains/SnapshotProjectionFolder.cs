@@ -59,6 +59,7 @@ internal sealed class SnapshotProjectionFolder(
     private readonly string _shapeTreeId = string.IsNullOrEmpty(shapeTreeId) ? treeId : shapeTreeId;
     private readonly SortedDictionary<string, LwwValue<byte[]>> _entries = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, Dictionary<string, LwwValue<byte[]>>> _pendingTx = new();
+    private readonly OpenBatchesByKey _batchesByKey = new();
     private readonly Dictionary<Guid, Dictionary<string, (byte[] Delta, LatticeMergeMode Mode)>> _pendingTxDeltas = new();
 
     // Prepares whose stamp the folded leaf gave out itself, the only ones a delete's stamp
@@ -499,9 +500,25 @@ internal sealed class SnapshotProjectionFolder(
             _modes.Remove(key);
     }
 
+    /// <summary>As on the live leaf (issue #7172).</summary>
+    private void TakeBatchValueItWasMadeOn(string key, HybridLogicalClock named)
+    {
+        foreach (var batch in _batchesByKey.Of(key) ?? [])
+        {
+            if (_pendingTx.GetValueOrDefault(batch)?.TryGetValue(key, out var value) == true && !value.IsTombstone && value.Timestamp == named
+                && _pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(key) != true)
+            {
+                StorePlainValue(key, value);
+                return;
+            }
+        }
+    }
+
     /// <summary>As on the live leaf (issue #7021): what a change was not added to is gone before it.</summary>
     private void DropWhatWasDeletedUnder(in LatticeMutation change)
     {
+        if (change.BuildsOnDelete is { } named)
+            TakeBatchValueItWasMadeOn(change.Key, named);
         var hasRow = _entries.TryGetValue(change.Key, out var row);
         if (change.BuildsOnDelete is { } delete)
         {
@@ -618,6 +635,8 @@ internal sealed class SnapshotProjectionFolder(
             bucket = new Dictionary<string, LwwValue<byte[]>>(StringComparer.Ordinal);
             _pendingTx[txId] = bucket;
         }
+        if (!bucket.ContainsKey(key))
+            _batchesByKey.Add(key, txId);
         bucket[key] = incoming;
 
         if (delta is not null && mode != LatticeMergeMode.LwwRegister)
@@ -755,6 +774,7 @@ internal sealed class SnapshotProjectionFolder(
         _pendingTxDeltas.Remove(txId, out var deltaBucket);
         if (!_pendingTx.Remove(txId, out var bucket))
             return;
+        _batchesByKey.Remove(bucket.Keys, txId);
         // As on the live leaf: the change of a batch lies before the delete of another that was prepared later.
         foreach (var key in deltaBucket?.Keys ?? Enumerable.Empty<string>())
         {
@@ -898,7 +918,8 @@ internal sealed class SnapshotProjectionFolder(
     {
         _terminalApplied.Add(txId);
         _pendingTxDeltas.Remove(txId);
-        _pendingTx.Remove(txId);
+        if (_pendingTx.Remove(txId, out var bucket))
+            _batchesByKey.Remove(bucket.Keys, txId);
     }
 
     /// <summary>
@@ -992,6 +1013,7 @@ internal sealed class SnapshotProjectionFolder(
         }
 
         _pendingTx.Clear();
+        _batchesByKey.Clear();
         _pendingTxDeltas.Clear();
     }
 

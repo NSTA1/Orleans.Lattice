@@ -73,6 +73,9 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private Dictionary<Guid, Dictionary<string, LwwValue<byte[]>>>? _pendingTx;
 
+    /// <summary>The keys of <see cref="_pendingTx"/>, to find the batches of one.</summary>
+    private readonly OpenBatchesByKey _batchesByKey = new();
+
     /// <summary>
     /// Parallel side-map to <see cref="_pendingTx"/> recording, per
     /// <c>(transactionId, key)</c>, the typed CRDT delta and merge mode a
@@ -500,6 +503,7 @@ internal sealed partial class BPlusLeafGrain
         else
         {
             bucket[key] = incoming;
+            _batchesByKey.Add(key, transactionId);
             SetPrepareStampOriginal(transactionId, key, stampOriginal);
         }
 
@@ -694,6 +698,8 @@ internal sealed partial class BPlusLeafGrain
 #endif
             return;
         }
+
+        _batchesByKey.Remove(bucket.Keys, transactionId);
 
 #if LATTICE_DIAG
         // DIAG: commit will drain this bucket.
@@ -1255,6 +1261,8 @@ internal sealed partial class BPlusLeafGrain
         var traceSink = AtomicCommitTrace.SinkForTest;
         var traceOrphan = traceSink is not null && _recentlyTerminal is not null && _recentlyTerminal.Contains(transactionId);
         var hadPending = _pendingTx is not null && _pendingTx.Remove(transactionId, out abortedBucket);
+        if (abortedBucket is not null)
+            _batchesByKey.Remove(abortedBucket.Keys, transactionId);
         ForgetPrepareStampClassification(transactionId);
         // Drop the parallel CRDT-delta side-map entry for this saga so an
         // aborted prepared CRDT write leaks no folded contribution; the

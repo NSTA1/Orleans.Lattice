@@ -54,6 +54,7 @@ internal sealed partial class BPlusLeafGrain
         _deletesUnknownUpTo = default;
         _newestRemoved = default;
         _pendingTx = null;
+        _batchesByKey.Clear();
         _pendingTxDeltas = null;
         _deletesUnderPrepares = null;
         _settledChanges = null;

@@ -209,11 +209,29 @@ internal sealed partial class BPlusLeafGrain
         _deletesUnknownUpTo = blob.DeletesUnknownUpTo ?? HybridLogicalClock.Merge(state.State.Clock, captured);
     }
 
+    /// <summary>
+    /// A change that names a batch's plain value was made on it, so that batch was confirmed before. An opening reads its end
+    /// only after all changes, and the value would lose to them (issue #7172).
+    /// </summary>
+    private void TakeBatchValueItWasMadeOn(string key, HybridLogicalClock named)
+    {
+        foreach (var batch in _batchesByKey.Of(key) ?? [])
+        {
+            if (_pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var value) == true && !value.IsTombstone && value.Timestamp == named
+                && !IsCrdtChange(batch, key))
+            {
+                MergeIntoProjection(key, value);
+                return;
+            }
+        }
+    }
+
     /// <summary>Drops what a replayed change was not added to, before it is added.</summary>
     private void DropWhatWasDeletedUnder(in LatticeMutation change)
     {
         if (change.BuildsOnDelete is not { } delete)
             return;
+        TakeBatchValueItWasMadeOn(change.Key, delete);
 
         // A change logged beside this one can stand behind it in the log. The delete removed that one. Every
         // later change names the same delete, and one entry is enough.

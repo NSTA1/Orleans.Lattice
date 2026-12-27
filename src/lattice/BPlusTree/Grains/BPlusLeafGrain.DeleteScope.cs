@@ -195,6 +195,7 @@ internal sealed partial class BPlusLeafGrain
             if (!prepared.TryGetValue(key, out var value) || !IsPrepareSupersededByRow(key, batch, value))
                 continue;
             prepared.Remove(key);
+            _batchesByKey.Remove([key], batch);
             NoteBatchSettledKey(batch, key);
             SettleReplayWorkOfPrepare(batch, key);
             // The batch's end can bring the value along, and it is not to be stored then.

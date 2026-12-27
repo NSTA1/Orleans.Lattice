@@ -120,14 +120,14 @@ public partial class BPlusLeafGrainTests
     public async Task A_plain_value_replaces_what_came_before_it_and_keeps_what_came_after(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool undeclared, [ValueSource(nameof(WaysToReadTheLog))] string how)
     {
-        var steps = undeclared ? "cpds" : "cps";
+        var steps = undeclared ? "cpVds" : "cpVs";
         List<string> stories =
         [
             .. from a in steps from b in steps from c in steps select $"{a}{b}{c}",
-            "cpcc", "cpsc", "mkcq", "cpcp",
+            "cpcc", "Vcc", "Vsc", "VVcc", "pVcc", "mkcq",
         ];
         if (undeclared)
-            stories.AddRange(["cdsp", "cdop", "cdpc"]);
+            stories.AddRange(["cdsp", "cdop", "cdpc", "cdVc", "VdVc"]);
         List<string> wrong = [];
         foreach (var story in stories)
         {
