@@ -39,16 +39,16 @@ internal sealed partial class BPlusLeafGrain
         return prepare;
     }
 
-    private bool HoldsPrepares => _pendingTx is { Count: > 0 } || _preparesBeingLogged is { Count: > 0 } || _shadowedSagas is { Count: > 0 };
+    private bool HoldsPrepares => _pendingTx is { Count: > 0 } || _preparesBeingLogged is { Count: > 0 } || HasMarkers;
 
     /// <summary>What the delete of one key has to record. Call as it is stamped, with no await between.</summary>
-    private DeleteScope ScopeOfDelete(string key, HybridLogicalClock stamp)
+    private DeleteScope ScopeOfDelete(string key, HybridLogicalClock stamp, List<Guid>? settled = null)
     {
         if (IsOutlivedByCrdtRow(key, stamp))
             return new() { SparedKeys = [key] };
         if (!HoldsPrepares && _carriedPreparesUpTo is null)
             return DeleteScope.NoneOpen;
-        return WithOpenBatches(new() { CarriedPreparesUpTo = CaptureCarriedPreparesUpTo() }, new HashSet<string> { key });
+        return WithOpenBatches(new() { CarriedPreparesUpTo = CaptureCarriedPreparesUpTo() }, new HashSet<string> { key }, settled ?? []);
     }
 
     /// <summary>
@@ -62,18 +62,19 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// The same for a range delete that removes <paramref name="deleted"/>.
     /// </summary>
-    private DeleteScope ScopeOfRangeDelete(List<string> deleted)
+    private DeleteScope ScopeOfRangeDelete(List<string> deleted, IEnumerable<Guid>? settled = null)
     {
         if (!HoldsPrepares && _carriedPreparesUpTo is null)
             return DeleteScope.NoneOpen;
-        return WithOpenBatches(new() { CarriedPreparesUpTo = CaptureCarriedPreparesUpTo() }, deleted.ToHashSet(StringComparer.Ordinal));
+        return WithOpenBatches(new() { CarriedPreparesUpTo = CaptureCarriedPreparesUpTo() }, deleted.ToHashSet(StringComparer.Ordinal), settled ?? []);
     }
 
     /// <summary>
     /// Names the undecided batches with a CRDT change on one of the deleted <paramref name="keys"/>. What a
-    /// batch prepared for a key without a value needs no word, since the delete does not name that key.
+    /// batch prepared for a key without a value needs no word, since the delete does not name that key. Nor does one
+    /// of the <paramref name="settled"/> ones, which the delete comes after.
     /// </summary>
-    private DeleteScope WithOpenBatches(DeleteScope scope, IReadOnlySet<string> keys)
+    private DeleteScope WithOpenBatches(DeleteScope scope, IReadOnlySet<string> keys, IEnumerable<Guid> settled)
     {
         HashSet<Guid>? batches = null;
         foreach (var (batch, _) in _pendingTx ?? [])
@@ -90,14 +91,15 @@ internal sealed partial class BPlusLeafGrain
         }
 
         // Of a batch still open on the leaf the key came from, only the marker is here. What it
-        // prepared arrives with its commit, after this delete.
-        foreach (var (key, open) in _shadowedSagas ?? [])
+        // prepared arrives with its commit, after this delete, unless it has come already: the marker can outlive that.
+        foreach (var (key, open) in Markers())
         {
             if (keys.Contains(key))
-                (batches ??= []).UnionWith(open);
+                (batches ??= []).UnionWith(open.Where(batch => !IsTerminalWitnessed(batch, key)));
         }
 
-        return batches is null ? scope : scope with { OpenBatches = [.. batches] };
+        batches?.ExceptWith(settled);
+        return batches is not { Count: > 0 } ? scope : scope with { OpenBatches = [.. batches] };
     }
 
     /// <summary>
@@ -114,17 +116,7 @@ internal sealed partial class BPlusLeafGrain
         Guid[] batches = [.. pending.Where(batch => batch.Value.Keys.Any(Reaches)).Select(static batch => batch.Key)];
         foreach (var batch in batches)
         {
-            TxStatus status;
-            try
-            {
-                status = await ResolvePendingStatusForTerminalAsync(batch);
-            }
-            catch (Exception ex) when (TxRegistryTransportFault.IsTransportFailure(ex))
-            {
-                throw LatticeTransactionOutcomeUnavailableException.Create(state.State.TreeId ?? string.Empty, startInclusive, 1, [batch], ex);
-            }
-
-            if (status == TxStatus.Committed)
+            if (await StatusBeforeDeleteAsync(batch, startInclusive) == TxStatus.Committed)
                 await ApplyTxTerminalAsync(batch, committed: true);
         }
 
@@ -133,13 +125,30 @@ internal sealed partial class BPlusLeafGrain
             : string.CompareOrdinal(key, startInclusive) >= 0 && string.CompareOrdinal(key, endExclusive) < 0;
     }
 
+    /// <summary>What has become of the batch. A delete that cannot learn that is not made.</summary>
+    private async Task<TxStatus> StatusBeforeDeleteAsync(Guid batch, string key)
+    {
+        try
+        {
+            return await ResolvePendingStatusForTerminalAsync(batch);
+        }
+        catch (Exception ex) when (TxRegistryTransportFault.IsTransportFailure(ex))
+        {
+            throw LatticeTransactionOutcomeUnavailableException.Create(state.State.TreeId ?? string.Empty, key, 1, [batch], ex);
+        }
+    }
+
     /// <summary>
     /// Removes, with a replayed delete, what batches settled before it had prepared on its keys:
     /// their commits may be read later, and would bring the values back.
     /// </summary>
     private void CancelPreparesSettledBefore(in LatticeMutation delete, in LwwValue<byte[]> tombstone)
     {
-        if (delete.DeleteScope is null || _pendingTx is not { Count: > 0 })
+        if (delete.DeleteScope is null)
+            return;
+        if (HasMarkers)
+            SettleElsewhereBefore(delete);
+        if (_pendingTx is not { Count: > 0 })
             return;
 
         foreach (var (batch, prepared) in _pendingTx)

@@ -827,9 +827,7 @@ internal sealed partial class BPlusLeafGrain(
     {
         // More than one saga may have prepared this key; resolve against the one
         // that decides it (AtomicVisibilityGate.SelectDecidingPrepare).
-        TxStatus? selectedStatus;
-        (txid, pendingValue, selectedStatus) = await SelectPendingForKeyAsync(key, txid, pendingValue);
-        var status = selectedStatus ?? await ResolvePendingStatusAsync(txid, key);
+        (txid, pendingValue, var status) = await DecidePendingForReadAsync(key, txid, pendingValue);
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
         // Single-key visibility decision, delegated to the shared, dependency-free
         // AtomicVisibilityGate so the production read path and the Coyote
@@ -914,9 +912,7 @@ internal sealed partial class BPlusLeafGrain(
     {
         // More than one saga may have prepared this key; resolve against the one
         // that decides it (AtomicVisibilityGate.SelectDecidingPrepare).
-        TxStatus? selectedStatus;
-        (txid, pendingValue, selectedStatus) = await SelectPendingForKeyAsync(key, txid, pendingValue);
-        var status = selectedStatus ?? await ResolvePendingStatusAsync(txid, key);
+        (txid, pendingValue, var status) = await DecidePendingForReadAsync(key, txid, pendingValue);
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
         // Shared atomic-visibility gate (see GetWithPendingAsync / #1585).
         switch (AtomicVisibilityGate.ResolveKey(status, IsRecentlyTerminal(txid), pendingValue.IsTombstone || pendingValue.IsExpired(nowTicks)))
@@ -979,9 +975,7 @@ internal sealed partial class BPlusLeafGrain(
     {
         // More than one saga may have prepared this key; resolve against the one
         // that decides it (AtomicVisibilityGate.SelectDecidingPrepare).
-        TxStatus? selectedStatus;
-        (txid, pendingValue, selectedStatus) = await SelectPendingForKeyAsync(key, txid, pendingValue);
-        var status = selectedStatus ?? await ResolvePendingStatusAsync(txid, key);
+        (txid, pendingValue, var status) = await DecidePendingForReadAsync(key, txid, pendingValue);
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
         // Shared atomic-visibility gate (see GetWithPendingAsync / #1585).
         switch (AtomicVisibilityGate.ResolveKey(status, IsRecentlyTerminal(txid), pendingValue.IsTombstone || pendingValue.IsExpired(nowTicks)))
@@ -1128,6 +1122,8 @@ internal sealed partial class BPlusLeafGrain(
             {
                 var status = ResolveReadOutcome(outcomes, pending.txid, pendingKeys.Count);
                 var visibility = AtomicVisibilityGate.ResolveKey(status, IsRecentlyTerminal(pending.txid), pending.value.IsTombstone || pending.value.IsExpired(nowTicks));
+                if (visibility != PendingReadOutcome.FallThroughToPreSaga)
+                    await ThrowIfOtherValueIsMissingAsync(key, pending.txid, pending.value, isShown: true);
                 switch (visibility)
                 {
                     case PendingReadOutcome.SurfacePrepared:
@@ -2327,9 +2323,11 @@ internal sealed partial class BPlusLeafGrain(
 
         EnsureInternalOrigin(LatticeOperation.Delete);
         var isPrepared = LatticePreparedContext.Current;
+        List<Guid>? confirmedElsewhere = null;
         if (!isPrepared)
         {
             await ApplyDecidedBatchesAsync(key, endExclusive: null);
+            confirmedElsewhere = (await ConfirmedElsewhereAsync(key, endExclusive: null))?[key];
             await ReadOwedBeforeDecidingAsync();
         }
 
@@ -2402,7 +2400,8 @@ internal sealed partial class BPlusLeafGrain(
         // A delete that interleaves with a projection rebuild finds an emptied
         // cache, not an absent row: it is recorded, or the row would come back
         // when the leaf reactivates (issue #6961).
-        if (!isPrepared && !_projectionDiscarded && (!Cache.TryGetRow(key, out var existing) || existing.IsTombstone))
+        if (!isPrepared && !_projectionDiscarded && (!Cache.TryGetRow(key, out var existing) || existing.IsTombstone)
+            && !BringsValue(key, confirmedElsewhere))
         {
             return new LeafDeleteResult { Split = recovered };
         }
@@ -2412,11 +2411,11 @@ internal sealed partial class BPlusLeafGrain(
         // once with the leaf clock merged past the floor.
         try
         {
-            return await CommitDeleteAsync(key, tracked, isPrepared, recovered, routing);
+            return await CommitDeleteAsync(key, tracked, isPrepared, recovered, routing, confirmedElsewhere);
         }
         catch (WalStampBelowFloorException refusal) when (TryAbsorbClockFloorRefusal(refusal))
         {
-            return await CommitDeleteAsync(key, tracked, isPrepared, recovered, routing);
+            return await CommitDeleteAsync(key, tracked, isPrepared, recovered, routing, confirmedElsewhere);
         }
     }
 
@@ -2426,7 +2425,8 @@ internal sealed partial class BPlusLeafGrain(
     /// publish. Re-runnable until its WAL append succeeds, because nothing
     /// before the append changes durable or visible state.
     /// </summary>
-    private async Task<LeafDeleteResult> CommitDeleteAsync(string key, bool tracked, bool isPrepared, SplitResult? recovered, WalRoutingStamp routing)
+    private async Task<LeafDeleteResult> CommitDeleteAsync(
+        string key, bool tracked, bool isPrepared, SplitResult? recovered, WalRoutingStamp routing, List<Guid>? confirmedElsewhere)
     {
         if (await IsLatePrepareForTerminalTransactionAsync())
         {
@@ -2450,7 +2450,7 @@ internal sealed partial class BPlusLeafGrain(
         using var beingLogged = isPrepared ? BeginLoggingPrepare(key) : null;
         using var deleteBeingLogged = isPrepared ? null : BeginLoggingDelete(key, endExclusive: null);
         var deletesCrdt = deleteBeingLogged is not null && IsCrdtRow(key);
-        var scope = isPrepared ? null : ScopeOfDelete(key, stamp);
+        var scope = isPrepared ? null : ScopeOfDelete(key, stamp, confirmedElsewhere);
         // Prepared deletes route to the pending-tx map and skip the
         // Version publication for the same reason as CommitSetAsync (see
         // the build-step comment there for the cache-callerClock argument).
@@ -2505,6 +2505,7 @@ internal sealed partial class BPlusLeafGrain(
         // prepare-phase write.
         var applyStartTicks = Stopwatch.GetTimestamp();
         SplitResult? relocatedSplit = null;
+        var isDeleted = true;
         if (isPrepared)
         {
             if (!HasEndedWhileItsPrepareWasLogged(transactionId))
@@ -2529,6 +2530,7 @@ internal sealed partial class BPlusLeafGrain(
             // declares the key under its original stamp.
             Dictionary<string, LwwValue<byte[]>>? stranded = null;
             StoreAdmittedEntry(key, tombstone, ref stranded);
+            isDeleted = confirmedElsewhere is null || SettleWithDelete(key, confirmedElsewhere);
             if (deleteBeingLogged is not null)
             {
                 if (deletesCrdt)
@@ -2574,7 +2576,11 @@ internal sealed partial class BPlusLeafGrain(
         // both knobs hold their defaults.
         EvaluateCompactionTrigger();
 
-        return new LeafDeleteResult { Deleted = true, Split = SplitResult.Combine(recovered, relocatedSplit) };
+        var split = SplitResult.Combine(recovered, relocatedSplit);
+        if (isDeleted)
+            return new LeafDeleteResult { Deleted = true, Split = split };
+        var again = await DeleteCoreAsync(key, tracked, routing);
+        return again with { Deleted = true, Split = SplitResult.Combine(split, again.Split) };
     }
 
     /// <inheritdoc />
@@ -2625,6 +2631,15 @@ internal sealed partial class BPlusLeafGrain(
 
         EnsureInternalOrigin(LatticeOperation.RangeDelete);
         await ApplyDecidedBatchesAsync(startInclusive, endExclusive);
+        var confirmedElsewhere = await ConfirmedElsewhereAsync(startInclusive, endExclusive);
+        if (confirmedElsewhere is not null && predicate is not null)
+        {
+            // Without the value nobody can tell whether it matches. Its caller asks again.
+            foreach (var batch in confirmedElsewhere.Values.SelectMany(static batches => batches).Distinct())
+                NoteMissingValue(batch);
+            throw new StaleShardRoutingException(-1, -1, -1);
+        }
+
         await ReadOwedBeforeDecidingAsync();
         // An old row of the next leaf's keys would end the walk here, and the delete would leave that leaf's keys (issue #7087).
         await CompareEndWithNextLeafAsync();
@@ -2697,6 +2712,12 @@ internal sealed partial class BPlusLeafGrain(
             }
         }
 
+        foreach (var (key, batches) in confirmedElsewhere ?? [])
+        {
+            if (BringsValue(key, batches) && keysToDelete?.Contains(key) != true && !IsKeyMovedAway(key))
+                (keysToDelete ??= []).Add(key);
+        }
+
         if (keysToDelete is null)
         {
             // Nothing to delete on this leaf - skip the WAL append and every other
@@ -2719,7 +2740,7 @@ internal sealed partial class BPlusLeafGrain(
         // full invariant).
         var stamp = AdvanceClockOrOverride();
         using var beingLogged = BeginLoggingDelete(startInclusive, endExclusive)!;
-        var scope = ScopeOfRangeDelete(keysToDelete);
+        var scope = ScopeOfRangeDelete(keysToDelete, confirmedElsewhere?.Values.SelectMany(static batches => batches));
         PublishVersionAdvance(stamp);
         var tombstone = LwwValue<byte[]>.Tombstone(stamp)
             with
@@ -2733,6 +2754,7 @@ internal sealed partial class BPlusLeafGrain(
         var writer = ResolveCommitLogWriter();
         Dictionary<string, LwwValue<byte[]>>? stranded = null;
         List<(WalRecord Record, long Offset)>? logged = null;
+        List<string>? deleteAgain = null;
         foreach (var keys in WalRecordBuilder.ListsForDeleteRange(keysToDelete))
         {
             // step 1 (wal)
@@ -2775,6 +2797,8 @@ internal sealed partial class BPlusLeafGrain(
             foreach (var key in keys)
             {
                 StoreAdmittedEntry(key, tombstone, ref stranded);
+                if (confirmedElsewhere?.TryGetValue(key, out var batches) == true && !SettleWithDelete(key, batches))
+                    (deleteAgain ??= []).Add(key);
                 // Range tombstone has IsMigrated=false (default); merge
                 // inside StoreEntry naturally clears any stale migration
                 // marker - the flag rides with the value, not in a
@@ -2783,6 +2807,8 @@ internal sealed partial class BPlusLeafGrain(
         }
 
         beingLogged.Dispose();
+        foreach (var key in deleteAgain ?? [])
+            await DeleteCoreAsync(key, tracked: false, routing);
         var applyStartTicks = Stopwatch.GetTimestamp();
         SplitResult? relocatedSplit = null;
         if (stranded is not null)

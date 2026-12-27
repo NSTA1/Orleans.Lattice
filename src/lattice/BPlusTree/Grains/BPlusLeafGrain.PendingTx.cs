@@ -2017,6 +2017,18 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// The prepare that decides a read of the key, and what has become of its batch. Refuses the read if another batch has
+    /// committed a value that has not come here.
+    /// </summary>
+    private async ValueTask<(Guid txid, LwwValue<byte[]> value, TxStatus status)> DecidePendingForReadAsync(string key, Guid txid, LwwValue<byte[]> value)
+    {
+        (txid, value, var selected) = await SelectPendingForKeyAsync(key, txid, value);
+        var status = selected ?? await ResolvePendingStatusAsync(txid, key);
+        await ThrowIfOtherValueIsMissingAsync(key, txid, value, isShown: HidesOrReplacesRow(status));
+        return (txid, value, status);
+    }
+
+    /// <summary>
     /// Whether a division took the row of a key whose prepare is still here. The row can be newer than the
     /// prepare, and then it decides the key, as it would here. Told only for a prepare with its own stamp:
     /// the end of any other stamps the value anew.
@@ -3537,8 +3549,7 @@ internal sealed partial class BPlusLeafGrain
             // leaf for another key while this key's committed value is still on
             // its way.
             var terminalApplied = IsTerminalWitnessed(txid, key);
-            var incorporated = ShadowedMigrationReadGuard.RowIncorporatesMarkedPrepare(
-                rowStamp, ShadowMarkerStamp(key, txid));
+            var incorporated = HasTakenIn(key, rowStamp, txid);
             if (!ShadowedMigrationReadGuard.IsSagaSafe(status, terminalApplied, incorporated))
             {
                 if (status == TxStatus.Committed)
@@ -3564,13 +3575,55 @@ internal sealed partial class BPlusLeafGrain
             : ValueTask.CompletedTask;
 
     /// <summary>
+    /// <see cref="ThrowIfCommittedValueIsMissingAsync"/> for a key that a batch has a prepare of here. Another batch can still
+    /// be open on the leaf the key came from (issue #7117). <paramref name="isShown"/> says that the read shows the
+    /// <paramref name="prepared"/> value, or a change added to the row, and not the row.
+    /// </summary>
+    private ValueTask ThrowIfOtherValueIsMissingAsync(string key, Guid deciding, in LwwValue<byte[]> prepared, bool isShown)
+    {
+        if (!HasMarkers)
+            return ValueTask.CompletedTask;
+        var found = Cache.TryGetRow(key, out var row);
+        if (!found && TryResolveMovedReadTarget(key, out _))
+            return ValueTask.CompletedTask;
+        if (!TryGetMarkersAgainst(key, found, row, out var sagas))
+            return ValueTask.CompletedTask;
+
+        HashSet<Guid> elsewhere = [.. sagas.Where(batch => _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true)];
+        var shownAt = isShown && !IsCrdtChange(deciding, key) && prepared.Timestamp > row.Timestamp ? prepared.Timestamp : row.Timestamp;
+        return elsewhere.Count == 0 ? ValueTask.CompletedTask : new(ThrowUnlessShadowedReadIsSafeAsync(key, shownAt, elsewhere));
+    }
+
+    /// <summary>
     /// The batches whose markers a read of the key has to ask about. A plain row that was written here is newer
     /// than what moved, so no marker holds it back. A CRDT value is joined with the batch's change, whichever
     /// is newer, so without it the value is not whole. A write that starts from such a read would
     /// count one change of the same replica twice, and the join would keep only one of them.
     /// </summary>
     private bool TryGetMarkersAgainst(string key, bool found, in LwwValue<byte[]> row, out HashSet<Guid> sagas) =>
-        TryGetShadowedSagas(key, out sagas) && (!found || row.IsMigrated || IsCrdtRow(key));
+        TryGetShadowedSagas(key, out sagas) && (!found || row.IsMigrated || IsCrdtRow(key) || IsBelowOrUnderChangeElsewhere(key, row, sagas));
+
+    /// <summary>
+    /// Whether a row of this stamp has the batch's value in it or something later. The stamp does not say so of a row that
+    /// is older than an open delete of the batch and has a newer stamp all the same (issue #7162).
+    /// </summary>
+    private bool HasTakenIn(string key, HybridLogicalClock rowStamp, Guid batch) =>
+        ShadowMarkerStamp(key, batch) is { } preparedAt && !HoldsOnlyWhatIsBelow(key, preparedAt)
+        && ShadowedMigrationReadGuard.RowIncorporatesMarkedPrepare(rowStamp, preparedAt);
+
+    /// <summary>
+    /// Whether one of the batches still changes what the read of a plain-looking row shows: it adds to its delete, or it
+    /// deletes a row that only looks newer.
+    /// </summary>
+    private bool IsBelowOrUnderChangeElsewhere(string key, in LwwValue<byte[]> row, HashSet<Guid> batches) =>
+        row.IsTombstone ? IsChangedElsewhere(key, batches) : _rowsBelowOpenDeletes?.ContainsKey(key) == true;
+
+    /// <summary>
+    /// Whether one of the batches adds to a counter, set or map as far as the leaf the key came from has told. It does so
+    /// on top of a later delete too, whose row does not say what kind of value it was.
+    /// </summary>
+    private bool IsChangedElsewhere(string key, HashSet<Guid> batches) =>
+        _preparesOpenElsewhere is { Count: > 0 } open && batches.Any(batch => open.TryGetValue((batch, key), out var prepared) && !prepared.Deletes);
 
     /// <summary>In <see cref="_scansRefusedFor"/>: scans no longer wait for the batch.</summary>
     private const long ScansGaveUp = 0;
@@ -3681,7 +3734,7 @@ internal sealed partial class BPlusLeafGrain
             if ((from is not null && string.CompareOrdinal(key, from) < 0)
                 || (to is not null && string.CompareOrdinal(key, to) >= 0)
                 || !DeclaresKey(key)
-                || (Cache.TryGetRow(key, out var row) && !row.IsMigrated && !(values && IsCrdtRow(key))))
+                || (Cache.TryGetRow(key, out var row) && !row.IsMigrated && !(values && IsCrdtRow(key)) && !IsBelowOrUnderChangeElsewhere(key, row, batches)))
             {
                 continue;
             }
@@ -3706,7 +3759,7 @@ internal sealed partial class BPlusLeafGrain
                     continue;
                 }
 
-                var incorporated = ShadowedMigrationReadGuard.RowIncorporatesMarkedPrepare(row.Timestamp, ShadowMarkerStamp(key, batch));
+                var incorporated = HasTakenIn(key, row.Timestamp, batch);
                 if (!ShadowedMigrationReadGuard.IsSagaSafe(status, IsTerminalWitnessed(batch, key), incorporated) && !ScansGiveUpOn(batch))
                 {
                     if (status == TxStatus.Committed)
