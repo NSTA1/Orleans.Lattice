@@ -29,6 +29,7 @@ public partial class WalShardGrainTests
 
         provider.Open();
         await provider.Landed.Task.WaitAsync(TimeSpan.FromSeconds(15));
+        await WaitForAbandonedWindowsToSettleAsync(provider);
         var resumed = await DrainFromAsync(reader, checkpoint: -1);
         Assert.That(resumed.Result.FellOffLog, Is.False);
         Assert.That(resumed.Offsets, Is.EqualTo(new long[] { 0, 1 }));
