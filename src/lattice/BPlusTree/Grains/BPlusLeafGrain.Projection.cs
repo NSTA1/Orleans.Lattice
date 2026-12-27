@@ -1513,6 +1513,8 @@ internal sealed partial class BPlusLeafGrain
             var priorExpiry = Cache.TryGetRow(mutation.Key, out var priorRow)
                 ? priorRow.ExpiresAtTicks
                 : 0L;
+            var priorKind = Cache.GetMergeMode(mutation.Key);
+            var earlier = RowBeforeLateChange(mutation.Key);
             // Two changes logged at the same time can stand in the log in the other order (issue
             // #7036). The older one is new to the row all the same, and must not lose to it.
             var foldedStamp = priorRow is { IsTombstone: false, Value: { } priorBytes }
@@ -1544,6 +1546,7 @@ internal sealed partial class BPlusLeafGrain
             // after MergeIntoProjection because its StoreRow write evicts any
             // prior recorded mode.
             Cache.SetMergeMode(mutation.Key, mutation.Mode);
+            NoteLateChange(mutation, priorRow, priorKind, earlier);
             AdvanceProjectionClock(foldedStamp);
             return;
         }
@@ -1613,6 +1616,8 @@ internal sealed partial class BPlusLeafGrain
                 ExpiresAtTicks = mutation.IsBackstop ? 0 : Math.Max(incoming.ExpiresAtTicks, joinedWith.ExpiresAtTicks),
             };
             MergeIntoProjection(mutation.Key, incoming);
+            if (!SaysWhatWasDeleted(mutation))
+                NoteUnplacedChange(mutation.Key, mutation.Timestamp);
             Cache.SetMergeMode(mutation.Key, joinedAs);
             if (mutation.IsMigrated || mutation.KnowsDeletes)
                 NoteWhatTheCopySaid(mutation.Key, mutation.KnowsDeletes);
@@ -1698,7 +1703,7 @@ internal sealed partial class BPlusLeafGrain
             IsMigrated = mutation.IsMigrated,
         };
         if (mutation.DeleteScope?.Covers(mutation, mutation.Key) != false)
-            MergeIntoProjection(mutation.Key, tombstone);
+            StoreReplayedDelete(mutation, mutation.Key, tombstone);
         CancelPreparesSettledBefore(mutation, tombstone);
         AdvanceProjectionClock(mutation.Timestamp);
         // As for a replayed set: the terminal settled this key here (issue #6990).
@@ -1822,7 +1827,7 @@ internal sealed partial class BPlusLeafGrain
 
         foreach (var key in toRewrite ?? [])
         {
-            MergeIntoProjection(key, MarkedAsItsRow(key, mutation, tombstone));
+            StoreReplayedDelete(mutation, key, MarkedAsItsRow(key, mutation, tombstone));
         }
 
         CancelPreparesSettledBefore(mutation, tombstone);
@@ -1916,6 +1921,9 @@ internal sealed partial class BPlusLeafGrain
             RemoveEntry(mutation.Key);
         }
 
+        // The key may start anew without a word of what was deleted, and a range delete from before this is applied later.
+        if (!isOthers)
+            NoteUnplacedChange(mutation.Key, mutation.Timestamp);
         AdvanceProjectionClock(mutation.Timestamp);
     }
 

@@ -207,7 +207,8 @@ internal sealed partial class BPlusLeafGrain
         NoteDeleteUnder(change.Key, delete);
         if (isNew)
             RememberDelete(new() { Kind = MutationKind.Delete, Key = change.Key, Timestamp = delete, DeleteScope = DeleteScope.NoneOpen }, LwwValue<byte[]>.Tombstone(delete));
-        if (HidesWhatWasDeleted(change, ownDelete, delete))
+        if (HidesWhatWasDeleted(change, ownDelete, delete)
+            || (!change.IsMerge && !IsOtherShards(change) && HidesLateChangeInAnyOrder(change.Key, delete, ownDelete)))
         {
             ReplaceWithDelete(change.Key, delete);
             return;

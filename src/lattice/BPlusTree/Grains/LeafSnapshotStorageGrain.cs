@@ -989,6 +989,7 @@ internal sealed class LeafSnapshotStorageGrain(
             // An entry too many changes nothing, so both sides' are kept.
             DeletesUnderRows = NewestStamps(existing.DeletesUnderRows, incoming.DeletesUnderRows),
             CopiesUnderRows = NewestStamps(existing.CopiesUnderRows, incoming.CopiesUnderRows),
+            UnplacedChanges = NewestStamps(existing.UnplacedChanges, incoming.UnplacedChanges),
             CarriedPreparesUpTo = HighestOffsets(existing.CarriedPreparesUpTo, incoming.CarriedPreparesUpTo),
             // Both sides': an entry too many changes nothing, one that is missing can lose a value.
             BatchesOpenElsewhere = BatchesOfBoth(existing.BatchesOpenElsewhere, incoming.BatchesOpenElsewhere),

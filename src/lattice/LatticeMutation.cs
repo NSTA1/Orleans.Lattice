@@ -410,7 +410,7 @@ public readonly record struct LatticeMutation
     internal bool KnowsDeletes { get; init; }
 
     /// <summary>Mirrors <see cref="WalRecord.IsRowLeftByCommit"/> (issue #7031).</summary>
-    internal bool IsRowLeftByCommit => KnowsDeletes && !IsMerge && !IsMigrated;
+    internal bool IsRowLeftByCommit => KnowsDeletes && Delta is null && !IsMerge && !IsMigrated;
 
     /// <summary>Mirrors <see cref="WalRecord.StagedAs"/> (issue #7094).</summary>
     [Id(32)]

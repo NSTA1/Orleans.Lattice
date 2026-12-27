@@ -442,6 +442,14 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     [Id(22)] public bool ClaimsWereLowered { get; set; }
 
     /// <summary>
+    /// By key, up to which stamp a delete may have come before something in the row that does not name it (issue #7082): a plain
+    /// value that a counter began with, and in a snapshot that a leaf stores while it opens also a change that does not say
+    /// what it knows. A delete up to that stamp leaves the row alone. Without this the next opening would take a confirmed value
+    /// for a change that landed late. <see langword="null"/> for none, and from a build that does not record them.
+    /// </summary>
+    [Id(24)] public Dictionary<string, HybridLogicalClock>? UnplacedChanges { get; set; }
+
+    /// <summary>
     /// <see langword="true"/> when this blob is a segmented manifest whose rows
     /// live in separate segment grains rather than inline.
     /// <para>

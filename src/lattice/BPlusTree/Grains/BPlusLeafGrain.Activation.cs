@@ -6512,6 +6512,7 @@ internal sealed partial class BPlusLeafGrain
         // as before.
         await SelfTerminaliseResolvedPreparesAsync(cancellationToken);
         _stampsBeforeEarlyCommits = null;
+        SettleLateChangesOnceRead(opens: !_replayBarrierSatisfied);
 
         // Final reconciliation: every pending-tx clamp has lifted now
         // that the terminals have drained, so the per-partition

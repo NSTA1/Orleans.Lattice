@@ -582,9 +582,9 @@ public readonly record struct WalRecord
     internal LatticeMergeMode? JoinedAs { get; init; }
 
     /// <summary>
-    /// Set on a copied value whose sender knew every delete under it (issue #7049): <see cref="BuildsOnDelete"/> then
-    /// names the newest, and <see langword="null"/> there means none. <see langword="false"/> when the sender did not
-    /// say, as one of an older build. An older decoder skips it.
+    /// Set on a copied value whose sender knew every delete under it (issue #7049), and on a CRDT change of a leaf
+    /// (issue #7082): <see cref="BuildsOnDelete"/> then names the newest, and <see langword="null"/> there means none.
+    /// <see langword="false"/> when the sender did not say, as one of an older build. An older decoder skips it.
     /// </summary>
     [Id(36)]
     [Newtonsoft.Json.JsonProperty]
@@ -603,7 +603,7 @@ public readonly record struct WalRecord
     /// Whether this is the row a batch's commit has left above a delete that its prepare did not name (issue #7031). It
     /// tells only an opening of this leaf something new: the change itself was logged with the prepare.
     /// </summary>
-    internal bool IsRowLeftByCommit => KnowsDeletes && !IsMerge && !IsMigrated;
+    internal bool IsRowLeftByCommit => KnowsDeletes && Delta is null && !IsMerge && !IsMigrated;
 
     /// <summary>The kind of the CRDT change the record carries. What the tree declares goes before what the record says.</summary>
     internal LatticeMergeMode ChangeKind => Mode != LatticeMergeMode.LwwRegister ? Mode : StagedAs ?? LatticeMergeMode.LwwRegister;
