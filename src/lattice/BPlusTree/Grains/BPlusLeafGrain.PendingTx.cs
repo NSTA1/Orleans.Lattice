@@ -764,7 +764,7 @@ internal sealed partial class BPlusLeafGrain
             foreach (var kvp in bucket)
             {
                 var toStore = kvp.Value;
-                HybridLogicalClock? above = null;
+                RowBelowOpenDelete? above = null;
                 if (deltaBucket is not null
                     && deltaBucket.TryGetValue(kvp.Key, out var dm))
                 {
@@ -3059,8 +3059,13 @@ internal sealed partial class BPlusLeafGrain
                 var installed = isDelete ? null : kvp.Value;
                 LwwValue<byte[]> joinedWith = default;
                 HybridLogicalClock? buildsOnDelete = null;
+                RowBelowOpenDelete? above = null;
                 if (joins)
                 {
+                    HybridLogicalClock? preparedAt = missingStamps?.TryGetValue(kvp.Key, out var known) == true ? known
+                        : _preparesOpenElsewhere?.TryGetValue((transactionId, kvp.Key), out var told) == true ? told.At : null;
+                    if (preparedAt is { } at)
+                        above = OpenDeleteAbove(kvp.Key, new() { Timestamp = at, OriginClusterId = origin }, isOtherShards: false);
                     Cache.TryGetRow(kvp.Key, out joinedWith);
                     buildsOnDelete = DeleteUnder(kvp.Key, joinedWith, keyStamp);
                     // Neither the change nor a join can overwrite a later write, so no original stamp
@@ -3173,7 +3178,11 @@ internal sealed partial class BPlusLeafGrain
                         passedOn[kvp.Key] = leaving with { Value = kvp.Value };
                 }
                 else if (joins)
+                {
                     Cache.SetMergeMode(kvp.Key, backstopMode);
+                    NoteRowBelowOpenDelete(kvp.Key, above);
+                }
+
                 // The backstop's append is applied (issue #5572).
                 if (backstopEntry is { } appliedBackstop)
                 {

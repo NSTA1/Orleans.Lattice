@@ -73,5 +73,5 @@ internal sealed class LeafBaselineFreeze
     [Id(9)] public Dictionary<string, HybridLogicalClock>? UnplacedChanges { get; set; }
 
     /// <summary>As <see cref="LeafSnapshotBlob.RowsBelowOpenDeletes"/>.</summary>
-    [Id(8)] public Dictionary<string, HybridLogicalClock>? RowsBelowOpenDeletes { get; set; }
+    [Id(8)] public Dictionary<string, RowBelowOpenDelete>? RowsBelowOpenDeletes { get; set; }
 }

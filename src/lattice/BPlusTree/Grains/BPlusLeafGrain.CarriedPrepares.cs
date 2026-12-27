@@ -130,8 +130,8 @@ internal sealed partial class BPlusLeafGrain
         {
             foreach (var batch in open)
             {
-                if (ShadowMarkerStamp(key, batch) is { } preparedAt)
-                    (stamps ??= []).Add(new(key, batch, preparedAt));
+                if (Described(key, batch, ShadowMarkerStamp(key, batch)) is { } known && known != new BatchOpenElsewhere(key, batch, null))
+                    (stamps ??= []).Add(known);
             }
         }
 
@@ -162,7 +162,7 @@ internal sealed partial class BPlusLeafGrain
         foreach (var (batch, (keys, stamps)) in CollectShadowMarkers(moved) ?? [])
         {
             foreach (var key in keys)
-                (open ??= []).Add(new(key, batch, stamps?.TryGetValue(key, out var preparedAt) == true ? preparedAt : null));
+                (open ??= []).Add(Described(key, batch, stamps?.TryGetValue(key, out var preparedAt) == true ? preparedAt : null));
         }
 
         return open?.ToArray();
@@ -176,8 +176,10 @@ internal sealed partial class BPlusLeafGrain
                 AddOpenElsewhere(key, batch);
         }
 
-        foreach (var (key, batch, preparedAt) in stamps ?? [])
+        foreach (var (key, batch, preparedAt, deletedAt, changedAt) in stamps ?? [])
         {
+            if ((deletedAt ?? changedAt) is { } at)
+                (_preparesOpenElsewhere ??= [])[(batch, key)] = (at, deletedAt is not null);
             if (preparedAt is { } stamp && _openElsewhere?.TryGetValue(key, out var open) == true && open.Contains(batch))
                 RecordShadowMarkerStamp(key, batch, stamp);
         }
@@ -187,7 +189,7 @@ internal sealed partial class BPlusLeafGrain
     private void AdoptBatchesOpenAtBirth()
     {
         var atBirth = state.State.BatchesOpenAtBirth;
-        foreach (var (key, batch, _) in atBirth ?? [])
+        foreach (var (key, batch, _, _, _) in atBirth ?? [])
             AddOpenElsewhere(key, batch);
         AdoptBatchesOpenElsewhere(null, atBirth);
     }
@@ -205,8 +207,27 @@ internal sealed partial class BPlusLeafGrain
     {
         foreach (var key in _openElsewhere?.Keys ?? Enumerable.Empty<string>())
             ForgetBatchOpenElsewhere(batch, key);
-        if (state.State.BatchesOpenAtBirth is { } atBirth && Array.Exists(atBirth, open => open.Batch == batch))
-            state.State.BatchesOpenAtBirth = Array.FindAll(atBirth, open => open.Batch != batch || HasValueToLog(batch, open.Key)) is { Length: > 0 } left ? left : null;
+        foreach (var open in _preparesOpenElsewhere?.Keys ?? Enumerable.Empty<(Guid Batch, string Key)>())
+        {
+            if (open.Batch == batch)
+                _preparesOpenElsewhere!.Remove(open);
+        }
+
+        KeepOpenAtBirth(open => open.Batch != batch || HasValueToLog(batch, open.Key));
+    }
+
+    /// <summary>
+    /// Drops the batches that are no longer open for a key from the leaf's row. One stays for longer: a change that has ended
+    /// while a delete that was prepared after it is open. The logged value does not say when the change was prepared.
+    /// </summary>
+    private void KeepOpenAtBirth(Predicate<BatchOpenElsewhere> isOpen)
+    {
+        if (state.State.BatchesOpenAtBirth is not { } atBirth)
+            return;
+        var left = Array.FindAll(atBirth, open => open.ChangedAt is { } changedAt && IsBelowOpenDelete(open.Batch, open.Key, changedAt)
+            || (isOpen(open) && (open.ChangedAt is null || !IsTerminalWitnessed(open.Batch, open.Key) || HasValueToLog(open.Batch, open.Key))));
+        if (left.Length != atBirth.Length)
+            state.State.BatchesOpenAtBirth = left.Length > 0 ? left : null;
     }
 
     /// <summary>What the batch wrote to the key is here, or a later write or delete has taken its place: no read waits for it.</summary>
@@ -221,6 +242,7 @@ internal sealed partial class BPlusLeafGrain
     {
         if (_openElsewhere?.TryGetValue(key, out var batches) == true && batches.Remove(batch) && batches.Count == 0)
             _openElsewhere.Remove(key);
+        _preparesOpenElsewhere?.Remove((batch, key));
     }
 
     private void ForgetCarriedPreparesOf(Guid batch)

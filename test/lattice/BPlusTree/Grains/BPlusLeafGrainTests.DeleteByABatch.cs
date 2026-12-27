@@ -111,6 +111,44 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// The change ends over an ordinary delete that came after its prepare, while a batch's delete is open. The leaf logs the
+    /// row then, and an opening has to see from that record that the batch's delete comes after it.
+    /// </summary>
+    [Test]
+    public async Task A_batchs_delete_removes_a_change_that_ended_over_an_ordinary_delete([Values] bool endsAgain, [Values] bool fromSnapshot)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        var (a, b) = (Guid.NewGuid(), Guid.NewGuid());
+        var staged = await StageAsync(it, 2);
+        await PrepareAsync(it, a, staged);
+        await it.Leaf.Grain.DeleteAsync(it.Key);
+        it.Decide(a);
+        await StageDeleteAsync(it, b);
+        await it.Leaf.Grain.ApplyTxTerminalAsync(a, committed: true);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(2), "the open leaf");
+
+        await OpenAgainAsync();
+        if (fromSnapshot)
+            await StoreSnapshotAsync(it);
+        await OpenAgainAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(2), "opened again");
+
+        it.Decide(b);
+        if (endsAgain)
+            await EndAsync(it, a, staged);
+        await it.Leaf.Grain.ApplyTxTerminalAsync(b, committed: true);
+        Assert.That(await it.ReadAsync(it.Key), Is.Null);
+
+        async Task OpenAgainAsync()
+        {
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+        }
+    }
+
+    /// <summary>
     /// The same in a random order of events. A batch is confirmed at some point, and its end reaches the leaf and the log
     /// later, or more than once, or never. The leaf always holds what was added since the last confirmed delete, and a batch
     /// that was prepared before a batch's delete adds nothing after it. Without the repair about one seed in eight was wrong.

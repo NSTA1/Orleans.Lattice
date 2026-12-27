@@ -1098,4 +1098,7 @@ internal static class TypeAliases
 
     /// <summary>Alias for a batch that was undecided elsewhere when its key moved to a leaf (#7010).</summary>
     internal const string BatchOpenElsewhere = "ol.xbo";
+
+    /// <summary>Alias for <see cref="Orleans.Lattice.BPlusTree.State.RowBelowOpenDelete"/>.</summary>
+    internal const string RowBelowOpenDelete = "ol.rbd";
 }

@@ -144,8 +144,7 @@ internal sealed partial class BPlusLeafGrain
 
         if (noted!.Count == 0)
             _valuesOfOldPrepares?.Remove(batch);
-        if (state.State.BatchesOpenAtBirth is { } named)
-            state.State.BatchesOpenAtBirth = Array.FindAll(named, open => open.Batch != batch || !keys.Contains(open.Key)) is { Length: > 0 } left ? left : null;
+        KeepOpenAtBirth(open => open.Batch != batch || !keys.Contains(open.Key));
     }
 
     /// <summary>Whether the row still has to name the batch for this key: this activation has the value, and has not logged it.</summary>
