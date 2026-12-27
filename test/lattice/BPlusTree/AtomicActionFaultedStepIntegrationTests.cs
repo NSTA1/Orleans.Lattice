@@ -284,6 +284,33 @@ public sealed class AtomicActionFaultedStepIntegrationTests
     }
 
     [Test]
+    public async Task A_step_undone_before_its_shards_were_told_of_the_commit_stays_undone([Values(1, 2, 5)] int refusals)
+    {
+        // The coordinator answers from the stored decision, so the action can write the old value
+        // back while the shards have yet to hear of the commit. They hear of it afterwards.
+        var id = $"told-late-{refusals}";
+        var (other, plan) = await CreateTwoTreesAsync(id);
+        var tree = _cluster.Client.GetGrain<ILattice>(id);
+        Faults.LoseAnswers[BatchKey(id)] = 1;
+        Faults.RefuseEnds[id] = refusals;
+
+        var outcome = await Action(id).ExecuteAsync(plan).WaitAsync(Patience);
+
+        Assert.That(Faults.RefuseEnds[id], Is.LessThan(refusals), "a shard refused to be told");
+        Assert.That(outcome.Status, Is.EqualTo(AtomicActionStatus.Compensated));
+        Assert.That((await other.GetAsync("first"))![0], Is.EqualTo(Old));
+        Assert.That((await tree.GetAsync("late"))![0], Is.EqualTo(Old));
+
+        Faults.Clear();
+        await RemindAsync(Batch(id));
+        Assert.That(await Batch(id).IsCompleteAsync(), "the shards were told");
+        Assert.That((await tree.GetAsync("late"))![0], Is.EqualTo(Old));
+        await tree.SetAsync("late", [Newer]);
+        await RemindAsync(Batch(id));
+        Assert.That((await tree.GetAsync("late"))![0], Is.EqualTo(Newer));
+    }
+
+    [Test]
     public async Task A_caller_that_wants_the_batch_written_still_gets_the_refusal_of_a_deleted_tree()
     {
         const string Id = "ordinary-caller";
@@ -311,6 +338,7 @@ public sealed class AtomicActionFaultedStepIntegrationTests
             .TreeWrite(id, write => write.Upsert("late", [Written]))
             .Build());
     }
+
     private static void Inject(string id, Fault fault)
     {
         if (fault == Fault.AnswerLost) Faults.LoseAnswers[BatchKey(id)] = 1;
@@ -376,6 +404,9 @@ public sealed class AtomicActionFaultedStepIntegrationTests
         /// </summary>
         public static readonly ConcurrentDictionary<(string Key, string Call), Func<Task>> Before = new();
 
+        /// <summary>How many times a tree's shards refuse to be told how a batch ended.</summary>
+        public static readonly ConcurrentDictionary<string, int> RefuseEnds = new();
+
         /// <summary>How many answers of a batch's coordinator are lost.</summary>
         public static readonly ConcurrentDictionary<string, int> LoseAnswers = new();
 
@@ -394,6 +425,7 @@ public sealed class AtomicActionFaultedStepIntegrationTests
         public static void Clear()
         {
             Before.Clear();
+            RefuseEnds.Clear();
             FailLaterCalls.Clear();
             NeverPrepares.Clear();
             Writes.Clear();
@@ -405,6 +437,12 @@ public sealed class AtomicActionFaultedStepIntegrationTests
         public async Task Invoke(IIncomingGrainCallContext context)
         {
             await RunBeforeAsync(context);
+            if (context.Grain is ShardRootGrain && context.MethodName == nameof(IShardRootGrain.AppendTxTerminalAsync)
+                && Take(RefuseEnds, context.TargetId.Key.ToString()!.Split('/')[0]) > 0)
+            {
+                throw new LatticeSaturatedException("refused", "tree", LatticeSaturationSource.WalAdmission);
+            }
+
             if (context.Grain is AtomicWriteGrain && context.MethodName == nameof(IAtomicWriteGrain.ExecuteAsync))
             {
                 await CoordinatorAsync(context);
@@ -471,7 +509,7 @@ public sealed class AtomicActionFaultedStepIntegrationTests
         {
             var tree = context.TargetId.Key.ToString()!.Split('/')[0];
             var entry = ((List<KeyValuePair<string, byte[]>>)context.Request.GetArgument(0)!)[0];
-                        if (!Writes.TryGetValue((tree, entry.Key), out var fault) || fault.Times == 0 || entry.Value[0] != fault.Value)
+            if (!Writes.TryGetValue((tree, entry.Key), out var fault) || fault.Times == 0 || entry.Value[0] != fault.Value)
             {
                 await context.Invoke();
                 return;
