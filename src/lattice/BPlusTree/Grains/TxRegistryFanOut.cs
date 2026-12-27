@@ -205,6 +205,30 @@ internal static class TxRegistryFanOut
     }
 
     /// <summary>
+    /// What <see cref="ITxRegistryGrain.GetOpenBatchesAsync"/> answers over every registry key of <paramref name="treeId"/>;
+    /// <see langword="null"/> if one of them cannot tell.
+    /// </summary>
+    /// <param name="grainFactory">The grain factory.</param>
+    /// <param name="treeId">The tree id the registry is keyed by.</param>
+    /// <param name="shards">The shards the batches touch.</param>
+    public static async Task<Dictionary<Guid, TimeSpan>?> GetOpenBatchesAsync(IGrainFactory grainFactory, string treeId, IReadOnlyList<int> shards)
+    {
+        ArgumentNullException.ThrowIfNull(grainFactory);
+        var (parts, _) = await FanOutAsync(
+            grainFactory, treeId, TxRegistryHighWaterCache.Get(grainFactory, treeId), registry => registry.GetOpenBatchesAsync(shards));
+        var open = new Dictionary<Guid, TimeSpan>();
+        foreach (var part in parts)
+        {
+            if (part is null)
+                return null;
+            foreach (var (batch, asked) in part)
+                open[batch] = asked;
+        }
+
+        return open;
+    }
+
+    /// <summary>
     /// Resolves the recorded status of every txid in <paramref name="txids"/>,
     /// grouping the ids by owning registry key so each key is asked once.
     /// </summary>

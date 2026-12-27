@@ -77,6 +77,7 @@ public class ShardConsolidationAtomicWriteIntegrationTests
         var txid = Guid.NewGuid();
         await PrepareAsync(f.TreeId, txid, f.FoldingKeys[0], f.SurvivorKey, f.Donor, f.Survivor);
 
+        HasWaitedForBatches.In(f.TreeId);
         await RunFoldAsync(f.TreeId, f.Donor, f.Survivor);
 
         Assert.That((await GetMapAsync(f.TreeId)).Resolve(f.FoldingKeys[0]), Is.EqualTo(f.Survivor),
@@ -104,6 +105,8 @@ public class ShardConsolidationAtomicWriteIntegrationTests
         await AssertBatchReadsAsync(f.Tree, f.FoldingKeys[0], f.SurvivorKey, value, "after the decision");
         Assert.That(await f.Tree.CountAsync(), Is.EqualTo(expected), "a scan does not show what the survivor kept");
 
+        // The batch is decided, and no shard has its end yet.
+        HasWaitedForBatches.In(f.TreeId);
         await RunFoldAsync(f.TreeId, f.Donor, f.Survivor);
         await AssertBatchReadsAsync(f.Tree, f.FoldingKeys[0], f.SurvivorKey, value, "after the next fold");
         Assert.That(await f.Tree.CountAsync(), Is.EqualTo(expected));
@@ -299,6 +302,7 @@ public class ShardConsolidationAtomicWriteIntegrationTests
                 await _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{treeId}/{shard}").AppendTxTerminalAsync(txid, committed);
         }
 
+        await registry.ForgetAsync(txid);
         return participants;
     }
 

@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Orleans.Hosting;
 using Orleans.Lattice;
 using Orleans.Lattice.BPlusTree;
@@ -117,6 +118,7 @@ public sealed class ConsolidationSlowPumpClusterFixture
                 o.ConsolidationDrainLeavesPerPass = DrainLeavesPerPass;
             });
             siloBuilder.UseInMemoryReminderService();
+            siloBuilder.Services.AddSingleton<IIncomingGrainCallFilter, HasWaitedForBatches>();
         }
     }
 }

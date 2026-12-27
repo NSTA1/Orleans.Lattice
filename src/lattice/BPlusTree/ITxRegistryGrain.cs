@@ -297,6 +297,15 @@ internal interface ITxRegistryGrain : IGrainWithStringKey
     Task<bool> IsPurgedAsync(Guid txid);
 
     /// <summary>
+    /// The batches that touch one of <paramref name="shards"/> and have not ended on every shard, each with the time since
+    /// this activation was first asked about it (issue #7023). A batch is named from before its first prepare until each
+    /// leaf it touched has its end. One that has aborted is not: it leaves no value. <see langword="null"/> if one of them
+    /// came from another cluster, for this registry never learns that such a batch has ended, or if there are too many. For maintenance only.
+    /// </summary>
+    [AlwaysInterleave]
+    Task<Dictionary<Guid, TimeSpan>?> GetOpenBatchesAsync(IReadOnlyList<int> shards);
+
+    /// <summary>
     /// Returns a snapshot of every recorded saga decision currently in
     /// the registry. Used by the lattice-level read fan-out path to
     /// capture a single tree-wide view of decisions before parallel

@@ -21,6 +21,7 @@ public partial class ShardConsolidationIntegrationTests
         await PrepareOnAsync(treeId, newShard, Guid.NewGuid(), victim);
         await DeleteAndReapAsync(treeId, tree, newShard, victim);
 
+        HasWaitedForBatches.In(treeId);
         await RunFoldAsync(treeId, newShard, Source);
 
         Assert.That((await GetMapAsync(treeId)).Resolve(victim), Is.EqualTo(Source), "precondition: the merge finished");
@@ -45,6 +46,7 @@ public partial class ShardConsolidationIntegrationTests
                 .AppendTxTerminalAsync(txid, committed: true, new Dictionary<string, byte[]> { [victim] = NewValue });
         }
 
+        HasWaitedForBatches.In(treeId);
         await RunFoldAsync(treeId, newShard, Source);
 
         Assert.That((await GetMapAsync(treeId)).Resolve(victim), Is.EqualTo(Source), "precondition: the merge finished");

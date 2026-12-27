@@ -921,9 +921,11 @@ internal sealed partial class TreeShardConsolidationGrain(
         if (await AdmitOnSurvivorAsync())
             await OpenDonorWindowAsync(await GetDonorAsync());
 
+        // Waited for here, where the fold can still be given up and no write waits for it.
+        var earlierBatchesEnded = await HaveEarlierBatchesEndedAsync();
         var sweepComplete = await DrainPassAsync(
             LeafWalkBudget.ForBackgroundDrain(Options.ConsolidationDrainLeavesPerPass, Options));
-        if (!sweepComplete) return false;
+        if (!sweepComplete || !earlierBatchesEnded) return false;
 
         await AdvancePhaseAsync(ShardConsolidationPhase.Swap);
         return true;
@@ -1016,7 +1018,8 @@ internal sealed partial class TreeShardConsolidationGrain(
         // view when it owns them. The drain supersedes every one the donor still
         // holds; any other would be resurrected (issues #5130, #6991), so the
         // drain compares the two shards as it goes.
-        var comparison = new SurvivorComparison(this, includeUnsealed: state.State.CompareUnsealedRows);
+        var comparison = new SurvivorComparison(
+            this, includeUnsealed: state.State.CompareUnsealedRows, noBatchIsOpen: await IsNoBatchOpenAsync());
         await DrainToEndAtomicallyAsync("ConsolidationSwapFinalDrain", comparison);
 
         // Lift the survivor's seal only now that its copy is authoritative.

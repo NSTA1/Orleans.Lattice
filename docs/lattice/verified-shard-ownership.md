@@ -87,9 +87,9 @@ reader is most likely to over-read are these.
   batches on its keys too (#6987, fixed). `ShardOwnershipAdmission` checks that it can take
   the prepares of the fold it has admitted, and no others, and that a commit delivers its
   values to the shard their slot has moved to (#6991, fixed). It also checks that the
-  clean-up of a fold spares a value that an open batch has just stored (#7001, fixed). It takes
-  a batch to be over within an hour; [#7023](https://github.com/NSTA1/Orleans.Lattice/issues/7023)
-  has the cases in which that does not hold.
+  clean-up of a fold spares a value that an open batch has just stored (#7001, fixed). A fold asks the
+  batch registry whether one is open. Where that cannot tell, it takes a batch to be over within an hour;
+  [#7023](https://github.com/NSTA1/Orleans.Lattice/issues/7023) has the cases in which that does not hold.
 - **A leaf that divides while its shard is folded has a module of its own.** The shard of
   `ShardOwnershipFold` has no leaves. `FoldComparison` checks that the clean-up at the end of a
   fold deletes no key that has just moved to a new leaf (#7098, fixed before any release).

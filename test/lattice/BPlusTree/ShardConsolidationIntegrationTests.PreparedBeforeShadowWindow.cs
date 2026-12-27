@@ -41,6 +41,7 @@ public partial class ShardConsolidationIntegrationTests
         await PrepareAsync(treeId, txid, donorKey, survivorKey);
         await AssertBatchReadsAsync(tree, donorKey, survivorKey, OldValue, "while the saga is in flight, before the fold");
 
+        HasWaitedForBatches.In(treeId);
         await RunFoldAsync(treeId, FoldDonor, FoldSurvivor);
         Assert.That((await GetMapAsync(treeId)).GetPhysicalShardIndices(), Does.Not.Contain(FoldDonor),
             "precondition: the fold flipped the donor's slots onto the survivor");
@@ -65,6 +66,7 @@ public partial class ShardConsolidationIntegrationTests
         await PrepareAsync(treeId, txid, donorKey, survivorKey);
         await AssertBatchReadsAsync(tree, donorKey, survivorKey, OldValue, "while the saga is in flight, during the fold");
 
+        HasWaitedForBatches.In(treeId);
         await RunFoldAsync(treeId, FoldDonor, FoldSurvivor);
         Assert.That((await GetMapAsync(treeId)).GetPhysicalShardIndices(), Does.Not.Contain(FoldDonor),
             "precondition: the fold flipped the donor's slots onto the survivor");

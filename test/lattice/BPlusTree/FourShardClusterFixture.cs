@@ -125,6 +125,7 @@ public sealed class FourShardClusterFixture(bool coverageLagTimer = true)
             // override the silo's default before any per-tree register.
             siloBuilder.ConfigureLattice(o => o.DigestCoalescingWindowMs = 0);
             siloBuilder.UseInMemoryReminderService();
+            siloBuilder.Services.AddSingleton<IIncomingGrainCallFilter, HasWaitedForBatches>();
         }
     }
 

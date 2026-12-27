@@ -516,7 +516,7 @@ standing mutation. The refinement notes record which are fixed.
 | #7002 | A key that was deleted just before a fold opened showed in scans with an atomic batch's value, until the fold had copied the delete (found by the fold module; fixed) | `ScanShowsNoOldValueFoldReplacedValueSentOn` |
 | #6991 | A commit that reached a shard after its slot had moved on did not deliver its value to the new owner (found by the admission module; fixed) | `RetiredShardNamesNoTarget`, `FrozenShardNamesNoTarget` |
 | #6991 | A prepare on the donor protected an old row of the survivor, and a deleted key came back if the batch aborted (found by the fold module; fixed) | `AnyPrepareProtectsTheOldRow`, `NoKeyLostFoldAnyPrepareProtectsTheOldRow` |
-| #7001 | The clean-up of a fold judges a row by its age and mark, and errs for a batch's row in three rare cases (found while the admission module was written; fixed for batches that are open for less than an hour; the rest is #7023) | `SealedRowGoesAtAnyAge`, `PrepareWithoutItsStampProtectsEveryRow` |
+| #7001 | The clean-up of a fold judges a row by its age and mark, and errs for a batch's row in three rare cases (found while the admission module was written; fixed for batches that are open for less than an hour, and since #7023 for those that end while the fold waits for them) | `SealedRowGoesAtAnyAge`, `PrepareWithoutItsStampProtectsEveryRow` |
 
 #4445 (a late forwarded orphan read past the terminal) was fixed elsewhere
 (#4461); its mutation is `NoResurrectionLatePrepareActivationMemory`, and the

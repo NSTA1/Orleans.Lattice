@@ -137,16 +137,19 @@ acknowledged value.
   `CleanUpTakesAYoungSealedRow` leave the question out.
   Production symbols: `TreeShardConsolidationGrain.ReapCutoffTicks`.
 - **A batch is over within an hour.** The clean-up spares the value of an open batch and removes
-  what is older. The module knows which row is which. Production goes by age: a row of an open
+  what is older. The module knows which row is which. Production asks the batch registry once the
+  donor is frozen, which says the same if it names no batch. Otherwise it goes by age: a row of an open
   batch is taken to be younger than one hour, and so is the gap between a row and a prepare that
   may have written it (#7001). A left-over row is older than its key's delete, and that is older
   than the grace period. With this, all three cases of #7001 are in the module: a value that a
   split's source stores from a prepare it took directly, a fallback value of a batch without
   original stamps (`SealedRowGoesAtAnyAge`), and an old row that the prepare of such a batch
   protects (`PrepareWithoutItsStampProtectsEveryRow`). **It is no proof for a batch that stays
-  open longer**, a known limit of production (#7023).
+  open longer** and does not end while the fold waits for it, or that came from another cluster: known limits
+  of production (#7023).
   Production symbols: `TreeShardConsolidationGrain.TombstoneRowsTheDonorReapedAsync`,
-  `TreeShardConsolidationGrain.LongestOpenBatch`, `TreeShardConsolidationGrain.OldestValueOf`.
+  `TreeShardConsolidationGrain.LongestOpenBatch`, `TreeShardConsolidationGrain.OldestValueOf`,
+  `TreeShardConsolidationGrain.OldRowCutoffTicks`.
 - **Two folds in a row over a left-over row.** That case does not occur within this
   module's bounds; `ShardOwnershipFold` starts from it.
   Production symbols: `TreeShardConsolidationGrain.TombstoneRowsTheDonorReapedAsync`.

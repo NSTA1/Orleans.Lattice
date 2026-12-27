@@ -10,7 +10,8 @@ internal sealed partial class TreeShardConsolidationGrain
 {
     /// <summary>
     /// The longest an atomic batch is taken to stay open, from its first prepare until every shard
-    /// has its outcome. A cross-tree batch decides within
+    /// has its outcome, if the registry cannot say whether one is open (<see cref="OldRowCutoffTicks"/>).
+    /// A cross-tree batch decides within
     /// <see cref="LatticeCrossTreeTxGrain.PrepareDecideByDeadline"/>. A batch in one tree has no
     /// deadline, and ends within seconds unless a silo fails.
     /// </summary>
@@ -27,7 +28,7 @@ internal sealed partial class TreeShardConsolidationGrain
     /// and no import brought it.
     /// </param>
     /// <param name="MayBeReaped">
-    /// Whether the donor can have reaped the key's delete: see <see cref="ReapCutoffTicks"/>.
+    /// Whether the donor can have reaped the key's delete: see <see cref="OldRowCutoffTicks"/>.
     /// </param>
     private readonly record struct SurvivorRow(string Key, HybridLogicalClock Timestamp, bool RefusesImports, bool MayBeReaped);
 
@@ -80,7 +81,8 @@ internal sealed partial class TreeShardConsolidationGrain
     /// Whether rows in no sealed slot are candidates: see
     /// <see cref="TreeShardConsolidationState.CompareUnsealedRows"/>.
     /// </param>
-    private sealed class SurvivorComparison(TreeShardConsolidationGrain fold, bool includeUnsealed)
+    /// <param name="noBatchIsOpen">Whether no batch that touches the two shards was open once the donor was frozen.</param>
+    private sealed class SurvivorComparison(TreeShardConsolidationGrain fold, bool includeUnsealed, bool noBatchIsOpen)
     {
         /// <summary>
         /// The newest row copied for each key that is not compared yet, without its value.
@@ -90,11 +92,11 @@ internal sealed partial class TreeShardConsolidationGrain
 
         /// <summary>Per key, the oldest stamp that the value of a batch with a prepare on the donor can have.</summary>
         private readonly Dictionary<string, HybridLogicalClock> _prepared = new(StringComparer.Ordinal);
-        private readonly long _sealedRowCutoffTicks = fold.ReapCutoffTicks(TimeSpan.Zero);
+        private readonly long _sealedRowCutoffTicks = fold.OldRowCutoffTicks(noBatchIsOpen, TimeSpan.Zero);
         private readonly long _sealedOwnRowCutoffTicks = fold.TreeMarksCommittedCopies()
-            ? fold.ReapCutoffTicks(TimeSpan.Zero, LongestOpenBatch)
-            : fold.ReapCutoffTicks(TimeSpan.Zero);
-        private readonly long _strayRowCutoffTicks = fold.ReapCutoffTicks(LatticeCrossTreeTxGrain.PrepareDecideByDeadline);
+            ? fold.OldRowCutoffTicks(noBatchIsOpen, TimeSpan.Zero, LongestOpenBatch)
+            : fold.OldRowCutoffTicks(noBatchIsOpen, TimeSpan.Zero);
+        private readonly long _strayRowCutoffTicks = fold.OldRowCutoffTicks(noBatchIsOpen, LatticeCrossTreeTxGrain.PrepareDecideByDeadline);
 
         /// <summary>Where the last copied leaf ends, and the leaf after it.</summary>
         private string? _lastEnd;

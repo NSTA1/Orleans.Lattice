@@ -52,6 +52,8 @@ survivor:
 | Nothing, or a tombstone no newer than the row | In a sealed slot, marked as an import | Removed if older than the grace period. |
 | The same | In a sealed slot, without the mark | Removed if older than the grace period, or than one hour if that is less. On a CRDT tree, only if older than the grace period. |
 | The same | In no sealed slot | Removed if older than the grace period and than 30 minutes. |
+| The same, and no batch that touches the two shards is open once the donor is frozen | Any | Removed at any age. |
+| The same, and all batches that were open when the fold asked first have ended | Any | Removed by its age as above, but never if it is younger than that question. |
 
 ## The base module models the fixed design
 
@@ -267,15 +269,27 @@ under-approximations are stated so that they are not mistaken for coverage:
   unmarked row, so a sealed survivor must not accept one. A batch can still
   leave an unmarked row there, and a prepare without its original stamp can meet an old row
   (#6996, #7001). Production tells them apart by time: a batch is taken to be open for one
-  hour at most (`TreeShardConsolidationGrain.LongestOpenBatch`). This module
+  hour at most (`TreeShardConsolidationGrain.LongestOpenBatch`), unless the batch registry says that none is open once the donor
+  is frozen (`TreeShardConsolidationGrain.OldRowCutoffTicks`, #7023). A fold waits up to 15 minutes, before the freeze, for the
+  batches that were open when it began. The registry cannot tell on a tree that takes batches from another cluster, and once the
+  donor is frozen the fold gives it three seconds to answer. Production takes a batch for ended when its coordinator has it
+  forgotten (`TxRegistryGrain.ForgetAsync`), after the end has gone to each shard on record. A donor that is put on record after
+  the last look gets no end from the coordinator; it still holds the prepare then, and that protects the row
+  (`TreeShardConsolidationGrain.MayBeValueOf`). This module
   has none of those cases, because its clean-up knows a batch's value and its prepares carry
   their original stamp. `ShardOwnershipAdmission` has them.
   On a CRDT tree the mark does not tell a batch's row from the survivor's own. If the grace period is shorter than a batch takes to decide, the
   limit does not protect a value in a sealed slot. Pinned by
   `TreeShardConsolidationGrainTests.Swap_leaves_a_row_alone_that_is_too_young_for_its_delete_to_be_reaped`
   and `TreeShardConsolidationGrainTests.Swap_tombstones_a_row_older_than_the_donors_prepare`.
+  Pinned as well by `TreeShardConsolidationGrainTests.Swap_tombstones_a_young_row_only_if_no_batch_is_open` and
+  `ShardConsolidationIntegrationTests.A_value_of_a_batch_that_was_open_for_two_hours_survives_a_merge_between_its_two_ends`.
   Production symbols: `TreeShardConsolidationGrain.LongestOpenBatch`,
   `TreeShardConsolidationGrain.ReapCutoffTicks`,
+  `TreeShardConsolidationGrain.OldRowCutoffTicks`,
+  `TreeShardConsolidationGrain.HaveEarlierBatchesEndedAsync`,
+  `TxRegistryGrain.GetOpenBatchesAsync`,
+  `TxRegistryGrain.ForgetAsync`,
   `TreeShardConsolidationGrain.TreeMarksCommittedCopies`,
   `TreeShardConsolidationGrain.MayBeValueOf`.
 - **A key replaced just before a fold opens, on an older build or in a CRDT tree.** A batch commits, one of its
