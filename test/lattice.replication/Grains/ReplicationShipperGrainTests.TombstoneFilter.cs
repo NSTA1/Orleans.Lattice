@@ -82,7 +82,7 @@ public partial class ReplicationShipperGrainTests
         transport.SendAsync(Arg.Any<ReplicationBatch>(), Arg.Any<CancellationToken>())
             .Returns(new ReplicationAck { Accepted = true, HighestAppliedHlc = HybridLogicalClock.Zero });
         feed.Append(MakeEntry("k", ticks: 5));
-        feed.Append(MakeEntry("k", ticks: 7) with { KnowsDeletes = true, BuildsOnDelete = Hlc(6) });
+        feed.Append(MakeEntry("k", ticks: 7) with { KnowsDeletes = true, BuildsOnDelete = Hlc(6), TransactionId = Guid.NewGuid() });
 
         await grain.PumpForTestingAsync(CancellationToken.None);
 
