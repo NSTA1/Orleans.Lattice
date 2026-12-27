@@ -244,6 +244,15 @@ internal sealed class SnapshotProjectionFolder(
         _modes.Remove(key);
     }
 
+    // As on the live leaf (issue #7162): the rows that an open batch's delete removes although their stamp is newer.
+    private Dictionary<string, HybridLogicalClock> _rowsBelowOpenDeletes = [];
+
+    /// <summary>The seeded rows that an open delete removes. Call after the last <see cref="SeedRow"/>.</summary>
+    public void SeedRowsBelowOpenDeletes(Dictionary<string, HybridLogicalClock>? rows) => _rowsBelowOpenDeletes = rows is null ? [] : new(rows);
+
+    private bool HoldsOnlyWhatIsBelow(string key, HybridLogicalClock delete) =>
+        _rowsBelowOpenDeletes.TryGetValue(key, out var below) && below <= delete;
+
     /// <summary>The seeded rows the leaf had only from another shard's records.</summary>
     public void SeedRowsOfOtherShards(string[]? keys) => _rowsOfOtherShards.UnionWith(keys ?? []);
 
@@ -545,6 +554,8 @@ internal sealed class SnapshotProjectionFolder(
                     _unplacedChanges.Remove(key);
             }
 
+            if (existing.Timestamp < incoming.Timestamp)
+                _rowsBelowOpenDeletes.Remove(key);
             _entries[key] = merged;
         }
         else
@@ -700,9 +711,23 @@ internal sealed class SnapshotProjectionFolder(
         _pendingTxDeltas.Remove(txId, out var deltaBucket);
         if (!_pendingTx.Remove(txId, out var bucket))
             return;
+        // As on the live leaf: the change of a batch lies before the delete of another that was prepared later.
+        foreach (var key in deltaBucket?.Keys ?? Enumerable.Empty<string>())
+        {
+            var isOwn = !_preparesOfOtherShards.Contains((txId, key));
+            var known = _entries.TryGetValue(key, out var held) && held.IsTombstone ? held.Timestamp
+                : _deletesUnderRows.TryGetValue(key, out var under) ? under : default;
+            if (known != default && bucket.TryGetValue(key, out var change)
+                && _pendingTx.Any(other => other.Value.TryGetValue(key, out var delete) && delete.IsTombstone
+                    && delete.Timestamp == known && BPlusLeafGrain.IsBeforeBatchDelete(change, delete)
+                    && !(isOwn && _preparesOfOtherShards.Contains((other.Key, key)))))
+                deltaBucket!.Remove(key);
+        }
+
         foreach (var (key, value) in bucket)
         {
-            if (!_preparesOfOtherShards.Remove((txId, key)))
+            var isOtherShards = _preparesOfOtherShards.Remove((txId, key));
+            if (!isOtherShards)
                 _rowsOfOtherShards.Remove(key);
             else if (!_entries.ContainsKey(key))
                 _rowsOfOtherShards.Add(key);
@@ -715,14 +740,30 @@ internal sealed class SnapshotProjectionFolder(
                 var stamp = _entries.TryGetValue(key, out var row) && row.Timestamp >= value.Timestamp
                     ? row.Timestamp with { Counter = row.Timestamp.Counter + 1 }
                     : value.Timestamp;
+                HybridLogicalClock? above = _rowsBelowOpenDeletes.TryGetValue(key, out var below) && value.Timestamp < below ? below : null;
                 MergeIntoEntries(key, value with { Value = folded, Timestamp = stamp });
                 RecordMode(key, dm.Mode);
+                if (above is { } delete)
+                    _rowsBelowOpenDeletes[key] = delete;
             }
             else
             {
-                MergeIntoEntries(key, value);
+                var isBelow = value.IsTombstone && HoldsOnlyWhatIsBelow(key, value.Timestamp) && _entries.TryGetValue(key, out var newer) && newer.Timestamp >= value.Timestamp;
+                MergeIntoEntries(key, isBelow ? value with { Timestamp = TreeShardConsolidationGrain.JustAbove(_entries[key].Timestamp) } : value);
                 _modes.Remove(key);
+                if (value.IsTombstone)
+                    CancelChangesBeforeBatchDelete(key, value, isOtherShards);
             }
+        }
+    }
+
+    private void CancelChangesBeforeBatchDelete(string key, in LwwValue<byte[]> delete, bool isOtherShards)
+    {
+        foreach (var (txId, deltas) in _pendingTxDeltas)
+        {
+            if (deltas.ContainsKey(key) && _pendingTx.TryGetValue(txId, out var prepared) && prepared.TryGetValue(key, out var change)
+                && BPlusLeafGrain.IsBeforeBatchDelete(change, delete) && (!isOtherShards || _preparesOfOtherShards.Contains((txId, key))))
+                deltas.Remove(key);
         }
     }
 
@@ -857,7 +898,9 @@ internal sealed class SnapshotProjectionFolder(
                 candidates[i] = new PreparedCandidate(
                     view.Resolve(txId),
                     terminal,
-                    IsSupersededByRow(key, txId, value),
+                    IsSupersededByRow(key, txId, value)
+                        || (_pendingTxDeltas.TryGetValue(txId, out var changes) && changes.ContainsKey(key)
+                            && list.Exists(other => other.Value.IsTombstone && BPlusLeafGrain.IsBeforeBatchDelete(value, other.Value) && view.Resolve(other.TxId) == TxStatus.Committed)),
                     value.Timestamp);
             }
 
@@ -894,7 +937,7 @@ internal sealed class SnapshotProjectionFolder(
             return false;
         if (_pendingTxDeltas.TryGetValue(txId, out var deltas) && deltas.TryGetValue(key, out var change) && !IsOverAnotherValue(key, change.Mode))
             return false;
-        return row.Timestamp.CompareTo(value.Timestamp) > 0;
+        return row.Timestamp.CompareTo(value.Timestamp) > 0 && !(value.IsTombstone && HoldsOnlyWhatIsBelow(key, value.Timestamp));
     }
 
     /// <summary>

@@ -1914,7 +1914,8 @@ internal sealed partial class BPlusLeafGrain
         {
             _appliesOtherShardsRecord = isOthers;
             ReplaceWithDelete(mutation.Key, mutation.Timestamp);
-            CancelChangesPreparedBefore(mutation.Key, mutation.Timestamp, onlyOfOtherShards: isOthers);
+            var removedAt = mutation.Timestamp;
+            CancelChanges(mutation.Key, onlyOfOtherShards: isOthers, change => change.Timestamp < removedAt);
         }
         else
         {

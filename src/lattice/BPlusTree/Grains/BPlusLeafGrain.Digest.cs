@@ -113,6 +113,8 @@ internal sealed partial class BPlusLeafGrain
     {
         if (_appliesOtherShardsRecord || _rowsOfOtherShards is not null)
             NoteWhoseRow(key);
+        if (_rowsBelowOpenDeletes is not null && !(Cache.TryPeekRow(key, out var held, out _) && held.Timestamp >= incoming.Timestamp))
+            _rowsBelowOpenDeletes.Remove(key);
         if (!_maintainProjectionDigest)
         {
             // Maintenance disabled - take the minimum-cost path: LWW merge
@@ -183,6 +185,7 @@ internal sealed partial class BPlusLeafGrain
         _rowsOfOtherShards?.Remove(key);
         _copiesUnderRows?.Remove(key);
         ForgetLateChange(key, isDeleted: true);
+        _rowsBelowOpenDeletes?.Remove(key);
         if (!Cache.TryGetRow(key, out var existing))
         {
             return false;

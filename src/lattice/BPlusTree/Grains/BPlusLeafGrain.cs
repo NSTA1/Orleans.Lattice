@@ -1303,6 +1303,8 @@ internal sealed partial class BPlusLeafGrain(
         EnsureInternalOrigin(LatticeOperation.Write);
         if (LatticeAtomicBatchContext.Deletes(key))
             return (await DeleteCoreAsync(key, tracked: true, routing)).Split;
+        if (LatticePreparedContext.Current)
+            await ApplyDecidedDeletesBeforeStagingAsync(key);
 
         using var _mutationScope = EnterMutationScope();
         // Recovery: if a previous split was interrupted, complete it first.
@@ -1589,6 +1591,11 @@ internal sealed partial class BPlusLeafGrain(
         await AwaitReplayBarrierAsync();
 
         EnsureInternalOrigin(LatticeOperation.Write);
+        if (LatticePreparedContext.Current && _pendingTx is { Count: > 0 })
+        {
+            foreach (var (key, _) in entries ?? [])
+                await ApplyDecidedDeletesBeforeStagingAsync(key);
+        }
         using var _mutationScope = EnterMutationScope();
         ArgumentNullException.ThrowIfNull(entries);
         if (entries.Count == 0)
