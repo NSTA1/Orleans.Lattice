@@ -70,7 +70,7 @@ and its mutations as the record each module took its own from.
 | `WalReopenPastGap` | 6 | 2 | 17 | 19 | 23 | 556,109 |
 | `WalDeleteOrder` | 4 | 0 | 22 | 39 | 24 | 207,807 |
 | `WalCarriedPrepares` | 5 | 0 | 12 | 19 | 15 | 2,724,664 |
-| `WalBirthPosition` | 7 | 0 | 20 | 44 | 25 | 6,029,680 |
+| `WalBirthPosition` | 7 | 0 | 20 | 44 | 25 | 8,614,769 |
 | `WalDivisionPosition` | 3 | 2 | 10 | 19 | 13 | 1,097,664 |
 | `WalEmptyPin` | 4 | 0 | 11 | 15 | 13 | 18,599,402 |
 | `WalPositionBeyondEnd` | 5 | 0 | 16 | 20 | 19 | 350,122 |
