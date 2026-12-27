@@ -1,0 +1,29 @@
+{
+  "mutations": "batch-deletes-mutations",
+  "refinement": "BatchDeletesRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 3,
+    "properties": 0,
+    "actions": 12,
+    "mutations": 20,
+    "behaviourRows": 13,
+    "distinctStates": 56511
+  },
+  "variants": {
+    "FourCalls": {
+      "distinctStates": 120884
+    },
+    "FourCallsSnapshot": {
+      "distinctStates": 1193507
+    },
+    "LaggingSnapshot": {
+      "distinctStates": 424462
+    },
+    "MovedRow": {
+      "distinctStates": 394161
+    }
+  }
+}

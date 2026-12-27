@@ -1,0 +1,13 @@
+# Pairs with OpeningIsRight.
+MODULE: BatchDeleteLoggedRowSaysNothing
+TARGET: OpeningIsRight
+CLASS: Invariant
+SUMMARY: an opening does not give a logged row the note again
+BOUNDS: MaxCalls = 4, MaxSaves = 0
+
+--- FIND
+!.below = IF r.call \in s.held THEN NoteAfter(was, r.call)
+                                         ELSE IF joins /\ shows = s.shows THEN s.below ELSE 0,
+--- REPLACE
+!.below = 0,
+--- END

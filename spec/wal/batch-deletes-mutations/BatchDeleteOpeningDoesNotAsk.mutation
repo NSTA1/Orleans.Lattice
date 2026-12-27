@@ -1,0 +1,11 @@
+# Pairs with OpeningIsRight.
+MODULE: BatchDeleteOpeningDoesNotAsk
+TARGET: OpeningIsRight
+CLASS: Invariant
+SUMMARY: an opening adds a change without asking whether a later delete is confirmed
+
+--- FIND
+    ELSE IF \E d \in Later(s, b) : call[d].phase = "confirmed" THEN
+--- REPLACE
+    ELSE IF FALSE THEN
+--- END

@@ -111,6 +111,7 @@ public sealed partial class TlcCiShardTests
         ["WalSnapshotStore"] = TlcCiShard.WalLeafPosition,
         ["WalCarriedPrepares"] = TlcCiShard.WalDeleteOrder,
         ["WalDeleteOrder"] = TlcCiShard.WalDeleteOrder,
+        ["WalBatchDeletes"] = TlcCiShard.WalTwoPhaseCommit,
         ["WalRangeDeleteWindow"] = TlcCiShard.WalTwoPhaseCommit,
         ["WalTwoPhaseCommit"] = TlcCiShard.WalTwoPhaseCommit,
     };

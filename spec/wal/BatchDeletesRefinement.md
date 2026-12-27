@@ -1,0 +1,98 @@
+# Refinement note: atomic batches that delete what other batches change
+
+This note maps [`WalBatchDeletes.tla`](WalBatchDeletes.tla) to Orleans.Lattice as it exists in code. It is a
+documented mapping, not a refinement proof: the gates check its names, detectors and coverage, and none checks
+its claims.
+
+One atomic batch deletes a counter, set or map while another changes it. The ends of the two reach the leaf in any order,
+and an opening applies them in another. A change is added to what the row holds, with a newer stamp, so the result used to
+depend on that order: a deleted value came back, or a confirmed delete did nothing (#7162, `BatchDeleteKeepsOpenChanges`,
+`BatchDeleteGoesByTheEnds`). Now the prepares decide:
+
+- The end of a batch's delete drops the older changes that are still open.
+- If an older change ends first, the row notes the delete that all in it is older than, and that delete removes it whatever
+  its stamp. A snapshot has the note (`BatchDeleteSnapshotForgetsTheNote`). A row that a change's end leaves in the
+  log names the batch, so that an opening finds the note again (`BatchDeleteLoggedRowSaysNothing`).
+- What begins once a batch is confirmed comes after it. So a write, a prepare and an ordinary delete first apply the
+  confirmed batches (`BatchDeleteBeforeAWriteIsNotApplied`, `BatchDeleteBeforeAPrepareIsNotApplied`,
+  `BatchDeleteOrdinaryDoesNotSettle`), and a write and a prepare name the delete they were made on
+  (`BatchDeleteWriteNamesNothing`, `BatchDeletePrepareNamesNothing`).
+- An opening asks before it adds a change whether a later delete is confirmed (`BatchDeleteOpeningDoesNotAsk`). The leaf may
+  have applied that delete before a write, and the log does not say so.
+
+- A running leaf reads its log again, and not always to the end. Its row can be ahead of that. A change that it has settled
+  is not added again once a delete has removed it (#7044, `BatchDeleteCatchUpForgetsWhatIsSettled`). Nor is one that was in the
+  row another leaf gave it: the row does not name its changes, but their prepares stand below its own record
+  (`BatchDeleteGivenRowIsNotPlaced`).
+
+The search for this module found that the logged row has to name its batch. That a given row does not name its changes was
+found by a stress run of the whole cluster, since the first version of the module had no leaf that reads while it is open.
+
+## Variable mapping
+
+| Spec variable | Protocol role | Code counterpart |
+|---------------|---------------|------------------|
+| `n`, `call` | The calls, with the stamps of their prepares and the delete a prepare names. | `WalRecord` with `WalRecord.Timestamp` and `WalRecord.BuildsOnDelete`, and the batch's state in `ITxRegistryGrain`. |
+| `clock` | The leaf's clock. | `LeafNodeState.Clock`. |
+| `leaf` | The row, its note, the delete under it, the prepares the leaf holds, the changes it has settled, and where the record of the row it was given stands. | `BPlusLeafGrain` with its row cache, its notes of rows below open deletes and of deletes under rows, the batches it holds open, and its list of settled changes. |
+| `log` | The key's records. | The log partition that `IWalShardGrain` serves. |
+| `snap` | The stored snapshot, or what a new leaf was told at its birth. | `LeafSnapshotBlob`, with `LeafSnapshotBlob.RowsBelowOpenDeletes` for the note, or `SiblingInitialization`. |
+| `truth`, `gone` | What the key has to show, and the changes that a confirmed delete has overtaken. | Not applicable: ghosts of the model. |
+| `opens`, `saves`, `moves`, `reads` | How many openings, snapshots, moves and repeated reads there were. | Not applicable: bounds of the model. |
+
+## Action mapping
+
+| Spec action | Protocol step | Code counterpart | Detector |
+|-------------|---------------|------------------|----------|
+| `Change` | A write adds to the counter. If a batch deletes the key, the confirmed batches are applied first. | `BPlusLeafGrain.ApplyDecidedDeletesBeforeAsync` and `BPlusLeafGrain.ApplyCrdtDeltaAsync`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_removes_what_came_before_it_and_nothing_else` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events`. |
+| `Stage` | A batch prepares to add to it, after the same step. | `BPlusLeafGrain.ApplyDecidedDeletesBeforeStagingAsync`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_removes_what_came_before_it_and_nothing_else`. |
+| `StageDelete` | A batch prepares to delete the key. | `BPlusLeafGrain.CommitDeleteAsync` for a prepared delete. | Yes: `BPlusLeafGrainTests.A_batchs_delete_removes_what_came_before_it_and_nothing_else`. |
+| `Delete` | An ordinary delete. It applies the confirmed batches and names the undecided changes. | `BPlusLeafGrain.ApplyDecidedBatchesAsync` and `BPlusLeafGrain.ScopeOfDelete`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_removes_a_change_that_ended_over_an_ordinary_delete` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events`. |
+| `Confirm(b)` | The registry decides that the batch is committed, and its caller is told. | `ITxRegistryGrain.GetStatusForSettlementAsync` reports it. **Environment action.** | Yes: `BPlusLeafGrainTests.A_batchs_delete_removes_what_came_before_it_and_nothing_else`. |
+| `Abort(b)` | The batch is aborted, and the leaf drops its prepare. | `BPlusLeafGrain.ApplyTxAbort`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_removes_what_came_before_it_and_nothing_else` and `BPlusLeafGrainTests.A_batchs_delete_on_a_new_leaf_is_not_hidden_by_an_aborted_one_before_it`. |
+| `End(b)` | The end of a confirmed batch reaches the leaf. | `BPlusLeafGrain.ApplyTxTerminalAsync`, with `BPlusLeafGrain.OpenDeleteAbove` for the note, `BPlusLeafGrain.DeleteWhatCameBefore` for a delete and `BPlusLeafGrain.NoteRowLeftByCommit` for the logged row. | Yes: `BPlusLeafGrainTests.A_batchs_delete_removes_what_came_before_it_and_nothing_else`, `BPlusLeafGrainTests.A_batchs_delete_removes_a_change_that_ended_over_an_ordinary_delete` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events`. |
+| `Save` | A snapshot is stored, with the note. | `BPlusLeafGrain.CaptureRowsBelowOpenDeletes`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_removes_a_change_that_ended_over_an_ordinary_delete`. |
+| `Open` | The leaf stops and opens from its snapshot and the log. It applies the ends in any order. | `BPlusLeafGrain.CancelChangesBeforeDecidedDeletesAsync`, `BPlusLeafGrain.OpenDeleteAboveLogged` and `BPlusLeafGrain.SelfTerminaliseResolvedPreparesAsync`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_removes_an_older_change_although_a_write_hides_it`, `BPlusLeafGrainTests.A_batchs_delete_removes_a_change_that_ended_over_an_ordinary_delete` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events`. |
+| `Move` | The key moves to a new leaf, which logs the row it is given. It is told which batches are open, and reads the log from a position the old leaf had read to. | `BPlusLeafGrain.InitializeSiblingAsync` and `BPlusLeafGrain.MergeEntriesAsync`, with `BPlusLeafGrain.NoteCopyTakenIn`. | Yes: `BPlusLeafGrainTests.A_leaf_that_reads_its_log_again_adds_no_change_that_was_in_a_row_it_was_given_and_was_deleted_since` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_when_its_leaf_divides_at_any_point`. |
+| `ReadOn` | An open leaf reads its log again as far as some position, and applies the ends it then knows. | `BPlusLeafGrain.DriveStarvedCheckpointAsync`, with `BPlusLeafGrain.IsSettledChange` and `BPlusLeafGrain.WasInRemovedCopy`. | Yes: `BPlusLeafGrainTests.A_leaf_that_reads_its_log_again_adds_no_change_that_was_in_a_row_it_was_given_and_was_deleted_since` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_when_its_leaf_divides_at_any_point`. |
+| `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock. | Not applicable: a modelling device with no production step. | Not applicable |
+
+## Property mapping
+
+| Spec property | Code-level property it abstracts | Detector |
+|---------------|----------------------------------|----------|
+| `LeafIsRight` | An open leaf shows what it has to, in whatever order the ends still come. | Yes: `BPlusLeafGrainTests.A_batchs_delete_removes_what_came_before_it_and_nothing_else` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events`. |
+| `OpeningIsRight` | So does a leaf that opens at any moment. | Yes: `BPlusLeafGrainTests.A_batchs_delete_removes_an_older_change_although_a_write_hides_it`, `BPlusLeafGrainTests.A_leaf_that_opens_from_before_a_change_in_a_row_it_was_given_does_not_add_it_to_the_delete` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events`. |
+
+## Excluded properties
+
+| Spec property | Reason |
+|---------------|--------|
+| `TypeOK` | Constrains the model's variables to their declared domains; there is no production counterpart or behavioural detector to map. |
+
+## Deliberate abstraction gaps
+
+- **What begins beside an undecided delete.** A change that is made or prepared between a batch's delete and its decision, and lands
+  first, is not older than the delete. The row then holds both, and the delete leaves it alone. The model lets no such change
+  begin (`NoDeleteUndecided`).
+  Production symbols: `BPlusLeafGrain.DeleteWhatCameBefore`.
+- **A row with a note that moves.** The model leaves it out. The new leaf gets such a row under a stamp that says the
+  same as the note. One order cannot be told so: an ordinary delete comes between a batch's delete and its
+  decision, an older change ends, and then the key moves. The row's stamp has to be above the ordinary delete, and the batch's
+  delete then leaves the row alone.
+  Pinned by `BPlusLeafGrainTests.A_batchs_delete_keeps_its_place_in_the_order_when_the_leaf_divides_before_the_ends`.
+  Production symbols: `BPlusLeafGrain.InItsPlace`, `BPlusLeafGrain.SettleElsewhere`.
+- **Ends that are applied before all is read.** An opening leaf holds only the newest 64 commits back. One that waits on a
+  tombstone its prepare does not name is held to the end, and a note stays although its delete has not been read yet.
+  `WalDeleteOrder` has early commits, without a batch that deletes.
+  Pinned by `BPlusLeafGrainTests.A_leaf_that_opens_from_before_a_change_in_a_row_it_was_given_does_not_add_it_to_the_delete`.
+  Production symbols: `BPlusLeafGrain.WaitsForDeleteItDoesNotName`, `BPlusLeafGrain.OpenDeleteAbove`.
+- **Snapshots of a shard.** An offline snapshot and the frozen baseline fold the log with the same rules in a second place, and
+  look at the ends they have read instead of asking.
+  Pinned by `BPlusLeafGrainTests.A_batchs_delete_removes_an_older_change_although_a_write_hides_it`.
+  Production symbols: `SnapshotProjectionFolder.CancelChangesBeforeDeletesOf`, `SnapshotProjectionFolder.OpenDeleteAbove`.
+- **What overlaps while it is being logged.** Every call here is logged and applied in one step. Overlaps and range deletes
+  are in [`WalDeleteOrder`](DeleteOrderRefinement.md), whose batch deletes nothing.
+  No production symbol: the gap bounds the checked instance.
+- **Batches of other shards and clusters.** Their stamps say nothing about this leaf's own deletes.
+  Production symbols: `BPlusLeafGrain.IsBeforeBatchDelete`.

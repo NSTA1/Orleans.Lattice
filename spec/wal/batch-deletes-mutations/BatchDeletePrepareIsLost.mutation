@@ -1,0 +1,14 @@
+# Pairs with LeafIsRight.
+MODULE: BatchDeletePrepareIsLost
+TARGET: LeafIsRight
+CLASS: Invariant
+SUMMARY: the leaf does not keep the prepare of a delete
+PERTURBS: StageDelete
+
+--- FIND
+    /\ leaf' = [leaf EXCEPT !.held = @ \cup {n + 1}]
+    /\ clock' = Next8(clock)
+--- REPLACE
+    /\ leaf' = leaf
+    /\ clock' = Next8(clock)
+--- END

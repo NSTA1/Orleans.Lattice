@@ -1,0 +1,11 @@
+# Pairs with LeafIsRight.
+MODULE: BatchDeleteKeepsOpenChanges
+TARGET: LeafIsRight
+CLASS: Invariant
+SUMMARY: reproduces production before #7162 was fixed: an older change that ends after the delete is added to it
+
+--- FIND
+left == Without(s, {b} \cup Dropped(s.held, t))
+--- REPLACE
+left == Without(s, {b})
+--- END

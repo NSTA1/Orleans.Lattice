@@ -1,0 +1,12 @@
+# Pairs with TypeOK.
+MODULE: BatchDeleteOneSnapshotTooMany
+TARGET: TypeOK
+CLASS: Invariant
+SUMMARY: one snapshot more than the bound
+PERTURBS: Save
+
+--- FIND
+    /\ saves < MaxSaves
+--- REPLACE
+    /\ saves <= MaxSaves
+--- END

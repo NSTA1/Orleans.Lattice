@@ -1,0 +1,14 @@
+# Pairs with LeafIsRight.
+MODULE: BatchDeleteAbortAddsTheChange
+TARGET: LeafIsRight
+CLASS: Invariant
+SUMMARY: the abort of a batch adds its change
+PERTURBS: Abort
+
+--- FIND
+    /\ call' = [call EXCEPT ![b].phase = "aborted"]
+    /\ leaf' = [leaf EXCEPT !.held = @ \ {b}]
+--- REPLACE
+    /\ call' = [call EXCEPT ![b].phase = "aborted"]
+    /\ leaf' = IF call[b].kind = "staged" THEN LandChange(leaf, b, Next8(clock)) ELSE [leaf EXCEPT !.held = @ \ {b}]
+--- END

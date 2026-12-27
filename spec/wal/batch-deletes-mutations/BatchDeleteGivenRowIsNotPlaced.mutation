@@ -1,0 +1,13 @@
+# Pairs with LeafIsRight.
+MODULE: BatchDeleteGivenRowIsNotPlaced
+TARGET: LeafIsRight
+CLASS: Invariant
+SUMMARY: reproduces production before #7162 was fixed: a new leaf does not note where the row it was given stands, and adds a change again that was in it
+PERTURBS: Move
+BOUNDS: MaxSaves = 0, MaxOpens = 0, MaxMoves = 1, MaxReads = 1
+
+--- FIND
+!.given = IF leaf.ts = 0 THEN [at |-> 0, ts |-> 0] ELSE [at |-> Len(logged), ts |-> leaf.ts]]
+--- REPLACE
+!.given = [at |-> 0, ts |-> 0]]
+--- END

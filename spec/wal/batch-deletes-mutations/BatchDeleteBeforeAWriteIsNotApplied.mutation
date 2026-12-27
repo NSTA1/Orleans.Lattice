@@ -1,0 +1,16 @@
+# Pairs with LeafIsRight.
+MODULE: BatchDeleteBeforeAWriteIsNotApplied
+TARGET: LeafIsRight
+CLASS: Invariant
+SUMMARY: a write does not apply a confirmed delete whose end has not come
+PERTURBS: Change
+
+--- FIND
+    /\ LET r == SettledIfDeleted(Now)
+           t == Next8(r.clock)
+           s == r.leaf
+--- REPLACE
+    /\ LET r == Now
+           t == Next8(r.clock)
+           s == r.leaf
+--- END
