@@ -88,7 +88,7 @@ before, so it assumed the gate.
   the row that comes later is live or lost, a known issue (#7097).
   Production symbols: `BPlusLeafGrain.CommitDeleteAsync`, `BPlusLeafGrain.GetOrSetCoreAsync`.
 - **The tree is sound at the start.** Every leaf ends where the next one begins. v10.6.0 can have divided a leaf twice so that
-  it claims keys the next leaf owns. Scans can miss keys there, a known issue (#7087).
+  it claims keys the next leaf owns (#7087). [`OverlappingLeaves`](OverlappingLeavesRefinement.md) starts from such a tree.
   Production symbols: `BPlusLeafGrain.IsAdmissibleSplitPivot`.
 - **Two conditions that nothing here needs.** `TakeOver` waits for the gate and for a bulk append that is not finished. No
   mutation removes them. A take-over is one step here, so without the gate it only comes before the other call's

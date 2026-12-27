@@ -19,6 +19,7 @@ refinement note mapping each construct to production and to detector tests.
 | [`DivisionReads.tla`](DivisionReads.tla) | What reads, writes and conditional writes see while a division moves their key, from the donor's intent to the parent link: the donor, the sibling, the leaf cache in front of the donor, a batch from its prepared write to its end, and a crash of the donor. |
 | [`DivisionTurns.tla`](DivisionTurns.tla) | Leaf divisions the shard root drives, against its serial turns: offers and their cap, runs that yield, park and resume, the leaf's watchdog, and the batch-write drain of a topology turn. |
 | [`SecondDivision.tla`](SecondDivision.tla) | A leaf that divides twice and opens from a snapshot older than both: which rows a division may move, when rows above the leaf's range go, an unfinished bulk append that still owns one, a leaf that takes over its neighbour, and what the parent makes of the new leaves when two calls or two activations divide the leaf. |
+| [`OverlappingLeaves.tla`](OverlappingLeaves.tla) | A leaf that v10.6.0 divided twice at different keys, so that it claims keys of the next one: where it ends once it has asked that leaf, and what becomes of the rows past that. |
 | [`RebuildDivision.tla`](RebuildDivision.tla) | An operator's projection rebuild beside a division of the same leaf: the lock both take, the activation the rebuild has emptied, a drive that puts rows back, and lost silos. |
 | [`DivisionTransfer.tla`](DivisionTransfer.tla) | A counter that a division hands over: the whole row, logged once more with its old stamp, after the last increases a new leaf may have read already, beside deletes and an increase that is stored late. |
 | [`ResumedDivision.tla`](ResumedDivision.tla) | A leaf division that stops while its rows are still moving and goes on later, beside writes, deletes, create-only writes and compaction: when the new leaf may divide itself, what is behind it then, and where a late row goes. |
@@ -38,6 +39,7 @@ refinement note mapping each construct to production and to detector tests.
 | `DivisionReads` | 5 | 1 | 36 | 55 | 40 | 3373603 |
 | `DivisionTurns` | 6 | 5 | 31 | 37 | 41 | 84450 |
 | `SecondDivision` | 7 | 1 | 15 | 27 | 21 | 107,370 |
+| `OverlappingLeaves` | 6 | 0 | 12 | 17 | 16 | 273 |
 | `RebuildDivision` | 3 | 2 | 15 | 15 | 18 | 58369 |
 | `DivisionTransfer` | 5 | 0 | 9 | 21 | 12 | 32487 |
 | `ResumedDivision` | 8 | 1 | 11 | 20 | 18 | 3696 |
@@ -81,6 +83,9 @@ for the module's cfg.
 | [`SecondDivision.cfg`](SecondDivision.cfg) / [`SecondDivision.manifest.json`](SecondDivision.manifest.json) | The instance with one leaf, its parent, three keys and two divisions, and its verified gate counts. |
 | [`second-division-mutations/`](second-division-mutations/) | Controlled defects for every behavior in `SecondDivision`. |
 | [`SecondDivisionRefinement.md`](SecondDivisionRefinement.md) | The model of a second division mapped to production and detector tests. |
+| [`OverlappingLeaves.cfg`](OverlappingLeaves.cfg) / [`OverlappingLeaves.manifest.json`](OverlappingLeaves.manifest.json) | The instance with two leaves and one key that both claim, and its verified gate counts. |
+| [`overlapping-leaves-mutations/`](overlapping-leaves-mutations/) | Controlled defects for every behavior in `OverlappingLeaves`. |
+| [`OverlappingLeavesRefinement.md`](OverlappingLeavesRefinement.md) | The model of overlapping leaves mapped to production and detector tests. |
 | [`RebuildDivision.cfg`](RebuildDivision.cfg) / [`RebuildDivision.manifest.json`](RebuildDivision.manifest.json) | The instance with one leaf, one division and one rebuild, and its verified gate counts. |
 | [`rebuild-division-mutations/`](rebuild-division-mutations/) | Controlled defects for every behavior in `RebuildDivision`. |
 | [`RebuildDivisionRefinement.md`](RebuildDivisionRefinement.md) | The rebuild and division model mapped to production and detector tests. |
@@ -238,7 +243,8 @@ checks how long serial turns wait for the divisions the shard root drives, and t
 every division taken off a write completes. `RebuildDivision` checks that a projection
 rebuild beside a division loses no row. `SecondDivision` checks that a leaf which
 divides twice hands on no row it had given away before (#7040), and that its parent
-still leads to the owner of every key when two calls or two activations divide it. `DivisionTransfer`
+still leads to the owner of every key when two calls or two activations divide it. `OverlappingLeaves`
+checks that a tree in which v10.6.0 has done that at two different keys is read right (#7087). `DivisionTransfer`
 checks that a counter keeps its amounts, and gets back none that was deleted, when a
 division hands it over (#7080). `ResumedDivision` checks that no leaf drops out, no deleted key
 comes back and no value is replaced when a division stops and goes on later (#7084, #7109). `BulkAppendTail`

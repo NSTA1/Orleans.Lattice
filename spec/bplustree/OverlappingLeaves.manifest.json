@@ -1,0 +1,15 @@
+{
+  "mutations": "overlapping-leaves-mutations",
+  "refinement": "OverlappingLeavesRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 6,
+    "properties": 0,
+    "actions": 12,
+    "mutations": 17,
+    "behaviourRows": 16,
+    "distinctStates": 273
+  }
+}

@@ -1,0 +1,12 @@
+# Pairs with TheOwnerIsCurrent.
+MODULE: CallWritesTheOldVersion
+TARGET: TheOwnerIsCurrent
+CLASS: Invariant
+SUMMARY: a call for the key does not get to the next leaf
+PERTURBS: Write
+
+--- FIND
+    /\ owned' = 2
+--- REPLACE
+    /\ owned' = 1 \* MUTATION
+--- END

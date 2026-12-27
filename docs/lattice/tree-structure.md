@@ -154,6 +154,14 @@ When an out-of-span key has nowhere to go - the pointer on the key's side is nul
 
 A leaf built by `BulkLoadAsync`, like the single leaf of a tree that has never split, declares **no span at all**: both bounds are null, so it owns every key, never forwards, and never advances the fail-open counter. Giving bulk-loaded leaves a real span is a **breaking change**, not a tidy-up. The span a leaf declares is also the filter its replay applies, so assigning bounds to an existing bulk-loaded leaf would silently drop every row it holds outside the new bounds on the next rebuild. Any change that assigns spans to bulk-loaded leaves must therefore land together with the fail-open counter above, so that the rows it would strand are visible before they are lost.
 
+### Leaves that claim keys of the next one
+
+In v9.7.1 to v10.6.0 a counter write could divide a leaf a second time while it was dividing. If the second division chose a higher key, the leaf ended above where its next leaf begins, and claimed keys of that one. Reads and writes by key were right. But once the leaf had opened again it held old rows of these keys, and a scan that had passed them left keys of the next leaf out, forwards and backwards. A count could be wrong too ([#7087](https://github.com/NSTA1/Orleans.Lattice/issues/7087)).
+
+This version divides no leaf like that, and corrects one that it finds. Before a leaf answers a scan, a count or a copy for the first time, it asks its next leaf where that begins, and ends there. That is one call per leaf, repeated only if the leaf is closed before its state is stored again, or after it has taken over another leaf's range. It asks again later if it gets no answer within two seconds. A read by key never asks.
+
+The rows from there on are kept with the leaf, but no read, count or copy sees them. Nearly always they are old copies. In rare cases one is the only copy of a counter increase that was confirmed during the second division, and no leaf can tell. The log has a warning with the leaf and the number of these rows, each time the leaf opens. A resize leaves them out and removes them for good. A silo of v10.6.0 still reads such a leaf as before, except that the leaf no longer reads these keys from the log.
+
 ## Empty Leaf Reclaim
 
 Splitting is the only direction the tree had for a long time. A leaf was allocated whenever a key range grew past `MaxLeafKeys`, and nothing ever took one back when the range shrank again. A range that grew to a thousand leaves and was then emptied kept all thousand: each an activation to schedule, a state row to store, and a hop in every range scan that crosses it. The cost was paid in proportion to the **high-water mark** of the range rather than to the rows that are actually live, and it never subsided.

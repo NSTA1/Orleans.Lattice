@@ -1,0 +1,12 @@
+# Pairs with NoMovedRowIsLost.
+MODULE: MoveLeavesTheRowOut
+TARGET: NoMovedRowIsLost
+CLASS: Invariant
+SUMMARY: a division removes the row here and does not store it there
+PERTURBS: Move
+
+--- FIND
+    /\ owned' = Max(owned, here)
+--- REPLACE
+    /\ UNCHANGED owned \* MUTATION
+--- END

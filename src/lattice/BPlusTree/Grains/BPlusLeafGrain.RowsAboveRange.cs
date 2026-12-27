@@ -135,18 +135,18 @@ internal sealed partial class BPlusLeafGrain
     /// at the next read.
     /// </summary>
     private ValueTask SettleRowsAboveRangeAsync() =>
-        Environment.TickCount64 < _lookForRowsAboveRangeFrom ? ValueTask.CompletedTask : new ValueTask(LookForRowsAboveRangeAsync());
+        Environment.TickCount64 < _lookForRowsAboveRangeFrom ? CompareEndWithNextLeafAsync() : new ValueTask(LookForRowsAboveRangeAsync());
 
     private async Task LookForRowsAboveRangeAsync()
     {
         // The watchdog hands on the rows of an empty range: that writes, which a read must not wait for.
         if (RangeIsEmpty || !HoldsRowsAboveRange)
-        {
             _lookForRowsAboveRangeFrom = long.MaxValue;
-            return;
-        }
+        else
+            await TryDropRowsAboveRangeAsync();
 
-        await TryDropRowsAboveRangeAsync();
+        // A scan takes the next leaf for one it has passed if it reads that one's keys here, and a count counts them twice (issue #7087).
+        await CompareEndWithNextLeafAsync();
     }
 
     /// <summary>
@@ -163,18 +163,33 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
+        // The watchdog of a leaf that has just opened drops them as well. A read that comes meanwhile must not answer with them.
+        if (_dropsRowsAboveRange is { IsCompleted: false } running)
+        {
+            await running;
+            return;
+        }
+
         if (!_splitGate.Wait(0))
             return;
 
-        try
+        await (_dropsRowsAboveRange = DropAndReleaseAsync());
+
+        async Task DropAndReleaseAsync()
         {
-            await DropRowsAboveRangeAsync();
-        }
-        finally
-        {
-            _splitGate.Release();
+            try
+            {
+                await DropRowsAboveRangeAsync();
+            }
+            finally
+            {
+                _splitGate.Release();
+            }
         }
     }
+
+    /// <summary>The clean-up of <see cref="TryDropRowsAboveRangeAsync"/> under way, if any.</summary>
+    private Task? _dropsRowsAboveRange;
 
     /// <summary>
     /// Hands every row of a leaf with an empty range to the leaf that owns its key, and drops it here once that leaf

@@ -124,13 +124,44 @@ public sealed class LeafDividedTwiceIntegrationTests
     public Task Tree_with_an_empty_twin_leaf_keeps_every_key([Values] Stray stray, [Values] Use use) =>
         AssertKeepsEveryKeyAsync(Second.SameKey, stray, use);
 
-    /// <summary>The other shape. After the leaf that divided has opened again, scans of it can still miss keys.</summary>
+    /// <summary>The other shape: the leaf that divided claims keys of the last one, and has old rows of them once it has opened again (issue #7087).</summary>
     [TestCase(Stray.InTheSnapshots, Use.Read)]
     [TestCase(Stray.InTheSnapshots, Use.Copy)]
     [TestCase(Stray.InTheSnapshots, Use.Resize)]
+    [TestCase(Stray.None, Use.Write)]
+    [TestCase(Stray.None, Use.Compact)]
+    [TestCase(Stray.None, Use.Divide)]
+    [TestCase(Stray.None, Use.Copy)]
+    [TestCase(Stray.None, Use.Resize)]
+    [TestCase(Stray.InTheSnapshots, Use.Compact)]
+    [TestCase(Stray.InTheSnapshots, Use.Write)]
     [TestCase(Stray.BehindALaterDivision, Use.Read)]
     public Task Tree_whose_twin_leaf_begins_at_a_higher_key_keeps_every_key(Stray stray, Use use) =>
         AssertKeepsEveryKeyAsync(Second.HigherKey, stray, use);
+
+    /// <summary>
+    /// Before a leaf answers a count it asks its next leaf where that begins (issue #7087). Each of these waits for its
+    /// answer while the one it has asked waits for its own, so an answer that had to wait for that would never come.
+    /// </summary>
+    [Test]
+    public async Task Leaves_that_are_counted_together_answer_each_other_at_once()
+    {
+        var (_, tree, shard) = await NewTreeAsync(partitions: 1);
+        for (var i = 0; i < 60; i++)
+            await tree.SetAsync(Key(i), Value(i));
+        await TestPoll.UntilAsync(async () => (await LeafChainTiling.FindBreaksAsync(_cluster.Client, shard)).Count == 0, "the divisions to link", timeout: TimeSpan.FromSeconds(30));
+        var chain = await ChainAsync(shard);
+        Assert.That(chain, Has.Count.GreaterThanOrEqualTo(4), "precondition: three leaves in a row ask, and one more answers");
+        foreach (var leaf in chain)
+            s_rowEdits[leaf] = static row => row.NextLeafBegan = null;
+
+        HoldFilter.HoldQuestions(chain.Take(3));
+        await ReopenAsync([.. chain]);
+        var reads = Task.WhenAll(chain.Select(leaf => Leaf(leaf).CountAsync()));
+        await HoldFilter.ThreeAnswers.WaitAsync(TimeSpan.FromSeconds(30));
+
+        Assert.That((await reads.WaitAsync(TimeSpan.FromSeconds(30))).Sum(), Is.EqualTo(60));
+    }
 
     private async Task AssertKeepsEveryKeyAsync(Second second, Stray stray, Use use)
     {
@@ -532,6 +563,28 @@ public sealed class LeafDividedTwiceIntegrationTests
     private sealed class HoldFilter : IOutgoingGrainCallFilter
     {
         internal static volatile bool AnswersForTheEmptyLeaf;
+        private static HashSet<GrainId> s_asking = [];
+        private static int s_asked, s_answered;
+        private static TaskCompletionSource s_allAsk = new(), s_allAnswered = new();
+
+        internal static Task ThreeAnswers => s_allAnswered.Task;
+
+        /// <summary>The first question of each of these leaves goes out only once all of them ask.</summary>
+        internal static void HoldQuestions(IEnumerable<GrainId> leaves)
+        {
+            (s_asked, s_answered) = (0, 0);
+            (s_allAsk, s_allAnswered) = (new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously));
+            Volatile.Write(ref s_asking, [.. leaves]);
+        }
+
+        private static bool TakeQuestion(IOutgoingGrainCallContext context)
+        {
+            if (context.MethodName != nameof(IBPlusLeafGrain.GetKeyRangeAndNextSiblingAsync) || context.SourceId is not { } source)
+                return false;
+            var asking = Volatile.Read(ref s_asking);
+            lock (asking)
+                return asking.Remove(source);
+        }
 
         public async Task Invoke(IOutgoingGrainCallContext context)
         {
@@ -542,7 +595,18 @@ public sealed class LeafDividedTwiceIntegrationTests
                 return;
             }
 
+            if (!TakeQuestion(context))
+            {
+                await context.Invoke();
+                return;
+            }
+
+            if (Interlocked.Increment(ref s_asked) == 3)
+                s_allAsk.TrySetResult();
+            await s_allAsk.Task;
             await context.Invoke();
+            if (Interlocked.Increment(ref s_answered) == 3)
+                s_allAnswered.TrySetResult();
         }
     }
 }

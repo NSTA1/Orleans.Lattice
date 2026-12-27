@@ -2979,6 +2979,8 @@ internal sealed partial class BPlusLeafGrain(
     public async Task<LeafStats> GetStatsAsync()
     {
         await AwaitReplayBarrierAsync();
+        // Its count adds up with those of the other leaves, so no key may count twice (issue #7087).
+        await CompareEndWithNextLeafAsync();
 
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
@@ -4422,6 +4424,8 @@ internal sealed partial class BPlusLeafGrain(
     public async Task<StateDelta> GetDeltaSinceAsync(VersionVector sinceVersion)
     {
         await AwaitReplayBarrierAsync();
+        // A copy must not get an old row of a key that the next leaf has newer or deleted (issue #7087).
+        await CompareEndWithNextLeafAsync();
 
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         // NOTE: Replication paths intentionally propagate expired entries.
@@ -4508,6 +4512,8 @@ internal sealed partial class BPlusLeafGrain(
     internal async Task<StateDelta> GetDeltaSinceForSlotsAsync(VersionVector sinceVersion, int[] sortedMovedSlots, int virtualShardCount)
     {
         await AwaitReplayBarrierAsync();
+        // As for the whole delta: the copy must not get old rows of the next leaf (issue #7087).
+        await CompareEndWithNextLeafAsync();
 
         EnsureInternalOrigin(LatticeOperation.RangeRead);
         ArgumentNullException.ThrowIfNull(sinceVersion);
@@ -5216,6 +5222,8 @@ internal sealed partial class BPlusLeafGrain(
     internal async Task<List<LwwEntry>> GetLiveRawEntriesAsync()
     {
         await AwaitReplayBarrierAsync();
+        // A copy must not get an old row of a key that the next leaf has newer or deleted (issue #7087).
+        await CompareEndWithNextLeafAsync();
         await TryDropRowsAboveRangeAsync();
 
         EnsureInternalOrigin(LatticeOperation.RangeRead);

@@ -1,0 +1,14 @@
+# Pairs with NothingIsThrownAway.
+MODULE: SnapshotLeavesThemOut
+TARGET: NothingIsThrownAway
+CLASS: Invariant
+SUMMARY: a snapshot holds only what reads see
+PERTURBS: Snapshot
+
+--- FIND
+    /\ snap # Max(here, aside)
+    /\ snap' = Max(here, aside)
+--- REPLACE
+    /\ snap # here \* MUTATION
+    /\ snap' = here
+--- END

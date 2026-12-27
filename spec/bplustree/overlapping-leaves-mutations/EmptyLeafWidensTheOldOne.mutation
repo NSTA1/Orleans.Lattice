@@ -1,0 +1,15 @@
+# Pairs with ScansSayWhatReadsSay.
+MODULE: EmptyLeafWidensTheOldOne
+TARGET: ScansSayWhatReadsSay
+CLASS: Invariant
+SUMMARY: the old leaf ends higher again once the leaf without keys is gone
+PERTURBS: TakeEmpty
+
+--- FIND
+    /\ twin' = FALSE
+    /\ UNCHANGED <<kind, first, old, stored, owner, moved, taken>>
+--- REPLACE
+    /\ twin' = FALSE
+    /\ end' = "high" \* MUTATION
+    /\ UNCHANGED <<kind, first, up, asked, here, aside, stored, owner, moved, taken>>
+--- END

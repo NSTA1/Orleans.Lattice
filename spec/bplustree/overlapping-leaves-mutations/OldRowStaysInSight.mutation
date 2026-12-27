@@ -1,0 +1,12 @@
+# Pairs with ScansSayWhatReadsSay.
+MODULE: OldRowStaysInSight
+TARGET: ScansSayWhatReadsSay
+CLASS: Invariant
+SUMMARY: the rows past the end stay where scans find them
+PERTURBS: Ask
+
+--- FIND
+    /\ here' = IF NextBegins = "right" THEN 0 ELSE here
+--- REPLACE
+    /\ UNCHANGED here \* MUTATION
+--- END
