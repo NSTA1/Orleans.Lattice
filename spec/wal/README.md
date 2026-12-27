@@ -74,7 +74,7 @@ and its mutations as the record each module took its own from.
 | `WalBirthPosition` | 7 | 0 | 20 | 44 | 25 | 9,830,984 |
 | `WalDivisionPosition` | 3 | 2 | 10 | 19 | 13 | 1,097,664 |
 | `WalEmptyPin` | 4 | 0 | 11 | 15 | 13 | 18,599,402 |
-| `WalBatchAtBirth` | 4 | 0 | 13 | 15 | 15 | 5,193 |
+| `WalBatchAtBirth` | 4 | 0 | 15 | 19 | 17 | 6,189 |
 | `WalPositionBeyondEnd` | 5 | 0 | 16 | 20 | 19 | 350,122 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 8 | 1 | 23 | 32 | 30 | 4,624,752 |
@@ -920,7 +920,8 @@ same, and that no confirmed value depends on that prepare (#7091).
 |-------|--------|-----------|
 | #7091 | A leaf born beside an undecided batch stored no birth position, and refused for good once the log was trimmed to its birth pin after a half-saved opening. **Fixed**: its row says that nothing up to its birth is its own. | `BirthLeavesNoMark` |
 | #7091 | Found by this module's rule before it was built: with that alone, a confirmed value could be in the prepare only, and be trimmed. **Fixed** before release: the leaf logs it again before it confirms. | `CommitFromTheLogIsNotLogged`, `CommitItReadCountsAsLogged` |
-| #7091 | Found in the same way: a leaf that simply starts at its birth would not find what a silo of v10.6.0 has confirmed from the prepare. | `BatchLeafStartsAtItsBirth` |
+| #7091 | Found in review: if that append failed, the row forgot the batch all the same. And the witness, which says that the batch has settled the key, was stored with the next row in any case, so that a later opening could show the old value and drop a counter's change that was sent again (since #7141, unreleased). **Fixed** before release: both wait until the value is logged or in a kept snapshot. | `FailedAppendEndsTheBatch`, `WitnessOfAValueNotLogged`, `WitnessOfARefusedSnapshot`, `EndIsDroppedWithoutAWitness` |
+| #7091 | Found in the same way as the first: a leaf that simply starts at its birth would not find what a silo of v10.6.0 has confirmed from the prepare. | `BatchLeafStartsAtItsBirth` |
 
 ### What it covers, and what it does not
 

@@ -1995,6 +1995,7 @@ internal sealed partial class BPlusLeafGrain
             var stampsOfBatches = StampsOf(batchesOpenElsewhere);
             var settledChanges = CaptureSettledChanges(perPartitionOffsets);
             var witnesses = CaptureUnstoredWitnesses();
+            var witnessesHeldBack = _witnessesHeldBack?.Keys.ToArray();
             var leafClock = state.State.Clock;
             var deletesUnknownUpTo = _deletesUnknownUpTo;
             var replayWorkHeld = _replayWorkAwaitingSnapshot?.ToArray();
@@ -2253,6 +2254,7 @@ internal sealed partial class BPlusLeafGrain
             // cursor report ran before this capture (issue #3599).
             RecordDurableSnapshotCoverage(blob);
             ReleaseReplayWorkHeldBySnapshot(replayWorkHeld);
+            LetWitnessesBeStored(witnessesHeldBack);
             _handOnsStored = Math.Max(_handOnsStored, handOnsHeld);
             _snapshotKeptRevision++;
             captureSucceeded = true;

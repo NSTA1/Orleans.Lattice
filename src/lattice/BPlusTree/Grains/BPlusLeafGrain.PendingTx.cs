@@ -1078,6 +1078,7 @@ internal sealed partial class BPlusLeafGrain
         if (fromOtherShards is { Length: > 0 })
             (_rowsOfOtherShards ??= []).UnionWith(fromOtherShards);
 
+        var oldPrepares = KeysOfOldPrepares(transactionId, bucket.Keys);
         RemovePendingTxOffsetsForTransaction(transactionId, committed: true);
         // Durable, per-key record of what this terminal settled here without a
         // marked prepare stamp (issue #4545). A marked last-writer-wins key is
@@ -1091,12 +1092,12 @@ internal sealed partial class BPlusLeafGrain
             key => preserveTimestamps || !IsMarkedLwwPrepare(transactionId, key, deltaBucket));
         foreach (var key in bucket.Keys)
         {
-            NoteValueOfOldPrepare(transactionId, key);
             NoteBatchSettledKey(transactionId, key);
             if (deltaBucket?.ContainsKey(key) == true)
                 NoteChangeSettled(transactionId, key);
         }
 
+        NoteValuesOfOldPrepares(transactionId, oldPrepares);
         ForgetPrepareStampClassification(transactionId);
         (_recentlyTerminal ??= new HashSet<Guid>()).Add(transactionId);
         RecordTerminalLanded(transactionId);
@@ -2723,7 +2724,7 @@ internal sealed partial class BPlusLeafGrain
         // alreadyFlipped path - or in the per-key backstopped set).
         if (MigrationTerminalCore.IsNoOpRedelivery(alreadyFlipped, hadPending, missingKeys is not null))
         {
-            NoteRowsOfOldPrepares(transactionId);
+            await LogRowsOfOldPreparesAsync(transactionId);
             await LogRowsLeftByCommitsAsync();
             return;
         }
@@ -3214,6 +3215,10 @@ internal sealed partial class BPlusLeafGrain
         (_recentlyTerminal ??= new HashSet<Guid>()).Add(transactionId);
         RecordTerminalLanded(transactionId);
 
+        // First of all, since the row then no longer names the batch. If it throws, the batch is not confirmed and
+        // its end comes again (issue #7091).
+        await LogRowsOfOldPreparesAsync(transactionId);
+
         // Clear any destination-side shadow marker installed by the
         // split coordinator for this saga. Once the terminal has been
         // applied here, Entries[K] reflects the authoritative
@@ -3223,16 +3228,7 @@ internal sealed partial class BPlusLeafGrain
         // on the (committed, aborted) axis - both terminate the saga's
         // visibility window for this leaf, and any shadow marker
         // installed for a different saga's txid is untouched.
-        // Not before a value from an old prepare is logged, as the row then no longer names the batch (issue #7091).
-        try
-        {
-            if (NoteRowsOfOldPrepares(transactionId))
-                await LogRowsLeftByCommitsAsync();
-        }
-        finally
-        {
-            ClearSagaShadow(transactionId);
-        }
+        ClearSagaShadow(transactionId);
 
         await LogRowsLeftByCommitsAsync();
 

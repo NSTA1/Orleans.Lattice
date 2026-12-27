@@ -134,6 +134,39 @@ internal sealed partial class BPlusLeafGrain
         _pendingWitnessRemoves?.Remove(transactionId);
     }
 
+    private bool IsWitnessToBeStored(Guid transactionId, string key) =>
+        _pendingWitnessAdds?.TryGetValue(transactionId, out var pending) == true && pending.Keys.Contains(key);
+
+    /// <summary>Of a witness that was never stored.</summary>
+    private void ForgetWitness(Guid transactionId, string key)
+    {
+        RemoveFrom(_terminalWitness);
+        RemoveFrom(_pendingWitnessAdds);
+
+        void RemoveFrom(Dictionary<Guid, (HashSet<string> Keys, long RecordedAtTicks)>? map)
+        {
+            if (map?.TryGetValue(transactionId, out var known) == true && known.Keys.Remove(key) && known.Keys.Count == 0)
+                map.Remove(transactionId);
+        }
+    }
+
+    /// <summary>Takes the waiting witnesses, except those that are held back (issue #7091).</summary>
+    private Dictionary<Guid, (HashSet<string> Keys, long RecordedAtTicks)>? TakeWitnessesToStore()
+    {
+        var adds = _pendingWitnessAdds;
+        _pendingWitnessAdds = null;
+        foreach (var (batch, key) in _witnessesHeldBack?.Keys.ToArray() ?? [])
+        {
+            if (adds?.TryGetValue(batch, out var waiting) != true || !waiting.Keys.Remove(key))
+                continue;
+            if (waiting.Keys.Count == 0)
+                adds.Remove(batch);
+            GetOrAddWitness(ref _pendingWitnessAdds, batch, waiting.RecordedAtTicks).Add(key);
+        }
+
+        return adds is { Count: > 0 } ? adds : null;
+    }
+
     private static HashSet<string> GetOrAddWitness(
         ref Dictionary<Guid, (HashSet<string> Keys, long RecordedAtTicks)>? map,
         Guid transactionId,
@@ -155,6 +188,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     internal async Task FlushTerminalWitnessAsync()
     {
+        LetWitnessesOfDeletedChangesBeStored();
         if (!HasPendingTerminalWitness)
             return;
 
@@ -166,10 +200,11 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
-        var adds = _pendingWitnessAdds;
+        var adds = TakeWitnessesToStore();
         var removes = _pendingWitnessRemoves;
-        _pendingWitnessAdds = null;
         _pendingWitnessRemoves = null;
+        if (adds is null && removes is not { Count: > 0 })
+            return;
         if (adds is not null)
             (_witnessAddsBeingStored ??= []).Add(adds);
         try

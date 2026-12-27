@@ -1,10 +1,14 @@
 using Microsoft.Extensions.DependencyInjection;
 using NSubstitute;
+using Orleans.Core.Internal;
 using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
 using Orleans.Runtime;
 using Orleans.Storage;
+using Orleans.Lattice.Testing;
 using Orleans.TestingHost;
 using Orleans.Lattice.Tests.Fakes;
 
@@ -135,7 +139,7 @@ public sealed class BatchThatEndsDuringATakeoverIntegrationTests
 
             // Everything from before the new leaf's birth goes, the old shard's commit with it if it is there.
             for (var p = 0; p < endsAtBirth.Length; p++)
-                await Log.TrimAsync(tree, p, endsAtBirth[p], CancellationToken.None);
+                await TrimAsync(tree, p, endsAtBirth[p]);
             await grains.CloseLeavesAsync([leaf.GetGrainId()]);
             Assert.That(await grains.GetGrain<ILeafSnapshotStorageGrain>(leaf.GetPrimaryKey()).LoadAsync(CancellationToken.None), Is.Null,
                 "precondition: the leaf has only the log");
@@ -145,7 +149,128 @@ public sealed class BatchThatEndsDuringATakeoverIntegrationTests
         }
     }
 
+    /// <summary>
+    /// Issue #7091: a leaf divides while a batch on a counter that moves is undecided. The new leaf opens, finds the batch's
+    /// prepare and commit in the log, and stops before the batch's end has come. No pin of it keeps the prepare. Once that is
+    /// trimmed, the leaf must say that the change is missing, and take it when the end is sent again.
+    /// </summary>
+    [Test]
+    public async Task Change_of_a_batch_that_was_open_at_a_division_is_counted_once_when_its_end_comes_after_two_restarts_and_a_trim()
+    {
+        var grains = (IGrainFactory)_cluster.Client;
+        var tree = $"divided-{Guid.NewGuid():N}";
+        var shard = grains.GetGrain<IShardRootGrain>($"{tree}/0");
+        var batch = Guid.NewGuid();
+        var registry = TxRegistryRouting.GetRegistry(grains, tree, batch);
+        const string counter = "k";
+        var shape = CrdtShape.ForGCounter();
+        static byte[] Change(string replica, int amount) => JsonLatticeSerializer<GCounterDelta>.Default.Serialize(
+            new() { Increments = new Dictionary<string, long>(StringComparer.Ordinal) { [replica] = amount } });
+
+        byte[] Joined(params byte[][] changes)
+        {
+            var state = shape.CreateEmpty();
+            foreach (var change in changes)
+                shape.MergeDelta(state, shape.DeserializeDelta(change));
+            return shape.SerializeState(state);
+        }
+
+        var (before, staged) = (Change("before", 8), Change("staged", 2));
+        using (LatticeAccessGateContext.EnterSystemOrigin())
+        {
+            await grains.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
+                .RegisterAsync(tree, new TreeRegistryEntry { ShardCount = 1, WalPartitions = Partitions, MaxLeafKeys = 8 });
+            await shard.ApplyCrdtDeltaAsync(counter, LatticeMergeMode.GCounter, before);
+            await registry.RegisterParticipantsAsync(batch, [0]);
+            LatticeTransactionContext.Set(batch);
+            using (LatticePreparedContext.BeginScope())
+            using (LatticeDeltaContext.With(staged))
+            using (LatticeStagedKindContext.With(counter, LatticeMergeMode.GCounter))
+                await shard.SetAsync(counter, Joined(before, staged));
+            LatticeTransactionContext.Set(Guid.Empty);
+            var partition = WalPartitionHash.Compute(counter, Partitions);
+            var prepare = await Log.GetHighestOffsetAsync(tree, partition, CancellationToken.None);
+
+            var old = grains.GetGrain<IBPlusLeafGrain>((await shard.GetLeftmostLeafIdAsync())!.Value);
+            var written = 0;
+            await TestPoll.UntilAsync(
+                async () =>
+                {
+                    if (await old.GetNextSiblingAsync() is not null)
+                        return true;
+                    await shard.SetAsync($"a{written++:D3}", [0]);
+                    return false;
+                },
+                "the leaf to divide", TimeSpan.FromSeconds(60), TimeSpan.FromMilliseconds(5));
+            var born = grains.GetGrain<IBPlusLeafGrain>((await old.GetNextSiblingAsync())!.Value);
+            Assert.That(await born.ExistsAsync(counter), Is.True, "precondition: the counter moved");
+
+            await registry.MarkCommittedAsync(batch);
+            EndsAreRefused = true;
+            try
+            {
+                await Assert.ThatAsync(EndAsync, Throws.Exception, "precondition: the end reaches no leaf");
+                await grains.CloseLeavesAsync([born.GetGrainId()]);
+                Assert.That(await ReadAsync(), Is.EqualTo(10), "precondition: the leaf has read prepare and commit");
+
+                // In this order: another call may open the leaf as soon as it is closed.
+                await TrimAsync(tree, partition, prepare);
+                await grains.CloseLeavesAsync([born.GetGrainId()]);
+                await Assert.ThatAsync(ReadAsync, Throws.InstanceOf<StaleShardRoutingException>(), "the change is missing");
+            }
+            finally
+            {
+                EndsAreRefused = false;
+            }
+
+            for (var sent = 0; sent < 2; sent++)
+            {
+                await EndAsync();
+                Assert.That(await ReadAsync(), Is.EqualTo(10), $"the end, {sent}");
+            }
+
+            await grains.CloseLeavesAsync([born.GetGrainId()]);
+            Assert.That(await ReadAsync(), Is.EqualTo(10), "after another restart");
+
+            async Task<long> ReadAsync() =>
+                (long)((GCounter)shape.DeserializeState((await born.GetAsync(counter))!)).Value;
+
+            async Task EndAsync()
+            {
+                using var changes = LatticeTerminalChangeContext.With(new() { [counter] = (staged, LatticeMergeMode.GCounter) });
+                await shard.AppendTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [counter] = Joined(before, staged) });
+            }
+        }
+    }
+
+    /// <summary>While set, no leaf takes the end of a batch.</summary>
+    private static volatile bool EndsAreRefused;
+
+    private sealed class RefusesEnds : IIncomingGrainCallFilter
+    {
+        public Task Invoke(IIncomingGrainCallContext context) =>
+            EndsAreRefused && context.InterfaceMethod?.Name == nameof(IBPlusLeafGrain.ApplyTxTerminalAsync)
+                ? throw new InvalidOperationException("the end does not arrive")
+                : context.Invoke();
+    }
+
     private static readonly InMemoryWalStorageProvider Log = new();
+
+    /// <summary>
+    /// As the log's clean-up does it: the partition hears of it first, and forgets the records it has read before. The grain that
+    /// leaves read through would still have them for a while. It is closed, as it would be after a time without readers.
+    /// </summary>
+    private async Task TrimAsync(string tree, int partition, long through)
+    {
+        await _cluster.Client.GetGrain<IWalShardGrain>($"{tree}/{partition}").NoteTrimPendingAsync(through, CancellationToken.None);
+        await Log.TrimAsync(tree, partition, through, CancellationToken.None);
+
+        var reader = _cluster.Client.GetGrain<ILeafReplayCoordinatorGrain>($"{tree}/{partition}");
+        await reader.AsReference<IGrainManagementExtension>().DeactivateOnIdle();
+        await TestPoll.UntilAsync(
+            async () => await _cluster.Client.GetGrain<IManagementGrain>(0).GetActivationAddress(reader) is null,
+            "the partition's reader to close (precondition)", TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(20));
+    }
 
     private static Task<long[]> LogEndsAsync(string tree) => Task.WhenAll(Enumerable.Range(0, Partitions)
         .Select(p => Log.GetHighestOffsetAsync(tree, p, CancellationToken.None)));
@@ -179,6 +304,7 @@ public sealed class BatchThatEndsDuringATakeoverIntegrationTests
                 o.TxDecisionRetention = TimeSpan.Zero;
                 o.LeafSnapshotMaxCoverageLagSeconds = 0;
             });
+            siloBuilder.AddIncomingGrainCallFilter<RefusesEnds>();
             siloBuilder.UseInMemoryReminderService();
         }
     }
