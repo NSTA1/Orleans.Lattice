@@ -810,7 +810,11 @@ internal sealed class SnapshotProjectionFolder(
         {
             if (deltas.ContainsKey(key) && _pendingTx.TryGetValue(txId, out var prepared) && prepared.TryGetValue(key, out var change)
                 && BPlusLeafGrain.IsBeforeBatchDelete(change, delete) && (!isOtherShards || _preparesOfOtherShards.Contains((txId, key))))
+            {
                 deltas.Remove(key);
+                // Its whole value would be stored if the delete's tombstone is not in the row yet.
+                prepared[key] = LwwValue<byte[]>.Tombstone(change.Timestamp) with { OriginClusterId = change.OriginClusterId, IsMigrated = change.IsMigrated };
+            }
         }
     }
 

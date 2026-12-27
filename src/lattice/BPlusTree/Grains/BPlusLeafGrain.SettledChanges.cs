@@ -76,21 +76,51 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>Whether a delete has removed what this prepare's batch did to its key, so that it is not taken in again.</summary>
-    private bool IsSettledChange(in LatticeMutation prepare)
+    private bool IsSettledChange(in LatticeMutation prepare, long? offset)
     {
         if (!prepare.IsPrepared || prepare.Delta is null || (_settledBySnapshot is null && _settledChanges is null))
             return false;
         var change = (prepare.TransactionId, prepare.Key);
         return _settledBySnapshot?.Contains(change) == true
-            || (_settledChanges?.TryGetValue(change, out var settled) == true && WasRemovedSince(prepare.Key, settled.HeldAt));
+            || (_settledChanges?.TryGetValue(change, out var settled) == true && WasRemovedSince(prepare.Key, settled.HeldAt))
+            || (offset is { } at && WasInRemovedCopy(prepare, at));
     }
+
+    /// <summary>
+    /// A row came here from another leaf. The changes of the batches that had ended there are in it, but the row does not
+    /// name them, and their prepares stand below it in the same log partition. So one entry without a batch stands for all of them.
+    /// </summary>
+    private void NoteCopyTakenIn(string key, long offset, HybridLogicalClock stamp) => KeepSettledChange(Guid.Empty, key, offset, stamp);
+
+    /// <summary>
+    /// Whether this prepare's change was in such a row, which a delete has removed since (issue #7162). A batch that was
+    /// still open there has a marker here, and one that is open here is not over.
+    /// </summary>
+    private bool WasInRemovedCopy(in LatticeMutation prepare, long offset) =>
+        _settledChanges?.TryGetValue((Guid.Empty, prepare.Key), out var copy) == true
+        && offset < copy.Offset && prepare.Timestamp <= copy.HeldAt && WasRemovedSince(prepare.Key, copy.HeldAt)
+        && _pendingTx?.GetValueOrDefault(prepare.TransactionId)?.ContainsKey(prepare.Key) != true
+        && !AwaitsValueOfOpenBatch(prepare.TransactionId, prepare.Key);
+
+    private bool AwaitsValueOfOpenBatch(Guid batch, string key) =>
+        !IsTerminalWitnessed(batch, key) && Markers().Any(open => open.Key == key && open.Value.Contains(batch));
+
+    /// <summary>A batch's end has brought its change of <paramref name="key"/> with it, and the row holds that. The prepare stands below <paramref name="offset"/>, where the change was logged.</summary>
+    private void NoteBroughtChangeSettled(Guid batch, string key, long offset) =>
+        KeepSettledChange(batch, key, offset < 0 ? long.MaxValue : offset, Cache.TryPeekRow(key, out var row, out _) ? row.Timestamp : default);
 
     private bool WasRemovedSince(string key, HybridLogicalClock heldAt) =>
         heldAt == default || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || NotedDeleteUnder(key) >= heldAt;
 
-    /// <summary>A prepare that <see cref="IsSettledChange"/> was read, and is passed over. The next snapshot may not claim it either.</summary>
-    private void NoteSettledChangeRead(in LatticeMutation prepare) =>
-        KeepSettledChange(prepare.TransactionId, prepare.Key, LatticeApplyOffsetContext.Current ?? long.MaxValue);
+    /// <summary>
+    /// A prepare that <see cref="IsSettledChange"/> was read, and is passed over. The next snapshot may not claim it either. One that was
+    /// in a copied row is not named: that is told by where it stands, and another leaf may still bring what it has of the batch.
+    /// </summary>
+    private void NoteSettledChangeRead(in LatticeMutation prepare)
+    {
+        if (IsSettledChange(prepare, offset: null))
+            KeepSettledChange(prepare.TransactionId, prepare.Key, LatticeApplyOffsetContext.Current ?? long.MaxValue);
+    }
 
     /// <summary>The settled changes that a delete has removed, for a snapshot that claims the log up to <paramref name="claims"/>. Call in the turn that copies the rows.</summary>
     private Dictionary<string, Guid[]>? CaptureSettledChanges(long[] claims)
@@ -108,7 +138,7 @@ internal sealed partial class BPlusLeafGrain
     private Dictionary<string, Guid[]>? SettledChangesFrom(string? splitKey)
     {
         Dictionary<string, HashSet<Guid>>? named = null;
-        var removed = (_settledChanges ?? []).Where(change => WasRemovedSince(change.Key.Key, change.Value.HeldAt)).Select(static change => change.Key);
+        var removed = (_settledChanges ?? []).Where(change => change.Key.Batch != Guid.Empty && WasRemovedSince(change.Key.Key, change.Value.HeldAt)).Select(static change => change.Key);
         foreach (var (batch, key) in removed.Concat(_settledBySnapshot ?? []))
         {
             if (string.CompareOrdinal(key, splitKey) < 0 || !DeclaresKey(key))

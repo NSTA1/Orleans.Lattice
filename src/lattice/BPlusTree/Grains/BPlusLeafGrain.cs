@@ -1589,7 +1589,7 @@ internal sealed partial class BPlusLeafGrain(
         await AwaitReplayBarrierAsync();
 
         EnsureInternalOrigin(LatticeOperation.Write);
-        if (LatticePreparedContext.Current && _pendingTx is { Count: > 0 })
+        if (LatticePreparedContext.Current && KnowsOpenBatches)
         {
             foreach (var (key, _) in entries ?? [])
                 await ApplyDecidedDeletesBeforeStagingAsync(key);
@@ -2813,8 +2813,14 @@ internal sealed partial class BPlusLeafGrain(
         }
 
         beingLogged.Dispose();
-        foreach (var key in deleteAgain ?? [])
-            await DeleteCoreAsync(key, tracked: false, routing);
+        if (deleteAgain is not null)
+        {
+            // Not at this delete's stamp, which the value that has come is newer than.
+            using var ownStamps = LatticeHlcOverrideContext.With(null);
+            foreach (var key in deleteAgain)
+                await DeleteCoreAsync(key, tracked: false, routing);
+        }
+
         var applyStartTicks = Stopwatch.GetTimestamp();
         SplitResult? relocatedSplit = null;
         if (stranded is not null)

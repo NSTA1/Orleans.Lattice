@@ -897,6 +897,7 @@ internal sealed class LeafSnapshotStorageGrain(
         // a lookup miss, which the seed-from-existing shape could not see at
         // all.
         var mergedRows = new SortedDictionary<string, LeafSnapshotRow>(StringComparer.Ordinal);
+        var belowOpenDeletes = new Dictionary<string, RowBelowOpenDelete>(incoming.RowsBelowOpenDeletes ?? []);
         foreach (var row in incoming.EnumerateRows())
         {
             mergedRows[row.Key] = row;
@@ -959,6 +960,13 @@ internal sealed class LeafSnapshotStorageGrain(
             mergedRows[row.Key] = EqualityComparer<LwwValue<byte[]>>.Default.Equals(winner, fresh.Value)
                 ? fresh
                 : row;
+
+            // A note speaks of the row at this stamp, and stays true if the batch it names has ended since. So it goes with
+            // the row that is kept. Without it the batch's delete would leave the row alone.
+            if (fresh.Value.Timestamp != winner.Timestamp)
+                belowOpenDeletes.Remove(row.Key);
+            if (row.Value.Timestamp == winner.Timestamp && existing.RowsBelowOpenDeletes?.TryGetValue(row.Key, out var noted) == true)
+                belowOpenDeletes.TryAdd(row.Key, noted);
         }
 
         var rows = new LeafSnapshotRow[mergedRows.Count];
@@ -994,6 +1002,7 @@ internal sealed class LeafSnapshotStorageGrain(
             // Both sides': an entry too many changes nothing, one that is missing can lose a value.
             BatchesOpenElsewhere = BatchesOfBoth(existing.BatchesOpenElsewhere, incoming.BatchesOpenElsewhere),
             SettledChangesOfDeletedKeys = BatchesOfBoth(existing.SettledChangesOfDeletedKeys, incoming.SettledChangesOfDeletedKeys),
+            RowsBelowOpenDeletes = belowOpenDeletes.Count > 0 ? belowOpenDeletes : null,
             UnstoredWitnesses = WitnessesOfBoth(existing.UnstoredWitnesses, incoming.UnstoredWitnesses),
             StampsOfBatchesOpenElsewhere = (existing.StampsOfBatchesOpenElsewhere ?? []).Union(incoming.StampsOfBatchesOpenElsewhere ?? []).ToArray() is { Length: > 0 } stamps
                 ? stamps

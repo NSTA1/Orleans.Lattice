@@ -43,8 +43,10 @@ internal sealed partial class BPlusLeafGrain
     private ValueTask ApplyDecidedDeletesBeforeStagingAsync(string key) =>
         LatticeAtomicBatchContext.ChangeOf(key) is null || LatticeAtomicBatchContext.Deletes(key) ? ValueTask.CompletedTask : ApplyDecidedDeletesBeforeAsync(key);
 
-    private bool IsDeletedByOpenBatch(string key) =>
-        (_pendingTx is { Count: > 0 } || _preparesOpenElsewhere is { Count: > 0 }) && OpenDeletesOf(key).Any();
+    private bool IsDeletedByOpenBatch(string key) => KnowsOpenBatches && OpenDeletesOf(key).Any();
+
+    /// <summary>Whether a batch is open here, or on the leaf that some of the keys came from.</summary>
+    private bool KnowsOpenBatches => _pendingTx is { Count: > 0 } || _preparesOpenElsewhere is { Count: > 0 };
 
     /// <summary>
     /// What the leaf a key came from had told of its open batches (<see cref="BatchOpenElsewhere"/>): the stamp of the prepare,
@@ -106,13 +108,16 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private RowBelowOpenDelete? OpenDeleteAbove(string key, in LwwValue<byte[]> change, bool isOtherShards)
     {
-        if (!IsDeletedByOpenBatch(key))
+        var known = _rowsBelowOpenDeletes?.TryGetValue(key, out var below) == true ? below : (RowBelowOpenDelete?)null;
+        if (known is null && !IsDeletedByOpenBatch(key))
             return null;
         var staged = change;
-        var later = OpenDeletesOf(key).Where(open => IsBeforeBatchDelete(staged, open.Delete) && (isOtherShards || !open.IsOtherShards));
+        var later = OpenDeletesOf(key).Where(open => IsBeforeBatchDelete(staged, open.Delete) && (isOtherShards || !open.IsOtherShards)).Select(static open => open.Delete.Timestamp);
+        // An opening can have the note from its snapshot and not have read that delete yet.
+        if (known is { Delete: var noted } && change.Timestamp < noted && string.IsNullOrEmpty(change.OriginClusterId))
+            later = later.Append(noted);
         Cache.TryPeekRow(key, out var row, out _);
-        return RowBelowOpenDelete.After(
-            later.Select(static open => open.Delete.Timestamp), row, _rowsBelowOpenDeletes?.TryGetValue(key, out var known) == true ? known : null, change.Timestamp);
+        return RowBelowOpenDelete.After(later, row, known, change.Timestamp);
     }
 
     /// <summary>The same for a batch's value, or a row with its change, that was logged under a new stamp, if this leaf knows when the batch prepared it.</summary>
@@ -256,6 +261,8 @@ internal sealed partial class BPlusLeafGrain
                 if (status == TxStatus.Committed)
                 {
                     CancelChange(batch, key);
+                    // What is left of it is its whole value. Without the later delete's tombstone in the row it would be stored.
+                    prepared[key] = LwwValue<byte[]>.Tombstone(change.Timestamp) with { OriginClusterId = change.OriginClusterId, IsMigrated = change.IsMigrated };
                     break;
                 }
             }
@@ -279,7 +286,8 @@ internal sealed partial class BPlusLeafGrain
     {
         foreach (var key in _rowsBelowOpenDeletes?.Keys ?? Enumerable.Empty<string>())
         {
-            if (!IsDeletedByOpenBatch(key) || !DeclaresKey(key))
+            // A leaf stores snapshots while it opens too, and need not have read the delete's prepare by then.
+            if ((_replayBarrierSatisfied && !IsDeletedByOpenBatch(key)) || !DeclaresKey(key))
                 _rowsBelowOpenDeletes!.Remove(key);
         }
 

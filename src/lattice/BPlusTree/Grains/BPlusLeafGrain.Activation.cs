@@ -9720,7 +9720,7 @@ internal sealed partial class BPlusLeafGrain
                         // is disabled (cap <= 0) the in-memory clamp is the only
                         // protection and the prepare pins the ceiling exactly as
                         // before, which the no-ledger degradation tests assert.
-                        if (entry.Mutation.IsPrepared && !IsSettledChange(entry.Mutation))
+                        if (entry.Mutation.IsPrepared && !IsSettledChange(entry.Mutation, entry.Offset))
                         {
                             if (RecordUnresolvedPreparesBeyondCap && maxDurableUnresolvedWork > 0)
                             {

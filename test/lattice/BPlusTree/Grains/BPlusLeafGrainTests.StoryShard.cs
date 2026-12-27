@@ -402,6 +402,7 @@ public partial class BPlusLeafGrainTests
             {
                 ShardRangeDeletePage page;
                 using (LatticeHlcOverrideContext.With(HybridLogicalClock.Tick(stamp)))
+                using (LatticeFreshStampContext.Begin())
                     page = await Root.DeleteRangeBoundedAsync(start, to);
                 foreach (var key in page.NewerCrdtKeys ?? [])
                     await Root.DeleteAsync(key);
