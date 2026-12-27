@@ -10,3 +10,8 @@ BOUNDS: CopyIsWalked = TRUE
 --- REPLACE
 !.on = on, !.all = on] \* MUTATION
 --- END
+--- FIND
+all |-> Min(a.all, b.on)]
+--- REPLACE
+all |-> on] \* MUTATION
+--- END

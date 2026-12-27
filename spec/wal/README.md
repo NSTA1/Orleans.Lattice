@@ -105,8 +105,8 @@ find 4,680,662 (`Free`), 2,386,428 (`FreeKeyMove`), 3,562,343 (`FreeSplitHint`),
 (`FreeReforward`), 1,993,821 (`FreeChainEvict`), 3,045,174 (`FreeOrphanEvict`), 1,032,584
 (`FreeForwardIn`), 712,124 (`FreeEpochOnly`), 1,159,405 (`FreeSplitView`), 1,056,232
 (`FreeOtherLinkRaise`), 8,791 (`FreeKeyFilter`) and 24,397 (`FreeReportFetch`).
-`WalDeleteOrder`'s variants find 1,213,481 (`Batches`), 69,352 (`Copies`), 1,148,847 (`Elsewhere`), 35,271 (`LateEnds`), 93,368 (`OldRecord`), 330,914 (`OldSnapshot`), 450,882 (`OnTheWay`) and
-1,525,833 (`RouterStamp`) distinct states.
+`WalDeleteOrder`'s variants find 1,213,481 (`Batches`), 69,352 (`Copies`), 1,148,847 (`Elsewhere`), 35,271 (`LateEnds`), 93,368 (`OldRecord`), 330,914 (`OldSnapshot`), 628,010 (`OnTheWay`) and
+1,591,031 (`RouterStamp`) distinct states.
 `WalCarriedPrepares`'s `Two` variant finds 1,756,108.
 `WalBulkSwitch` searches to depth 31, and its `Skip` variant finds 650,328 distinct
 states to depth 32.
