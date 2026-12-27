@@ -16,7 +16,7 @@ public partial class BPlusLeafGrainTests
     public Task A_batch_that_commits_while_a_range_delete_is_being_logged_opens_with_its_change_alone(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode,
         [Values(0, 1)] int rangeIn, [Values(0, 1)] int readLast, [Values(0, 63, 64, 140)] int others,
-        [Values("nothing", "the key", "another key")] string writtenAfter) => OneTurnAtATimeAsync(async () =>
+        [Values("nothing", "the key", "another key")] string writtenAfter, [Values("opens from the log", "online snapshot")] string how) => OneTurnAtATimeAsync(async () =>
     {
         var it = new DeletedBatchLeaf(mode, range: true, rangeIn, readLast);
         await it.OpenAsync();
@@ -37,11 +37,8 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
         for (var i = 0; i < 1 + (others / 40); i++)
             await it.PadAsync();
-        it.Leaf.Crash();
 
-        await it.Leaf.ActivateAsync();
-
-        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "after it opened again");
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected), "after it opened again");
     });
 
     /// <summary>

@@ -229,6 +229,12 @@ internal static class EntryHistoryReader
     /// </summary>
     internal static bool WalMutationMatchesKey(in LatticeMutation mutation, string key)
     {
+        // The batch's change is a revision already. The row its commit has left is not another one (issue #7031).
+        if (mutation.IsRowLeftByCommit)
+        {
+            return false;
+        }
+
         switch (mutation.Kind)
         {
             case MutationKind.Set:

@@ -409,6 +409,9 @@ public readonly record struct LatticeMutation
     [Newtonsoft.Json.JsonProperty]
     internal bool KnowsDeletes { get; init; }
 
+    /// <summary>Mirrors <see cref="WalRecord.IsRowLeftByCommit"/> (issue #7031).</summary>
+    internal bool IsRowLeftByCommit => KnowsDeletes && !IsMerge && !IsMigrated;
+
     /// <summary>Mirrors <see cref="WalRecord.StagedAs"/> (issue #7094).</summary>
     [Id(32)]
     [Newtonsoft.Json.JsonProperty]
