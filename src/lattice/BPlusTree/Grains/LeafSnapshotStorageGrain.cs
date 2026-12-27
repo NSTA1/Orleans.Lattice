@@ -993,6 +993,7 @@ internal sealed class LeafSnapshotStorageGrain(
             // Both sides': an entry too many changes nothing, one that is missing can lose a value.
             BatchesOpenElsewhere = BatchesOfBoth(existing.BatchesOpenElsewhere, incoming.BatchesOpenElsewhere),
             SettledChangesOfDeletedKeys = BatchesOfBoth(existing.SettledChangesOfDeletedKeys, incoming.SettledChangesOfDeletedKeys),
+            UnstoredWitnesses = WitnessesOfBoth(existing.UnstoredWitnesses, incoming.UnstoredWitnesses),
             StampsOfBatchesOpenElsewhere = (existing.StampsOfBatchesOpenElsewhere ?? []).Union(incoming.StampsOfBatchesOpenElsewhere ?? []).ToArray() is { Length: > 0 } stamps
                 ? stamps
                 : null,
@@ -1015,6 +1016,14 @@ internal sealed class LeafSnapshotStorageGrain(
             : stored.Concat(offered)
                 .GroupBy(static batches => batches.Key, static batches => batches.Value)
                 .ToDictionary(static batches => batches.Key, static batches => batches.SelectMany(static one => one).Distinct().ToArray());
+
+    private static AppliedTerminalWitness[]? WitnessesOfBoth(AppliedTerminalWitness[]? stored, AppliedTerminalWitness[]? offered) =>
+        stored is null || offered is null
+            ? stored ?? offered
+            : [.. stored.Concat(offered)
+                .GroupBy(static witness => witness.TransactionId)
+                .Select(static of => new AppliedTerminalWitness(
+                    of.Key, [.. of.SelectMany(static witness => witness.Keys).Distinct()], of.Min(static witness => witness.RecordedAtTicks)))];
 
     private static long[]? HighestOffsets(long[]? stored, long[]? offered)
     {

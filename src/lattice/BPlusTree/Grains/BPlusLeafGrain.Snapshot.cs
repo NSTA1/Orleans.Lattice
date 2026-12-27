@@ -1935,6 +1935,8 @@ internal sealed partial class BPlusLeafGrain
             }
 
             await StoreReplayWorkBeforeCaptureAsync();
+            if (HasManyUnstoredWitnesses)
+                await FlushTerminalWitnessAsync();
 
             captureStartedAt = Stopwatch.GetTimestamp();
 
@@ -1992,6 +1994,7 @@ internal sealed partial class BPlusLeafGrain
             var batchesOpenElsewhere = CaptureBatchesOpenElsewhere();
             var stampsOfBatches = StampsOf(batchesOpenElsewhere);
             var settledChanges = CaptureSettledChanges(perPartitionOffsets);
+            var witnesses = CaptureUnstoredWitnesses();
             var leafClock = state.State.Clock;
             var deletesUnknownUpTo = _deletesUnknownUpTo;
             var replayWorkHeld = _replayWorkAwaitingSnapshot?.ToArray();
@@ -2170,6 +2173,7 @@ internal sealed partial class BPlusLeafGrain
                 BatchesOpenElsewhere = batchesOpenElsewhere,
                 StampsOfBatchesOpenElsewhere = stampsOfBatches,
                 SettledChangesOfDeletedKeys = settledChanges,
+                UnstoredWitnesses = witnesses,
                 LeafClock = leafClock,
             };
 
@@ -4784,6 +4788,7 @@ internal sealed partial class BPlusLeafGrain
             RaiseCarriedPreparesUpTo(p, blob.CarriedPreparesUpTo![p]);
         AdoptBatchesOpenElsewhere(blob.BatchesOpenElsewhere, blob.StampsOfBatchesOpenElsewhere);
         AdoptSettledChanges(blob.SettledChangesOfDeletedKeys);
+        AdoptWitnesses(blob.UnstoredWitnesses);
 
         // Drop the cached XxHash128 hasher so the next contribution
         // allocates a fresh instance. Mirrors the rebuild seam in
