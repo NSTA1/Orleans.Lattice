@@ -201,6 +201,8 @@ Reached == Max(cp, rp)
 \* have missed a record.
 \* p is the position about to be stored: for a snapshot its claim, which can lie below the
 \* checkpoint of a leaf that has no snapshot.
+\* A first position below the log is not stored. This model holds without that, but production's
+\* word for a leaf that holds nothing is weaker (see the refinement note).
 StoredSoFar == Max(IF cp > cpFrom THEN cp ELSE from, cov)
 FirstBelowTheLog(p) == StoredSoFar = -1 /\ ~HeldSomething(-1) /\ Trimmed(p)
 ReadsAreWhole(p) == up = "open" \/ p <= StoredSoFar \/ ~Missing(StoredSoFar)

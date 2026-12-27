@@ -647,6 +647,36 @@ public partial class BPlusLeafGrainTests
             await AssertServesAsync(leaf, partition: 1, count: 4, "own");
     }
 
+    /// <summary>
+    /// A leaf stores no first position below the oldest record, although its row could say with it that the leaf holds nothing
+    /// there (#7029). A row above the position keeps it from saying so, and a silo of v10.6.0 that writes the row drops the word
+    /// and keeps the position. Either way the leaf would refuse for a position it did not need. With neither, the word is enough.
+    /// </summary>
+    [Test]
+    public async Task First_position_below_the_oldest_record_is_not_stored_where_the_word_would_not_last(
+        [Values("a row above", "an older silo", "neither")] string what)
+    {
+        var leaf = new DeferredWorkLeaf { WritesLog = true, DetectsTrim = true, PersistInterval = TimeSpan.FromHours(1) };
+        leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        leaf.Map = new ShardMap { Slots = [.. Enumerable.Range(0, LatticeConstants.DefaultVirtualShardCount).Select(_ => 0)] };
+        leaf.EditRow(row => (row.LowKeyInclusive, row.HighKeyExclusive) = ("key", "kez"));
+        leaf.Wal[0].GrowTo(10, OtherLeafsRecord);
+        await leaf.ActivateAsync();
+        await leaf.Grain.GetAsync(DeferredWorkKey(0));
+        leaf.Wal[0].GrowTo(60, OtherLeafsRecord);
+        leaf.Wal[0].TrimThrough(50);
+        var hasRowAbove = what == "a row above";
+        if (hasRowAbove)
+            await leaf.Grain.SetAsync(DeferredWorkKey(0), DeferredWorkValue("own"));
+        await ((IGrainBase)leaf.Grain).OnDeactivateAsync(
+            new DeactivationReason(DeactivationReasonCode.ShuttingDown, "restart"), CancellationToken.None);
+        if (what == "an older silo")
+            leaf.EditRow(row => row.HeldNothingAtPosition = null);
+
+        await AssertServesAsync(leaf, partition: 0, count: hasRowAbove ? 1 : 0, "own");
+        Assert.That(await leaf.Grain.GetAsync(DeferredWorkKey(0)), Is.EqualTo(hasRowAbove ? DeferredWorkValue("own") : null));
+    }
+
     /// <summary>A trim between two reads of a leaf that has stored nothing takes nothing from it.</summary>
     [Test]
     public async Task Leaf_that_holds_nothing_opens_when_the_log_is_trimmed_while_it_reads()

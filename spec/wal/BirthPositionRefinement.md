@@ -22,9 +22,8 @@ that were tried or shipped before are mutations that fail:
   are production before #7003 and #7009.
 - `SecondRebuildSkipsAMarkedPosition` is the first fix of #7009. Writing down this model's
   `Rebuild` step showed the fault: the leaf refused again after every further rebuild.
-- `FirstPositionBelowTheLog` and `SnapshotTrustsTheCheckpoint`: a leaf that holds nothing stored a
-  position from records that were trimmed already, was interrupted, and refused. The second is the
-  first fix of that, which this model found to be incomplete.
+- `SnapshotTrustsTheCheckpoint` is the first fix of a fault that this model found to be incomplete: a leaf that
+  holds nothing stored a position from records that were trimmed already, was interrupted, and refused.
 - `PositionOfAnEmptyLeafCounts` is production before #7029.
 - `StartsAtThePin` and `ComparesWithTheCheckpoint` were tried for #7003.
 
@@ -100,6 +99,12 @@ that were tried or shipped before are mutations that fail:
   opening only the replay stores, and it waits for its own writes; the pin bank and the live
   advance stand down while a replay or a drive runs. This was checked by reading.
   Production symbols: `BPlusLeafGrain.MayStoreReplayProgressAsync`, `BPlusLeafGrain.BankDurablePinCoreAsync`, `BPlusLeafGrain.TryAdvanceLiveCheckpointAsync`.
+- **A first position below the log.** The leaf stores none (`FirstBelowTheLog`). Since the row says when a leaf holds nothing
+  (#7029), the model holds without this rule too, so no mutation removes it. Production needs it, because its word is weaker in
+  two ways: a row above the position keeps the leaf from giving it, and a silo of v10.6.0 that writes the row drops it and
+  keeps the position. In both cases the leaf would refuse for a position that it did not need. Pinned by
+  `BPlusLeafGrainTests.First_position_below_the_oldest_record_is_not_stored_where_the_word_would_not_last`.
+  Production symbols: `BPlusLeafGrain.NoteBelowOldestRecordAsync`, `BPlusLeafGrain.HoldBackUncoveredHints`.
 - **What counts as holding something.** The model asks for records up to the position. Production sees rows and undecided
   batches, not where in the log they stand, so one above the position counts too. Such a leaf can still refuse although
   nothing is missing, unless the mark says that only older records are gone.
