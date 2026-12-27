@@ -4012,6 +4012,11 @@ internal sealed partial class BPlusLeafGrain
                 return LeafStarvationDriveOutcome.Lifted;
             throw;
         }
+        catch (Exception interruption) when (IsBankableReplayInterruption(interruption))
+        {
+            await PublishPinsOfStoppedDriveAsync();
+            throw;
+        }
 
         // Issue #3476: make the replay's advance DURABLE before anything below
         // republishes the pin. The replay advances the checkpoint through
@@ -4142,6 +4147,30 @@ internal sealed partial class BPlusLeafGrain
                 || releases > 0
             ? LeafStarvationDriveOutcome.Lifted
             : LeafStarvationDriveOutcome.NoAdvance;
+    }
+
+    /// <summary>
+    /// Publishes the durable pins of a drive that a slow or failing log read stopped (issue #6971). The
+    /// replay has stored how far it got, but the checkpoint's own publish is left to the end of the drive,
+    /// which this one does not reach: one partition that does not answer kept the leaf's pins on all the
+    /// others, for as long as it did not answer. The pins name only what is stored. Without a token, as the
+    /// drive's own may have ended; a failure must not hide what stopped the drive.
+    /// </summary>
+    private async Task PublishPinsOfStoppedDriveAsync()
+    {
+        try
+        {
+            await FlushDurableMaterialiserFrontierAsync(CancellationToken.None);
+        }
+        catch (Exception ex)
+        {
+            ResolveLogger()?.LogWarning(
+                ex,
+                "Leaf {LeafId} of tree {TreeId} stored the progress of a WAL GC drive that was stopped, but could not publish "
+                + "its durable pins; the log stays held up to them until the next drive.",
+                context.GrainId,
+                state.State.TreeId);
+        }
     }
 
     /// <summary>

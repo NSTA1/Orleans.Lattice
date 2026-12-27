@@ -1348,7 +1348,9 @@ A pass whose cursor floor is held by dormant leaves also drives those leaves
 forward: when an unusable durable pin blocks the floor, or a dormant pin the
 scheduler can repair holds it, the scheduler touches the leaves behind those
 pins in a bounded reactivation sweep so their checkpoints, and with them the
-floor, can advance. The sweep's drives share the per-silo WAL replay permits
+floor, can advance. If the storage does not answer a leaf's read of one partition,
+the leaf stores what it has read of the others and releases those
+([#6971](https://github.com/NSTA1/Orleans.Lattice/issues/6971)). The sweep's drives share the per-silo WAL replay permits
 with leaf activations; see
 [Starvation-drive admission](projection-rebuild.md#starvation-drive-admission)
 for how a pass sizes its fan-out to that share and what a refused drive costs.
