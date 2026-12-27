@@ -428,7 +428,7 @@ public partial class ChangeFeedTests
     public async Task Subscribe_leaves_out_a_row_that_a_batchs_commit_has_left()
     {
         var (feed, factory) = CreateFeed(partitions: 1);
-        var grain = Grain(Entry("before", Hlc(1)), Entry("row", Hlc(2)) with { KnowsDeletes = true, BuildsOnDelete = Hlc(1) }, Entry("after", Hlc(3)));
+        var grain = Grain(Entry("before", Hlc(1)), Entry("row", Hlc(2)) with { KnowsDeletes = true, BuildsOnDelete = Hlc(1), TransactionId = Guid.NewGuid() }, Entry("after", Hlc(3)));
         factory.GetGrain<IWalShardGrain>($"{Tree}/0").Returns(grain);
 
         var entries = await CollectAsync(feed.Subscribe(Tree, HybridLogicalClock.Zero));

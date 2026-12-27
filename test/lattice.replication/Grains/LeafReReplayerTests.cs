@@ -225,7 +225,7 @@ public sealed partial class LeafReReplayerTests
     [Test]
     public async Task ReplayAsync_excludes_a_row_that_a_batchs_commit_has_left()
     {
-        var read = new WalReReplayReadResult { Entries = [Entry("b", ticks: 150) with { KnowsDeletes = true, BuildsOnDelete = Hlc(140) }] };
+        var read = new WalReReplayReadResult { Entries = [Entry("b", ticks: 150) with { KnowsDeletes = true, BuildsOnDelete = Hlc(140), TransactionId = Guid.NewGuid() }] };
 
         var (outcome, _) = await RunAsync(read, [Range("a", "m")], peerCursor: Hlc(100));
 
