@@ -786,6 +786,68 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// Issue #6997: many rows come at once and the leaf divides once in the call, or it is the new half and is given them. The
+    /// shard root that divides the leaves further can stop, and nobody else knows of them. So a leaf that is still over its
+    /// limit asks by itself, also if it stays open.
+    /// </summary>
+    [Test]
+    public async Task A_leaf_that_stays_over_its_limit_asks_for_its_next_division(
+        [Values("a merge", "a batch write", "as the new half")] string rowsCome, [Values(4, 20)] int rows, [Values] bool asyncSplits)
+    {
+        const int MaxKeys = 3;
+        var rig = CreateSplitCompletionRig(maxLeafKeys: MaxKeys, asyncCompletion: asyncSplits, asyncBatchCompletion: false);
+        var given = Enumerable.Range(0, rowsCome == "as the new half" ? rows / 2 : rows)
+            .ToDictionary(SplitCompletionKey, i => LwwValue<byte[]>.Create(SplitCompletionValue(i), new HybridLogicalClock { WallClockTicks = i + 1 }));
+        if (rowsCome == "a merge")
+            await rig.Grain.MergeManyAsync(given);
+        else if (rowsCome == "a batch write")
+            await rig.Grain.SetManyAsync([.. given.Select(static row => new KeyValuePair<string, byte[]>(row.Key, row.Value.Value!))]);
+        else
+            await rig.Grain.MergeEntriesAsync(given);
+
+        Assert.That(rig.Requests, Is.Empty, "not in the call");
+        if (rows == 4 || !asyncSplits)
+        {
+            Assert.That(rig.Timers, Is.Empty);
+            return;
+        }
+
+        Assert.That(rig.Grain.EntriesForTest, Has.Count.GreaterThan(MaxKeys), "precondition");
+        await rig.LiveWatchdog().Turn(CancellationToken.None);
+        Assert.That(rig.Requests, Is.EqualTo(new[] { SplitCompletionLeafId }));
+        Assert.That(rig.RequestsByWrite, Is.EqualTo(new[] { false }));
+
+        await DivideAsTheShardRootDoesAsync(rig);
+        Assert.That(rig.Grain.EntriesForTest, Has.Count.LessThanOrEqualTo(MaxKeys));
+        Assert.That(rig.Grain.DivisionRequestedForTest, Is.False);
+        Assert.That(() => rig.LiveWatchdog(), Throws.InstanceOf<AssertionException>(), "no timer once it is within its limit");
+    }
+
+    /// <summary>Has the leaf divide until it is within its limit, and acknowledges the link of each new leaf.</summary>
+    private static async Task DivideAsTheShardRootDoesAsync(SplitCompletionRig rig)
+    {
+        for (var calls = 0; await rig.Grain.CompleteRequestedDivisionAsync() is { } division; calls++)
+        {
+            Assert.That(calls, Is.LessThan(8), "every division halves the leaf");
+            await rig.Grain.AcknowledgeSplitLinkRecordedAsync(division.NewSiblingId);
+        }
+    }
+
+    /// <summary>The shard root was faster: the leaf's timer finds nothing to do and asks for nothing.</summary>
+    [Test]
+    public async Task A_leaf_that_the_shard_root_has_divided_by_then_asks_for_nothing()
+    {
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3);
+        await rig.Grain.MergeManyAsync(Enumerable.Range(0, 20).ToDictionary(
+            SplitCompletionKey, i => LwwValue<byte[]>.Create(SplitCompletionValue(i), new HybridLogicalClock { WallClockTicks = i + 1 })));
+        var timer = rig.LiveWatchdog();
+        await DivideAsTheShardRootDoesAsync(rig);
+
+        await timer.Turn(CancellationToken.None);
+        Assert.That(rig.Requests, Is.Empty);
+    }
+
+    /// <summary>
     /// Issue #6997: a leaf that opens over its limit, which a large merge can leave behind, asks its shard
     /// root to divide it. No write is needed.
     /// </summary>

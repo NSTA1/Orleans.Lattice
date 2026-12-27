@@ -257,6 +257,32 @@ public sealed partial class ShardRootGrainSplitLinkTests
         await UntilAsync(() => h.Grain.LeavesOverLimit == 0, "both to be within the limit");
     });
 
+    /// <summary>
+    /// A leaf that is still over its limit asks after a second, and by then it may wait here for its turn. It does not divide
+    /// beside the others, or many leaves would do so at once.
+    /// </summary>
+    [Test]
+    public Task A_leaf_that_waits_its_turn_after_a_merge_gets_no_second_run_when_it_asks() => OnActivationSchedulerAsync(async () =>
+    {
+        var h = CreateOneLevelHarness();
+        var donor = new DividingLeaf(h, LeftLeafId);
+        var half = new DividingLeaf(h, GrainId.Create("leaf", "sibling-g"));
+        h.Leaf(LeftLeafId).MergeManyAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>(), Arg.Any<bool>())
+            .Returns(new SplitResult { PromotedKey = "g", NewSiblingId = half.Id, ChildIsLeaf = true, Donor = LeftLeafId });
+        var rows = Enumerable.Range(0, 1_024).ToDictionary(i => $"a{i:D4}", i => LwwValue<byte[]>.Create([1], new HybridLogicalClock { WallClockTicks = i + 1 }));
+        await SerialTurn(h.Grain, () => h.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+        await UntilAsync(() => donor.Calls == 1, "the old half to divide");
+
+        Assert.That(await h.Grain.RequestLeafDivisionAsync(half.Id, requestedByWrite: false), Is.True, "it is taken care of");
+        await SettleAsync();
+        Assert.That((half.Calls, h.Grain.LeafDivisionRuns), Is.EqualTo((0, 1)));
+
+        donor.Answer(null);
+        await UntilAsync(() => half.Calls == 1, "the new half to divide");
+        half.Answer(null);
+        await UntilAsync(() => h.Grain.LeavesOverLimit == 0, "both to be within the limit");
+    });
+
     /// <summary>A leaf that opened over its limit asks by itself; its new half is over the limit too.</summary>
     [Test]
     public Task The_new_half_of_a_leaf_that_asked_for_its_division_divides_too() => OnActivationSchedulerAsync(async () =>

@@ -1,3 +1,4 @@
+using Orleans.Core.Internal;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.Testing;
 using Orleans.TestingHost;
@@ -8,7 +9,7 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// Issue #6997: rows that arrive in one large merge are spread over leaves of the configured size.
 /// A merge divides its leaf once, so an online copy or the drain of a dividing shard used to leave
 /// leaves of several times the limit until somebody wrote to them. Nothing here writes afterwards:
-/// the leaves divide on by themselves, a little later.
+/// the leaves divide on by themselves, a little later. So do those of one large batch write (issue #7133).
 /// </summary>
 [TestFixture]
 [Category("Integration")]
@@ -71,6 +72,10 @@ public class LargeMergeLeafSizeIntegrationTests
             cadence: TimeSpan.FromMilliseconds(500));
     }
 
+    /// <summary>Ends the activation of a shard root, and only that: its leaves stay open.</summary>
+    private Task StopShardRootAsync(string treeId, int shardIndex) =>
+        _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{treeId}/{shardIndex}").AsReference<IGrainManagementExtension>().DeactivateOnIdle().AsTask();
+
     private static async Task AssertHoldsEveryKeyAsync(ILattice tree)
     {
         Assert.That(await tree.CountAsync(), Is.EqualTo(Keys));
@@ -123,6 +128,44 @@ public class LargeMergeLeafSizeIntegrationTests
         Assert.That(await split.IsIdleAsync(), Is.True, "precondition: the shard has divided");
 
         await AssertLeavesReachAsync(FourShardClusterFixture.SmallMaxLeafKeys, treeId, firstShard: FourShardClusterFixture.TestShardCount);
+        await AssertHoldsEveryKeyAsync(tree);
+    }
+
+    [Test]
+    public async Task The_leaves_of_a_new_shard_divide_on_after_its_root_has_stopped()
+    {
+        // Only the root knows after a merge which leaves have to divide, and it forgets them when it ends.
+        var treeId = $"leaf-size-root-stops-{Guid.NewGuid():N}";
+        var tree = await CreateTreeAsync(treeId);
+
+        var split = _cluster.GrainFactory.GetGrain<ITreeShardSplitGrain>($"{treeId}/0");
+        await split.SplitAsync(sourceShardIndex: 0);
+        await split.RunSplitPassAsync();
+        await TestPoll.UntilAsync(
+            async () => (await LeafSizesAsync(treeId, firstShard: FourShardClusterFixture.TestShardCount)).Count >= 6,
+            "several leaves to wait for their next division",
+            cadence: TimeSpan.FromMilliseconds(5));
+        await StopShardRootAsync(treeId, FourShardClusterFixture.TestShardCount);
+        Assert.That(
+            (await LeafSizesAsync(treeId, firstShard: FourShardClusterFixture.TestShardCount)).Max(), Is.GreaterThan(FourShardClusterFixture.SmallMaxLeafKeys),
+            "precondition: the root ended before its leaves were done");
+
+        await AssertLeavesReachAsync(FourShardClusterFixture.SmallMaxLeafKeys, treeId, firstShard: FourShardClusterFixture.TestShardCount);
+        await AssertHoldsEveryKeyAsync(tree);
+    }
+
+    [Test]
+    public async Task One_large_batch_write_leaves_no_leaf_above_the_size([Values] bool rootStops)
+    {
+        var treeId = $"leaf-size-batch-{Guid.NewGuid():N}";
+        var tree = await _fixture.CreateTreeAsync(treeId);
+        await tree.SetManyAsync([.. Enumerable.Range(0, Keys).Select(i => new KeyValuePair<string, byte[]>(Key(i), BitConverter.GetBytes(i)))]);
+        Assert.That((await LeafSizesAsync(treeId)).Max(), Is.GreaterThan(FourShardClusterFixture.SmallMaxLeafKeys), "precondition: more rows came than one division can spread");
+
+        if (rootStops)
+            await Task.WhenAll(Enumerable.Range(0, FourShardClusterFixture.TestShardCount).Select(shard => StopShardRootAsync(treeId, shard)));
+
+        await AssertLeavesReachAsync(FourShardClusterFixture.SmallMaxLeafKeys, treeId);
         await AssertHoldsEveryKeyAsync(tree);
     }
 }

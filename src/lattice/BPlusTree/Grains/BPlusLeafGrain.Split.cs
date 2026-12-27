@@ -2023,6 +2023,8 @@ internal sealed partial class BPlusLeafGrain
             await PersistAsync();
         }
 
+        RequestNextDivision(transferOptions);
+
         // #5837, X4/X7: the narrow persisted with the sibling obligation, so its forwards
         // may now be left out of the foreign high this activation is reported.
         NotePersistedNarrow(WalForwardChain.KeyOf(siblingId));

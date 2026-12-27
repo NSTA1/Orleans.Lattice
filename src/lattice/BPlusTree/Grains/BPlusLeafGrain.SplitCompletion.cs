@@ -49,7 +49,8 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// no further write. An activation that finds an unfinished or unlinked division
 /// arms the watchdog too, and so does a batch write that fails with a division it has
 /// yet to report (<see cref="WatchUnreportedDivision"/>), and a division that has to wait
-/// for the log or for writes under way (<see cref="PutDivisionOff"/>), and whoever wants the
+/// for the log or for writes under way (<see cref="PutDivisionOff"/>), and a leaf that is still
+/// over its limit after a division or as the new half (<see cref="RequestNextDivision"/>), and whoever wants the
 /// log of a leaf whose division has broken off (<see cref="HaveDivisionGoOn"/>). This is the
 /// <c>SplitCompletesWithoutWrite</c> property of <c>spec/bplustree/SplitLink.tla</c>.
 /// </para>
@@ -259,6 +260,21 @@ internal sealed partial class BPlusLeafGrain
                 || (_options is { AsyncLeafSplitCompletion: true } options && IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))))
         {
             TryArmDivisionWatchdog(TimeSpan.Zero);
+        }
+    }
+
+    /// <summary>
+    /// A division leaves this leaf over its limit, or it is the new half and has been given more rows than
+    /// it may hold: a merge or a batch write brought many at once (issues #6997 and #7133). After a merge
+    /// the shard root divides both halves further, but it knows of them only in memory. If it stops, a
+    /// leaf that stays open would keep its rows until its next write. If the shard root was faster, the
+    /// timer is gone or finds nothing to do.
+    /// </summary>
+    private void RequestNextDivision(ResolvedLatticeOptions options)
+    {
+        if (_divisionWatchdog is null && options.AsyncLeafSplitCompletion && IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
+        {
+            TryArmDivisionWatchdog(DivisionWatchdogInitialDelay);
         }
     }
 

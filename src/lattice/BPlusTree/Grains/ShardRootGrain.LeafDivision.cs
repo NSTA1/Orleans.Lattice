@@ -124,6 +124,12 @@ internal sealed partial class ShardRootGrain
             return Task.FromResult(true);
         }
 
+        if (!requestedByWrite && _leavesOverLimit.Contains(leafId))
+        {
+            // It waits its turn after a merge. Runs of their own for such leaves would divide them side by side.
+            return Task.FromResult(true);
+        }
+
         if (_leafDivisions.Count - (_dividesLeafOverLimit ? 1 : 0) >= MaxLeafDivisionRuns)
         {
             return Task.FromResult(false);
@@ -323,7 +329,8 @@ internal sealed partial class ShardRootGrain
     /// <summary>
     /// One run after the other, beside the <see cref="MaxLeafDivisionRuns"/> that leaves request, so a
     /// serial turn waits for one division more at most. A leaf that does not get within its limit here,
-    /// because its division fails or this activation ends, asks again when it next opens.
+    /// because its division fails or this activation ends, asks again by itself: it has a timer for that
+    /// while it stays open (<c>BPlusLeafGrain.RequestNextDivision</c>), and asks when it next opens.
     /// </summary>
     private async Task DivideLeavesOverLimitAsync()
     {

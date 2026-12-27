@@ -345,13 +345,15 @@ public class LatticeOptions
     /// finished or linked, or over capacity, requests it too, so the division completes
     /// with no further write. A merge of more rows than a leaf holds - an online copy, a
     /// shard split - divides its leaf once, and the shard root divides the halves further
-    /// afterwards (#6997).
+    /// afterwards (#6997). A leaf that is still over capacity a little later requests its next
+    /// division itself, also after a large batch write (#7133).
     /// </para>
     /// <para>
     /// Set to <see langword="false"/> to divide inside the triggering write
     /// always, as before, unless the leaf has to read its log first or other writes hold the
     /// division up; it then divides shortly afterwards. A large merge then makes every division its rows need within the
-    /// call, which takes longer. A leaf that cannot schedule a turn of its own (no grain
+    /// call, which takes longer. A large batch write still divides each leaf once, so its leaves can
+    /// stay over capacity until they are written to again. A leaf that cannot schedule a turn of its own (no grain
     /// runtime), or whose shard root predates this option during a rolling
     /// upgrade, always divides inline.
     /// </para>

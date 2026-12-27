@@ -4901,6 +4901,9 @@ internal sealed partial class BPlusLeafGrain(
             BumpLocalRevision();
         }
 
+        if (entries.Count > 0)
+            RequestNextDivision(await GetOptionsAsync());
+
         // Forward the projection-hash delta to the parent internal
         // node. See CommitSetAsync for the no-op semantics. CRDT
         // merge is a structural apply (replication-driven, not the
