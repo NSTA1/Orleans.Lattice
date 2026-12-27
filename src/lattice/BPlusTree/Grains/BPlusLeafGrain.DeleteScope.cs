@@ -199,17 +199,16 @@ internal sealed partial class BPlusLeafGrain
     private bool HoldsPrepareOf(string key, bool onlyOfOtherShards) =>
         _pendingTx?.Any(batch => batch.Value.ContainsKey(key) && (!onlyOfOtherShards || IsPrepareOfOtherShards(batch.Key, key))) == true;
 
-    /// <summary>Removes the open CRDT changes of <paramref name="key"/> whose prepare is older than <paramref name="stamp"/>, the stamp of the tombstone in its row.</summary>
-    private void CancelChangesPreparedBefore(string key, HybridLogicalClock stamp, bool onlyOfOtherShards)
+    /// <summary>Takes out the open CRDT changes of <paramref name="key"/> that were <paramref name="removed"/>. The row holds what removed them, or something newer.</summary>
+    private void CancelChanges(string key, bool onlyOfOtherShards, Func<LwwValue<byte[]>, bool> removed)
     {
-        if (_pendingTxDeltas is not { Count: > 0 } || !Cache.TryGetRow(key, out var tombstone))
+        if (_pendingTxDeltas is null)
             return;
         foreach (var batch in _pendingTxDeltas.Keys)
         {
             if (IsCrdtChange(batch, key) && _pendingTx?.TryGetValue(batch, out var prepared) == true
-                && prepared.TryGetValue(key, out var change) && change.Timestamp < stamp
-                && (!onlyOfOtherShards || IsPrepareOfOtherShards(batch, key)))
-                CancelPrepare(batch, key, tombstone);
+                && prepared.TryGetValue(key, out var change) && removed(change) && (!onlyOfOtherShards || IsPrepareOfOtherShards(batch, key)))
+                CancelChange(batch, key);
         }
     }
 
@@ -219,6 +218,11 @@ internal sealed partial class BPlusLeafGrain
         // change would be added with a new stamp; without its delta it is a plain value with an
         // old one.
         MergeIntoProjection(key, tombstone);
+        CancelChange(batch, key);
+    }
+
+    private void CancelChange(Guid batch, string key)
+    {
         NoteBatchSettledKey(batch, key);
         if (_pendingTxDeltas?.TryGetValue(batch, out var deltas) == true && deltas.Remove(key))
         {

@@ -27,10 +27,20 @@ internal sealed partial class BPlusLeafGrain
         if (!CanShowChange(batch, key))
             return prepared;
 
+        // Of the batches that delete the key only those that are decided count: an older change is gone with them.
         List<Guid> committed = [batch];
-        foreach (var other in _pendingTxDeltas!.Keys.Where(other => other != batch && HasChange(other, key)).ToArray())
+        Dictionary<Guid, TxStatus> outcomes = [];
+        foreach (var (other, held) in _pendingTx!.ToArray())
         {
-            if (await ResolvePendingStatusAsync(other, key) == TxStatus.Committed)
+            if (other != batch && held.TryGetValue(key, out var value) && (value.IsTombstone || HasChange(other, key)))
+                outcomes[other] = await ResolvePendingStatusAsync(other, key);
+        }
+
+        var view = new TxDecisionView(outcomes);
+        foreach (var other in outcomes.Keys)
+        {
+            if (view.Resolve(other) == TxStatus.Committed && HasChange(other, key) && _pendingTx!.TryGetValue(other, out var held)
+                && !IsDeletedByDecidedBatch(key, held[key], view))
                 committed.Add(other);
         }
 
@@ -79,7 +89,8 @@ internal sealed partial class BPlusLeafGrain
         foreach (var key in changed ?? [])
         {
             var (batch, prepared) = pendingKeys[key];
-            var committed = (_pendingTxDeltas?.Keys ?? Enumerable.Empty<Guid>()).Where(other => view.Resolve(other) == TxStatus.Committed);
+            var committed = (_pendingTxDeltas?.Keys ?? Enumerable.Empty<Guid>()).Where(other => view.Resolve(other) == TxStatus.Committed
+                && !(_pendingTx?.TryGetValue(other, out var held) == true && held.TryGetValue(key, out var change) && IsDeletedByDecidedBatch(key, change, view)));
             pendingKeys[key] = (batch, WithChanges(key, prepared, committed, moved.TryGetValue(key, out var row) ? row : null));
         }
     }
