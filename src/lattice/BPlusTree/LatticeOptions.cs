@@ -131,9 +131,10 @@ public class LatticeOptions
     /// <para>
     /// Batch writes of a shard run side by side, so while its log is slow, every further
     /// batch is held in memory until its append is confirmed. The limit bounds how many.
-    /// It counts batches, not their size. A silo sends a tree at most 256 calls at a
-    /// time, so the default is reached only when many silos write to a shard that
-    /// hardly makes progress. Point writes, typed CRDT batches, bulk loads,
+    /// It counts batches, not their size. A call that gives up waiting leaves its batch
+    /// open on the shard, and its caller can send the next one, so a few callers are
+    /// enough to reach the default on a shard that hardly makes progress. Point writes,
+    /// typed CRDT batches, bulk loads,
     /// replication, and the copies of a split, merge or resize are neither counted nor
     /// refused. The writes of an atomic batch are counted but never refused, so they can
     /// exceed the limit.

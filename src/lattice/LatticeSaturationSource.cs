@@ -73,7 +73,7 @@ public enum LatticeSaturationSource
     /// take no source - including the framework-contract parameterless
     /// overload - and by any exception deserialised from a host that predates
     /// source attribution. Treat as <b>not</b> automatically retryable: it is
-    /// the conservative reading, because eight of the nine known seams are not
+    /// the conservative reading, because nine of the ten known seams are not
     /// automatically retryable and an unattributed refusal could be any of them.
     /// </summary>
     Unspecified = 0,
@@ -334,7 +334,9 @@ public enum LatticeSaturationSource
     /// batch writes open (issue #7068).
     /// <para>
     /// <b>The outcome is known: the shard wrote nothing of the refused batch</b>, and holds
-    /// nothing of it. Other shards can have written their part of the batch. Send the keys in
+    /// nothing of it. Other shards can have written their part of the batch: the call waits
+    /// for them, within <see cref="LatticeOptions.SetManyFanOutBudget"/>, before it reports
+    /// the refusal. Send the keys in
     /// <see cref="LatticeSaturatedException.UnappliedKeys"/> again after a short pause, or
     /// the whole batch when that is <see langword="null"/>.
     /// </para>

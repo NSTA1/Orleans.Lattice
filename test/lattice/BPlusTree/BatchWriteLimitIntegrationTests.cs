@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.TestingHost;
 
 namespace Orleans.Lattice.Tests.BPlusTree;
@@ -64,10 +65,7 @@ public sealed class BatchWriteLimitIntegrationTests
     {
         var (tree, open) = await FillAsync("atomic");
         var atomic = tree.SetManyAtomicAsync(Batch("late"), "op");
-        for (var start = DateTime.UtcNow; ShardBatches.Count <= Limit; await Task.Delay(50))
-        {
-            Assert.That(DateTime.UtcNow - start, Is.LessThan(Patience), "the atomic batch never reached the shard");
-        }
+        await TestPoll.UntilAsync(() => ShardBatches.Count > Limit, "the atomic batch reaches the shard", Patience);
 
         Assert.ThrowsAsync<LatticeSaturatedException>(() => tree.SetManyAsync(Batch("plain")).WaitAsync(Patience));
         Assert.That(atomic.IsFaulted, Is.False);
@@ -86,10 +84,7 @@ public sealed class BatchWriteLimitIntegrationTests
         HeldLog.Hold(id);
         ShardBatches.Count = 0;
         var open = Enumerable.Range(0, Limit).Select(i => tree.SetManyAsync(Batch($"open-{i}"))).ToArray();
-        for (var start = DateTime.UtcNow; ShardBatches.Count < Limit; await Task.Delay(50))
-        {
-            Assert.That(DateTime.UtcNow - start, Is.LessThan(Patience), "the batches never reached the shard");
-        }
+        await TestPoll.UntilAsync(() => ShardBatches.Count >= Limit, "the batches reach the shard", Patience);
 
         return (tree, open);
     }
@@ -115,7 +110,6 @@ public sealed class BatchWriteLimitIntegrationTests
                 options.WalPartitions = 1;
                 options.MaxConcurrentBatchWritesPerShard = Limit;
             });
-            siloBuilder.AddLatticeAtomicAction(_ => { });
             siloBuilder.UseInMemoryReminderService();
             siloBuilder.AddWalStorage(_ => new HeldLog());
             siloBuilder.Services.AddSingleton<IIncomingGrainCallFilter, ShardBatches>();

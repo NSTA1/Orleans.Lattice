@@ -20,6 +20,7 @@ public class ShardRootGrainBatchWriteLimitTests
     private const string ShardKey = TreeId + "/0";
 
     private readonly List<TaskCompletionSource<SplitResult?>> _atLeaf = [];
+    private readonly List<TaskCompletionSource<ConditionalSetManyResult>> _guardedAtLeaf = [];
     private LatticeOptions _options = null!;
     private ShardRootGrain _grain = null!;
 
@@ -27,6 +28,7 @@ public class ShardRootGrainBatchWriteLimitTests
     public void SetUp()
     {
         _atLeaf.Clear();
+        _guardedAtLeaf.Clear();
         _options = new LatticeOptions();
 
         var context = Substitute.For<IGrainContext>();
@@ -40,6 +42,8 @@ public class ShardRootGrainBatchWriteLimitTests
         var leaf = Substitute.For<IBPlusLeafGrain>();
         leaf.SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>()).Returns(_ => Hold());
         leaf.SetManyStampedAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>(), Arg.Any<WalRoutingStamp>()).Returns(_ => Hold());
+        leaf.SetManyWherePredicateAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>(), Arg.Any<LatticePredicateNode>()).Returns(_ => HoldGuarded());
+        leaf.SetManyWherePredicateStampedAsync(default!, default!, default).ReturnsForAnyArgs(_ => HoldGuarded());
         factory.GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>()).Returns(leaf);
 
         _grain = new ShardRootGrain(
@@ -131,6 +135,20 @@ public class ShardRootGrainBatchWriteLimitTests
     }
 
     [Test]
+    public async Task A_guarded_batch_gives_its_place_back([Values] bool fails)
+    {
+        _options.MaxConcurrentBatchWritesPerShard = 1;
+        var guarded = _grain.SetManyWherePredicateAsync(Batch(), LatticePredicateNode.Member("Score"));
+        Assert.That(_grain.SetManyAsync(Batch()).IsFaulted, Is.True, "the guarded batch holds the only place");
+
+        if (fails) _guardedAtLeaf.Single().SetException(new InvalidOperationException("refused by the leaf"));
+        else _guardedAtLeaf.Single().SetResult(new ConditionalSetManyResult { WrittenKeys = [] });
+        try { await guarded; } catch (InvalidOperationException) when (fails) { }
+
+        Assert.That(_grain.SetManyAsync(Batch()).IsFaulted, Is.False);
+    }
+
+    [Test]
     public void The_prepare_of_an_atomic_batch_is_let_in_and_takes_a_place()
     {
         _options.MaxConcurrentBatchWritesPerShard = 2;
@@ -151,6 +169,13 @@ public class ShardRootGrainBatchWriteLimitTests
     {
         var held = new TaskCompletionSource<SplitResult?>();
         _atLeaf.Add(held);
+        return held.Task;
+    }
+
+    private Task<ConditionalSetManyResult> HoldGuarded()
+    {
+        var held = new TaskCompletionSource<ConditionalSetManyResult>();
+        _guardedAtLeaf.Add(held);
         return held.Task;
     }
 

@@ -916,7 +916,9 @@ This option can be changed freely at any time.
 
 The most batch writes one shard has open at a time (default: 4 096). A `SetManyAsync` or `SetManyWherePredicateAsync` batch that would exceed it is refused with a `LatticeSaturatedException` whose `SaturationSource` is `ShardBatchWrites`, before the shard logs or keeps anything of it. Send it again after a short pause. `null` disables the limit; when set it must be at least `1` (enforced by the options validator).
 
-A shard works on its batch writes side by side. While its log is slow, each further batch is held in memory until its append is confirmed, and without a limit a silo can run out of memory ([#7068](https://github.com/NSTA1/Orleans.Lattice/issues/7068)). A silo sends a tree at most 256 calls at a time, so the default is reached only when many silos write to a shard that hardly makes progress.
+A shard works on its batch writes side by side. While its log is slow, each further batch is held in memory until its append is confirmed, and without a limit a silo can run out of memory ([#7068](https://github.com/NSTA1/Orleans.Lattice/issues/7068)). A call that gives up waiting leaves its batch open on the shard, and its caller can send the next one, so a few callers are enough to reach the default on a shard that hardly makes progress.
+
+When one of several shards refuses its part of a `SetManyAsync` batch, the call first waits for the other shards, within what is left of [`SetManyFanOutBudget`](#setmanyfanoutbudget). `UnappliedKeys` then names only the keys that were not written. If the budget runs out first, the call fails with `SetManyFanOut` instead, and `UnappliedKeys` also names the keys that may still be written.
 
 - **Counted and refused:** `SetManyAsync` and `SetManyWherePredicateAsync`.
 - **Counted but never refused:** the writes of atomic batches. They can exceed the limit.
@@ -928,6 +930,7 @@ siloBuilder.ConfigureLattice("bulk-ingest", o => o.MaxConcurrentBatchWritesPerSh
 ```
 
 This option can be changed freely at any time. It is read on each batch write, so a new value takes effect on the next one.
+
 ### `MaxConcurrentMigrations`
 
 Maximum number of shard splits (grow) or shard consolidations (shrink) an online reshard (`ILattice.ReshardAsync`) may drive concurrently (default: 4). Each split drains one physical shard's upper-half virtual slots into a newly allocated target shard, and each fold drains one shard into an adjacent survivor; running several in parallel shortens the reshard at the cost of proportionally more background drain I/O. Values below 1 are treated as 1. Splits driven by a reshard are independent of autonomic splits, so this cap and [`MaxConcurrentAutoSplits`](#maxconcurrentautosplits) compose additively. A shrink's folds are bounded by this option, not by [`MaxConcurrentShardConsolidations`](#maxconcurrentshardconsolidations), which governs automatic healing only.

@@ -20,6 +20,13 @@ internal sealed partial class LatticeGrain
         || (fault is InvalidOperationException && IsStaleAliasFault(fault));
 
     /// <summary>
+    /// Whether a shard had too many batch writes open. The caller must see it: a repeat by the library
+    /// would keep the batch in memory, which the limit is there to prevent (issue #7068).
+    /// </summary>
+    private static bool IsFullShard(Exception fault) =>
+        fault is LatticeSaturatedException { SaturationSource: LatticeSaturationSource.ShardBatchWrites };
+
+    /// <summary>
     /// What to await of a fan-out that has ended without success: the first branch whose fault the caller
     /// must see, or <paramref name="all"/> when every fault is one the batch is sent again for. A refusal
     /// beside a call that timed out must not repeat the batch, because that call may still arrive.

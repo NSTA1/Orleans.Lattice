@@ -3042,13 +3042,19 @@ internal sealed partial class LatticeGrain(
                     }
                 }
 
-                if (settled != all && IsRepeatedAfterRefusal(firstFault.Task.Exception!.InnerException!))
+                if (settled != all
+                    && firstFault.Task.Exception!.InnerException! is var fault
+                    && (IsRepeatedAfterRefusal(fault) || IsFullShard(fault)))
                 {
                     // Issue #7093. This fault does not reach the caller: the batch is
                     // sent again and can succeed. A branch of this attempt that is
                     // still under way would then be stamped on arrival, above writes
                     // acknowledged since. So wait for the branches, within what is
                     // left of the same bound, and refuse the batch if that runs out.
+                    //
+                    // Issue #7068. A full shard refuses at once, and the caller sends the
+                    // batch again. Without the wait each repeat would put one more batch
+                    // on a slow shard beside it.
                     try
                     {
                         settled = await Task.WhenAny(all).WaitAsync(RemainingFanOutWait(fanOutWait, fanoutStartTicks));

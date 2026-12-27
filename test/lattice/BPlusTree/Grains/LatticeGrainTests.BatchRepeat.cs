@@ -72,6 +72,54 @@ public partial class LatticeGrainTests
     }
 
     [Test]
+    public async Task SetManyAsync_refused_by_a_full_shard_ends_with_its_other_calls_and_names_what_is_left()
+    {
+        // Issue #7068: a caller that sends the batch again at once would put one more on the slow shard each time.
+        var (grain, shard0, shard1) = CreateTwoShardGrain("batch-limit-waits", new LatticeOptions());
+        shard0.SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>()).Returns(_ => Task.FromException(FullShard()));
+        var slow = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        shard1.SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>()).Returns(_ => slow.Task);
+        var entries = TwoShardBatch();
+
+        var batch = grain.SetManyAsync(entries);
+        await Task.WhenAny(batch, Task.Delay(TimeSpan.FromMilliseconds(500)));
+        Assert.That(batch.IsCompleted, Is.False, "the other shard still works on the batch");
+        slow.SetResult();
+
+        var refused = Assert.ThrowsAsync<LatticeSaturatedException>(async () => await batch.WaitAsync(TimeSpan.FromSeconds(15)))!;
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.SaturationSource, Is.EqualTo(LatticeSaturationSource.ShardBatchWrites));
+            Assert.That(refused.UnappliedKeys, Is.EqualTo(new[] { entries[0].Key }), "only the full shard's key is left");
+        });
+        await shard0.Received(1).SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>());
+        await shard1.Received(1).SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>());
+    }
+
+    [Test]
+    public async Task SetManyAsync_refused_by_a_full_shard_waits_no_longer_than_the_budget()
+    {
+        var (grain, shard0, shard1) = CreateTwoShardGrain("batch-limit-budget", new LatticeOptions { SetManyFanOutBudget = TimeSpan.FromMilliseconds(400) });
+        shard0.SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>()).Returns(_ => Task.FromException(FullShard()));
+        var never = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        shard1.SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>()).Returns(_ => never.Task);
+        var entries = TwoShardBatch();
+
+        var refused = Assert.ThrowsAsync<LatticeSaturatedException>(
+            async () => await grain.SetManyAsync(entries).WaitAsync(TimeSpan.FromSeconds(15)))!;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.SaturationSource, Is.EqualTo(LatticeSaturationSource.SetManyFanOut));
+            Assert.That(refused.UnappliedKeys, Is.EquivalentTo(entries.Select(e => e.Key)), "the slow shard's key may still land");
+        });
+        await shard0.Received(1).SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>());
+        never.SetResult();
+    }
+
+    private static LatticeSaturatedException FullShard() => new("full", "tree", LatticeSaturationSource.ShardBatchWrites);
+
+    [Test]
     public async Task SetManyAsync_reports_a_timed_out_call_instead_of_repeating_a_refused_batch(
         [Values(0, 1)] int refusing, [Values] bool timesOutLater)
     {
