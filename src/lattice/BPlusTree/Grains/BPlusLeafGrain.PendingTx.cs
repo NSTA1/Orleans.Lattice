@@ -926,14 +926,11 @@ internal sealed partial class BPlusLeafGrain
                 ? baseTerminalStamp
                 : state.State.Clock;
             // Counter-only bump past the higher of state.State.Clock and
-            // baseTerminalStamp. The bump is load-bearing for cache-delta
-            // visibility: ApplyTxTerminalAsync publishes the pre-bump
-            // state.State.Clock as the new Version[ReplicaId] (see the
-            // comment block around the call site), and the cache's
-            // GetDeltaSinceAsync filter excludes any entry whose Timestamp
-            // is <= the caller's last-observed Version[ReplicaId]. A
-            // strictly-greater terminalStamp is therefore required for the
-            // drained entries to be delivered on the next refresh.
+            // baseTerminalStamp, so that the drained values win over what
+            // the rows held. A cache does not go by it: it asks by
+            // LeafDeliveryCursor, a number that every stored row gets. So
+            // it is also given what an open leaf takes in from its log
+            // under a stamp below its clock.
             //
             // Replay determinism: HybridLogicalClock.Tick is non-deterministic
             // (it reads DateTimeOffset.UtcNow.Ticks, so foreground and

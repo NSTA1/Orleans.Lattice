@@ -1,3 +1,5 @@
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.Lattice.BPlusTree.State;
@@ -135,5 +137,45 @@ public partial class BPlusLeafGrainTests
         var secondCursor = (await second.GetDeltaViaCacheRefreshAsync(LeafDeliveryCursor.Empty)).DeliveryCursor;
 
         Assert.That(secondCursor.Epoch, Is.Not.EqualTo(firstCursor.Epoch));
+    }
+
+    /// <summary>
+    /// An open leaf takes in the end of a batch from its log and stamps the value just above the batch's prepare. Other keys have
+    /// newer stamps by then, which a cache has seen. The cache must ask again all the same and be given the value.
+    /// </summary>
+    [Test]
+    public async Task A_cache_is_given_what_an_open_leaf_takes_in_from_its_log_under_an_old_stamp([Values] bool fromOtherCluster, [Values] bool written, [Values] bool deletes)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        await it.OpenAsync();
+        if (written)
+            await it.WriteAsync(it.Key, 8);
+        var batch = Guid.NewGuid();
+        using (LatticeOriginContext.With(fromOtherCluster ? "west" : null))
+        {
+            using var kind = LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter);
+            if (deletes)
+                await StageDeleteAsync(it, batch, it.Key);
+            else
+                await it.PrepareAsync(batch, 2);
+        }
+
+        await it.WriteAsync(it.Neighbour, 4);
+        var seen = (await it.Leaf.Grain.GetDeltaViaCacheRefreshAsync(LeafDeliveryCursor.Empty)).DeliveryCursor;
+        BPlusLeafGrain.TryGetLeafRevision(it.Leaf.Id, out var revision);
+
+        it.LogCommit(batch);
+        await it.Leaf.Grain.DriveStarvedCheckpointAsync();
+
+        BPlusLeafGrain.TryGetLeafRevision(it.Leaf.Id, out var after);
+        var given = await it.Leaf.Grain.GetDeltaViaCacheRefreshAsync(seen);
+        Assert.That(given.Entries, Does.ContainKey(it.Key));
+        var row = given.Entries[it.Key];
+        Assert.Multiple(() =>
+        {
+            Assert.That(after, Is.Not.EqualTo(revision), "a cache on the same silo asks again");
+            Assert.That(row.IsTombstone ? (int?)null : it.Decode(row.Value!), Is.EqualTo(deletes ? null : written ? 10 : 2));
+            Assert.That(row.Timestamp, Is.LessThan(it.Leaf.Grain.EntriesForTest[it.Neighbour].Timestamp), "precondition: the cache has seen a newer stamp");
+        });
     }
 }
