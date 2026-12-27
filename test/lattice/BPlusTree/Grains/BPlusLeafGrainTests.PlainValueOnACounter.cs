@@ -1,5 +1,6 @@
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 
@@ -427,6 +428,38 @@ public partial class BPlusLeafGrainTests
         await it.Leaf.ActivateAsync();
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(4));
+    }
+
+    /// <summary>
+    /// A point-in-time snapshot reads the ends of the batches in any order. A value that a delete had removed (a plain one, or a
+    /// change's staged bytes) does not go above the row because a change that counts after the delete has ended first.
+    /// </summary>
+    [Test]
+    public void A_folded_log_does_not_bring_back_a_batchs_value_that_a_delete_removed(
+        [Values("a plain value", "a change")] string removed, [Values] bool beforeADelete, [Values] bool removedEndsFirst)
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        var (counts, gone, deletes) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var folder = new SnapshotProjectionFolder(MaterialiserTreeId, new()) { Shard = 0 };
+        LatticeMutation Change(Guid batch, int by, long at) => BuildPreparedSet(batch, it.Key, GCounterState(("staged", 64)), at) with
+        {
+            PrepareStampOriginal = true, ShardIndex = 0, Delta = GCounterDeltaBytes("r", by), StagedAs = LatticeMergeMode.GCounter, KnowsDeletes = true,
+        };
+
+        folder.Apply(Change(counts, 1, 10));
+        if (beforeADelete)
+            folder.Apply(BuildPreparedDelete(deletes, it.Key, 15) with { TreeId = MaterialiserTreeId, PrepareStampOriginal = true, ShardIndex = 0 });
+        folder.Apply(removed == "a change" ? Change(gone, 2, 20)
+            : BuildPreparedSet(gone, it.Key, GCounterState(("p", 2)), 20) with { PrepareStampOriginal = true, ShardIndex = 0 });
+        folder.Apply(BuildDelete(it.Key, 30, treeId: MaterialiserTreeId) with { ShardIndex = 0, DeleteScope = new() { OpenBatches = [counts] } });
+        foreach (var end in removedEndsFirst ? new[] { gone, counts } : [counts, gone])
+            folder.Apply(BuildTerminal(end, committed: true));
+
+        Assert.That(it.Decode(folder.Entries[it.Key].Value!), Is.EqualTo(1));
+        if (!beforeADelete)
+            return;
+        folder.Apply(BuildTerminal(deletes, committed: true));
+        Assert.That(folder.Entries[it.Key].IsTombstone, "the batch's delete was prepared after the change");
     }
 
     /// <summary>A plain write says something about batches only if one with a change of its key is open.</summary>
