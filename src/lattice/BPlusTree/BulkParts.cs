@@ -15,10 +15,17 @@ internal static class BulkParts
     /// <summary>How long refused parts are sent again: as long as every other write that follows its keys.</summary>
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(60);
 
+    /// <summary>What a shard that holds data says to a load. Only the text of the exception gets here.</summary>
+    internal const string ShardIsNotEmpty = "requires an empty shard. This shard already has data.";
+
     /// <param name="lattice">The tree, which names the fresh map.</param>
     /// <param name="treeId">The id of <paramref name="lattice"/>.</param>
     /// <param name="grainFactory">Finds the shards.</param>
-    /// <param name="routing">The copy of the tree and the map the parts were sorted by.</param>
+    /// <param name="routing">
+    /// The copy of the tree and the map the parts were sorted by, looked up anew (forced) as the call began. It may be older
+    /// for a single part, such as a chunk of a streaming load: if that is refused, nothing is stored yet, and the time of
+    /// the next look-up counts.
+    /// </param>
     /// <param name="operationId">Names the operation. The id of each part comes from it and from the part's keys.</param>
     /// <param name="parts">The entries by shard, in any order.</param>
     /// <param name="intoEmpty">
@@ -33,8 +40,12 @@ internal static class BulkParts
     {
         var deadline = DateTime.UtcNow + Budget;
         var retry = new RefusedCallRetry();
-        var began = HybridLogicalClock.Tick(HybridLogicalClock.Zero);
         HashSet<int> loaded = [];
+        var isReplaced = false;
+
+        // Before the first part was stored, by the clock of the silo that answered: this may run in a client.
+        var began = AnsweredAt(routing);
+        var isBegun = false;
 
         // What the tree's current copy has taken from this call. A copy that replaces it has that too if a resize made it,
         // and lacks it if a restore did, so it is sent again. The shards in again get such keys.
@@ -54,12 +65,25 @@ internal static class BulkParts
 
             // A copy that has been given up says only that it is deleted. In the live copy that is a true answer.
             if (isSameCopy && Array.Find(refusals, static other => other is InvalidOperationException) is { } failure)
+            {
+                if (isReplaced && failure.Message.Contains(ShardIsNotEmpty, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException(
+                        $"Tree '{treeId}' was replaced, for example by a restore, while it was being loaded, and the copy it has now already holds data. "
+                        + $"Some of the entries may be stored in it, so the same load cannot be repeated. Append the entries with {nameof(ILattice.BulkAppendChunkAsync)}, or load them into a new tree.",
+                        failure);
+                }
+
                 ExceptionDispatchInfo.Throw(failure);
+            }
 
             var taken = parts.Where((_, i) => refusals[i] is null).ToList();
             var refused = parts.Where((_, i) => refusals[i] is not null).ToList();
             stored.AddRange(taken.SelectMany(static part => part.Entries));
             loaded.UnionWith(taken.Select(static part => part.Shard));
+            isBegun |= taken.Count > 0;
+            if (!isBegun)
+                began = AnsweredAt(fresh);
             List<KeyValuePair<string, byte[]>> left = [.. refused.SelectMany(static part => part.Entries)];
             List<KeyValuePair<string, byte[]>> sentBefore = [.. refused.Where(part => again.Contains(part.Shard)).SelectMany(static part => part.Entries)];
             if (!isSameCopy)
@@ -68,6 +92,7 @@ internal static class BulkParts
                 sentBefore.AddRange(stored);
                 stored.Clear();
                 loaded.Clear();
+                isReplaced = true;
             }
 
             again = [.. sentBefore.Select(entry => fresh.Map.Resolve(entry.Key))];
@@ -105,6 +130,10 @@ internal static class BulkParts
             }
         }
     }
+
+    /// <summary>An earlier build does not say it.</summary>
+    private static HybridLogicalClock AnsweredAt(RoutingInfo routing) =>
+        routing.AnsweredAt > HybridLogicalClock.Zero ? routing.AnsweredAt : HybridLogicalClock.Tick(HybridLogicalClock.Zero);
 
     private static void Sort(List<KeyValuePair<string, byte[]>> entries)
     {

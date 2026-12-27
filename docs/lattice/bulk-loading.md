@@ -233,8 +233,11 @@ load or append runs. This applies to all three: `BulkLoadAsync` with a list, the
 - The streaming extension sends everything that follows straight to the new shards.
 - While an online resize or an online snapshot copies the tree, the old copy passes on what it takes to the new one.
 - When a restore replaces the copy, a call that is still running also sends again what the old copy had taken from it.
-  That replaces older rows, but no row and no delete that is newer than the start of the call. `BulkLoadAsync` with a
-  list fails if a shard whose part the old copy had refused holds data in the restored one.
+  That replaces older rows, but no row and no delete that is newer than the start of the call. A counter, set or map
+  that was changed in the restored copy meanwhile is joined with what was loaded.
+- `BulkLoadAsync` with a list fails if a shard whose part the old copy had refused holds data in the restored one. Some
+  of the entries may be in the restored copy by then, so the same load fails again. The error says that the tree was
+  replaced. Append the entries with `BulkAppendChunkAsync`, or load them into a new tree.
 - What earlier chunks had stored before a restore is gone, as every write before a restore is. This also holds for the
   chunks a streaming load had finished, so begin such a load again.
 
@@ -243,7 +246,9 @@ load or append runs. This applies to all three: `BulkLoadAsync` with a list, the
 part from the end of the move on. This needs every silo upgraded: a shard on a v10.6.0 silo refuses nothing, and passes no
 `BulkLoadAsync` of a list on to a copy that is being made.
 A caller on v10.6.0 does not follow the keys. It gets the refusal as an error, and nothing of that part is
-stored.
+stored. A streaming load takes the start of the call from the silo that names the shard map; from a v10.6.0 silo it
+gets no time and uses the clock of the client. If that is ahead, what is sent again after a restore can replace a newer
+write.
 
 ### Rows the append meets
 

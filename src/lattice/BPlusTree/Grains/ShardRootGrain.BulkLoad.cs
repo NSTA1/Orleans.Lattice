@@ -482,7 +482,7 @@ internal sealed partial class ShardRootGrain
             }
         }
 
-        throw new InvalidOperationException($"{operation} requires an empty shard. This shard already has data.");
+        throw new InvalidOperationException($"{operation} {BulkParts.ShardIsNotEmpty}");
     }
 
     /// <summary>
@@ -1030,6 +1030,10 @@ internal sealed partial class ShardRootGrain
     /// <summary>
     /// Stores entries that another copy of the tree may have taken before, stamped with the start of their call: a row or
     /// a delete that is newer stays (issue #7153). Doing it twice changes nothing, so the operation is not remembered.
+    /// <para>
+    /// A counter, set or map that was changed here meanwhile does not hold what was loaded, so the two are joined. Only
+    /// after the entries have replaced what is older, as they do in a load that is sent once.
+    /// </para>
     /// </summary>
     private async Task MergeSentAgainAsync(List<KeyValuePair<string, byte[]>> entries, HybridLogicalClock began)
     {
@@ -1040,8 +1044,10 @@ internal sealed partial class ShardRootGrain
             rows[key] = LwwValue<byte[]>.Create(value, began);
 
         await MergeRoutedAsync(rows, isCrossShardMigration: false, WalRoutingStamp.Unstamped);
+        using (LatticeCrdtJoinMergeContext.BeginScope())
+            await MergeRoutedAsync(rows, isCrossShardMigration: false, WalRoutingStamp.Unstamped);
         await ForwardMergedRowsToSplitShadowIfNeededAsync(rows.Keys);
-        await MirrorRowsAsync(rows, joinCrdt: false);
+        await MirrorAppliedRowsAsync(MirroredKeys(entries), missing: MissingRow.OmitAfterRetry);
     }
 
     public async Task BulkAppendAsync(string operationId, List<KeyValuePair<string, byte[]>> sortedEntries)

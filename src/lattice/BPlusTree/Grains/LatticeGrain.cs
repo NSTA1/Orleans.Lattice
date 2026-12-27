@@ -5689,7 +5689,7 @@ internal sealed partial class LatticeGrain(
                 shardCount is > 0 and var pinned ? pinned : LatticeConstants.DefaultShardCount);
         }
 
-        var routing = new RoutingInfo(physicalTreeId, shardMap);
+        var routing = new RoutingInfo(physicalTreeId, shardMap) { AnsweredAt = HybridLogicalClock.Tick(HybridLogicalClock.Zero) };
 
         // Calls that touch routing can interleave on this activation, so a slower
         // resolve can finish after a newer one. Publish only when no invalidation

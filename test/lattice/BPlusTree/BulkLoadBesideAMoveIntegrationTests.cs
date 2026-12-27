@@ -332,7 +332,7 @@ public sealed class BulkLoadBesideAMoveIntegrationTests
         await AssertHoldsAsync(_cluster.Client.GetGrain<ILattice>($"{id}-snapshot"), 200);
     }
 
-    public enum Restored { Empty, WithANewerWrite, WithANewerDelete, WithAnOlderRow, WithDataWhereAPartIsMissing }
+    public enum Restored { Empty, WithANewerWrite, WithANewerDelete, WithAnOlderRow, WithARowFromRightBefore, WithDataWhereAPartIsMissing }
 
     /// <summary>
     /// The old copy refuses before the name moves. The call then sends the refused part to the same copy once more, and only
@@ -345,6 +345,10 @@ public sealed class BulkLoadBesideAMoveIntegrationTests
         var (copy, map) = await tree.GetRoutingAsync(forceRefresh: true);
         string InShard(int shard) => Enumerable.Range(0, 200).Select(Key).First(key => map.Resolve(key) == shard);
         var (stored, refused, asked) = (InShard(0), InShard(1), 0);
+
+        // The tree's grain remembers a routing that is older than this row.
+        await tree.GetAsync(stored);
+        var beforeTheCall = HybridLogicalClock.Tick(HybridLogicalClock.Zero);
         BeforeBulkCall.OnBulkCall = async (shard, call) =>
         {
             if (shard != $"{id}/1")
@@ -354,9 +358,12 @@ public sealed class BulkLoadBesideAMoveIntegrationTests
             if (call == 1)
             {
                 await RefuseForAsync(id, copy, map);
-                if (restored is Restored.WithAnOlderRow or Restored.WithDataWhereAPartIsMissing)
-                    await _cluster.Client.GetGrain<IShardRootGrain>($"{id}-restored/{(restored == Restored.WithAnOlderRow ? 0 : 1)}").MergeManyAsync(
-                        new() { [restored == Restored.WithAnOlderRow ? stored : refused] = LwwValue<byte[]>.Create([9], new() { WallClockTicks = 1 }) });
+                if (restored == Restored.WithDataWhereAPartIsMissing)
+                    await RestoreAsync(1, refused, new() { WallClockTicks = 1 });
+                if (restored == Restored.WithAnOlderRow)
+                    await RestoreAsync(0, stored, new() { WallClockTicks = 1 });
+                if (restored == Restored.WithARowFromRightBefore)
+                    await RestoreAsync(0, stored, beforeTheCall);
                 return;
             }
 
@@ -374,13 +381,13 @@ public sealed class BulkLoadBesideAMoveIntegrationTests
 
         if (how == Call.List && restored == Restored.WithDataWhereAPartIsMissing)
         {
-            Assert.That(() => sent, Throws.InvalidOperationException);
+            Assert.That(() => sent, Throws.InvalidOperationException.With.Message.Contains("was replaced").And.Message.Contains(nameof(ILattice.BulkAppendChunkAsync)));
             return;
         }
 
         await sent;
         Assert.That(asked, Is.EqualTo(2), "precondition: the old copy was asked twice");
-        if (restored is Restored.Empty or Restored.WithAnOlderRow or Restored.WithDataWhereAPartIsMissing)
+        if (restored is not (Restored.WithANewerWrite or Restored.WithANewerDelete))
         {
             await AssertHoldsAsync(tree, 200);
             return;
@@ -388,6 +395,55 @@ public sealed class BulkLoadBesideAMoveIntegrationTests
 
         Assert.That((await tree.GetAsync(stored))?[0], Is.EqualTo(restored == Restored.WithANewerWrite ? 9 : (int?)null), "what is newer than the call stays");
         Assert.That(await tree.CountAsync(), Is.EqualTo(restored == Restored.WithANewerWrite ? 200 : 199));
+
+        Task RestoreAsync(int shard, string key, HybridLogicalClock stamp) =>
+            _cluster.Client.GetGrain<IShardRootGrain>($"{id}-restored/{shard}").MergeManyAsync(new() { [key] = LwwValue<byte[]>.Create([9], stamp) });
+    }
+
+    /// <summary>What is added to a loaded counter in the restored copy counts beside the loaded amount, which gets there later.</summary>
+    [Test]
+    public async Task An_amount_added_in_a_restored_copy_does_not_replace_the_loaded_one(
+        [Values(Call.List, Call.Append)] Call how, [Values] bool deletedBefore)
+    {
+        var (id, tree) = await CreateAsync(Move.None);
+        var (copy, map) = await tree.GetRoutingAsync(forceRefresh: true);
+        var counter = Enumerable.Range(0, 200).Select(Key).First(key => map.Resolve(key) == 0);
+        BeforeBulkCall.OnBulkCall = async (shard, call) =>
+        {
+            if (shard != $"{id}/1")
+                return;
+            await BeforeBulkCall.TakenAsync($"{id}/0");
+            if (call == 1)
+            {
+                await RefuseForAsync(id, copy, map);
+                return;
+            }
+
+            await MoveNameAsync(id);
+            if (deletedBefore)
+            {
+                await tree.SetAsync(counter, [9]);
+                await tree.DeleteAsync(counter);
+            }
+
+            await _cluster.Client.GetGrain<IShardRootGrain>($"{id}-restored/0").ApplyCrdtDeltaAsync(counter, LatticeMergeMode.GCounter, Amount("b", 3), 0);
+        };
+        var entries = Entries(0, 200).ConvertAll(entry => entry.Key == counter ? new(counter, Amount("a", 5)) : entry);
+
+        await (how == Call.List ? tree.BulkLoadAsync(entries) : tree.BulkAppendChunkAsync("chunk", entries));
+
+        Assert.That(await ReadAsync(), Is.EqualTo(deletedBefore ? 3 : 8));
+        await _cluster.Client.GetGrain<IManagementGrain>(0).ForceActivationCollection(TimeSpan.Zero);
+        Assert.That(await ReadAsync(), Is.EqualTo(deletedBefore ? 3 : 8), "after an opening");
+
+        async Task<long> ReadAsync() => ((GCounter)CrdtShape.ForGCounter().DeserializeState((await tree.GetAsync(counter))!)).Value;
+
+        static byte[] Amount(string replica, long amount)
+        {
+            var state = new GCounter();
+            state.Increment(replica, amount);
+            return CrdtShape.ForGCounter().SerializeState(state);
+        }
     }
 
     public enum Swap { UndoneResize, Cutover }
