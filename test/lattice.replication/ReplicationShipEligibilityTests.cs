@@ -16,6 +16,11 @@ public class ReplicationShipEligibilityTests
 
     private static HybridLogicalClock Hlc(long ticks) => new() { WallClockTicks = ticks };
 
+    /// <summary>A shipper of v10.6.0 has this rule, and does not know what else says that a record stays here (issue #7031).</summary>
+    [Test]
+    public void IsShipEligible_refuses_a_record_for_this_clusters_leaves_only() =>
+        Assert.That(ReplicationShipEligibility.IsShipEligible(LatticeRowOrigin.LeafOnly, MutationKind.Set, "west"), Is.False);
+
     [Test]
     public void IsShipEligible_accepts_a_local_origin_point_write()
     {

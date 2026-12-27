@@ -21,6 +21,12 @@ public partial class BPlusLeafGrainTests
             init => Leaf = value ? new() { WritesLog = true } : Leaf;
         }
 
+        /// <summary>The id of the leaf's cluster. Not with the settings that replace the leaf.</summary>
+        internal string ClusterId
+        {
+            init => Leaf = new() { WritesLog = true, MergeMode = Leaf.MergeMode, ClusterId = value };
+        }
+
         /// <summary>How many unfinished records the leaf may keep in its row. Set after <see cref="Undeclared"/>.</summary>
         internal int Cap
         {

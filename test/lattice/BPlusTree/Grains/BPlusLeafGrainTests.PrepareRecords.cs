@@ -25,6 +25,9 @@ public partial class BPlusLeafGrainTests
         /// <summary>The leaf runs on a silo that predates <see cref="DeleteScope"/>.</summary>
         internal bool DropsDeleteScope { get; set; }
 
+        /// <summary>What the writer puts into a record that names no cluster.</summary>
+        internal string ClusterId { get; init; } = string.Empty;
+
         /// <summary>What has landed in the log.</summary>
         internal List<WalRecord> Appended { get; } = [];
 
@@ -33,6 +36,7 @@ public partial class BPlusLeafGrainTests
 
         private long Append(WalRecord entry)
         {
+            entry = entry with { OriginClusterId = string.IsNullOrEmpty(entry.OriginClusterId) ? ClusterId : entry.OriginClusterId };
             Appended.Add(entry);
             var partition = wal[WalPartitionHash.Compute(entry.Key, wal.Length)];
             partition.GrowTo(Math.Max(1, partition.NewestOffset + 1), _ => WalRecordConverter.FromWalRecord(entry) with {

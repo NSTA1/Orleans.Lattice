@@ -162,4 +162,28 @@ public partial class BPlusLeafGrainTests
         Assert.That(it.Leaf.Writer!.Appended.Count(static record => record.IsRowLeftByCommit), Is.EqualTo(1));
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(3));
     }
+
+    /// <summary>
+    /// A silo of v10.6.0 sends a record to other regions if it names this cluster, so the row a commit has left names none.
+    /// The row of the leaf that reads it is its own again.
+    /// </summary>
+    [TestCase("west", "ol:leaf-only")]
+    [TestCase("", "")]
+    public async Task A_row_left_by_a_commit_does_not_name_the_cluster(string cluster, string named)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 1, 1) { ClusterId = cluster };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 2);
+        var batch = Guid.NewGuid();
+        await it.PrepareAsync(batch, 3);
+        await it.DeleteAsync();
+        await it.CommitAsync(batch);
+        Assert.That(it.Leaf.Writer!.Appended.Single(static record => record.IsRowLeftByCommit).OriginClusterId, Is.EqualTo(named));
+        it.Leaf.Crash();
+
+        await it.Leaf.ActivateAsync();
+
+        Assert.That((await it.Leaf.Grain.GetRawEntryAsync(it.Key))!.Value.OriginClusterId, Is.Null);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(3));
+    }
 }

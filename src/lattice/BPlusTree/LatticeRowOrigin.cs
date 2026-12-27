@@ -31,16 +31,23 @@ namespace Orleans.Lattice.BPlusTree;
 internal static class LatticeRowOrigin
 {
     /// <summary>
+    /// What the record of an own row carries that is for this cluster's leaves only (issue #7031), if the cluster has an
+    /// id. A silo of v10.6.0 does not know that such a record is not for other regions, but it sends none that names
+    /// another cluster. A leaf of that build that opens on the record shows this name until the next write.
+    /// </summary>
+    internal const string LeafOnly = "ol:leaf-only";
+
+    /// <summary>
     /// The origin a row rebuilt from a WAL record stores.
     /// </summary>
     /// <param name="recordOrigin">The origin the WAL record carries.</param>
     /// <param name="localOrigin">The tree's own resolved origin (the local cluster id, or <see cref="string.Empty"/> on a single-cluster host).</param>
     /// <returns>
-    /// <see langword="null"/> when <paramref name="recordOrigin"/> is empty or is the
+    /// <see langword="null"/> when <paramref name="recordOrigin"/> is empty, <see cref="LeafOnly"/> or the
     /// tree's own origin; otherwise <paramref name="recordOrigin"/> unchanged.
     /// </returns>
     public static string? FromRecord(string? recordOrigin, string? localOrigin) =>
-        string.IsNullOrEmpty(recordOrigin) || string.Equals(recordOrigin, localOrigin, StringComparison.Ordinal)
+        string.IsNullOrEmpty(recordOrigin) || recordOrigin == LeafOnly || string.Equals(recordOrigin, localOrigin, StringComparison.Ordinal)
             ? null
             : recordOrigin;
 }
