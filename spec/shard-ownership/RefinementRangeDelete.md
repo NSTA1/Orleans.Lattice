@@ -191,11 +191,15 @@ Each is a mutation that fails, and so is one repair that must not be built:
   Production symbols: `ShardRootGrain.ForwardLocalDeleteToShadowIfNeededAsync`.
 - **One leaf per shard, one page per walk.** A walk of a shard is one step. In production
   it takes one call for each page of leaves, and rows can move between leaves meanwhile.
-  The B+ tree modules cover how rows move under it. One known limit follows: rows that a
+  The B+ tree modules cover how rows move under it. No module covers where the walk ends: it
+  ended too early at a leaf that still held rows it had given away (#7152). Pinned by
+  `RowsAboveRangeIntegrationTests.A_range_delete_goes_on_past_a_leaf_that_holds_rows_above_its_range`.
+  One known limit follows: rows that a
   division moves off the donor's last leaf while the range delete is being logged there are
   deleted but not mirrored (`ShardRootGrain.MirrorRangeDeleteToFoldSurvivorAsync`), so a
   scan can show them until the fold's final drain. `RefinementFold.md` states it too.
-  Production symbols: `ShardRootGrain.MirrorRangeDeleteToFoldSurvivorAsync`.
+  Production symbols: `ShardRootGrain.MirrorRangeDeleteToFoldSurvivorAsync`,
+  `BPlusLeafGrain.DeleteRangeCoreAsync`.
 - **The count beside a migration.** #6984, not fixed; the deletes themselves are right.
   A range delete that walks both shards of a fold cannot tell the survivor's copy of a key
   from a row of its own (`BPlusLeafGrain.DeleteRangeCoreAsync`), so it can count the key on

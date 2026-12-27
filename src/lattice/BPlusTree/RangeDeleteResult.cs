@@ -11,7 +11,8 @@ namespace Orleans.Lattice;
 /// are guaranteed to lie strictly beyond the delete range and do not need
 /// to be walked. A leaf that is dividing at a key inside the range reports
 /// <c>false</c> whatever keys it holds, because rows it has already moved are on
-/// the next leaf.
+/// the next leaf. So does a leaf whose own range ends inside the delete range: keys
+/// beyond it are rows an earlier division moved away.
 /// </para>
 /// <para>
 /// The shard-root coordinator uses <see cref="PastRange"/> to
@@ -35,7 +36,7 @@ public readonly record struct RangeDeleteResult
     [Id(0)] public int Deleted { get; init; }
 
     /// <summary>
-    /// <c>true</c> when the leaf has at least one key <c>&gt;= endExclusive</c>,
+    /// <c>true</c> when the leaf's range reaches <c>endExclusive</c> and it has at least one key <c>&gt;= endExclusive</c>,
     /// signalling that no subsequent leaf in the chain can contain range-matching keys.
     /// </summary>
     [Id(1)] public bool PastRange { get; init; }

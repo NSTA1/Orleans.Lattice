@@ -317,6 +317,69 @@ public partial class BPlusLeafGrainTests
         Assert.That(ArmedDivisionWatchdog(leaf), Is.Null, "nothing left to do");
     }
 
+    /// <summary>
+    /// The leaf [, m) holds "p" and "t", which it has given away. Ended by them, a range delete would leave out the
+    /// leaves that own the rest of its range. Rows of its own beyond the range still end it.
+    /// </summary>
+    [TestCase("c", "n", false)]
+    [TestCase("c", "q", false)]
+    [TestCase("n", "q", false)]
+    [TestCase("c", "m", true)]
+    [TestCase("a", "d", true)]
+    public async Task Range_delete_is_not_ended_by_rows_above_the_leafs_range(string from, string end, bool isLastLeaf)
+    {
+        var leaf = await LeafWithRowsAboveItsRangeAsync();
+        leaf.ShardRoot.GetSamplingStatusAsync().Returns<ShardSamplingStatus>(_ => throw new TimeoutException("no answer"));
+
+        Assert.That((await leaf.Grain.DeleteRangeAsync(from, end)).PastRange, Is.EqualTo(isLastLeaf));
+        Assert.That((await leaf.Grain.DeleteRangeAsync(from, end)).PastRange, Is.EqualTo(isLastLeaf), "with nothing left to delete");
+    }
+
+    /// <summary>The shard root may still be opening when the leaf opens, and a tree that is only read by key never asks again.</summary>
+    [Test]
+    public async Task Leaf_asks_again_on_its_own_whether_rows_above_its_range_may_go()
+    {
+        var leaf = await LeafWithRowsAboveItsRangeAsync();
+        await leaf.Grain.DriveStarvedCheckpointAsync();
+        await leaf.Grain.CaptureSnapshotAsync();
+        var next = GrainId.Create("leaf", Guid.NewGuid().ToString("N"));
+        leaf.EditRow(row => (row.HighKeyExclusive, row.NextSibling) = ("m", next));
+        var answers = false;
+        leaf.ShardRoot.GetSamplingStatusAsync().Returns<ShardSamplingStatus>(_ => answers ? new ShardSamplingStatus() : throw new TimeoutException("no answer"));
+        leaf.Crash();
+        await leaf.ActivateAsync();
+        Assert.That(leaf.Grain.CacheForTest.ContainsKey("p"), Is.True, "precondition: the leaf has opened with them");
+
+        for (var i = 0; i < 2; i++)
+            await ArmedDivisionWatchdog(leaf)!.Turn(CancellationToken.None);
+        Assert.That(leaf.Grain.CacheForTest.ContainsKey("p"), Is.True);
+        Assert.That(ArmedDivisionWatchdog(leaf)?.Options.DueTime, Is.GreaterThan(TimeSpan.FromSeconds(1)), "later each time");
+
+        answers = true;
+        await ArmedDivisionWatchdog(leaf)!.Turn(CancellationToken.None);
+        Assert.That(leaf.Grain.CacheForTest.ContainsKey("p"), Is.False);
+        Assert.That(ArmedDivisionWatchdog(leaf), Is.Null, "nothing left to do");
+    }
+
+    [Test]
+    public async Task Leaf_stops_asking_whether_rows_above_its_range_may_go_when_nobody_ever_says()
+    {
+        var leaf = await LeafWithRowsAboveItsRangeAsync();
+        await leaf.Grain.DriveStarvedCheckpointAsync();
+        await leaf.Grain.CaptureSnapshotAsync();
+        leaf.EditRow(row => (row.HighKeyExclusive, row.NextSibling) = ("m", GrainId.Create("leaf", Guid.NewGuid().ToString("N"))));
+        leaf.ShardRoot.GetSamplingStatusAsync().Returns<ShardSamplingStatus>(_ => throw new TimeoutException("no answer"));
+        leaf.Crash();
+        await leaf.ActivateAsync();
+
+        var asked = 0;
+        for (; asked < 40 && ArmedDivisionWatchdog(leaf) is { } armed; asked++)
+            await armed.Turn(CancellationToken.None);
+
+        Assert.That(asked, Is.EqualTo(BPlusLeafGrain.MaxDivisionWatchdogRequests + 1));
+        Assert.That(leaf.Grain.CacheForTest.ContainsKey("p"), Is.True);
+    }
+
     /// <summary>A leaf that opens again from a snapshot with these rows would hand them on again, whatever became of them since.</summary>
     [Test]
     public async Task Leaf_with_an_empty_range_stores_a_snapshot_without_the_rows_it_has_handed_on()

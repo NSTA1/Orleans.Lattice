@@ -247,12 +247,14 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Has a leaf that opened over its limit divide (issue #6997). A large merge leaves such leaves, and
-    /// the shard root that divides them afterwards may have ended before it came to this one.
+    /// the shard root that divides them afterwards may have ended before it came to this one. Has it also
+    /// drop rows above its range (issue #7040): only now does the leaf have the rows it opens with.
     /// </summary>
-    private void RequestDivisionIfOverLimit()
+    private void RequestDivisionOnceRead()
     {
-        if (_divisionWatchdog is null && _options is { AsyncLeafSplitCompletion: true } options
-            && IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
+        if (_divisionWatchdog is null
+            && (HoldsRowsAboveRange
+                || (_options is { AsyncLeafSplitCompletion: true } options && IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))))
         {
             TryArmDivisionWatchdog(TimeSpan.Zero);
         }
@@ -333,9 +335,11 @@ internal sealed partial class BPlusLeafGrain
                 return;
             }
 
-            if (RangeIsEmpty && HoldsRowsAboveRange && _divisionWatchdogRequests < MaxDivisionWatchdogRequests)
+            if (HoldsRowsAboveRange && _divisionWatchdogRequests < MaxDivisionWatchdogRequests
+                && (RangeIsEmpty || !HasDivisionWork(await GetOptionsAsync())))
             {
-                // The leaf that owns these rows did not take them. Later again, each time after a longer wait.
+                // The leaf that owns these rows did not take them, or nobody said whether they may go. Later again,
+                // each time after a longer wait. A division drops them itself before it begins.
                 _divisionWatchdogRequests++;
                 rearm = true;
                 return;

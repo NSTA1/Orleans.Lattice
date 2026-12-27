@@ -4,6 +4,7 @@ using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.BPlusTree.PublicApiContract;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.Runtime;
@@ -25,6 +26,7 @@ public sealed class RowsAboveRangeIntegrationTests
     private static volatile bool s_refuseSnapshots;
     private static volatile bool s_failBirths;
     private static volatile int s_rowsStored;
+    private static volatile bool s_shardRootIsSilent;
 
     [OneTimeSetUp]
     public void Up() => ProcessScopeMemoryGrainStorage.Reset();
@@ -35,7 +37,7 @@ public sealed class RowsAboveRangeIntegrationTests
     [Test]
     public async Task Rows_a_first_division_moved_away_stay_deleted_after_an_interrupted_second_one([Values] bool interrupted)
     {
-        (s_refuseSnapshots, s_failBirths, s_rowsStored) = (false, false, 0);
+        (s_refuseSnapshots, s_failBirths, s_rowsStored, s_shardRootIsSilent) = (false, false, 0, false);
         var builder = new TestClusterBuilder(1);
         builder.AddSiloBuilderConfigurator<Configurator>();
         await using var cluster = builder.Build();
@@ -120,6 +122,79 @@ public sealed class RowsAboveRangeIntegrationTests
         }
     }
 
+    /// <summary>
+    /// A leaf divides and opens again from its older snapshot, and its shard root does not say whether the moved rows
+    /// may go. A range delete that begins in this leaf goes on to the leaves that own the rest of the range.
+    /// </summary>
+    [Test]
+    public async Task A_range_delete_goes_on_past_a_leaf_that_holds_rows_above_its_range(
+        [Values("plain", "predicate", "idempotency key")] string form, [Values] bool endsBeyondTheNextLeaf)
+    {
+        (s_refuseSnapshots, s_failBirths, s_rowsStored, s_shardRootIsSilent) = (false, false, 0, false);
+        var builder = new TestClusterBuilder(1);
+        builder.AddSiloBuilderConfigurator<Configurator>();
+        await using var cluster = builder.Build();
+        await cluster.DeployAsync();
+        var id = $"range-delete-{Guid.NewGuid():N}";
+        await cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
+            .RegisterAsync(id, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = 16, MaxInternalChildren = 16 });
+        var tree = cluster.Client.GetGrain<ILattice>(id);
+        var shard = cluster.Client.GetGrain<IShardRootGrain>($"{id}/0");
+        var written = new SortedSet<string>(StringComparer.Ordinal);
+        async Task WriteAsync(string key) { await tree.SetAsync(key, "{\"n\":1}"u8.ToArray()); written.Add(key); }
+
+        foreach (var key in Keys(0, 160, 10)) await WriteAsync(key);
+        var first = cluster.Client.GetGrain<IBPlusLeafGrain>((await shard.GetLeftmostLeafIdAsync())!.Value);
+        await TestPoll.UntilAsync(
+            async () => { await first.CaptureSnapshotAsync(); return s_rowsStored >= 16; },
+            "a snapshot from before the division is stored", TimeSpan.FromSeconds(30));
+        s_refuseSnapshots = true;
+        await WriteAsync("k165");
+        var link = await first.GetKeyRangeAndNextSiblingAsync();
+        var bound = link.KeyRange.HighKeyExclusive;
+        Assert.That(bound, Is.Not.Null, "precondition: the first leaf has divided");
+        var next = cluster.Client.GetGrain<IBPlusLeafGrain>(link.NextSibling!.Value);
+        foreach (var key in Keys(int.Parse(bound![1..]) + 1, int.Parse(bound[1..]) + 10, 1)) await WriteAsync(key);
+        var nextBound = (await next.GetKeyRangeAndNextSiblingAsync()).KeyRange.HighKeyExclusive;
+        Assert.That(nextBound, Is.Not.Null.And.LessThan("k140"), "precondition: the next leaf has divided, below a row the first one keeps");
+
+        s_shardRootIsSilent = true;
+        var management = cluster.Client.GetGrain<IManagementGrain>(0);
+        await first.ForceDeactivateAsync();
+        await TestPoll.UntilAsync(async () => await management.GetActivationAddress(first) is null, "the leaf is closed", TimeSpan.FromSeconds(30));
+        var kept = (await first.GetLiveRawEntriesAndNextSiblingAsync()).Entries.Select(e => e.Key).Where(k => string.CompareOrdinal(k, bound) >= 0).ToArray();
+        Assert.That(kept, Has.Member("k150"), "precondition: the leaf has opened with the rows it had given away");
+
+        var from = written.Last(k => string.CompareOrdinal(k, bound) < 0);
+        var end = endsBeyondTheNextLeaf ? "k140" : written.Where(k => string.CompareOrdinal(k, bound) >= 0).ElementAt(4);
+        Assert.That(string.CompareOrdinal(end, nextBound), endsBeyondTheNextLeaf ? Is.Positive : Is.Negative, "precondition: where the range ends");
+        var deleted = form switch
+        {
+            "predicate" => await tree.DeleteRangeWherePredicateAsync(LatticePredicateTranslator.Translate<Row>(row => row.n == 1), from, end),
+            "idempotency key" => await WithKeyAsync(() => tree.DeleteRangeAsync(from, end)),
+            _ => await tree.DeleteRangeAsync(from, end),
+        };
+
+        var stillThere = new List<string>();
+        foreach (var key in written) if (await tree.GetAsync(key) is not null) stillThere.Add(key);
+        var inRange = written.Where(k => string.CompareOrdinal(k, from) >= 0 && string.CompareOrdinal(k, end) < 0).ToArray();
+        Assert.Multiple(() =>
+        {
+            Assert.That(stillThere, Is.EqualTo(written.Except(inRange)), "exactly the range is gone");
+            Assert.That(deleted, Is.EqualTo(inRange.Length), "the number of deleted keys");
+        });
+        s_shardRootIsSilent = false;
+        await cluster.StopAllSilosAsync();
+
+        static async Task<int> WithKeyAsync(Func<Task<int>> delete)
+        {
+            using (LatticeIdempotencyContext.With(LatticeIdempotencyKey.Fresh()))
+                return await delete();
+        }
+    }
+
+    private sealed record Row(int n);
+
     private static string[] Keys(int from, int to, int step) =>
         [.. Enumerable.Range(0, (to - from) / step).Select(i => $"k{from + (i * step):D3}")];
 
@@ -157,10 +232,12 @@ public sealed class RowsAboveRangeIntegrationTests
         }
     }
 
-    /// <summary>Lets the birth of a division's new leaf fail, after the division was recorded.</summary>
+    /// <summary>Lets the birth of a division's new leaf fail, after the division was recorded, or a shard root not answer its leaves.</summary>
     private sealed class Births : IIncomingGrainCallFilter
     {
         public Task Invoke(IIncomingGrainCallContext context) =>
+            s_shardRootIsSilent && context.MethodName == nameof(IShardRootGrain.GetSamplingStatusAsync)
+                ? throw new TimeoutException("the shard root did not answer") :
             s_failBirths && context.MethodName == nameof(IBPlusLeafGrain.InitializeSiblingAsync)
                 ? throw new TimeoutException("the new leaf did not answer")
                 : context.Invoke();

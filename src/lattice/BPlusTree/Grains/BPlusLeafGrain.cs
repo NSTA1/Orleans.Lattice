@@ -2632,7 +2632,11 @@ internal sealed partial class BPlusLeafGrain(
         var dividingInRange = HasInterruptedSplit
             && state.State.SplitKey is { } movingFrom
             && string.CompareOrdinal(movingFrom, endExclusive) < 0;
-        var pastRange = !dividingInRange && Cache.HasKeyAtOrAboveWithoutHydrating(endExclusive);
+
+        // Nor do they if the leaf's own range ends inside the deleted one: they are rows it has given away and
+        // not dropped yet (issue #7040), and the leaves that own the rest of the range come after it.
+        var endsInRange = state.State.HighKeyExclusive is { } high && string.CompareOrdinal(high, endExclusive) < 0;
+        var pastRange = !dividingInRange && !endsInRange && Cache.HasKeyAtOrAboveWithoutHydrating(endExclusive);
 
         // #6963: rows of slots a split or fold moved away are tombstoned like any other - the
         // migration's last drain may still carry them across - but their owner counts them, so

@@ -129,7 +129,7 @@ arrive without end.
   Pinned by
   `ShardRootGrainSplitLinkTests.A_large_merge_divides_once_in_the_call_and_its_leaves_divide_on_afterwards`.
   Production symbols: `ShardRootGrain.DivideFurtherAfterMergeAsync`,
-  `ShardRootGrain.DivideLeavesOverLimitAsync`, `BPlusLeafGrain.RequestDivisionIfOverLimit`.
+  `ShardRootGrain.DivideLeavesOverLimitAsync`, `BPlusLeafGrain.RequestDivisionOnceRead`.
 - **The watchdog gives up on a division that keeps failing.** The model's watchdog
   repeats for ever. Production stops after a fixed number of requests and leaves the
   leaf to its next write. A refusal for want of room does not count towards that
