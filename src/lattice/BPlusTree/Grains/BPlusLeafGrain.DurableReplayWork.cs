@@ -156,8 +156,7 @@ internal sealed partial class BPlusLeafGrain
         // clamp the checkpoint (issue #6964). The list as a whole is still bounded, at
         // twice the cap, for a leaf whose every capture fails.
         var work = state.State.UnresolvedReplayWork ??= [];
-        var unapplied = work.Count - (_replayWorkAwaitingSnapshot?.Count ?? 0);
-        if ((unapplied >= cap || work.Count >= 2L * cap)
+        if ((UnappliedReplayWorkCount >= cap || work.Count >= 2L * cap)
             && !RefusalWouldFreezePartition(consumedBelowOffset, windowStartCheckpoint)
             && !HasRoomPastLimit(mutation))
             return false;
@@ -180,7 +179,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private bool IsReplayWorkFull =>
         _options is { MaxDurableUnresolvedReplayWork: > 0 and var limit }
-        && (state.State.UnresolvedReplayWork?.Count ?? 0) - (_replayWorkAwaitingSnapshot?.Count ?? 0) >= limit;
+        && UnappliedReplayWorkCount >= limit;
 
     /// <summary>
     /// Once the row is full, has the partition of this leaf's batch outcomes read last
@@ -502,10 +501,21 @@ internal sealed partial class BPlusLeafGrain
                 continue;
             if (!hasNoEffect && work[i].Mutation.Kind != MutationKind.TxAbort && KeepUntilSnapshotHoldsEffect(work[i]))
                 return;
-            work.RemoveAt(i);
-            _durableReplayWorkIndex?.Remove((partition, offset));
+            RemoveReplayWorkAt(work, i);
             return;
         }
+    }
+
+    /// <summary>
+    /// Takes one entry off the ledger. It leaves the entries that wait for a snapshot as well: how much is unapplied is
+    /// told from the two counts, and a snapshot does not name what it lacks when that says "nothing".
+    /// </summary>
+    private void RemoveReplayWorkAt(List<UnresolvedReplayWorkEntry> work, int i)
+    {
+        var entry = (work[i].Partition, work[i].Offset);
+        work.RemoveAt(i);
+        _durableReplayWorkIndex?.Remove(entry);
+        _replayWorkAwaitingSnapshot?.Remove(entry);
     }
 
     /// <summary>
@@ -533,8 +543,7 @@ internal sealed partial class BPlusLeafGrain
                 ? KeepUntilSnapshotHoldsEffect(work[i])
                 : _replayWorkAwaitingSnapshot?.Contains((work[i].Partition, work[i].Offset)) == true)
                 continue;
-            _durableReplayWorkIndex?.Remove((work[i].Partition, work[i].Offset));
-            work.RemoveAt(i);
+            RemoveReplayWorkAt(work, i);
         }
     }
 
@@ -748,9 +757,19 @@ internal sealed partial class BPlusLeafGrain
         }
     }
 
+    /// <summary>
+    /// How many entries of the ledger this activation has not applied. Those it has applied wait for a snapshot and are
+    /// all in the ledger, see <see cref="RemoveReplayWorkAt"/>.
+    /// </summary>
+    private int UnappliedReplayWorkCount =>
+        (state.State.UnresolvedReplayWork?.Count ?? 0) - (_replayWorkAwaitingSnapshot?.Count ?? 0);
+
     /// <summary>Whether the ledger holds an entry this activation has not applied.</summary>
-    private bool HasUnappliedReplayWork =>
-        state.State.UnresolvedReplayWork is { } work && work.Count > (_replayWorkAwaitingSnapshot?.Count ?? 0);
+    private bool HasUnappliedReplayWork => UnappliedReplayWorkCount > 0;
+
+    /// <summary>The entries that wait for a snapshot and are not in the ledger. There must be none.</summary>
+    internal IEnumerable<(int Partition, long Offset)> AppliedReplayWorkOutsideLedgerForTest =>
+        (_replayWorkAwaitingSnapshot ?? []).Where(applied => state.State.UnresolvedReplayWork?.Exists(w => (w.Partition, w.Offset) == applied) != true);
 
     /// <summary>Whether the ledger holds a range delete this activation has not applied.</summary>
     private bool HasUnappliedRangeDelete()

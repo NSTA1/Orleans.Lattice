@@ -89,6 +89,9 @@ public partial class BPlusLeafGrainTests
         internal string? CopyOf { get; init; }
         internal int NodeCount => _nodes.Count;
 
+        /// <summary>How many snapshots were stored while an entry waited for one that had left the leaf's row.</summary>
+        internal int BrokenLedgers { get; private set; }
+
         /// <summary>The shard root's own writer, for the ends of batches.</summary>
         internal DeferredWorkWriter Terminals { get; }
 
@@ -325,7 +328,13 @@ public partial class BPlusLeafGrainTests
                 AsyncSplits = AsyncSplits ?? true,
             };
             Leaves[id] = leaf;
-            leaf.OnSave = _ => OnSave();
+            leaf.OnSave = _ =>
+            {
+                // Told from two counts, a leaf would not name in the snapshot what it lacks (issue #6964).
+                if (leaf.Grain.AppliedReplayWorkOutsideLedgerForTest.Any())
+                    BrokenLedgers++;
+                return OnSave();
+            };
             leaf.OnRowWrite = () =>
             {
                 if (Strikes())

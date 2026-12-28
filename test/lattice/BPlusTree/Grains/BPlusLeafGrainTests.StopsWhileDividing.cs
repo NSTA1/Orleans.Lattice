@@ -946,6 +946,70 @@ public partial class BPlusLeafGrainTests
             Assert.That(keptBeforeTheName, Is.True, "the new leaf stored a snapshot before it was told of the key");
     });
 
+    /// <summary>
+    /// Two batches are open when a leaf opens and stores a snapshot, so its row keeps their prepares. One is committed, and then its
+    /// key moves away in a division. The leaf reads on and stores a snapshot, which has to say that it lacks the other batch's
+    /// value. That one is committed as well, the log is trimmed, and the leaf opens from that snapshot (issue #6964).
+    /// </summary>
+    [Test]
+    public Task A_batchs_value_is_there_after_an_opening_when_another_batchs_key_has_moved_away(
+        [Values("counter", "value", "delete")] string what,
+        [Values(1, 2)] int keysThatMove,
+        [Values] bool trims) => OneTurnAtATimeAsync(async () =>
+    {
+        const string staying = "a25";
+        var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1) };
+        await shard.OpenRootAsync();
+        foreach (var key in new[] { "a10", "a20", "a30", "z10", "z20" })
+            await shard.Root.SetAsync(key, Encoding.UTF8.GetBytes(key));
+        if (what is "delete")
+            await shard.Root.SetAsync(staying, [1]);
+        var moves = new StoryBatch(1);
+        for (var i = 0; i < keysThatMove; i++)
+            moves.Values[$"z1{i}"] = [3];
+        var stays = new StoryBatch(2);
+        stays.Values[staying] = what is "delete" ? [] : [2];
+        if (what is "delete")
+            stays.Deletes.Add(staying);
+        if (what is "counter")
+        {
+            var (shape, delta) = (CrdtShape.ForGCounter(), GCounterDeltaBytes("r2", 2));
+            var state = shape.CreateEmpty();
+            shape.MergeDelta(state, shape.DeserializeDelta(delta));
+            stays.Changes[staying] = (delta, LatticeMergeMode.GCounter);
+            stays.Values[staying] = shape.SerializeState(state);
+        }
+
+        Assert.That(await shard.PrepareAsync(moves) && await shard.PrepareAsync(stays), Is.True);
+        var leaf = shard.Leaves.Values.Single();
+        leaf.Crash();
+        await shard.ReopenAsync(leaf);
+        Assert.That(leaf.Stored?.UnappliedReplayRecords, Has.Length.GreaterThan(keysThatMove), "precondition: the row keeps both batches");
+
+        await shard.DecideAsync(moves, committed: true);
+        await shard.EndAsync(moves, logs: true);
+        for (var more = 0; leaf.Row.HighKeyExclusive is null; more++)
+            await shard.Root.SetAsync($"a0{more}", [5]);
+        Assert.That(string.CompareOrdinal(leaf.Row.HighKeyExclusive, "z10"), Is.LessThanOrEqualTo(0), "precondition: the first batch's keys have moved");
+        var before = leaf.Stored;
+        await leaf.Grain.DriveStarvedCheckpointAsync();
+        await leaf.Grain.OnCoverageLagTimerTickAsync(CancellationToken.None);
+        Assert.That(leaf.Stored, Is.Not.SameAs(before), "precondition: the leaf has stored another snapshot");
+        Assert.That(shard.BrokenLedgers, Is.Zero);
+
+        await shard.DecideAsync(stays, committed: true);
+        await shard.EndAsync(stays, logs: true);
+        var right = what is "counter" ? "2" : what is "value" ? "2" : null;
+        Assert.That(await ReadAsync(), Is.EqualTo(right));
+        if (trims)
+            shard.Trim();
+        leaf.Crash();
+        await shard.ReopenAsync(leaf);
+        Assert.That(await ReadAsync(), Is.EqualTo(right), "after the opening");
+
+        async Task<string?> ReadAsync() => Held(await shard.Root.GetAsync(staying), what is "counter" ? "new counter" : "new value");
+    });
+
     /// <summary>The batch's one key, and what it has to hold once the batch has committed.</summary>
     private static async Task<(StoryBatch Batch, string? Right)> StageAsync(StoryShard shard, string what)
     {

@@ -81,7 +81,7 @@ internal sealed partial class BPlusLeafGrain
 
         _openingReport = null;
         var level = report.IsNotable ? LogLevel.Information : LogLevel.Debug;
-        var left = (state.State.UnresolvedReplayWork?.Count ?? 0) - (_replayWorkAwaitingSnapshot?.Count ?? 0);
+        var left = UnappliedReplayWorkCount;
         WriteOpeningLine(level, (logger, at) => logger.Log(
             at,
             "Leaf {LeafId} of tree {TreeId} opened in attempt {Attempt} ({Temperature}). Held-back records: {Restored} from the row, {Applied} applied, {Left} left, {Pending} undecided batches. {Positions}.",
@@ -105,7 +105,7 @@ internal sealed partial class BPlusLeafGrain
         if (partition != CommitPartition(partitions) || to <= from)
             return;
 
-        var heldBack = (state.State.UnresolvedReplayWork?.Count ?? 0) - (_replayWorkAwaitingSnapshot?.Count ?? 0);
+        var heldBack = UnappliedReplayWorkCount;
         var pending = _pendingTx?.Count ?? 0;
         var level = heldBack > 0 || pending > 0 ? LogLevel.Information : LogLevel.Debug;
         WriteOpeningLine(level, (logger, at) => logger.Log(
