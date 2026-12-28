@@ -1,0 +1,11 @@
+# Pairs with OldValueIsNotShown.
+MODULE: PositionWithoutItsNames
+TARGET: OldValueIsNotShown
+CLASS: Invariant
+SUMMARY: the position is taken from the row and the names from the snapshot
+
+--- FIND
+OpensWith == IF snap.exists THEN snap.holds ELSE
+--- REPLACE
+OpensWith == IF snap.exists THEN [snap.holds EXCEPT !.knows = @ \/ row.knows] ELSE
+--- END

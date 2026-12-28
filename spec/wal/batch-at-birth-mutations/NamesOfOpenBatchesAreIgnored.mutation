@@ -1,0 +1,11 @@
+# Pairs with ConfirmedValueStays.
+MODULE: NamesOfOpenBatchesAreIgnored
+TARGET: ConfirmedValueStays
+CLASS: Invariant
+SUMMARY: the prepare of the batch that is named as open is passed over too
+
+--- FIND
+(was.knows => was.names)
+--- REPLACE
+~was.knows
+--- END

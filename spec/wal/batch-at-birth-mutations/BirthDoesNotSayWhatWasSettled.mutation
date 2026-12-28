@@ -1,0 +1,11 @@
+# Pairs with OldChangeStaysAway.
+MODULE: BirthDoesNotSayWhatWasSettled
+TARGET: OldChangeStaysAway
+CLASS: Invariant
+SUMMARY: reproduces production before the repair: a new leaf takes in again what was settled before its birth
+
+--- FIND
+settled |-> FALSE, knows |-> TRUE]
+--- REPLACE
+settled |-> FALSE, knows |-> FALSE]
+--- END

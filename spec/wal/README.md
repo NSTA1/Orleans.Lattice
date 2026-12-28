@@ -75,7 +75,7 @@ and its mutations as the record each module took its own from.
 | `WalBirthPosition` | 7 | 0 | 20 | 44 | 25 | 9,830,984 |
 | `WalDivisionPosition` | 3 | 2 | 10 | 19 | 13 | 1,097,664 |
 | `WalEmptyPin` | 4 | 0 | 11 | 15 | 13 | 18,599,402 |
-| `WalBatchAtBirth` | 4 | 0 | 15 | 19 | 17 | 6,189 |
+| `WalBatchAtBirth` | 5 | 0 | 16 | 23 | 19 | 19,998 |
 | `WalBatchDeletes` | 3 | 0 | 12 | 23 | 13 | 56,511 |
 | `WalPositionBeyondEnd` | 5 | 0 | 16 | 20 | 19 | 350,122 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
@@ -912,7 +912,8 @@ java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalEmptyPin.cfg WalEmptyPin.t
 
 A leaf divides while an atomic batch on a key that moves is undecided. The batch's prepare can lie below the new
 leaf's birth, where the leaf's pin lets the log be trimmed. `WalBatchAtBirth` checks that the leaf opens all the
-same, and that no confirmed value depends on that prepare (#7091).
+same, and that no confirmed value depends on that prepare (#7091). As it reads the log from before its birth, the leaf
+also meets the prepares of batches that had ended by then. The module checks that it does not take them in again (#7044).
 
 | Property | Kind | Meaning |
 |----------|------|---------|
@@ -920,11 +921,14 @@ same, and that no confirmed value depends on that prepare (#7091).
 | `BatchLeafOpens` | Invariant | The leaf opens, whatever its pin lets be trimmed. |
 | `ConfirmedValueStays` | Invariant | A value whose commit was confirmed is there after every opening. |
 | `OldValueIsNotShown` | Invariant | From the commit on, a read gets the new value or waits for it. |
+| `OldChangeStaysAway` | Invariant | What was settled before the birth is not taken in again, unless a silo of v10.6.0 has dropped what tells that. |
 
 ### Defects on this path
 
 | Issue | Defect | Mutations |
 |-------|--------|-----------|
+| #7044 | A new leaf took in again what a batch had changed that had ended before its birth, on top of the value that had replaced it (unreleased). **Fixed**: the birth says up to where all but the named batches were settled. | `BirthDoesNotSayWhatWasSettled` |
+| #7044 | Found by this module's rule before it was built: that position counts only with the names from the same place. Otherwise the prepare of a batch that is still open is passed over, and its value can be lost. | `NamesOfOpenBatchesAreIgnored`, `PositionWithoutItsNames` |
 | #7091 | A leaf born beside an undecided batch stored no birth position, and refused for good once the log was trimmed to its birth pin after a half-saved opening. **Fixed**: its row says that nothing up to its birth is its own. | `BirthLeavesNoMark` |
 | #7091 | Found by this module's rule before it was built: with that alone, a confirmed value could be in the prepare only, and be trimmed. **Fixed** before release: the leaf logs it again before it confirms. | `CommitFromTheLogIsNotLogged`, `CommitItReadCountsAsLogged` |
 | #7091 | Found in review: if that append failed, the row forgot the batch all the same. And the witness, which says that the batch has settled the key, was stored with the next row in any case, so that a later opening could show the old value and drop a counter's change that was sent again (since #7141, unreleased). **Fixed** before release: both wait until the value is logged or in a kept snapshot. | `FailedAppendEndsTheBatch`, `WitnessOfAValueNotLogged`, `WitnessOfARefusedSnapshot`, `EndIsDroppedWithoutAWitness` |
@@ -932,7 +936,7 @@ same, and that no confirmed value depends on that prepare (#7091).
 
 ### What it covers, and what it does not
 
-It covers one key, one partition of six offsets and one batch that commits. What a silo of v10.6.0 has confirmed
+It covers one key, one partition of six offsets, one batch that commits and one that had ended before. What a silo of v10.6.0 has confirmed
 can still be lost once the prepare is trimmed, as on that release. The module sets that apart, and promises nothing for it.
 
 ```powershell

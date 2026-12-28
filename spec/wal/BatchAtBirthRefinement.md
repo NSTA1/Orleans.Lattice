@@ -28,6 +28,17 @@ its row has named the batch since its birth, or the prepare stands at or below i
 Simply starting at the birth position is not enough (`BatchLeafStartsAtItsBirth`). A silo of v10.6.0 confirms
 the commit without logging the value, and only the prepare in the log has it then.
 
+## What was settled before the birth
+
+A leaf that reads the log from before its birth also meets the prepares of batches that had ended by then, and not always
+their ends. Such a change is in the row the leaf was given, or was replaced before that. It would be added once more
+(`BirthDoesNotSayWhatWasSettled`). So the donor says up to where it has read each partition, with the names of the
+batches that are open, and the leaf passes every other prepare over up to there (`BPlusLeafGrain.WasSettledBeforeBirth`).
+
+The position counts only with the names that came with it (`NamesOfOpenBatchesAreIgnored`, `PositionWithoutItsNames`). So
+both are stored together, in the row and in each snapshot, and the leaf takes both from the one it opens from. If either is
+missing, as after a write by a silo of v10.6.0, every prepare is taken in, as on that release.
+
 ## Variable mapping
 
 | Spec variable | Protocol role | Code counterpart |
@@ -37,10 +48,10 @@ the commit without logging the value, and only the prepare in the log has it the
 | `commit` | Where the shard has logged the batch's commit. | The record that `ShardRootGrain.AppendTxTerminalAsync` writes. |
 | `values` | Where the leaf has logged the batch's value. | A backstop record, or the row that `BPlusLeafGrain.LogRowsOfOldPreparesAsync` logs. |
 | `told` | The leaf's part of the commit was confirmed. | `BPlusLeafGrain.ApplyTxTerminalAsync` has returned. |
-| `row` | The mark, the batch's name, the position and the stored witness. | `LeafNodeState.LogEndsAtBirth`, `LeafNodeState.BatchesOpenAtBirth`, `LeafNodeState.ProjectionCheckpointOffsetsByPartition` and `ILeafTerminalWitnessGrain`. |
-| `snap` | The stored snapshot. If it has the value, it has the witness too. | `LeafSnapshotBlob`, with `LeafSnapshotBlob.BatchesOpenElsewhere` for the name and `LeafSnapshotBlob.UnstoredWitnesses` for the witness. |
+| `row` | The mark, the batch's name, the position, the stored witness, and up to where all but the named batches were settled. | `LeafNodeState.LogEndsAtBirth`, `LeafNodeState.BatchesOpenAtBirth`, `LeafNodeState.SettledAtBirth`, `LeafNodeState.ProjectionCheckpointOffsetsByPartition` and `ILeafTerminalWitnessGrain`. |
+| `snap` | The stored snapshot. If it has the value, it has the witness too. | `LeafSnapshotBlob`, with `LeafSnapshotBlob.BatchesOpenElsewhere` for the name, `LeafSnapshotBlob.SettledAtBirth` for the position that goes with it, and `LeafSnapshotBlob.UnstoredWitnesses` for the witness. |
 | `up`, `holds`, `rp`, `ended`, `safe` | The activation: whether it is open, what it has in memory, how far it has read, whether the end of the batch reached it, and whether the witness may be stored. | `BPlusLeafGrain` with its row cache and the batches it holds open. |
-| `older`, `odd` | What a silo of v10.6.0 has done. | Not applicable: ghosts of the model. |
+| `older`, `odd`, `bare`, `blind` | What a silo of v10.6.0 has done. | Not applicable: ghosts of the model. |
 
 ## Action mapping
 
@@ -60,6 +71,7 @@ the commit without logging the value, and only the prepare in the log has it the
 | `OpeningStopsHalfWay(to, saves)` | An opening stores a snapshot or its row on the way, and breaks off. | `BPlusLeafGrain.CaptureSnapshotCoreAsync` and `BPlusLeafGrain.FlushPendingCheckpointAsync` during a replay. | Yes: `BPlusLeafGrainTests.New_leaf_with_an_undecided_batch_opens_after_a_half_snapshot_and_the_trim_its_birth_pin_allows`. |
 | `OlderSiloDelivers` | A silo of v10.6.0 takes the value from the prepare it finds in the log, confirms, and stops. | The end of a batch on v10.6.0. **Environment action.** | Yes: `BPlusLeafGrainTests.New_leaf_reads_what_an_older_silo_committed_from_the_prepare_in_the_log`. |
 | `OlderSiloWritesRow` | A silo of v10.6.0 rewrites the row, without the mark and the name. | A row write by v10.6.0. **Environment action.** | Yes: `BPlusLeafGrainTests.Rebuild_leaves_an_unknown_birth_position_unknown`. |
+| `OlderSiloSaves` | A silo of v10.6.0 opens the leaf and stores a snapshot, without the name and the position. | A snapshot by v10.6.0. **Environment action.** | Yes: `BPlusLeafGrainTests.A_new_leaf_passes_over_what_was_settled_before_its_birth_and_nothing_else`. |
 | `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock. | Not applicable: a modelling device with no production step. | Not applicable |
 
 ## Property mapping
@@ -69,6 +81,7 @@ the commit without logging the value, and only the prepare in the log has it the
 | `BatchLeafOpens` | A leaf born beside an undecided batch opens, whatever its pin lets be trimmed. | Yes: `BPlusLeafGrainTests.New_leaf_with_an_undecided_batch_opens_after_a_half_snapshot_and_the_trim_its_birth_pin_allows`. |
 | `ConfirmedValueStays` | A value whose commit was confirmed is there after every opening. | Yes: `BPlusLeafGrainTests.New_leaf_that_found_the_prepare_in_the_log_keeps_the_committed_value_when_the_prepare_is_trimmed`. |
 | `OldValueIsNotShown` | From the commit on, a read gets the new value or waits for it. | Yes: `BPlusLeafGrainTests.New_leaf_that_restarted_holds_a_read_back_until_the_committed_value_has_come`. |
+| `OldChangeStaysAway` | The change of a batch that had ended before the leaf was born is not added again. | Yes: `BPlusLeafGrainTests.A_new_leaf_passes_over_what_was_settled_before_its_birth_and_nothing_else` and `BPlusLeafGrainTests.A_leaf_passes_over_only_what_its_birth_says_was_settled`. |
 
 ## Excluded properties
 
@@ -92,8 +105,14 @@ the commit without logging the value, and only the prepare in the log has it the
   Pinned by `BPlusLeafGrainTests.Counter_gets_a_change_from_an_old_prepare_once_when_the_end_is_sent_again`.
   Production symbols: `BPlusLeafGrain.LetWitnessesOfDeletedChangesBeStored`, `BPlusLeafGrain.CollectTerminalWitnessesForSibling`.
 - **A division that is resumed.** It knows no read position, so the new leaf gets no mark beyond its old leaf's and can still
-  refuse.
+  refuse. Nor does it learn what was settled, and it can take in an old change again (#7193).
   Production symbols: `BPlusLeafGrain.CompleteSplitAsync`.
+- **What the donor can vouch for.** It says up to where all but the named batches were settled only if it was told that at its own
+  birth, or is the first leaf of its shard, and was not rebuilt over a gap in the log. The model's birth always says it.
+  Production symbols: `BPlusLeafGrain.SettledBefore`.
+- **A name that an activation once had.** It keeps every name until it ends, also after the batch has. In the model an open leaf never
+  reads below its birth, so the names at its opening decide.
+  Production symbols: `BPlusLeafGrain.AdoptSettledAtBirth`.
 - **A batch that aborts.** It changes no row, and its end only removes the batch's name. The model's batch commits.
   Production symbols: `BPlusLeafGrain.ApplyTxAbort`.
 - **What the log brings twice.** The value can be in the log twice: from prepare and commit, and from the row that was logged

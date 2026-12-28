@@ -1,0 +1,14 @@
+# Pairs with OldChangeStaysAway.
+MODULE: OlderSnapshotIsNotSetApart
+TARGET: OldChangeStaysAway
+CLASS: Invariant
+SUMMARY: what a snapshot of v10.6.0 does not say is not set apart: the old change comes back
+PERTURBS: OlderSiloSaves
+
+--- FIND
+    /\ bare' = TRUE
+
+--- REPLACE
+    /\ UNCHANGED bare
+
+--- END
