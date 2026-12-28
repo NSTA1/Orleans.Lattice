@@ -462,11 +462,11 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Whether the row holds a change that was made while the batch with this <paramref name="delete"/> was open. One that was
-    /// made after its commit names the delete.
+    /// made after its commit names the delete. A plain value is no change: it has replaced the delete, and all that came before that.
     /// </summary>
     private bool HoldsChangeBeside(string key, HybridLogicalClock delete) =>
         Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && row.Timestamp > delete && !(NotedDeleteUnder(key) >= delete)
-        && !HoldsOnlyWhatIsBelow(key, delete) && !HoldsUntoldCopy(key, row);
+        && !HasReplacedWhatIsOlder(key, row) && !HoldsOnlyWhatIsBelow(key, delete) && !HoldsUntoldCopy(key, row);
 
     /// <summary>Whether a batch's change of <paramref name="key"/> is not to be shown, because a delete that was prepared after it is decided too.</summary>
     private bool IsDeletedByDecidedBatch(Guid changing, string key, in LwwValue<byte[]> change, TxDecisionView view)

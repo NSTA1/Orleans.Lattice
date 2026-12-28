@@ -27,6 +27,55 @@ public partial class BPlusLeafGrainTests
         await it.Leaf.ActivateAsync();
     }
 
+    /// <summary>
+    /// A batch changes the counter, a second one deletes it, and a plain value is written over both. The end of the delete is still being logged when the
+    /// leaf opens, so the opening reads the plain value and the end of the change first. The change is gone with the delete all the same.
+    /// </summary>
+    [Test]
+    public async Task A_change_that_a_batch_has_deleted_does_not_come_back_on_a_plain_value_if_the_deletes_end_is_logged_late(
+        [Values("a write", "a batch prepared before the delete ends", "a batch prepared after it ended")] string over, [Values] bool changeEndsFirst, [Values] bool opensTwice,
+        [Values("reads on", "opens from the log", "opens from a snapshot", "opens from a snapshot that claims less", "is rebuilt", "online snapshot", "is folded")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        await it.OpenAsync();
+        var (change, deletes, value) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await StageOnAsync(it.Leaf.Grain, change, 2, it.Key);
+        await StageDeleteAsync(it, deletes, it.Key);
+        if (over == "a batch prepared before the delete ends")
+            await StageWholeCounterAsync(it, value, PlainAmount);
+        it.Decide(deletes);
+        await it.Leaf.Grain.ApplyTxTerminalAsync(deletes, committed: true);
+        var log = it.Leaf.Wal[0];
+        var late = log.NewestOffset + 1;
+        log.HoldOpen(late);
+        log.GrowTo(late);
+        if (changeEndsFirst)
+            await it.CommitAsync(change);
+        if (over == "a batch prepared after it ended")
+            await StageWholeCounterAsync(it, value, PlainAmount);
+        if (over == "a write")
+            await it.Leaf.Grain.SetAsync(it.Key, GCounterState(($"r{PlainAmount}", PlainAmount)));
+        else
+            await it.CommitAsync(value);
+        if (!changeEndsFirst)
+            await it.CommitAsync(change);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(PlainAmount), "precondition: the running leaf");
+
+        for (var i = 0; i < (opensTwice ? 2 : 1); i++)
+        {
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(PlainAmount), "opened beside the late append");
+        }
+
+        log.Land(late, BuildTerminal(deletes, committed: true));
+        await it.Leaf.Grain.ReadLogForADeleteForTestAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(PlainAmount), "the append has landed");
+        if (how == "is rebuilt")
+            await RebuildAsync(it);
+        Assert.That(how switch { "is rebuilt" => await it.ReadAsync(it.Key), "is folded" => await FoldFromStartAsync(it), _ => await ReadAfterAsync(it, how, it.Key) }, Is.EqualTo(PlainAmount), how);
+    }
+
     private static readonly string[] BatchDeleteStories =
     [
         "both ends arrive in order",
