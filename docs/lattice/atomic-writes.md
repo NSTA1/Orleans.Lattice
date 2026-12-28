@@ -157,9 +157,18 @@ although the batch is confirmed. A plain value is also lost there if the other c
 comes from a batch that had prepared it first. Each cluster would have to decide for
 itself, and the clusters could then hold different values for good. Elsewhere there are rare
 exceptions with the same result: the key's leaf stops at that moment and opens
-from a snapshot taken in between, the key moves to another leaf meanwhile, or more
-than 64 changes come in between. Delete the key, or write the value, once more if
-you see that.
+from a snapshot taken in between, the key moves to another leaf meanwhile, more
+than 64 changes come in between, or the batch's prepare has to be repeated and the
+change comes while the repeated one is being written. The last exception needs two
+batches that both delete or overwrite the key and are open at the same time, with a
+change beside both: if the leaf stops after one of them has ended, and opens before
+the other does, that other one has no effect on the key. Delete the key, or write the
+value, once more if you see that.
+
+The other way round, if a batch changes a counter, set or map and the key moves to
+another leaf before the commit, and is written as a plain value there, reads and
+conditional writes show that value until the end of the batch arrives, normally a
+moment later. The batch's change then counts on top of it.
 
 With counters there is one case more, and it is not rare. An increment is stored
 as the new total of its `replicaId`. If the same `replicaId` had added to the
