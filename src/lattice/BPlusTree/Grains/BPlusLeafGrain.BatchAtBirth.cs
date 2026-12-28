@@ -47,17 +47,18 @@ internal sealed partial class BPlusLeafGrain
     /// Those of <paramref name="keys"/> that the leaf still waits for <paramref name="batch"/> on since its birth, and whose
     /// prepare no pin of it keeps: its row has named the batch since then, or the prepare stands at or below
     /// <see cref="State.LeafNodeState.LogEndsAtBirth"/>. Every other prepare is above the leaf's pin until a snapshot has its value.
+    /// A leaf that has not been opened again since its birth knows the batch by its marker alone.
     /// Call before the offsets of the prepares are forgotten.
     /// </summary>
     private List<string>? KeysOfOldPrepares(Guid batch, IEnumerable<string> keys)
     {
-        if (_openElsewhere is not { Count: > 0 })
+        if (!HasMarkers)
             return null;
 
         List<string>? old = null;
         foreach (var key in keys)
         {
-            if (_openElsewhere.TryGetValue(key, out var open) && open.Contains(batch) && (IsNamedSinceBirth(batch, key) || StandsBelowBirth(batch, key)))
+            if (TryGetShadowedSagas(key, out var open) && open.Contains(batch) && (IsNamedSinceBirth(batch, key) || StandsBelowBirth(batch, key)))
                 (old ??= []).Add(key);
         }
 
