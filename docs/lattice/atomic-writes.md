@@ -151,6 +151,11 @@ change of the same key is confirmed between the batch's prepare and its commit,
 the key keeps both that change and what was there before the delete, for good
 (issue #7182). To remove it, delete the key again once the batch has committed.
 
+A plain value that a batch writes over a counter, set or map can be lost in the
+same way, although the batch is confirmed. The key then keeps what it had and the
+other change. Write the value again once the batch has committed, or do not write
+such keys as plain values.
+
 This is the primitive behind atomic re-key retraction: when a logical row moves
 from key `A` to key `B`, the upsert at `B` and the delete at `A` flip together,
 so a read of both keys (`GetManyAsync`) never sees both at once or neither. A
