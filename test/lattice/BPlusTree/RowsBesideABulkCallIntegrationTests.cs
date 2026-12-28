@@ -479,9 +479,9 @@ public sealed class RowsBesideABulkCallIntegrationTests
     public enum OldRootDivides { WhenTheLogIsCleanedUp, WhenItsMoveIsTriedAgain, ForABatchBesideTheLoad }
 
     /// <summary>
-    /// The old root still has the whole range. Once it is awake it takes in what it finds in the log of the loaded keys, has far too
-    /// many and divides. The leaves that it makes are not the loaded tree's: a key written to one of them would be found by its
-    /// name, and by no scan.
+    /// The old root still has the whole range. Once it is awake it takes in what it finds in the log of the loaded keys, and has far
+    /// too many. It divides when a batch reaches it that was under way to it. The leaves that it makes are not the loaded tree's: a
+    /// key written to one of them would be found by its name, and by no scan.
     /// </summary>
     [Test]
     public async Task What_a_replaced_root_divides_into_does_not_become_part_of_the_loaded_tree([Values] OldRootDivides why)
@@ -524,8 +524,7 @@ public sealed class RowsBesideABulkCallIntegrationTests
                 await tree.CountAsync();
             }
 
-            // Four loaded leaves and the old root, which makes four more of 41 keys.
-            await TestPoll.UntilAsync(() => s_storage.LeavesOf(tree.GetPrimaryKeyString()).Count >= 9, "it has divided as often as it has to", TimeSpan.FromSeconds(20));
+            await DivideOldRootAsync(tree, oldRoot);
             s_storage.Refuses = null;
         }
 
@@ -549,15 +548,9 @@ public sealed class RowsBesideABulkCallIntegrationTests
         Calls.FailsToRead = oldRoot;
         await CollectAsync();
         var expected = Entries.Select(static entry => entry.Key).Append(Late).ToList();
-        async Task DivideOldRootAsync()
-        {
-            var before = s_storage.LeavesOf(tree.GetPrimaryKeyString()).Count;
-            await _cluster.Client.GetGrain<IBPlusLeafGrain>(oldRoot).DriveStarvedCheckpointAsync();
-            await TestPoll.UntilAsync(() => s_storage.LeavesOf(tree.GetPrimaryKeyString()).Count >= before + 4, "the old root has divided", TimeSpan.FromSeconds(20));
-        }
 
         if (oldRootDividesFirst)
-            await DivideOldRootAsync();
+            await DivideOldRootAsync(tree, oldRoot);
         Calls.FailsToLink = true;
         var many = Enumerable.Range(0, 8).Select(static i => KeyValuePair.Create($"m0015-more{i}", new byte[] { 5 })).ToList();
         try
@@ -570,7 +563,7 @@ public sealed class RowsBesideABulkCallIntegrationTests
 
         Assert.That(Calls.FailedLinks, Is.GreaterThan(0), "precondition: a loaded leaf has divided");
         if (!oldRootDividesFirst)
-            await DivideOldRootAsync();
+            await DivideOldRootAsync(tree, oldRoot);
         if (shardStops)
             await CollectAsync();
         Calls.FailsToLink = false;
@@ -579,6 +572,19 @@ public sealed class RowsBesideABulkCallIntegrationTests
         expected.AddRange(many.Select(static entry => entry.Key));
 
         await AssertHasExactlyAsync(tree, shard, oldRoot, expected);
+    }
+
+    /// <summary>
+    /// A batch reaches the old root that was sent to it before the load. The root has read the log by then, which has the loaded
+    /// keys, and holds too many. A leaf does not divide because it opens so, but with the next write.
+    /// </summary>
+    private async Task DivideOldRootAsync(ILattice tree, GrainId oldRoot)
+    {
+        var root = _cluster.Client.GetGrain<IBPlusLeafGrain>(oldRoot);
+        await root.DriveStarvedCheckpointAsync();
+        var before = s_storage.LeavesOf(tree.GetPrimaryKeyString()).Count;
+        await root.SetManyAsync([new(Late, [7])]);
+        await TestPoll.UntilAsync(() => s_storage.LeavesOf(tree.GetPrimaryKeyString()).Count > before, "the old root has divided", TimeSpan.FromSeconds(20));
     }
 
     /// <summary>By key, count and scan, now and after an opening, and with no leaf that the chain does not reach.</summary>
