@@ -71,6 +71,7 @@ internal sealed partial class BPlusLeafGrain
         if ((beside is null && !GoesAboveRow(key, value)) || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone)
             return;
 
+        var later = ListsOfLaterBatches(key, value.Timestamp);
         var raised = value with { Timestamp = TreeShardConsolidationGrain.JustAbove(row.Timestamp) };
         var scope = ScopeOfPlainWrite(key, raised.Timestamp, isNewest: true);
         StoreEntry(key, raised);
@@ -80,6 +81,7 @@ internal sealed partial class BPlusLeafGrain
             (_rowsToTell ??= []).Add(RowLeftByCommit(key, raised, LatticeMergeMode.LwwRegister, delete: null) with { TransactionId = batch, DeleteScope = scope });
         if (beside is not null)
             AddChangesAgain(key, beside, row);
+        FollowRow(later, key);
     }
 
     /// <summary>Whether a batch is open here, or on the leaf that some of the keys came from.</summary>
@@ -258,6 +260,7 @@ internal sealed partial class BPlusLeafGrain
         if ((beside is null && !HoldsOnlyWhatIsBelow(key, delete.Timestamp)) || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || row.Timestamp < delete.Timestamp)
             return;
 
+        var later = ListsOfLaterBatches(key, delete.Timestamp);
         var raised = delete with { Timestamp = TreeShardConsolidationGrain.JustAbove(row.Timestamp) };
         StoreEntry(key, raised);
         AdvanceProjectionClock(raised.Timestamp);
@@ -267,6 +270,7 @@ internal sealed partial class BPlusLeafGrain
             (_rowsToTell ??= []).Add(RowLeftByCommit(key, raised, ResolveMergeMode(), delete: null) with { KnowsDeletes = false, DeleteScope = ScopeOfDelete(key, raised.Timestamp) });
         if (beside is not null)
             AddChangesAgain(key, beside, row);
+        FollowRow(later, key);
     }
 
     /// <summary>

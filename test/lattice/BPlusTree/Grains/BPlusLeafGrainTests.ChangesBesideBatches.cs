@@ -334,6 +334,71 @@ public partial class BPlusLeafGrainTests
             : it.WriteAsync(it.Key, amount);
     }
 
+    /// <summary>
+    /// One batch writes the counter plain and a later one deletes it, and then it is changed. An opening reads that change while both batches are
+    /// still open. The value was gone before it, and must not go under it.
+    /// </summary>
+    [Test]
+    public async Task What_a_later_batch_has_removed_does_not_come_back_under_a_change(
+        [Values("a value, then a delete", "a delete, then a value", "a value, then a value")] string batches, [Values] bool isChangeOfABatch, [Values] bool hadAmount, [Values(0, 1)] int readLast,
+        [Values("opens from the log", "opens from a snapshot that claims less", "is rebuilt", "online snapshot", "is folded")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
+        await it.OpenAsync();
+        if (hadAmount)
+            await it.WriteAsync(it.Key, OldAmount);
+        var amount = 2;
+        foreach (var step in batches.Split(", then "))
+        {
+            var batch = Guid.NewGuid();
+            if (step == "a delete")
+                await StageDeleteAsync(it, batch, it.Key);
+            else
+                await StageWholeCounterAsync(it, batch, amount *= 2);
+            await it.CommitAsync(batch);
+        }
+
+        var left = batches.EndsWith("delete") ? 0 : amount;
+        if (isChangeOfABatch)
+        {
+            var batch = Guid.NewGuid();
+            await StageOnAsync(it.Leaf.Grain, batch, LastAmount, it.Key);
+            await it.CommitAsync(batch);
+        }
+        else
+        {
+            await it.WriteAsync(it.Key, LastAmount);
+        }
+
+        await it.PadAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(left + LastAmount), "the open leaf");
+        if (how == "is rebuilt")
+            await RebuildAsync(it);
+        Assert.That(how == "is rebuilt" ? await it.ReadAsync(it.Key) : how == "is folded" ? await FoldFromStartAsync(it) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(left + LastAmount));
+    }
+
+    /// <summary>Two batches are open on the counter at once, and it is changed beside both. The one that was prepared last says what is under the change.</summary>
+    [Test]
+    public async Task Two_open_batches_that_replace_the_counter_count_in_the_order_they_were_prepared_in(
+        [Values("a delete", "a plain value")] string first, [Values("a delete", "a plain value")] string second, [Values] bool secondEndsFirst, [Values] bool changedBetween, [Values] bool opens)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, OldAmount);
+        var (a, b) = (await ReplaceAsync(it, first), Guid.NewGuid());
+        if (changedBetween)
+            await it.WriteAsync(it.Key, 2);
+        if (second == "a delete")
+            await StageDeleteAsync(it, b, it.Key);
+        else
+            await StageWholeCounterAsync(it, b, 64);
+        await it.WriteAsync(it.Key, BesideAmount);
+        foreach (var batch in secondEndsFirst ? new[] { b, a } : [a, b])
+            await it.CommitAsync(batch);
+        await it.PadAsync();
+        Assert.That(opens ? await ReadAfterAsync(it, "opens from the log", it.Key) : await it.ReadAsync(it.Key), Is.EqualTo((second == "a delete" ? 0 : 64) + BesideAmount));
+    }
+
     /// <summary>The list of changes has an end. After that the row is left alone, and nothing is lost.</summary>
     [Test]
     public async Task More_changes_beside_a_batch_than_are_kept_are_not_lost([Values(-1, 0, 1)] int over)

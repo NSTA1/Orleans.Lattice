@@ -36,6 +36,9 @@ internal sealed partial class BPlusLeafGrain
         internal StoredRow Row { get; set; }
 
         internal bool IsGivenUp { get; set; }
+
+        /// <summary>The delete or value of an earlier batch that lies under the row, if that ended meanwhile. It got a stamp above the row then, and is older all the same.</summary>
+        internal HybridLogicalClock? EarlierUnder { get; set; }
     }
 
     /// <summary>Tells one stored row of a key from another. The number is new for each, also if stamp and value are the same. An expiry can change without.</summary>
@@ -106,18 +109,49 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// What was changed beside the <paramref name="batch"/> that ends now, if the row holds just that and what comes before the batch, and if it
-    /// can be added to what the batch has <paramref name="prepared"/>.
+    /// can be added to what the batch has <paramref name="prepared"/>. Not if a delete or a plain value lies under the row that is not older
+    /// than that: it has replaced what the batch did. An opening meets that, as it reads a change before the ends of the batches it came after.
     /// </summary>
     private ChangesBeside? ChangesMadeBeside(Guid batch, string key, in LwwValue<byte[]> prepared)
     {
         if (_changesBeside?.TryGetValue((batch, key), out var beside) != true || beside is not { IsGivenUp: false, Changes: var changes }
-            || RowNow(key) != beside.Row || MayBeReplicated)
+            || RowNow(key) != beside.Row || MayBeReplicated
+            || (NotedDeleteUnder(key) is { } under && under >= prepared.Timestamp && under != beside.EarlierUnder))
             return null;
         if (changes.Count == 0)
             return beside;
         var kind = changes[0].Mode;
         return changes.TrueForAll(change => change.Mode == kind)
             && (prepared.IsTombstone || IsStateOf(ResolveCrdtShapeRegistry().TryGet(LogicalTreeId(state.State.TreeId!), kind), prepared.Value)) ? beside : null;
+    }
+
+    /// <summary>
+    /// The lists of the batches that are open on <paramref name="key"/> and were prepared after <paramref name="ended"/>, which ends now and moves the
+    /// row. What it stores comes before them, so give them the row it leaves with <see cref="FollowRow"/>.
+    /// </summary>
+    private List<ChangesBeside>? ListsOfLaterBatches(string key, HybridLogicalClock ended)
+    {
+        List<ChangesBeside>? later = null;
+        if (_changesBeside is not { Count: > 0 } kept)
+            return null;
+        foreach (var batch in _batchesByKey.Of(key) ?? [])
+        {
+            if (kept.TryGetValue((batch, key), out var beside) && !beside.IsGivenUp && beside.Row == RowNow(key)
+                && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true && prepared.Timestamp > ended)
+                (later ??= []).Add(beside);
+        }
+
+        return later;
+    }
+
+    private void FollowRow(List<ChangesBeside>? lists, string key)
+    {
+        foreach (var beside in lists ?? [])
+        {
+            beside.IsGivenUp = RowNow(key) is null;
+            beside.Row = RowNow(key).GetValueOrDefault();
+            beside.EarlierUnder = NotedDeleteUnder(key);
+        }
     }
 
     /// <summary>Call once the batch's delete or value has been stored above the row.</summary>
