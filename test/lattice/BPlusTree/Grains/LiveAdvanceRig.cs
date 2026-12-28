@@ -112,11 +112,16 @@ internal sealed class LiveAdvanceRig
         services.AddSingleton<ICommitLogWriter>(Writer);
     }
 
+    /// <summary>Where the leaf registers its timers. Without it the leaf cannot have any.</summary>
+    public Orleans.Timers.ITimerRegistry? TimerRegistry { get; set; }
+
     /// <summary>A service provider holding the rig's services only.</summary>
     public IServiceProvider BuildServices()
     {
         var services = new ServiceCollection();
         Register(services);
+        if (TimerRegistry is not null)
+            services.AddSingleton(TimerRegistry);
         return services.BuildServiceProvider();
     }
 

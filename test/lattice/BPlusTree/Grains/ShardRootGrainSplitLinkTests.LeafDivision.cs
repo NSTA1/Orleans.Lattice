@@ -470,6 +470,25 @@ public sealed partial class ShardRootGrainSplitLinkTests
     });
 
     /// <summary>
+    /// A leaf that cannot settle a division yet hands it out again however often it is linked.
+    /// The run links it once and ends: the leaf asks again after its pause.
+    /// </summary>
+    [Test]
+    public Task A_run_that_gets_back_the_division_it_has_linked_ends_at_once() => OnActivationSchedulerAsync(async () =>
+    {
+        var h = CreateOneLevelHarness();
+        var leaf = new DividingLeaf(h, LeftLeafId);
+        Assert.That(await h.Grain.RequestLeafDivisionAsync(LeftLeafId, requestedByWrite: false), Is.True);
+        await UntilAsync(() => leaf.Calls == 1, "the run to ask the leaf");
+        leaf.Answer("c");
+        await UntilAsync(() => leaf.Calls == 2, "the run to ask again");
+        leaf.Answer("c");
+        await UntilAsync(() => h.Grain.LeafDivisionRuns == 0, "the run to end");
+        Assert.That(leaf.Calls, Is.EqualTo(2));
+        await h.Leaf(LeftLeafId).Received(1).AcknowledgeSplitLinkRecordedAsync(Arg.Any<GrainId>());
+    });
+
+    /// <summary>
     /// The cap: it covers parked runs, applies to a leaf's own re-request as to a
     /// write's, and still absorbs a repeat request for a leaf it holds.
     /// </summary>

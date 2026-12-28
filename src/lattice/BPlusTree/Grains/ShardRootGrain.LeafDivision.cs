@@ -166,6 +166,7 @@ internal sealed partial class ShardRootGrain
     private async Task RunLeafDivisionAsync(GrainId leafId)
     {
         var counted = false;
+        GrainId? linked = null;
         try
         {
             for (var division = 0; division < MaxLeafDivisionsPerRun; division++)
@@ -214,6 +215,14 @@ internal sealed partial class ShardRootGrain
                     continue;
                 }
 
+                if (split.NewSiblingId == linked)
+                {
+                    // The leaf could not settle the division this run has just linked. Another link at once
+                    // would do no better; the leaf asks again after its pause.
+                    break;
+                }
+
+                linked = split.NewSiblingId;
                 while (split is not null)
                 {
                     split = await PromoteRootAsync(split);

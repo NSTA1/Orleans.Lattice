@@ -359,6 +359,7 @@ internal sealed partial class BPlusLeafGrain
                 return false;
             }
 
+            await ReverifyReachabilityForSplitFenceAsync(fence, storage, treeId);
             await fence.FenceSplitAsync(
                 partition => grainFactory.GetGrain<IWalShardGrain>($"{treeId}/{partition}"),
                 partitions,
@@ -496,12 +497,9 @@ internal sealed partial class BPlusLeafGrain
                 return await TryCloseWithDeferredBoundAsync(donorFence, storage, siblingKey, token, treeId, partitions, splitHeads, openedRow);
             }
 
-            // #6711: a suspicion that demoted this activation keeps its gate view closed for
-            // the backoff, so the fence below would refuse (#5664 (c)) and the marker would
-            // stay open; a fresh reachable verdict undoes it first, an unreachable one does not.
-            if (_appendFence is { IsSuspicionDemoted: true } suspected)
+            if (_appendFence is { } unfenced)
             {
-                await ReverifySuspectedReachabilityAsync(suspected, storage, treeId);
+                await ReverifyReachabilityForSplitFenceAsync(unfenced, storage, treeId);
             }
 
             // #5841, rule A: the narrowed state is durable, so fence every activation of
@@ -554,15 +552,15 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// Re-decides a suspected activation before its split close fences (#6711): reads this
-    /// leaf's marker and its shard root's live view, and a reachable, decided verdict with
-    /// no orphan repair goes to <see cref="LeafAppendEpochFence.OnReachableVerdict"/> with
-    /// whether a donor bound is pending. Any other outcome, or a failed read, leaves the
-    /// suspicion as it was, so the fence still refuses (#5664 (c)).
+    /// Asks again whether descent reaches this leaf before its split close fences (#6711), if the
+    /// fence would refuse for want of that proof (#5664 (c)). Only an append proves it otherwise, so
+    /// the split of a leaf that is only read would never close. Reads this leaf's marker and its shard
+    /// root's live view: a reachable, decided verdict with no orphan repair and no donor bound pending
+    /// is the proof. Any other outcome, or a failed read, changes nothing, so the fence still refuses.
     /// </summary>
-    private async Task ReverifySuspectedReachabilityAsync(LeafAppendEpochFence fence, IGrainStorage storage, string treeId)
+    private async Task ReverifyReachabilityForSplitFenceAsync(LeafAppendEpochFence fence, IGrainStorage storage, string treeId)
     {
-        if (state.State.ShardIndex is not { } shardIndex)
+        if (!fence.SplitFenceNeedsReachability || state.State.ShardIndex is not { } shardIndex)
         {
             return;
         }
@@ -574,14 +572,19 @@ internal sealed partial class BPlusLeafGrain
                 .GetLiveAdvanceViewAsync(context.GrainId, state.State.LowKeyInclusive, state.State.HighKeyExclusive);
             if (view.Reachable && !view.ReachabilityUndecided && !view.OrphanRepairInProgress)
             {
-                fence.OnReachableVerdict(HoldsPendingDonorBound(leafMarker));
+                var boundPending = HoldsPendingDonorBound(leafMarker);
+                fence.OnReachableVerdict(boundPending);
+                if (!boundPending)
+                {
+                    fence.OnReachabilityProven(markerChecked: true);
+                }
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             ResolveLogger()?.LogDebug(
                 ex,
-                "Leaf {LeafId}: could not re-verify its reachability before closing its split marker; the fence decides on the suspicion (#6711).",
+                "Leaf {LeafId}: could not ask whether descent reaches it before closing its split marker; the fence decides on what it knows (#6711).",
                 context.GrainId);
         }
     }

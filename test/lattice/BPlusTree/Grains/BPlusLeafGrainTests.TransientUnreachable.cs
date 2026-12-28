@@ -1,3 +1,4 @@
+using System.Reflection;
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
@@ -152,7 +153,7 @@ public partial class BPlusLeafGrainTests
             {
                 r.Reachable = false;
                 await g.TryAdvanceLiveCheckpointAsync();
-                demoted = g.AppendFenceForTesting!.IsSuspicionDemoted;
+                demoted = g.AppendFenceForTesting!.SplitFenceNeedsReachability;
                 r.Reachable = true;
 
                 // Its gate view is closed, so nothing but its position tells what it has read.
@@ -167,6 +168,63 @@ public partial class BPlusLeafGrainTests
             Assert.That(rig.Writer.Stamps[0], Is.Not.Null, "precondition: the leaf claimed before the verdict");
             Assert.That(marker.Open, Is.Empty, "the split marker stayed open after the leaf was reachable again");
             Assert.That(grain.AppendFenceForTesting!.IsUnreachable, Is.False);
+        });
+    }
+
+    [TestCase("within the pause")]
+    [TestCase("after the pause")]
+    [TestCase("reachable while a donor bound was pending")]
+    public async Task A_split_whose_donor_was_unreachable_once_closes_with_the_next_link_and_no_write(string when)
+    {
+        // The case above with every silo on a build that defers the close to the donor: the split's own close
+        // meets the leaf unreachable and must leave the marker open. Nothing is written after that. Only an
+        // append proved the leaf reachable again, so each further link of the same split failed as well.
+        var (grain, state, _, rig) = await PreArmSplitAsync(
+            new WalSplitCut(Head: 42, ForeignHigh: -1, UnstampedWatermark: -1),
+            frontier: -1,
+            configure: r =>
+            {
+                r.FenceGate.IsPreArmOpen = false;
+                r.TimerRegistry = Substitute.For<Orleans.Timers.ITimerRegistry>();
+            },
+            afterFirstWrite: async (g, r) =>
+            {
+                r.FenceGate.IsPreArmOpen = true;
+                r.Reachable = false;
+                await g.TryAdvanceLiveCheckpointAsync();
+                await g.SetCheckpointOffsetHintsAsync([0]);
+            });
+        Assert.That(state.State.UnlinkedSplitSiblingId, Is.Not.Null, "precondition: the donor split");
+        var sibling = state.State.UnlinkedSplitSiblingId!.Value;
+        async Task<int> OpenMarkersAsync() => (await HandOffMarkerRows.ReadLeafAsync(rig.Storage, sibling.GetGuidKey())).State!.Open.Count;
+        var fence = grain.AppendFenceForTesting!;
+        bool AsksAgainLater() => typeof(BPlusLeafGrain).GetField("_divisionWatchdog", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(grain) is not null;
+        Assert.That(AsksAgainLater(), Is.False, "precondition: the write that divided the leaf reports the split");
+
+        await grain.AcknowledgeSplitLinkRecordedAsync(sibling);
+        Assert.That(AsksAgainLater(), Is.True, "no write and no further request would have the split linked again");
+        var whileUnreachable = (Open: await OpenMarkersAsync(), Unlinked: state.State.UnlinkedSplitSiblingId);
+        if (when == "after the pause")
+        {
+            fence.ElapseBackoffForTesting();
+            await grain.AcknowledgeSplitLinkRecordedAsync(sibling);
+            whileUnreachable = (Math.Min(whileUnreachable.Open, await OpenMarkersAsync()), state.State.UnlinkedSplitSiblingId);
+        }
+        else if (when.StartsWith("reachable", StringComparison.Ordinal))
+        {
+            fence.OnReachableVerdict(boundPending: true);
+            fence.ElapseBackoffForTesting();
+        }
+
+        rig.Reachable = true;
+        await grain.AcknowledgeSplitLinkRecordedAsync(sibling);
+        Assert.Multiple(async () =>
+        {
+            Assert.That(rig.Writer.Stamps[0], Is.Not.Null, "precondition: the leaf claimed before the verdict");
+            Assert.That(whileUnreachable, Is.EqualTo((1, (GrainId?)sibling)), "an unreachable leaf closed its split's marker");
+            Assert.That(await OpenMarkersAsync(), Is.Zero, "the marker stayed open although the leaf is reachable");
+            Assert.That(state.State.UnlinkedSplitSiblingId, Is.Null, "the leaf still wants its split linked");
+            Assert.That(fence.IsUnreachable, Is.False);
         });
     }
 }

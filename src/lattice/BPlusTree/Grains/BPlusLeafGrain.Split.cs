@@ -946,6 +946,12 @@ internal sealed partial class BPlusLeafGrain
         // Retiring it here would strand the sibling's marker open for ever.
         if (!await CloseSplitHandOffAsync(siblingId))
         {
+            // The shard root does not link the same division twice in one run, so ask again later.
+            if (_divisionWatchdog is null)
+            {
+                TryArmDivisionWatchdog(DivisionWatchdogInitialDelay);
+            }
+
             return;
         }
 

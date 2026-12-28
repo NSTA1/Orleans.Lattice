@@ -173,6 +173,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 - **WAL - More of the leaves that block log trimming are found.** A trimming pass names each blocking leaf once before it lists one again, so one leaf no longer hides the others. Also in v10.6.0. ([#6971](https://github.com/NSTA1/Orleans.Lattice/issues/6971)) (`Orleans.Lattice`)
 - **WAL - Log trimming no longer passes a leaf that was created while it ran.** The leaf could refuse its calls after a restart. The trim now asks for new leaves before each step. A custom storage provider can set the step size with `TrimStepEntries`. Also in v10.6.0. ([#7008](https://github.com/NSTA1/Orleans.Lattice/issues/7008)) (`Orleans.Lattice`)
 - **Replication - Seeding a region again no longer deletes rows that the source has but could not read.** The export left them out, and the receiver took them for deleted. It now ends and is repeated. A source leaf on v10.6.0 that divides during the export can still be missed. Also in v10.6.0. ([#7103](https://github.com/NSTA1/Orleans.Lattice/issues/7103)) (`Orleans.Lattice.Replication`)
+- **Core - A leaf that is only read finishes its division.** A leaf that its shard could once not reach kept its division open until the next write, and the shard linked it again and again, with a warning each time. The next link now closes it. Also in v10.6.0. ([#6711](https://github.com/NSTA1/Orleans.Lattice/issues/6711)) (`Orleans.Lattice`)
 
 ## Released
 

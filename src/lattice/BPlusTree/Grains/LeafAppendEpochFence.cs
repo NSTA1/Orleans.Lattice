@@ -1114,7 +1114,12 @@ internal sealed class LeafAppendEpochFence : ILeafAppendFence
                         if (_partitions.Values.Any(p => p.EverClaimed))
                         {
                             throw new InvalidOperationException(
-                                $"Leaf {_leafId:N} has stamped appends that may be in flight and its view of the append-fence gate is closed; the hand-off stays open until a fenced close.");
+                                $"Leaf {_leafId:N} has stamped appends that may be in flight and may not claim now, because "
+                                + (!_gate.IsOpen ? "this silo sees the append-fence gate closed"
+                                    : _reachability == ReachabilityUnreachable ? "descent does not reach it"
+                                    : !IsGateViewOpenLocked() ? "it has stopped claiming for a while after a failed claim or an undecided or unreachable answer from its shard root"
+                                    : "it has not been shown that descent reaches it")
+                                + "; the hand-off stays open until a fenced close.");
                         }
 
                         // Never stamped: its own appends were unstamped. The durable fence
@@ -1612,16 +1617,20 @@ internal sealed class LeafAppendEpochFence : ILeafAppendFence
     }
 
     /// <summary>
-    /// Whether a pending unreachable suspicion demoted this activation and no verdict has
-    /// re-decided it since (#6711): a reachable verdict now would undo the demotion.
+    /// Whether <see cref="FenceSplitAsync"/> would refuse because this activation has claimed and is
+    /// not, or no longer, proven reachable, and a reachable verdict could change that. Not once it is
+    /// latched unreachable or superseded.
     /// </summary>
-    internal bool IsSuspicionDemoted
+    internal bool SplitFenceNeedsReachability
     {
         get
         {
             lock (_sync)
             {
-                return _suspicionDemoted && _unreachableSuspectedUntilTicks != 0;
+                return _requireReachability
+                    && !_stale
+                    && _reachability is ReachabilityUnproven or ReachabilityDeferred
+                    && _partitions.Values.Any(p => p.EverClaimed);
             }
         }
     }
