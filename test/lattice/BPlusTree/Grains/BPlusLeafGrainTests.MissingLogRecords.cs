@@ -716,15 +716,8 @@ public partial class BPlusLeafGrainTests
         leaf.Wal[0].GrowTo(20, o => ownRecord ?? OtherLeafsRecord(o));
         leaf.Wal[1].GrowTo(1, OtherLeafsRecord);
         AppendUnsaved(leaf, 1, 4);
-        if (rowIsStored)
-        {
-            await leaf.ActivateAsync();
-            Assert.That(leaf.Row.ProjectionCheckpointOffset, Is.EqualTo(20), "precondition: the row names a position");
-        }
-        else
-        {
-            await Assert.ThatAsync(leaf.ActivateAsync, Throws.InstanceOf<IOException>(), "precondition: the row write fails");
-        }
+        await leaf.ActivateAsync();
+        Assert.That(leaf.Row.ProjectionCheckpointOffset, Is.EqualTo(rowIsStored ? 20 : 0), "precondition: the row names a position, unless its write has failed");
 
         Assert.That(leaf.Stored, Is.Null, "precondition: no snapshot is stored");
         return leaf;

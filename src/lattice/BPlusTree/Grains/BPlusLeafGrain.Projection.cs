@@ -759,10 +759,11 @@ internal sealed partial class BPlusLeafGrain
     /// </para>
     /// </summary>
     private bool IsCheckpointPersistDue(LatticeOptions options, long pendingEntries) =>
-        options.MaterialiserCheckpointInterval == TimeSpan.Zero
+        !WaitsAfterRefusedRow
+        && (options.MaterialiserCheckpointInterval == TimeSpan.Zero
         || (!_deferringCutStampPersists
             && ((!_bankingIncrementalReplayProgress && !_deferringActivationPersists && pendingEntries >= options.MaterialiserCheckpointEntries)
-                || HasIntervalElapsed(options.MaterialiserCheckpointInterval)));
+                || HasIntervalElapsed(options.MaterialiserCheckpointInterval))));
 
     /// <summary>
     /// Set while a consistent cut stamps its partitions (#6166), so each stamp records its
@@ -995,13 +996,14 @@ internal sealed partial class BPlusLeafGrain
             {
                 await PersistAsync();
             }
-            catch
+            catch (Exception ex)
             {
                 // Issue #4017: the durable write failed, so the advance is NOT
                 // durable and must not be readable as though it were.
                 RollbackCheckpointCommit(in undo, pending);
                 RestoreDiscardedSagaPrepares(discardedSagaPrepareUndo);
                 RestoreHeldHints(held);
+                _rowWriteFault = ex;
                 throw;
             }
 
@@ -1023,9 +1025,10 @@ internal sealed partial class BPlusLeafGrain
             {
                 await PersistAsync();
             }
-            catch
+            catch (Exception ex)
             {
                 RestoreDiscardedSagaPrepares(discardedSagaPrepareUndo);
+                _rowWriteFault = ex;
                 throw;
             }
             // Durable write committed; contain the post-persist tail so a
@@ -1074,6 +1077,7 @@ internal sealed partial class BPlusLeafGrain
     private async Task CompleteCheckpointFlushTailAsync()
     {
         _lastCheckpointPersistTimestamp = Stopwatch.GetTimestamp();
+        _refusedRow = null;
 
         try
         {

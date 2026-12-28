@@ -5245,7 +5245,7 @@ internal sealed partial class BPlusLeafGrain
             // #6166: the replay deferred its persist to the timer's first tick. With no timer
             // to take it, persist it now, after the replay has released its permit.
             if (_coverageLagTimer is null && IsResidualPendingCheckpointPersistDue(await GetOptionsAsync()))
-                await FlushPendingCheckpointAsync(persistEvenWithoutPendingAdvance: false);
+                await StoreOrGoOnAsync(() => FlushPendingCheckpointAsync(persistEvenWithoutPendingAdvance: false));
         }
 
         // Step 2 - eagerly publish the cursor IFF the materialiser did
@@ -6540,7 +6540,7 @@ internal sealed partial class BPlusLeafGrain
                 var current = GetCurrentCheckpointForPartition(partition);
                 if (maxScanned > current)
                 {
-                    await projection.SetCheckpointOffsetAsync(maxScanned, cancellationToken);
+                    await StoreOrGoOnAsync(() => projection.SetCheckpointOffsetAsync(maxScanned, cancellationToken));
                     anyAdvanced = true;
                 }
             }
@@ -6553,7 +6553,7 @@ internal sealed partial class BPlusLeafGrain
         // persists now, and a shorter one stays pending exactly as it did before.
         if (IsResidualPendingCheckpointPersistDue(await GetOptionsAsync()))
         {
-            await projection.FlushCheckpointAsync(cancellationToken);
+            await StoreOrGoOnAsync(() => projection.FlushCheckpointAsync(cancellationToken));
         }
 
         if (warmReplayProven && !_warmCacheTopologyChanged && _warmCacheHydrations == 1
@@ -8507,6 +8507,11 @@ internal sealed partial class BPlusLeafGrain
             {
                 await projection.SetCheckpointOffsetAsync(ceiling, cancellationToken);
             }
+        }
+        catch (Exception ex) when (incremental && IsRefusedRow(ex))
+        {
+            NoteRefusedRow(ex);
+            return false;
         }
         finally
         {
