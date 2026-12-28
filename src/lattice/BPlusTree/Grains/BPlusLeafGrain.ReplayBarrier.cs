@@ -857,6 +857,7 @@ internal sealed partial class BPlusLeafGrain
             _leavesPassed = null;
             NoteOpenedWhileDividing();
             _settledBySnapshot = null;
+            _heldBySnapshot = null;
             _replayRangeWaitSpent = false;
             _replayWaitSpent = false;
             _replayWorkMayPassLimit = false;

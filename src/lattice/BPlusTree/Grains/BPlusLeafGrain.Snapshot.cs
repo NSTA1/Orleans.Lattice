@@ -2005,6 +2005,7 @@ internal sealed partial class BPlusLeafGrain
             var batchesOpenElsewhere = CaptureBatchesOpenElsewhere();
             var stampsOfBatches = StampsOf(batchesOpenElsewhere);
             var settledChanges = CaptureSettledChanges(perPartitionOffsets);
+            var settledInRows = CaptureSettledChangesInRows(perPartitionOffsets);
             var witnesses = CaptureUnstoredWitnesses();
             var witnessesHeldBack = _witnessesHeldBack?.Keys.ToArray();
             var leafClock = state.State.Clock;
@@ -2190,6 +2191,7 @@ internal sealed partial class BPlusLeafGrain
                 BatchesOpenElsewhere = batchesOpenElsewhere,
                 StampsOfBatchesOpenElsewhere = stampsOfBatches,
                 SettledChangesOfDeletedKeys = settledChanges,
+                SettledChangesInRows = settledInRows,
                 UnstoredWitnesses = witnesses,
                 RowsBelowOpenDeletes = rowsBelowOpenDeletes,
                 LeafClock = leafClock,
@@ -4811,7 +4813,7 @@ internal sealed partial class BPlusLeafGrain
         for (var p = 0; p < (blob.CarriedPreparesUpTo?.Length ?? 0); p++)
             RaiseCarriedPreparesUpTo(p, blob.CarriedPreparesUpTo![p]);
         AdoptBatchesOpenElsewhere(blob.BatchesOpenElsewhere, blob.StampsOfBatchesOpenElsewhere);
-        AdoptSettledChanges(blob.SettledChangesOfDeletedKeys);
+        AdoptSettledChanges(blob.SettledChangesOfDeletedKeys, blob.SettledChangesInRows);
         AdoptWitnesses(blob.UnstoredWitnesses);
         _rowsBelowOpenDeletes = blob.RowsBelowOpenDeletes is { Count: > 0 } below ? new(below, StringComparer.Ordinal) : null;
 

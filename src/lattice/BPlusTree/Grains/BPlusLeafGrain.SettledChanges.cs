@@ -20,15 +20,17 @@ internal sealed partial class BPlusLeafGrain
 {
     /// <summary>
     /// The CRDT changes this activation has settled, or passed over, with an offset their prepare does not stand above, and
-    /// the stamp of the row that then held them; zero for one that a delete had removed. Kept until a snapshot claims it.
+    /// the stamp of the row that then held them; zero for one that a delete had removed. Kept until a snapshot claims it
+    /// and the leaf's own position has passed it: a leaf that is open reads on from there, and may read it again.
+    /// Also how far the leaf had read the partition of its shard's ends by then: the batch's end stands behind that.
     /// </summary>
-    private Dictionary<(Guid Batch, string Key), (long Offset, HybridLogicalClock HeldAt)>? _settledChanges;
+    private Dictionary<(Guid Batch, string Key), (long Offset, HybridLogicalClock HeldAt, long EndsRead)>? _settledChanges;
 
     /// <summary>
     /// By key, the offset and stamp of the record of the newest row that came here from another leaf. One for each such key,
     /// until the leaf's position has passed the record. They are apart from the changes, so that many rows push out none of those.
     /// </summary>
-    private Dictionary<string, (long Offset, HybridLogicalClock HeldAt)>? _copiesTakenIn;
+    private Dictionary<string, (long Offset, HybridLogicalClock HeldAt, long EndsRead)>? _copiesTakenIn;
 
     private const int FirstSweepOfSettledChanges = 1_000;
     private const int MaxSettledChanges = 20_000;
@@ -37,6 +39,18 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>Those the snapshot has named that the leaf opens from, until it has read its log.</summary>
     private HashSet<(Guid Batch, string Key)>? _settledBySnapshot;
+
+    /// <summary>
+    /// Changes that are in the rows of the snapshot the leaf opens from, with the stamp of the row that held each when it was settled, until
+    /// the leaf reads their prepare. From then on they are among <see cref="_settledChanges"/>, as if this activation had settled them.
+    /// </summary>
+    private Dictionary<(Guid Batch, string Key), HybridLogicalClock>? _heldBySnapshot;
+
+    /// <summary>
+    /// How many changes in its rows a snapshot names at most, about 60 KB. One that it does not name can be added once more to a plain
+    /// value that a batch has written since, as before.
+    /// </summary>
+    internal const int MaxSettledChangesInSnapshot = 1_000;
 
     /// <summary>By log partition, the highest offset of a prepare this activation has taken in.</summary>
     private Dictionary<int, long>? _highestPrepares;
@@ -58,32 +72,35 @@ internal sealed partial class BPlusLeafGrain
         KeepSettledChange(
             batch, key,
             _highestPrepares?.TryGetValue(PartitionOfKey(key, _options?.WalPartitions ?? 1), out var highest) == true ? highest : long.MaxValue,
-            !removed && Cache.TryPeekRow(key, out var row, out _) ? row.Timestamp : default);
+            !removed && Cache.TryPeekRow(key, out var row, out _) ? row.Timestamp : default,
+            GetCurrentCheckpointForPartition(CommitPartition(_options?.WalPartitions ?? 1)));
 
     /// <summary>Drops those the leaf's position has passed when many have come together. If the limit is reached all the same it begins anew: what it forgets can come back once deleted, as before.</summary>
-    private void KeepSettledChange(Guid batch, string key, long offset, HybridLogicalClock heldAt = default) =>
-        Keep(_settledChanges ??= [], (batch, key), static ((Guid, string Key) change) => change.Key, offset, heldAt, ref _sweepSettledChangesAt);
+    private void KeepSettledChange(Guid batch, string key, long offset, HybridLogicalClock heldAt = default, long endsRead = -1) =>
+        Keep(_settledChanges ??= [], (batch, key), static ((Guid, string Key) change) => change.Key, offset, heldAt, endsRead, ref _sweepSettledChangesAt);
 
     private void Keep<TKey>(
-        Dictionary<TKey, (long Offset, HybridLogicalClock HeldAt)> settled, TKey entry, Func<TKey, string> keyOf, long offset, HybridLogicalClock heldAt, ref int sweepAt)
+        Dictionary<TKey, (long Offset, HybridLogicalClock HeldAt, long EndsRead)> settled, TKey entry, Func<TKey, string> keyOf,
+        long offset, HybridLogicalClock heldAt, long endsRead, ref int sweepAt)
         where TKey : notnull
     {
-        if (settled.TryGetValue(entry, out var known) || settled.Count < sweepAt)
+        var isKnown = settled.TryGetValue(entry, out var known);
+        if (isKnown || settled.Count < sweepAt)
         {
-            settled[entry] = (Math.Max(known.Offset, offset), known.HeldAt > heldAt ? known.HeldAt : heldAt);
+            settled[entry] = (Math.Max(known.Offset, offset), known.HeldAt > heldAt ? known.HeldAt : heldAt, isKnown ? Math.Min(known.EndsRead, endsRead) : endsRead);
             return;
         }
 
-        foreach (var (claimed, (at, _)) in settled)
+        foreach (var (claimed, (at, _, _)) in settled)
         {
-            if (at <= GetCurrentCheckpointForPartition(PartitionOfKey(keyOf(claimed), _options?.WalPartitions ?? 1)))
+            if (at <= GetPersistedCheckpointForPartition(PartitionOfKey(keyOf(claimed), _options?.WalPartitions ?? 1)))
                 settled.Remove(claimed);
         }
 
         if (settled.Count >= MaxSettledChanges)
             settled.Clear();
         sweepAt = Math.Clamp(settled.Count * 2, FirstSweepOfSettledChanges, MaxSettledChanges);
-        settled[entry] = (offset, heldAt);
+        settled[entry] = (offset, heldAt, endsRead);
     }
 
     /// <summary>Whether a delete has removed what this prepare's batch did to its key, so that it is not taken in again.</summary>
@@ -92,7 +109,7 @@ internal sealed partial class BPlusLeafGrain
         if (!prepare.IsPrepared || prepare.Delta is null || (_settledBySnapshot is null && _settledChanges is null && _copiesTakenIn is null))
             return false;
         var change = (prepare.TransactionId, prepare.Key);
-        (long Offset, HybridLogicalClock HeldAt)? removed =
+        (long Offset, HybridLogicalClock HeldAt, long EndsRead)? removed =
             _settledChanges?.TryGetValue(change, out var settled) == true && WasRemovedSince(prepare.Key, settled.HeldAt) ? settled : null;
         if (removed is not null || _settledBySnapshot?.Contains(change) == true)
             return !WasPreparedAfterDelete(prepare, isBehindFirst: removed is { } first && first.HeldAt == default && offset > first.Offset);
@@ -114,7 +131,7 @@ internal sealed partial class BPlusLeafGrain
     /// name them, and their prepares stand below it in the same log partition.
     /// </summary>
     private void NoteCopyTakenIn(string key, long offset, HybridLogicalClock stamp) =>
-        Keep(_copiesTakenIn ??= new(StringComparer.Ordinal), key, static copied => copied, offset, stamp, ref _sweepCopiesAt);
+        Keep(_copiesTakenIn ??= new(StringComparer.Ordinal), key, static copied => copied, offset, stamp, endsRead: -1, ref _sweepCopiesAt);
 
     /// <summary>
     /// Whether this prepare's change was in such a row, which a delete has removed since (issue #7162). A batch that was
@@ -191,22 +208,25 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>The settled changes that a delete has removed, for a snapshot that claims the log up to <paramref name="claims"/>. Call in the turn that copies the rows.</summary>
     private Dictionary<string, Guid[]>? CaptureSettledChanges(long[] claims)
     {
-        foreach (var ((batch, key), (offset, _)) in _settledChanges ?? [])
+        foreach (var ((batch, key), (offset, _, _)) in _settledChanges ?? [])
         {
             // One that a pass over the log holds as open again is not over, although the snapshot claims it.
-            if (offset <= claims[PartitionOfKey(key, claims.Length)] && !IsCrdtChange(batch, key))
+            var partition = PartitionOfKey(key, claims.Length);
+            if (offset <= Math.Min(claims[partition], GetPersistedCheckpointForPartition(partition)) && !IsCrdtChange(batch, key))
                 _settledChanges!.Remove((batch, key));
         }
 
-        return SettledChangesFrom(null);
+        return SettledChangesFrom(null, claims);
     }
 
     /// <summary>Those from <paramref name="splitKey"/> on: also what a division passes on at the new leaf's birth.</summary>
-    private Dictionary<string, Guid[]>? SettledChangesFrom(string? splitKey)
+    private Dictionary<string, Guid[]>? SettledChangesFrom(string? splitKey, long[]? claims = null)
     {
         Dictionary<string, HashSet<Guid>>? named = null;
-        var removed = (_settledChanges ?? []).Where(change => WasRemovedSince(change.Key.Key, change.Value.HeldAt)).Select(static change => change.Key);
-        foreach (var (batch, key) in removed.Concat(_settledBySnapshot ?? []))
+        var removed = (_settledChanges ?? []).Where(change => WasRemovedSince(change.Key.Key, change.Value.HeldAt)
+            && (claims is null || change.Value.Offset > claims[PartitionOfKey(change.Key.Key, claims.Length)])).Select(static change => change.Key);
+        var removedUnread = (_heldBySnapshot ?? []).Where(change => WasRemovedSince(change.Key.Key, change.Value)).Select(static change => change.Key);
+        foreach (var (batch, key) in removed.Concat(removedUnread).Concat(_settledBySnapshot ?? []))
         {
             if (string.CompareOrdinal(key, splitKey) < 0 || !DeclaresKey(key))
                 continue;
@@ -219,6 +239,48 @@ internal sealed partial class BPlusLeafGrain
         return named?.ToDictionary(static change => change.Key, static change => change.Value.ToArray(), StringComparer.Ordinal);
     }
 
+    /// <summary>
+    /// The settled changes that are in the rows still, for a snapshot whose claims pass their batch's end and not their prepare. The leaf that
+    /// opens from it reads such a prepare and never the end, takes the batch for open, and asks how it ended once it has read everything. If
+    /// a batch has written a plain value by then, the change would be added to that. There are none unless the leaf has read one
+    /// partition of the log further than another. Call in the turn that copies the rows.
+    /// </summary>
+    private SettledChangeInRow[]? CaptureSettledChangesInRows(long[] claims)
+    {
+        Dictionary<(Guid Batch, string Key), HybridLogicalClock>? named = null;
+        var ends = CommitPartition(claims.Length);
+        foreach (var ((batch, key), (offset, heldAt, endsRead)) in _settledChanges ?? [])
+        {
+            var partition = PartitionOfKey(key, claims.Length);
+            if (partition != ends && offset > claims[partition] && claims[ends] > endsRead)
+                Name(batch, key, heldAt);
+        }
+
+        // One can be among both: its batch's end has brought the change while the leaf opens, before the prepare is read.
+        foreach (var ((batch, key), heldAt) in _heldBySnapshot ?? [])
+            Name(batch, key, heldAt);
+        return named?.Select(static change => new SettledChangeInRow(change.Key.Key, change.Key.Batch, change.Value)).ToArray();
+
+        void Name(Guid batch, string key, HybridLogicalClock heldAt)
+        {
+            if ((named is null || named.Count < MaxSettledChangesInSnapshot || named.ContainsKey((batch, key))) && DeclaresKey(key) && !WasRemovedSince(key, heldAt))
+                KeepNewer(named ??= [], (batch, key), heldAt);
+        }
+    }
+
+    private static void KeepNewer(Dictionary<(Guid Batch, string Key), HybridLogicalClock> held, (Guid Batch, string Key) change, HybridLogicalClock heldAt)
+    {
+        if (!held.TryGetValue(change, out var known) || known < heldAt)
+            held[change] = heldAt;
+    }
+
+    /// <summary>Call when a prepare is read, before anything is made of it.</summary>
+    private void NoteHeldChangeRead(in LatticeMutation prepare)
+    {
+        if (_heldBySnapshot?.Remove((prepare.TransactionId, prepare.Key), out var heldAt) == true)
+            KeepSettledChange(prepare.TransactionId, prepare.Key, LatticeApplyOffsetContext.Current ?? long.MaxValue, heldAt);
+    }
+
     /// <summary>The new leaf does not know where the prepares stand, so it keeps these until it opens again.</summary>
     private void AdoptSettledChangesAtBirth(Dictionary<string, Guid[]>? named)
     {
@@ -229,10 +291,14 @@ internal sealed partial class BPlusLeafGrain
         }
     }
 
-    private void AdoptSettledChanges(Dictionary<string, Guid[]>? named)
+    private void AdoptSettledChanges(Dictionary<string, Guid[]>? named, SettledChangeInRow[]? held)
     {
         _settledChanges = null;
         _settledBySnapshot = null;
+        _heldBySnapshot = null;
+        // Nothing that is stored may keep the leaf from opening, so not even one that is named twice.
+        foreach (var (key, batch, heldAt) in held ?? [])
+            KeepNewer(_heldBySnapshot ??= [], (batch, key), heldAt);
         foreach (var (key, batches) in named ?? [])
         {
             foreach (var batch in batches)

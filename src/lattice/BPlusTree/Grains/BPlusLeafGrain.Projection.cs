@@ -1679,6 +1679,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void ApplyPreparedSet(in LatticeMutation mutation)
     {
+        NoteHeldChangeRead(mutation);
         if (IsSettledChange(mutation, LatticeApplyOffsetContext.Current))
         {
             NoteSettledChangeRead(mutation);

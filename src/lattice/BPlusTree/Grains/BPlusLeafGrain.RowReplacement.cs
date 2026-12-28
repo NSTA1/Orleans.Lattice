@@ -61,6 +61,7 @@ internal sealed partial class BPlusLeafGrain
         _settledChanges = null;
         _copiesTakenIn = null;
         _settledBySnapshot = null;
+        _heldBySnapshot = null;
         _stampsBeforeEarlyCommits = null;
         _changesRemovedByBatches = null;
         _commitsRead = null;

@@ -1100,6 +1100,9 @@ internal static class TypeAliases
     /// <summary>Alias for a batch that was undecided elsewhere when its key moved to a leaf (#7010).</summary>
     internal const string BatchOpenElsewhere = "ol.xbo";
 
+    /// <summary>Alias for a batch's change that a leaf snapshot's rows hold and whose prepare it does not claim (#7044).</summary>
+    internal const string SettledChangeInRow = "ol.xsr";
+
     /// <summary>Alias for <see cref="Orleans.Lattice.BPlusTree.State.RowBelowOpenDelete"/>.</summary>
     internal const string RowBelowOpenDelete = "ol.rbd";
 }

@@ -123,8 +123,9 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// The end of <paramref name="batch"/> is read, and the row holds the plain value of another whose end stands behind it in
-    /// the log. That value replaced this batch's changes.
+    /// The end of <paramref name="batch"/> is read, and the plain value of another has landed whose end stands behind it in
+    /// the log. That value replaced this batch's changes. It is in the row, or something that was added to it since says so: the row, or
+    /// what a later batch has prepared. A new leaf meets that when it reads the log from before the row it was given.
     /// </summary>
     private void CancelChangesBelowLandedValues(Guid batch)
     {
@@ -132,12 +133,16 @@ internal sealed partial class BPlusLeafGrain
             return;
         foreach (var key in changes!.Keys)
         {
-            var landed = Cache.TryPeekRow(key, out var row, out _) && HasReplacedWhatIsOlder(key, row) ? row.Timestamp : NotedDeleteUnder(key);
-            if (landed is not null && _pendingTx.GetValueOrDefault(batch)?.TryGetValue(key, out var change) == true && change.Timestamp < landed
-                && _batchesByKey.Of(key)!.Exists(other => _pendingTx.GetValueOrDefault(other)?.TryGetValue(key, out var value) == true
-                    && !value.IsTombstone && value.Timestamp == landed && !IsCrdtChange(other, key)))
+            if (_pendingTx.GetValueOrDefault(batch)?.TryGetValue(key, out var change) == true && _batchesByKey.Of(key) is { Count: > 1 } open
+                && open.Exists(other => _pendingTx.GetValueOrDefault(other)?.TryGetValue(key, out var value) == true && !value.IsTombstone
+                    && change.Timestamp < value.Timestamp && !IsCrdtChange(other, key) && HasLanded(key, value.Timestamp, open)))
                 CancelChange(batch, key);
         }
+
+        // A row that has moved here does not say whether it is a plain one. It is if it has the stamp of such a value.
+        bool HasLanded(string key, HybridLogicalClock value, List<Guid> open) =>
+            (Cache.TryPeekRow(key, out var row, out _) && row.Timestamp == value && (row.IsMigrated || HasReplacedWhatIsOlder(key, row)))
+            || NotedDeleteUnder(key) == value || open.Exists(later => DeleteNamedBy(later, key) == value);
     }
 
     /// <summary>

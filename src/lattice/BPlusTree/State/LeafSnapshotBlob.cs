@@ -421,6 +421,14 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     [Id(19)] public Dictionary<string, Guid[]>? SettledChangesOfDeletedKeys { get; set; }
 
     /// <summary>
+    /// The changes of atomic batches that the rows hold, if this snapshot claims their batch's end and not their prepare
+    /// (issue #7044). A leaf that opens from here reads that prepare again and never the end. It must not add the change to a plain
+    /// value that a batch has written since. At most <see cref="Grains.BPlusLeafGrain.MaxSettledChangesInSnapshot"/>.
+    /// <see langword="null"/> for none, as in nearly every snapshot, and from a build that does not record them.
+    /// </summary>
+    [Id(25)] public SettledChangeInRow[]? SettledChangesInRows { get; set; }
+
+    /// <summary>
     /// The atomic batches whose end the rows have, by key, as far as the leaf had not stored that yet beside its row
     /// (<see cref="Grains.ILeafTerminalWitnessGrain"/>, issue #7141). A leaf that opens from here adds them to those it has
     /// stored. At most about <see cref="Grains.BPlusLeafGrain.MaxWitnessKeysInSnapshot"/> keys. <see langword="null"/> for

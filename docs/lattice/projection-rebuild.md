@@ -1160,6 +1160,11 @@ in-memory storage and about 500 leaves in three trees, reading every
 key once took 6 to 7 seconds when the rebuild followed at once, and 2
 seconds when it came 75 seconds later.
 
+Do not rebuild a shard while atomic batches write plain values over counters,
+sets or maps there, or read those keys afterwards and write a wrong value again.
+Without a snapshot the leaf may be unable to tell that such a value has replaced what an
+older batch had added, and adds that once more.
+
 A leaf that is being divided is rebuilt once the division has ended: the
 division still has to read the rows it moves. The rebuild waits for it for at
 most `LatticeOptions.LeafReplayBarrierWaitBudget`, then refuses without having

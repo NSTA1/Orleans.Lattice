@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
@@ -38,7 +39,10 @@ public partial class BPlusLeafGrainTests
         {
             entry = entry with { OriginClusterId = string.IsNullOrEmpty(entry.OriginClusterId) ? ClusterId : entry.OriginClusterId };
             Appended.Add(entry);
-            var partition = wal[WalPartitionHash.Compute(entry.Key, wal.Length)];
+            // As the real writer does it: how a batch ended goes where its shard's number says.
+            var partition = wal[entry.Op is MutationKind.TxCommit or MutationKind.TxAbort
+                ? int.Parse(entry.Key, CultureInfo.InvariantCulture) % wal.Length
+                : WalPartitionHash.Compute(entry.Key, wal.Length)];
             partition.GrowTo(Math.Max(1, partition.NewestOffset + 1), _ => WalRecordConverter.FromWalRecord(entry) with {
                 Mode = entry.Mode != LatticeMergeMode.LwwRegister ? entry.Mode : mode,
                 DeleteScope = DropsDeleteScope ? null : entry.DeleteScope,
