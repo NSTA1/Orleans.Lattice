@@ -105,7 +105,8 @@ with the new leaf's birth.
 The model's snapshot says which changes its rows have taken in, also those that nothing has removed. Production needs
 that only if the leaf has read the partition of its shard's ends past the end of the batch and the key's partition not up to the prepare: then
 the opening finds the prepare and never the end. `LeafSnapshotBlob.SettledChangesInRows` names these, each with the stamp
-of the row that held it, at most 1,000. The opening adds such a change again, unless a batch has written a plain
+of the row that held it, at most 1,000. An opening can begin past the end itself and hear from the registry how the batch
+ended, so its own snapshot names every change it has settled whose prepare may stand above the claim. The opening adds such a change again, unless a batch has written a plain
 value over it since. A leaf that has no such snapshot (after a projection rebuild, or from an older build) can still add
 it to that value. It cannot tell then whether the end is gone from the log or not logged yet.
 

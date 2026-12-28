@@ -18,6 +18,7 @@ public partial class BPlusLeafGrainTests
         [Values("batch value", "batch delete, then a batch value", "batch delete", "value", "delete", "range delete", "change", "batch change",
             "batch value, then a change", "batch value, then a batch change", "value, then a change", "value, then a batch change", "batch delete, then a batch change", "delete, then a batch change")] string later,
         [Values("open leaf", "open leaf after a snapshot", "open leaf after a refused snapshot", "older snapshot", "older snapshot, then a snapshot",
+            "older snapshot, stored by an opening",
             "new leaf", "new leaf of one that has opened")] string reader,
         [Values] bool besideTheEnds,
         [Values(0, 70)] int batchesAfter,
@@ -53,8 +54,21 @@ public partial class BPlusLeafGrainTests
             await DoAsync("batch change of 1");
             if (isOlderSnapshot)
             {
-                await leaf.Grain.DriveStarvedCheckpointAsync();
-                await leaf.Grain.CaptureSnapshotAsync();
+                if (reader.EndsWith("by an opening"))
+                {
+                    // Its stored position passes the batch's end, so that the opening hears from the registry how the batch ended.
+                    keeps = false;
+                    await leaf.Grain.CaptureSnapshotAsync();
+                    await leaf.Grain.DriveStarvedCheckpointAsync();
+                    keeps = true;
+                    await OpenAsync(leaf);
+                }
+                else
+                {
+                    await leaf.Grain.DriveStarvedCheckpointAsync();
+                    await leaf.Grain.CaptureSnapshotAsync();
+                }
+
                 Assert.That(leaf.Stored!.SettledChangesInRows?.Length ?? 0, Is.EqualTo(besideTheEnds ? 0 : 1), "named if the snapshot is past the end and not past the prepare");
                 keeps = false;
             }
@@ -213,7 +227,7 @@ public partial class BPlusLeafGrainTests
     /// does from one of a build that names none. What is not named can come back, as before, but nothing gets lost.
     /// </summary>
     [Test]
-    public Task A_snapshot_names_no_more_settled_changes_than_its_limit([Values] bool fromAnOlderBuild) => OneTurnAtATimeAsync(async () =>
+    public Task A_snapshot_names_no_more_settled_changes_than_its_limit([Values] bool fromAnOlderBuild, [Values] bool byAnOpening) => OneTurnAtATimeAsync(async () =>
     {
         const int changes = BPlusLeafGrain.MaxSettledChangesInSnapshot + 5;
         var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1), Cap = 0 };
@@ -236,6 +250,12 @@ public partial class BPlusLeafGrainTests
 
         var leaf = shard.Leaves.Values.Single();
         await leaf.Grain.DriveStarvedCheckpointAsync();
+        if (byAnOpening)
+        {
+            leaf.Crash();
+            await shard.ReopenAsync(leaf);
+        }
+
         await leaf.Grain.CaptureSnapshotAsync();
         Assert.That(leaf.Stored!.SettledChangesInRows, Has.Length.EqualTo(BPlusLeafGrain.MaxSettledChangesInSnapshot));
         if (fromAnOlderBuild)
@@ -243,6 +263,31 @@ public partial class BPlusLeafGrainTests
         leaf.Crash();
         await shard.ReopenAsync(leaf);
         Assert.That(Held(await shard.Root.GetAsync(key), "new counter"), Is.EqualTo($"{changes}"));
+    });
+
+    /// <summary>An opening that has read all of its log leaves nothing to be read again, so its snapshot names none.</summary>
+    [Test]
+    public Task The_snapshot_of_an_opening_names_no_settled_change_if_no_batch_is_open([Values] bool fromASnapshot) => OneTurnAtATimeAsync(async () =>
+    {
+        var keeps = fromASnapshot;
+        var shard = new StoryShard(maxLeafKeys: 6) { OnSave = () => keeps ? LeafSnapshotSaveOutcome.Kept : LeafSnapshotSaveOutcome.Declined };
+        await shard.OpenRootAsync();
+        var key = KeyIn('m', 1 - EndsPartition);
+        var batch = new StoryBatch(1);
+        var delta = GCounterDeltaBytes("r1", 1);
+        (batch.Changes[key], batch.Values[key]) = ((delta, LatticeMergeMode.GCounter), Joined(null, delta));
+        Assert.That(await shard.PrepareAsync(batch), Is.True);
+        await shard.DecideAsync(batch, committed: true);
+        await shard.EndAsync(batch, logs: true);
+        var leaf = shard.Leaves.Values.Single();
+        await leaf.Grain.CaptureSnapshotAsync();
+        keeps = true;
+
+        leaf.Crash();
+        await shard.ReopenAsync(leaf);
+        await leaf.Grain.CaptureSnapshotAsync();
+        Assert.That(leaf.Stored!.SettledChangesInRows, Is.Null);
+        Assert.That(Held(await shard.Root.GetAsync(key), "new counter"), Is.EqualTo("1"));
     });
 
     /// <summary>A leaf opens from a snapshot that names one of them twice, in whatever order, and goes by the newer stamp.</summary>

@@ -22,7 +22,8 @@ internal sealed partial class BPlusLeafGrain
     /// The CRDT changes this activation has settled, or passed over, with an offset their prepare does not stand above, and
     /// the stamp of the row that then held them; zero for one that a delete had removed. Kept until a snapshot claims it
     /// and the leaf's own position has passed it: a leaf that is open reads on from there, and may read it again.
-    /// Also how far the leaf had read the partition of its shard's ends by then: the batch's end stands behind that.
+    /// Also how far the leaf had read the partition of its shard's ends by then: the batch's end stands behind that. That is -1 for one that
+    /// an opening settles. It can begin behind the end already, and hear from the registry how the batch ended.
     /// </summary>
     private Dictionary<(Guid Batch, string Key), (long Offset, HybridLogicalClock HeldAt, long EndsRead)>? _settledChanges;
 
@@ -73,7 +74,7 @@ internal sealed partial class BPlusLeafGrain
             batch, key,
             _highestPrepares?.TryGetValue(PartitionOfKey(key, _options?.WalPartitions ?? 1), out var highest) == true ? highest : long.MaxValue,
             !removed && Cache.TryPeekRow(key, out var row, out _) ? row.Timestamp : default,
-            GetCurrentCheckpointForPartition(CommitPartition(_options?.WalPartitions ?? 1)));
+            _replayBarrierSatisfied ? GetCurrentCheckpointForPartition(CommitPartition(_options?.WalPartitions ?? 1)) : -1);
 
     /// <summary>Drops those the leaf's position has passed when many have come together. If the limit is reached all the same it begins anew: what it forgets can come back once deleted, as before.</summary>
     private void KeepSettledChange(Guid batch, string key, long offset, HybridLogicalClock heldAt = default, long endsRead = -1) =>
