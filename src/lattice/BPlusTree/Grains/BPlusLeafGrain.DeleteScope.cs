@@ -312,6 +312,7 @@ internal sealed partial class BPlusLeafGrain
                 continue;
             prepared.Remove(key);
             _batchesByKey.Remove([key], batch);
+            _changesBeside?.Remove((batch, key));
             NoteBatchSettledKey(batch, key);
             SettleReplayWorkOfPrepare(batch, key);
             // The batch's end can bring the value along, and it is not to be stored then.

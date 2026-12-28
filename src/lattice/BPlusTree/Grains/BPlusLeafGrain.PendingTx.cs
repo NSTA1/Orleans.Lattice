@@ -980,12 +980,14 @@ internal sealed partial class BPlusLeafGrain
                     DropWhatThePrepareWasMadeOn(kvp.Key, DeleteNamed(deletesNamed, kvp.Key));
                     var above = OpenDeleteAbove(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true, DeleteNamed(deletesNamed, kvp.Key));
                     var foldStamp = StampOf(kvp.Key, kvp.Value.Timestamp);
+                    var over = OpenBatchesOver(kvp.Key, kvp.Value.Timestamp, kvp.Value.OriginClusterId);
                     var foldedFg = FoldPreparedCrdtDelta(kvp.Key, dmFg.Delta, dmFg.Mode, foldStamp);
                     StoreEntry(kvp.Key, kvp.Value with { Value = foldedFg, Timestamp = foldStamp });
                     NoteRowBelowOpenDelete(kvp.Key, above);
                     // CRDT commit: record the per-key merge mode after StoreEntry
                     // so a snapshot capture labels the committed key faithfully.
                     Cache.SetMergeMode(kvp.Key, dmFg.Mode);
+                    NoteChangeBeside(over, kvp.Key, dmFg.Delta, dmFg.Mode, expiresAtTicks: null);
                     NoteRowLeftByCommit(transactionId, kvp.Key, dmFg.Mode, DeleteNamed(deletesNamed, kvp.Key));
                     continue;
                 }
@@ -999,12 +1001,13 @@ internal sealed partial class BPlusLeafGrain
                 // pre-#4522 rule below, including the migrated-row carve-out.
                 if (IsPrepareStampOriginal(transactionId, kvp.Key))
                 {
+                    var beside = ChangesMadeBeside(transactionId, kvp.Key, kvp.Value);
                     if (!IsRowAtOrAboveOriginalStamp(kvp.Key, kvp.Value.Timestamp))
                         StoreAtOriginalStamp(kvp.Key, kvp.Value);
                     else if (!kvp.Value.IsTombstone)
-                        StoreAboveWhatCameBefore(transactionId, kvp.Key, kvp.Value);
+                        StoreAboveWhatCameBefore(transactionId, kvp.Key, kvp.Value, beside);
                     if (kvp.Value.IsTombstone)
-                        DeleteWhatCameBefore(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true);
+                        DeleteWhatCameBefore(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true, beside);
                     RecordUnmarkedPreparesSupersededBy(transactionId, kvp.Key, kvp.Value.Timestamp);
                     continue;
                 }
@@ -1106,6 +1109,7 @@ internal sealed partial class BPlusLeafGrain
         if (fromOtherShards is { Length: > 0 })
             (_rowsOfOtherShards ??= []).UnionWith(fromOtherShards);
 
+        ForgetChangesBeside(transactionId, bucket.Keys);
         var oldPrepares = KeysOfOldPrepares(transactionId, bucket.Keys);
         RemovePendingTxOffsetsForTransaction(transactionId, committed: true);
         // Durable, per-key record of what this terminal settled here without a
@@ -1273,7 +1277,11 @@ internal sealed partial class BPlusLeafGrain
         var traceOrphan = traceSink is not null && _recentlyTerminal is not null && _recentlyTerminal.Contains(transactionId);
         var hadPending = _pendingTx is not null && _pendingTx.Remove(transactionId, out abortedBucket);
         if (abortedBucket is not null)
+        {
             _batchesByKey.Remove(abortedBucket.Keys, transactionId);
+            ForgetChangesBeside(transactionId, abortedBucket.Keys);
+        }
+
         ForgetPrepareStampClassification(transactionId);
         // Drop the parallel CRDT-delta side-map entry for this saga so an
         // aborted prepared CRDT write leaks no folded contribution; the

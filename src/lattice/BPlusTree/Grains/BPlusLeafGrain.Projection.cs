@@ -1534,6 +1534,7 @@ internal sealed partial class BPlusLeafGrain
                 OriginClusterId = RowOrigin(mutation.OriginClusterId),
                 VectorClock = mutation.VectorClock,
             };
+            var over = OpenBatchesOver(mutation.Key, mutation.Timestamp, folded.OriginClusterId);
             MergeIntoProjection(mutation.Key, folded);
             // Re-force the per-entry expiry to the max-absolute-ticks join of
             // the prior row's expiry and this record's expiry. MergeIntoProjection
@@ -1550,6 +1551,7 @@ internal sealed partial class BPlusLeafGrain
             // after MergeIntoProjection because its StoreRow write evicts any
             // prior recorded mode.
             Cache.SetMergeMode(mutation.Key, mutation.Mode);
+            NoteChangeBeside(over, mutation.Key, mutation.Delta, mutation.Mode, mutation.ExpiresAtTicks);
             NoteLateChange(mutation, priorRow, priorKind, earlier);
             AdvanceProjectionClock(foldedStamp);
             return;

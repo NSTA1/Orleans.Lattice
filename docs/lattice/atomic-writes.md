@@ -146,19 +146,29 @@ partial state where some upserts are visible but the deletes are not (or vice
 versa). Each delete becomes visible on commit and is dropped on abort, riding
 the **same saga terminal** as the upserts.
 
-A delete in a batch can miss an older amount of a counter, set or map: if another
-change of the same key is confirmed between the batch's prepare and its commit,
-the key keeps both that change and what was there before the delete, for good
-(issue #7182). To remove it, delete the key again once the batch has committed.
+If a batch deletes a counter, set or map, or writes it as a plain value, and
+another change of the same key is confirmed between the batch's prepare and its
+commit, that change counts on top of the batch's result (issue #7182).
 
-A plain value that a batch writes over a counter, set or map can be lost in the
-same way, although the batch is confirmed. The key then keeps what it had and the
-other change. In a cluster that replicates, one with a
-`LatticeReplicationOptions.ClusterId`, this also happens if the other change comes
-from a batch that had prepared it first. Write the value again once the batch has
-committed, or do not write such keys as plain values.
+This does not hold in a cluster that replicates, that is, one with a
+`LatticeReplicationOptions.ClusterId`, in any of its trees. There the key keeps what
+it had before, with the other change, and a plain value of the batch is lost,
+although the batch is confirmed. A plain value is also lost there if the other change
+comes from a batch that had prepared it first. Each cluster would have to decide for
+itself, and the clusters could then hold different values for good. Elsewhere there are rare
+exceptions with the same result: the key's leaf stops at that moment and opens
+from a snapshot taken in between, the key moves to another leaf meanwhile, or more
+than 64 changes come in between. Delete the key, or write the value, once more if
+you see that.
 
-This is the primitive behind atomic re-key retraction: when a logical row moves
+With counters there is one case more, and it is not rare. An increment is stored
+as the new total of its `replicaId`. If the same `replicaId` had added to the
+counter before the batch, an increment that comes between the prepare and the
+commit brings that older amount back with it: 5 added, a delete prepared, 1
+added, committed, and the counter shows 6. The same goes for version vectors. Sets
+and maps do not have this: an added element or entry brings only itself.
+
+A mixed batch is the primitive behind atomic re-key retraction: when a logical row moves
 from key `A` to key `B`, the upsert at `B` and the delete at `A` flip together,
 so a read of both keys (`GetManyAsync`) never sees both at once or neither. A
 scan that runs meanwhile can (see the limit above). The materialised-view

@@ -13,8 +13,8 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// </para>
 /// </summary>
 /// <remarks>
-/// One case is left as it was. If a change is prepared or made between a batch delete's prepare and its decision, and lands
-/// first, the row holds amounts from before and after the delete, and the delete leaves it alone.
+/// If a change is prepared or made between a batch delete's prepare and its decision, and lands first, the row holds amounts from before
+/// and after the delete: see <see cref="OpenBatchesOver"/>.
 /// </remarks>
 internal sealed partial class BPlusLeafGrain
 {
@@ -66,9 +66,9 @@ internal sealed partial class BPlusLeafGrain
     /// although the row has a newer stamp: a change that was prepared before it has ended first. The value goes above it. Its
     /// prepare has the older stamp, so the row is logged once more, for this cluster's leaves only.
     /// </summary>
-    private void StoreAboveWhatCameBefore(Guid batch, string key, in LwwValue<byte[]> value)
+    private void StoreAboveWhatCameBefore(Guid batch, string key, in LwwValue<byte[]> value, ChangesBeside? beside)
     {
-        if (!GoesAboveRow(key, value) || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone)
+        if ((beside is null && !GoesAboveRow(key, value)) || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone)
             return;
 
         var raised = value with { Timestamp = TreeShardConsolidationGrain.JustAbove(row.Timestamp) };
@@ -78,6 +78,8 @@ internal sealed partial class BPlusLeafGrain
         PublishVersionAdvance(raised.Timestamp);
         if (_replayBarrierSatisfied)
             (_rowsToTell ??= []).Add(RowLeftByCommit(key, raised, LatticeMergeMode.LwwRegister, delete: null) with { TransactionId = batch, DeleteScope = scope });
+        if (beside is not null)
+            AddChangesAgain(key, beside, row);
     }
 
     /// <summary>Whether a batch is open here, or on the leaf that some of the keys came from.</summary>
@@ -249,11 +251,11 @@ internal sealed partial class BPlusLeafGrain
     /// Removes with it what came before it: the changes that are still open, and a row that has a newer stamp only
     /// because such a change ended first.
     /// </summary>
-    private void DeleteWhatCameBefore(string key, LwwValue<byte[]> delete, bool isOtherShards)
+    private void DeleteWhatCameBefore(string key, LwwValue<byte[]> delete, bool isOtherShards, ChangesBeside? beside = null)
     {
         CancelChanges(key, onlyOfOtherShards: isOtherShards, (batch, change) => IsBeforeBatchDelete(batch, key, change, delete), byABatch: true);
         SettleBatchesOpenElsewhereBefore(key, delete);
-        if (!HoldsOnlyWhatIsBelow(key, delete.Timestamp) || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || row.Timestamp < delete.Timestamp)
+        if ((beside is null && !HoldsOnlyWhatIsBelow(key, delete.Timestamp)) || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || row.Timestamp < delete.Timestamp)
             return;
 
         var raised = delete with { Timestamp = TreeShardConsolidationGrain.JustAbove(row.Timestamp) };
@@ -263,6 +265,8 @@ internal sealed partial class BPlusLeafGrain
         // The prepare has the older stamp. An opening that reads a later change, which names this one, has to find it.
         if (_replayBarrierSatisfied)
             (_rowsToTell ??= []).Add(RowLeftByCommit(key, raised, ResolveMergeMode(), delete: null) with { KnowsDeletes = false, DeleteScope = ScopeOfDelete(key, raised.Timestamp) });
+        if (beside is not null)
+            AddChangesAgain(key, beside, row);
     }
 
     /// <summary>

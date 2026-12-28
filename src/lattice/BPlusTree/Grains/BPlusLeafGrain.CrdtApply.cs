@@ -237,7 +237,10 @@ internal sealed partial class BPlusLeafGrain
     /// the logical tree (issue #5306), so a derived physical copy of a
     /// replicated CRDT tree merges in the tree's declared mode.
     /// </summary>
-    private LatticeMergeMode ResolveMergeMode()
+    private LatticeMergeMode ResolveMergeMode() => DeclaredMergeMode() ?? LatticeMergeMode.LwwRegister;
+
+    /// <summary>The same, and <see langword="null"/> if the tree declares none.</summary>
+    private LatticeMergeMode? DeclaredMergeMode()
     {
         if (!_mergeModeResolverResolved)
         {
@@ -245,8 +248,7 @@ internal sealed partial class BPlusLeafGrain
                 context.ActivationServices.GetService<ILatticeMergeModeResolver>();
             _mergeModeResolverResolved = true;
         }
-        return _resolvedMergeModeResolver?.Resolve(LogicalTreeId(state.State.TreeId ?? string.Empty))
-            ?? LatticeMergeMode.LwwRegister;
+        return _resolvedMergeModeResolver?.Resolve(LogicalTreeId(state.State.TreeId ?? string.Empty));
     }
 
     /// <inheritdoc />
@@ -543,6 +545,7 @@ internal sealed partial class BPlusLeafGrain
                     postMergeEntry = postMergeEntry with { Value = shape.SerializeState(typedState) };
                 }
 
+                var over = OpenBatchesOver(key, postMergeEntry.Timestamp, postMergeEntry.OriginClusterId);
                 StoreEntry(key, postMergeEntry);
 
                 // StoreEntry LWW-merges by HLC, and the stamp above is always newer than
@@ -550,6 +553,7 @@ internal sealed partial class BPlusLeafGrain
                 // only guards that the max-absolute-ticks join stays intact.
                 ForceEntryExpiry(key, postMergeEntry.ExpiresAtTicks);
                 Cache.StoreTyped(key, typedState);
+                NoteChangeBeside(over, key, deltaBytes, mode, expiresAtTicks);
             }
         }
         else
@@ -616,6 +620,7 @@ internal sealed partial class BPlusLeafGrain
             {
                 var buffer = _crdtSerializeBuffer ??= new System.Buffers.ArrayBufferWriter<byte>();
                 var serializeInto = shape.SerializeStateInto!;
+                var over = OpenBatchesOver(key, postMergeEntry.Timestamp, postMergeEntry.OriginClusterId);
 
                 if (_maintainProjectionDigest)
                 {
@@ -662,6 +667,7 @@ internal sealed partial class BPlusLeafGrain
                 // delivery cursor and replication ship path observe the apply.
                 BumpDeliverySequenceFor(key);
                 Cache.StoreTyped(key, typedState);
+                NoteChangeBeside(over, key, deltaBytes, mode, expiresAtTicks);
             }
         }
 

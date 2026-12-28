@@ -100,7 +100,7 @@ public partial class BPlusLeafGrainTests
         internal LatticeMergeMode? MergeMode { get; init; }
 
         /// <summary>The id of the leaf's cluster, which the log writes into its own records. Empty as in a single cluster.</summary>
-        internal string ClusterId { get; init; } = string.Empty;
+        internal string ClusterId { get; set; } = string.Empty;
 
         /// <summary>When set, the shard all keys are routed to. Without a map a leaf reads only its own shard's records of a key.</summary>
         internal int? RoutedTo { get; set; }

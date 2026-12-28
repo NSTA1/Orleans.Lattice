@@ -984,15 +984,15 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
-    /// A counter is changed between the prepare and the commit of a batch that deletes it. The delete then leaves the key alone,
-    /// with all that is in it. The older change came from a batch too, and stays when the leaf opens.
+    /// A counter is changed between the prepare and the commit of a batch that deletes it. That change stays and the older one, of a batch too,
+    /// is gone. Where the cluster replicates, the delete leaves the key alone with all that is in it. An opening finds the same.
     /// </summary>
     [Test]
-    public async Task What_a_batchs_delete_left_alone_is_whole_after_an_opening(
-        [Values("before the delete", "after the change")] string olderEnds, [Values] bool logsEnds, [Values(0, 1)] int readLast,
+    public async Task What_a_batchs_delete_leaves_of_a_counter_that_is_changed_beside_it_is_there_after_an_opening(
+        [Values] bool replicates, [Values("before the delete", "after the change")] string olderEnds, [Values] bool logsEnds, [Values(0, 1)] int readLast,
         [Values("opens from the log", "opens from a snapshot", "is rebuilt", "is in a snapshot of the shard")] string how)
     {
-        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true, ClusterId = replicates ? "east" : string.Empty };
         await it.OpenAsync();
         LeafBaselineFreeze? frozen = null;
         if (how.EndsWith("shard"))
@@ -1004,6 +1004,7 @@ public partial class BPlusLeafGrainTests
         }
 
         var (a, b) = (Guid.NewGuid(), Guid.NewGuid());
+        var left = replicates ? 9 : 8;
         using (LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter))
             await it.PrepareAsync(a, 1);
         if (olderEnds.StartsWith("before"))
@@ -1014,18 +1015,18 @@ public partial class BPlusLeafGrainTests
             await EndAsync(a);
         await EndAsync(b);
         await it.PadAsync();
-        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(9), "the open leaf");
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(left), "the open leaf");
 
         if (frozen is not null)
         {
             var rows = await it.Leaf.Grain.FoldTailOntoFrozenAsync(frozen, [.. it.Leaf.Wal.Select(static wal => wal.NewestOffset + 1)], CancellationToken.None);
-            Assert.That(it.Decode(rows.Single(row => row.Key == it.Key).Value.Value!), Is.EqualTo(9));
+            Assert.That(it.Decode(rows.Single(row => row.Key == it.Key).Value.Value!), Is.EqualTo(left));
             return;
         }
 
         if (how == "is rebuilt")
             await RebuildAsync(it);
-        Assert.That(how == "is rebuilt" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(9));
+        Assert.That(how == "is rebuilt" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(left));
 
         async Task EndAsync(Guid batch)
         {

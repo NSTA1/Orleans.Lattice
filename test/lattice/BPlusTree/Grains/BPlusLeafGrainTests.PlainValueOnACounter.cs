@@ -240,7 +240,8 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>
     /// One batch changes the key and another writes it plain, and the change was prepared first (issue #7175). The plain value
-    /// replaces what has ended before it. A change that is made after its prepare stands, as beside any batch.
+    /// replaces what has ended before it. A change that is made after its prepare is added to it (issue #7182), but where the tree declares
+    /// its kind the row stays as it is.
     /// </summary>
     [Test]
     public async Task Two_batches_on_a_counter_count_in_the_order_of_their_ends(
@@ -254,9 +255,9 @@ public partial class BPlusLeafGrainTests
         await it.CommitAsync(order == "value first" ? change : value);
         await it.PadAsync();
 
-        var want = order switch { "change first" => 4, "value first" => 5, _ => 9 };
+        var want = order switch { "change first" => 4, "value first" => 5, _ => undeclared ? 12 : 9 };
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(want));
-        Assert.That(it.Leaf.Writer!.Appended.Count(static record => record.IsRowLeftByCommit && record.JoinedAs is null), Is.EqualTo(order == "change first" ? 1 : 0),
+        Assert.That(it.Leaf.Writer!.Appended.Count(static record => record.IsRowLeftByCommit && record.JoinedAs is null), Is.EqualTo(order == "change first" || want == 12 ? 1 : 0),
             "for this cluster's leaves only: the feed has the value from the prepare");
         Assert.That(await FoldFromStartAsync(it), Is.EqualTo(want), "folded from the start");
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(want));
