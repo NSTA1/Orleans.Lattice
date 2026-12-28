@@ -11,7 +11,7 @@ public partial class BPlusLeafGrainTests
 {
     private static IEnumerable<TestCaseData> EndsInAGap() =>
         from second in new[] { "a plain value", "a delete" }
-        from late in new[] { "V" }
+        from late in new[] { "A", "V", "AV" }
         from end in new[] { "lands", "lands and is told again", "fails" }
         from steps in new[] { "aAbBvV", "aAsvV", "aAsvV, all in one log", "aAvVwW" }
         where steps == "aAbBvV" || end == "lands" || (end != "fails" && steps == "aAvVwW")

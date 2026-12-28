@@ -67,6 +67,7 @@ internal sealed partial class BPlusLeafGrain
         _commitsRead = null;
         _changesBeside = null;
         _endsOfPlainValues = null;
+        _valuesAboveGap = null;
         _rowsToTell = null;
         _pendingTxBatches = null;
         _pendingTxOffsets = null;

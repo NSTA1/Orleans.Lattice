@@ -6514,7 +6514,12 @@ internal sealed partial class BPlusLeafGrain
         // as before.
         if (!isReadOn)
         {
-            await SelfTerminaliseResolvedPreparesAsync(cancellationToken);
+            var owesLog = OwesReadAboveGap(perPartitionMaxScanned);
+            if (!owesLog)
+                ForgetValuesWithEnds();
+            await SelfTerminaliseResolvedPreparesAsync(cancellationToken, owesLog);
+            if (!owesLog)
+                _valuesAboveGap = null;
             await SettleBeforeDecidedDeletesElsewhereAsync();
         }
 
