@@ -829,6 +829,81 @@ public partial class BPlusLeafGrainTests
         }
     }
 
+    /// <summary>
+    /// A tree is replicated as plain values, and batches put counter changes into it (issue #7094). Another cluster removes the key, or writes it
+    /// plain. What had ended here before is gone, also when the leaf opens. A batch that is still open then is not.
+    /// </summary>
+    [Test]
+    public async Task What_another_cluster_removes_does_not_come_back_with_an_opening(
+        [Values("a delete", "a range delete", "a plain write")] string by, [Values] bool changeIsTheirs, [Values("a batch had ended", "a batch is open", "both", "a batch had ended, and a change follows")] string story, [Values] bool isLate, [Values(0, 1)] int readLast,
+        [Values("open", "opens from the log", "opens from a snapshot that claims less", "opens from a snapshot", "is rebuilt", "online snapshot", "is folded")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true, ClusterId = "west" };
+        await it.OpenAsync();
+        var (ended, open, later) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        if (story != "a batch is open")
+        {
+            await StageAsync(ended, 1);
+            await it.CommitAsync(ended);
+        }
+
+        if (story is "a batch is open" or "both")
+            await StageAsync(open, 2);
+        // A late one was made before the change had got its stamp here, and leaves the row alone.
+        if (!isLate)
+            stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        var removal = by == "a plain write" ? LwwValue<byte[]>.Create(GCounterState(("r8", 8)), stamp) : LwwValue<byte[]>.Tombstone(stamp);
+        Dictionary<string, LwwValue<byte[]>> rows = new() { [it.Key] = removal with { OriginClusterId = "east" } };
+        if (by == "a range delete")
+            rows[it.Neighbour] = rows[it.Key];
+        await it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: false);
+        if (story is "a batch is open" or "both")
+            await it.CommitAsync(open);
+        if (story.EndsWith("follows"))
+        {
+            await StageAsync(later, 4);
+            await it.CommitAsync(later);
+        }
+
+        await it.PadAsync();
+        var expected = (isLate && story != "a batch is open" ? 1 : by == "a plain write" ? 8 : 0) + (story is "a batch is open" or "both" ? 2 : 0) + (story.EndsWith("follows") ? 4 : 0);
+        Assert.That(await it.ReadAsync(it.Key) ?? 0, Is.EqualTo(expected), "the open leaf");
+        if (how == "is rebuilt")
+            await RebuildAsync(it);
+        var now = how switch
+        {
+            "open" or "is rebuilt" => await it.ReadAsync(it.Key),
+            "is folded" => await FoldFromStartAsync(it),
+            _ => await ReadAfterAsync(it, how, it.Key),
+        };
+        Assert.That(now ?? 0, Is.EqualTo(expected));
+
+        async Task StageAsync(Guid batch, int amount)
+        {
+            using var origin = LatticeOriginContext.With(changeIsTheirs ? "east" : null);
+            await StageOnAsync(it.Leaf.Grain, batch, amount, it.Key);
+        }
+    }
+
+    /// <summary>A silo of an older build has logged the other cluster's removal, and does not say what had ended before. The change comes back then, as it did.</summary>
+    [Test]
+    public async Task What_another_cluster_removes_is_read_as_before_from_an_older_log([Values] bool isDelete)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true, ClusterId = "west" };
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        await StageOnAsync(it.Leaf.Grain, batch, 1, it.Key);
+        await it.CommitAsync(batch);
+        var stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        var removal = isDelete ? LwwValue<byte[]>.Tombstone(stamp) : LwwValue<byte[]>.Create(GCounterState(("r8", 8)), stamp);
+        await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = removal with { OriginClusterId = "east" } }, isCrossShardMigration: false);
+        Assert.That(it.Leaf.Wal[1].Records.Count(static record => record is { IsMerge: true, DeleteScope: not null }), Is.EqualTo(1), "precondition: the record says it now");
+        it.Leaf.Wal[1].Rewrite(static record => record with { DeleteScope = null });
+        await it.PadAsync();
+        Assert.That(await ReadAfterAsync(it, "opens from the log", it.Key), Is.EqualTo(isDelete ? 1 : 9));
+    }
+
     private static IEnumerable<(string, string, int?)> OrdersInTwoClusters()
     {
         // The change is older. Where it is made it comes first, and where the key is deleted it can come at any time before the delete has ended.

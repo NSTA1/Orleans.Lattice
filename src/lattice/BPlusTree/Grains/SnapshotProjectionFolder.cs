@@ -422,7 +422,7 @@ internal sealed class SnapshotProjectionFolder(
                 }
                 else if (mutation is not { IsTombstone: false, JoinedAs: null } || mutation.DeleteScope?.Covers(mutation, mutation.Key) != false)
                 {
-                    if (mutation is { IsMerge: false, IsTombstone: false, JoinedAs: null })
+                    if (BPlusLeafGrain.IsPlainWrite(mutation))
                         CancelChangesReplacedBy(mutation);
                     StorePlainValue(mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone));
                 }

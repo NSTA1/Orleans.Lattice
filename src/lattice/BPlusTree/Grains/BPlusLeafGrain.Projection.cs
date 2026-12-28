@@ -1582,7 +1582,7 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
-        if (mutation is { IsMerge: false, IsTombstone: false, JoinedAs: null })
+        if (IsPlainWrite(mutation))
         {
             // It had an older stamp than the counter's row and changed nothing.
             if (mutation.DeleteScope?.Covers(mutation, mutation.Key) == false)
@@ -1654,6 +1654,13 @@ internal sealed partial class BPlusLeafGrain
         // what the terminal settled.
         NoteBackstopRead(mutation);
     }
+
+    /// <summary>
+    /// Whether the record is a plain write, which replaces what the key held as a counter, set or map. One of another cluster is logged as a copy
+    /// is, and says which batches were open. Without that the leaf does not know what a copy stands for.
+    /// </summary>
+    internal static bool IsPlainWrite(in LatticeMutation mutation) =>
+        mutation is { IsTombstone: false, JoinedAs: null } && (!mutation.IsMerge || mutation.DeleteScope is not null);
 
     private void NoteBackstopRead(in LatticeMutation mutation)
     {
