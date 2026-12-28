@@ -1597,7 +1597,7 @@ internal sealed partial class BPlusLeafGrain
     /// <see cref="MayLoseUnansweredValueAsync"/>.
     /// </para>
     /// </summary>
-    private async Task SelfTerminaliseResolvedPreparesAsync(CancellationToken cancellationToken, bool owesLog = false)
+    private async Task SelfTerminaliseResolvedPreparesAsync(CancellationToken cancellationToken)
     {
         if (_pendingTx is null || _pendingTx.Count == 0)
             return;
@@ -1605,8 +1605,6 @@ internal sealed partial class BPlusLeafGrain
         // Snapshot the resident txids first: ApplyTxCommit / ApplyTxAbort mutate
         // _pendingTx, so iterating its live key collection would throw.
         var residentTxids = new List<Guid>(_pendingTx.Keys);
-        if (owesLog)
-            residentTxids = [.. residentTxids.OrderBy(HoldsChanges)];
 
         foreach (var txid in residentTxids)
         {
@@ -1659,12 +1657,7 @@ internal sealed partial class BPlusLeafGrain
             NoteReplayBarrierProgress();
             switch (decision)
             {
-                case TxStatus.Committed when owesLog && IsReplacedAboveGap(txid):
-                    // Its end is still being logged, or is logged later. The registry does not say whether before the value's.
-                    break;
                 case TxStatus.Committed:
-                    CancelChangesBelowValuesAboveGap(txid, default);
-                    NoteValuesAboveGap(txid, EndNotRead);
                     await ApplyAheadOfItsEndAsync(txid, asReplay: true);
                     break;
                 case TxStatus.Aborted:
@@ -2662,13 +2655,7 @@ internal sealed partial class BPlusLeafGrain
             return;
         _changesAheadOfTheirEnd?.Remove(transactionId);
         if (committed)
-        {
-            if (IsReplacedAboveGap(transactionId))
-                await ReadOwedBeforeDecidingAsync();
             await AwaitDeletesUnderCommitAsync(transactionId, committedValues);
-            NoteValuesAboveGap(transactionId, EndNotRead);
-        }
-
         var changes = committed ? DeliveredChanges.OfThisCall() : default;
         if (BringsChangeItHasNotStaged(transactionId, committedValues, changes))
             await EnsureTerminalWitnessHydratedAsync();

@@ -133,15 +133,6 @@ found by a stress run of the whole cluster, since the first version of the modul
   `BPlusLeafGrainTests.A_batch_whose_prepare_only_the_second_pass_reads_counts` and
   `BPlusLeafGrainTests.An_opening_that_ends_between_its_passes_forgets_no_end`.
   Production symbols: `BPlusLeafGrain.ReplayWalSinceCheckpointCoreAsync`, `BPlusLeafGrain.SelfTerminaliseResolvedPreparesAsync`.
-- **An end that is still being logged when the leaf opens.** The log of the model has no open append. In the code the leaf reads what stands
-  above one, and the late end after that, so the place in the log no longer tells the order (#7199). A change stays open if a plain value has
-  landed that was prepared after it. The time of the ends tells once both are read. If the append is given up, the order of the prepares does.
-  Until then a read shows the change on top of the value.
-  Not covered: a delete whose end is the late one, under the plain value of a second batch. A change that was prepared before the delete, and
-  ended after that value, comes back on top of the value.
-  Pinned by `BPlusLeafGrainTests.An_end_that_lands_after_the_opening_gets_its_place_in_every_order_of_three_batches`.
-  Production symbols: `BPlusLeafGrain.IsReplacedAboveGap`, `BPlusLeafGrain.NoteValuesAboveGap`, `BPlusLeafGrain.PlaceAmongValuesAboveGap`,
-  `BPlusLeafGrain.SelfTerminaliseResolvedPreparesAsync`, `BPlusLeafGrain.CancelChangesBeforeDecidedDeletesAsync`.
 - **Batches of other shards.** Their stamps say nothing about this leaf's own deletes.
   Production symbols: `BPlusLeafGrain.IsBeforeBatchDelete`.
 - **Batches of two clusters.** The stamps of the prepares decide for them too, but the clocks can differ. A change that names the
