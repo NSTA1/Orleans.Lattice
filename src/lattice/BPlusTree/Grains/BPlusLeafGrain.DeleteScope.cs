@@ -56,9 +56,33 @@ internal sealed partial class BPlusLeafGrain
             return null;
         }
 
+        private Dictionary<string, LwwValue<byte[]>>? _deletedMeanwhile;
+
+        /// <summary>
+        /// Another batch has ended whose delete of the key is in the row now. A change that got its stamp before that is gone with it, as one that the
+        /// leaf holds. An opening finds both prepares before the ends, and would remove it.
+        /// </summary>
+        internal void NoteDeletedMeanwhile(string deleted, in LwwValue<byte[]> delete)
+        {
+            if (Has(deleted) && !(_deletedMeanwhile?.TryGetValue(deleted, out var known) == true && known.Timestamp >= delete.Timestamp))
+                (_deletedMeanwhile ??= new(StringComparer.Ordinal))[deleted] = delete;
+        }
+
         public void Dispose()
         {
-            if (leaf._preparesBeingLogged?.Remove(this) == true && leaf._changesBeside is { Count: > 0 } kept)
+            if (leaf._preparesBeingLogged?.Remove(this) != true)
+                return;
+            if (_deletedMeanwhile is { } gone)
+            {
+                foreach (var (deleted, delete) in gone)
+                {
+                    if (leaf.IsCrdtChange(batch, deleted) && leaf._pendingTx?.GetValueOrDefault(batch)?.TryGetValue(deleted, out var change) == true
+                        && leaf.IsBeforeBatchDelete(batch, deleted, change, delete))
+                        leaf.CancelChange(batch, deleted, byABatch: true);
+                }
+            }
+
+            if (leaf._changesBeside is { Count: > 0 } kept)
             {
                 // One that was not logged, or whose answer was lost, is made again with a newer stamp, and begins anew.
                 foreach (var prepared in Keys)

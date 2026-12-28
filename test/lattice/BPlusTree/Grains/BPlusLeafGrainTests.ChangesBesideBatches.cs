@@ -877,6 +877,80 @@ public partial class BPlusLeafGrainTests
         Assert.That((how is "open" or "is rebuilt" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key)) ?? 0, Is.EqualTo(expected), how);
     }
 
+    /// <summary>
+    /// A batch's delete is prepared and ends while an older change is still being logged. The change is gone with what was there, as if the leaf had held
+    /// its prepare by then, and it does not disappear only when the leaf opens again.
+    /// </summary>
+    [Test]
+    public async Task A_change_that_is_still_being_logged_when_a_later_batchs_delete_ends_is_deleted_too(
+        [Values] bool hasLanded, [Values] bool inOneCall, [Values] bool hadAmount, [Values("nothing", "a write", "is prepared again", "is prepared again beside the first")] string after,
+        [Values] bool isReplicated, [Values("open", "opens from the log", "opens from a snapshot", "is rebuilt")] string how)
+    {
+        var it = isReplicated ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true, ClusterId = "east" }
+            : new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        await it.OpenAsync();
+        if (hadAmount)
+            await it.WriteAsync(it.Key, OldAmount);
+        var (change, deletes) = (Guid.NewGuid(), Guid.NewGuid());
+        var held = new TaskCompletionSource();
+        (it.Leaf.Writer!.HoldReplies, it.Leaf.Writer.HoldAppends) = (hasLanded ? held : null, hasLanded ? null : held);
+        var logging = StageChangeAsync();
+        (it.Leaf.Writer.HoldReplies, it.Leaf.Writer.HoldAppends) = (null, null);
+        Assert.That(logging.IsCompleted, Is.False, "precondition: the change is being logged");
+        await StageDeleteAsync(it, deletes, it.Key);
+        await it.CommitAsync(deletes);
+        int? expected = null;
+        if (after == "a write")
+        {
+            await it.WriteAsync(it.Key, BesideAmount);
+            expected = BesideAmount;
+        }
+
+        if (after == "is prepared again")
+        {
+            held.SetException(new TimeoutException("no answer"));
+            await Assert.ThatAsync(async () => await logging, Throws.InstanceOf<TimeoutException>());
+            await StageChangeAsync();
+            expected = 2;
+        }
+        else if (after == "is prepared again beside the first")
+        {
+            await StageChangeAsync();
+            expected = 2;
+            held.SetResult();
+            await logging;
+        }
+        else
+        {
+            held.SetResult();
+            await logging;
+        }
+
+        await it.CommitAsync(change);
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "at once");
+        await it.PadAsync();
+        if (how == "is rebuilt")
+            await RebuildAsync(it);
+        Assert.That(how is "open" or "is rebuilt" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected), how);
+
+        async Task StageChangeAsync()
+        {
+            if (!inOneCall)
+            {
+                await StageOnAsync(it.Leaf.Grain, change, 2, it.Key);
+                return;
+            }
+
+            string[] keys = [it.Key, DeferredWorkKey(1, 41)];
+            using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
+            LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
+            using var changes = LatticeAtomicBatchContext.With((2, 0), null, keys.ToDictionary(static key => key, static _ => GCounterDeltaBytes("r2", 2)), null);
+            using var kinds = LatticeStagedKindContext.With(keys.ToDictionary(static key => key, static _ => LatticeMergeMode.GCounter));
+            await PrepareAsync(it.Leaf.Grain, change, GCounterState(("r2", 2)), keys);
+        }
+    }
+
     /// <summary>The list of changes has an end. After that the row is left alone, and nothing is lost.</summary>
     [Test]
     public async Task More_changes_beside_a_batch_than_are_kept_are_not_lost([Values(-1, 0, 1)] int over)

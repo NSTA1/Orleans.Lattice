@@ -301,6 +301,12 @@ internal sealed partial class BPlusLeafGrain
     private void DeleteWhatCameBefore(string key, LwwValue<byte[]> delete, bool isOtherShards, ChangesBeside? beside = null)
     {
         CancelChanges(key, onlyOfOtherShards: isOtherShards, (batch, change) => IsBeforeBatchDelete(batch, key, change, delete), byABatch: true);
+        if (!isOtherShards && _preparesBeingLogged is { Count: > 0 } logged)
+        {
+            foreach (var prepare in logged)
+                prepare.NoteDeletedMeanwhile(key, delete);
+        }
+
         SettleBatchesOpenElsewhereBefore(key, delete);
         if ((beside is null && !HoldsOnlyWhatIsBelow(key, delete.Timestamp)) || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || row.Timestamp < delete.Timestamp)
             return;
