@@ -257,7 +257,11 @@ with the new leaf's birth.
   value in first (#7172). A plain write says which batches with a change of its key were open (`WalRecord.DeleteScope`), as
   a delete does (#7173). A batch's plain value goes above a row that holds only what was prepared before it, and that row is
   logged once more. Not where the cluster replicates, since the other clusters could not do the same. A change asks first
-  whether a batch that writes its key is confirmed, and applies its end then (#7175). A log written before does not name the values: there the fault of #7172 stays. Pinned by
+  whether a batch that writes its key is confirmed, and applies its end then (#7175). A log written before does not name the
+  values: there the fault of #7172 stays. An open leaf that reads its log again can hold the prepare of an ended batch as open
+  while a plain value lands. It asks once more at that batch's end whether the row has gone past the change (#7044), the plain
+  write does not name such a batch as open, and a snapshot taken meanwhile keeps the note that the change is settled. Pinned by
+  `BPlusLeafGrainTests.An_old_change_is_not_added_to_what_lands_while_the_leaf_reads_its_log_again`,
   `BPlusLeafGrainTests.A_plain_value_replaces_what_came_before_it_and_keeps_what_came_after`,
   `BPlusLeafGrainTests.A_batchs_change_that_is_being_logged_at_a_plain_write_counts`,
   `BPlusLeafGrainTests.An_increase_that_a_plain_write_overtakes_came_before_it`,
@@ -266,7 +270,7 @@ with the new leaf's birth.
   Production symbols: `BPlusLeafGrain.HasReplacedWhatIsOlder`, `BPlusLeafGrain.NotePlainValueUnder`,
   `BPlusLeafGrain.TakeBatchValueItWasMadeOn`, `BPlusLeafGrain.ScopeOfPlainWrite`, `BPlusLeafGrain.CancelChangesReplacedBy`,
   `BPlusLeafGrain.CancelChangesBelowLandedValues`, `BPlusLeafGrain.StoreAboveWhatCameBefore`, `BPlusLeafGrain.OpenValuesOf`,
-  `WalRecord.DeleteScope`.
+  `BPlusLeafGrain.DropSettledChangesReplacedSince`, `WalRecord.DeleteScope`.
 - **A write ends within two minutes.** The model forgets a delete only when no older write is under
   way. Production forgets it after two minutes, well past the time an append may take.
   Production symbols: `BPlusLeafGrain.RememberDelete`.

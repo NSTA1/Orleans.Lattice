@@ -151,6 +151,34 @@ internal sealed partial class BPlusLeafGrain
         || (row.Timestamp > heldAt && HasReplacedWhatIsOlder(key, row));
 
     /// <summary>
+    /// Whether this open leaf has settled the batch's change of <paramref name="key"/> already and has only read its prepare again. One
+    /// that was removed before the batch ended is not meant: the batch can have prepared it anew since.
+    /// </summary>
+    private bool IsSettledChangeReadAgain(Guid batch, string key, out HybridLogicalClock heldAt)
+    {
+        heldAt = _settledChanges?.TryGetValue((batch, key), out var settled) == true ? settled.HeldAt : default;
+        return heldAt != default;
+    }
+
+    /// <summary>
+    /// An open leaf reads its log again beside live writes. It can have read a prepare while the row still held the change, and
+    /// a plain value or a delete has replaced that before the batch's end is read. The change is not to be added once more then.
+    /// </summary>
+    private void DropSettledChangesReplacedSince(Guid batch)
+    {
+        if (_settledChanges is null || _pendingTxDeltas?.TryGetValue(batch, out var changes) != true || _pendingTx?.TryGetValue(batch, out var prepared) != true)
+            return;
+        foreach (var key in changes!.Keys)
+        {
+            if (!IsSettledChangeReadAgain(batch, key, out var heldAt) || !WasRemovedSince(key, heldAt))
+                continue;
+            CancelChange(batch, key);
+            prepared!.Remove(key);
+            _batchesByKey.Remove([key], batch);
+        }
+    }
+
+    /// <summary>
     /// A prepare that <see cref="IsSettledChange"/> was read, and is passed over. The next snapshot may not claim it either. One that was
     /// in a copied row is not named: that is told by where it stands, and another leaf may still bring what it has of the batch.
     /// </summary>
@@ -165,7 +193,8 @@ internal sealed partial class BPlusLeafGrain
     {
         foreach (var ((batch, key), (offset, _)) in _settledChanges ?? [])
         {
-            if (offset <= claims[PartitionOfKey(key, claims.Length)])
+            // One that a pass over the log holds as open again is not over, although the snapshot claims it.
+            if (offset <= claims[PartitionOfKey(key, claims.Length)] && !IsCrdtChange(batch, key))
                 _settledChanges!.Remove((batch, key));
         }
 

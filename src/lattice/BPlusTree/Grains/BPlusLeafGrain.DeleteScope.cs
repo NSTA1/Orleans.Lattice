@@ -88,7 +88,7 @@ internal sealed partial class BPlusLeafGrain
         {
             foreach (var batch in batches)
             {
-                if (IsCrdtChange(batch, key))
+                if (IsCrdtChange(batch, key) && !IsSettledChangeReadAgain(batch, key, out _))
                     return true;
             }
         }
@@ -190,7 +190,7 @@ internal sealed partial class BPlusLeafGrain
         HashSet<Guid>? batches = null;
         foreach (var (batch, _) in _pendingTx ?? [])
         {
-            if (_pendingTxDeltas?.GetValueOrDefault(batch)?.Keys.Any(keys.Contains) == true)
+            if (_pendingTxDeltas?.GetValueOrDefault(batch)?.Keys.Any(key => keys.Contains(key) && !IsSettledChangeReadAgain(batch, key, out _)) == true)
                 (batches ??= []).Add(batch);
         }
 

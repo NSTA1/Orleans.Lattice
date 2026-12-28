@@ -684,6 +684,7 @@ internal sealed partial class BPlusLeafGrain
 
         CancelChangesBelowLandedDeletes(transactionId);
         CancelChangesBelowLandedValues(transactionId);
+        DropSettledChangesReplacedSince(transactionId);
 
         // Fast-path: leaf never saw a prepared mutation. Record the
         // terminal so a late-arriving prepared mutation under the same
