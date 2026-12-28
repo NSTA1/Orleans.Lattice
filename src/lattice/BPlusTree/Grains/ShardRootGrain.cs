@@ -960,11 +960,13 @@ internal sealed partial class ShardRootGrain(
         var retryDeadline = DateTime.UtcNow + LeafRetirementRetryDeadline;
         var retiredAttempts = 0;
         WalFenceSeamRetry? fenceRetry = null;
+        var progress = new WriteProgress();
         for (int attempt = 0; ; attempt++)
         {
             try
             {
                 var splitResult = await TraverseForWriteAsync(key, value, routing);
+                progress.Applied();
 
                 // If the root node split, we need to create a new internal root.
                 while (splitResult is not null)
@@ -980,6 +982,7 @@ internal sealed partial class ShardRootGrain(
             }
             catch (WalRoutingGenerationStaleException routingStale)
             {
+                progress.Failed(routingStale);
                 // Epic #5605, member 2: a hand-off close re-claimed the routing generation
                 // this write was admitted under. Re-run the phase check, which re-routes a
                 // moved slot, and re-admit under the current generation (section 5).
@@ -990,14 +993,20 @@ internal sealed partial class ShardRootGrain(
             }
             catch (LeafRetiredException fenceStale) when (fenceStale.ActivationSuperseded)
             {
+                progress.Failed(fenceStale);
                 // Epic #5605: the leaf activation was superseded. Retry the whole step,
                 // re-resolving the route, until the operation's deadline; the ordinary
                 // attempt budget is not consumed.
                 fenceRetry = await WalFenceSeamRetry.NextAsync(fenceRetry, WalFenceSeamRetry.CallerShardRoot, TreeId);
                 attempt--;
             }
+            catch (LatticeSaturatedException refused) when (progress.HasBegun && !ShouldRetryLeafDispatch(refused, attempt, retryDeadline))
+            {
+                throw progress.Tell(refused);
+            }
             catch (Exception ex) when (ShouldRetryLeafDispatch(ex, attempt, retryDeadline))
             {
+                progress.Failed(ex);
                 if (await BackOffIfLeafRetiredAsync(ex, retiredAttempts, retryDeadline)) { attempt--; retiredAttempts++; }
 
                 // The failed grain will be deactivated by Orleans. On retry, a fresh
@@ -1021,11 +1030,13 @@ internal sealed partial class ShardRootGrain(
         var retryDeadline = DateTime.UtcNow + LeafRetirementRetryDeadline;
         var retiredAttempts = 0;
         WalFenceSeamRetry? fenceRetry = null;
+        var progress = new WriteProgress();
         for (int attempt = 0; ; attempt++)
         {
             try
             {
                 var splitResult = await TraverseForWriteWithExpiryAsync(key, value, expiresAtTicks, routing);
+                progress.Applied();
 
                 while (splitResult is not null)
                 {
@@ -1042,6 +1053,7 @@ internal sealed partial class ShardRootGrain(
             }
             catch (WalRoutingGenerationStaleException routingStale)
             {
+                progress.Failed(routingStale);
                 // Epic #5605, member 2: a hand-off close re-claimed the routing generation
                 // this write was admitted under. Re-run the phase check, which re-routes a
                 // moved slot, and re-admit under the current generation (section 5).
@@ -1052,14 +1064,20 @@ internal sealed partial class ShardRootGrain(
             }
             catch (LeafRetiredException fenceStale) when (fenceStale.ActivationSuperseded)
             {
+                progress.Failed(fenceStale);
                 // Epic #5605: the leaf activation was superseded. Retry the whole step,
                 // re-resolving the route, until the operation's deadline; the ordinary
                 // attempt budget is not consumed.
                 fenceRetry = await WalFenceSeamRetry.NextAsync(fenceRetry, WalFenceSeamRetry.CallerShardRoot, TreeId);
                 attempt--;
             }
+            catch (LatticeSaturatedException refused) when (progress.HasBegun && !ShouldRetryLeafDispatch(refused, attempt, retryDeadline))
+            {
+                throw progress.Tell(refused);
+            }
             catch (Exception ex) when (ShouldRetryLeafDispatch(ex, attempt, retryDeadline))
             {
+                progress.Failed(ex);
                 if (await BackOffIfLeafRetiredAsync(ex, retiredAttempts, retryDeadline)) { attempt--; retiredAttempts++; }
 
             }
@@ -1080,6 +1098,7 @@ internal sealed partial class ShardRootGrain(
         var retryDeadline = DateTime.UtcNow + LeafRetirementRetryDeadline;
         var retiredAttempts = 0;
         WalFenceSeamRetry? fenceRetry = null;
+        var progress = new WriteProgress();
         for (int attempt = 0; ; attempt++)
         {
             try
@@ -1089,6 +1108,7 @@ internal sealed partial class ShardRootGrain(
                 // destination could write the caller's value there while this
                 // copy kept its existing one.
                 var result = await TraverseForGetOrSetAsync(key, value, routing);
+                progress.Applied();
 
                 // Propagate any split, whether or not a write occurred.
                 var splitResult = result.Split;
@@ -1111,6 +1131,7 @@ internal sealed partial class ShardRootGrain(
             }
             catch (WalRoutingGenerationStaleException routingStale)
             {
+                progress.Failed(routingStale);
                 // Epic #5605, member 2: a hand-off close re-claimed the routing generation
                 // this write was admitted under. Re-run the phase check, which re-routes a
                 // moved slot, and re-admit under the current generation (section 5).
@@ -1121,14 +1142,20 @@ internal sealed partial class ShardRootGrain(
             }
             catch (LeafRetiredException fenceStale) when (fenceStale.ActivationSuperseded)
             {
+                progress.Failed(fenceStale);
                 // Epic #5605: the leaf activation was superseded. Retry the whole step,
                 // re-resolving the route, until the operation's deadline; the ordinary
                 // attempt budget is not consumed.
                 fenceRetry = await WalFenceSeamRetry.NextAsync(fenceRetry, WalFenceSeamRetry.CallerShardRoot, TreeId);
                 attempt--;
             }
+            catch (LatticeSaturatedException refused) when (progress.HasBegun && !ShouldRetryLeafDispatch(refused, attempt, retryDeadline))
+            {
+                throw progress.Tell(refused);
+            }
             catch (Exception ex) when (ShouldRetryLeafDispatch(ex, attempt, retryDeadline))
             {
+                progress.Failed(ex);
                 if (await BackOffIfLeafRetiredAsync(ex, retiredAttempts, retryDeadline)) { attempt--; retiredAttempts++; }
 
                 // The failed grain will be deactivated by Orleans. On retry, a fresh
@@ -1152,6 +1179,7 @@ internal sealed partial class ShardRootGrain(
         var retryDeadline = DateTime.UtcNow + LeafRetirementRetryDeadline;
         var retiredAttempts = 0;
         WalFenceSeamRetry? fenceRetry = null;
+        var progress = new WriteProgress();
         for (int attempt = 0; ; attempt++)
         {
             try
@@ -1165,6 +1193,7 @@ internal sealed partial class ShardRootGrain(
                 // forward once the local CAS has succeeded so a rejected CAS does
                 // not leak a phantom value onto the destination.
                 var result = await TraverseForSetIfVersionAsync(key, value, expectedVersion, routing);
+                progress.Applied();
 
                 // Propagate any split, whether or not a write occurred.
                 var splitResult = result.Split;
@@ -1186,6 +1215,7 @@ internal sealed partial class ShardRootGrain(
             }
             catch (WalRoutingGenerationStaleException routingStale)
             {
+                progress.Failed(routingStale);
                 // Epic #5605, member 2: a hand-off close re-claimed the routing generation
                 // this write was admitted under. Re-run the phase check, which re-routes a
                 // moved slot, and re-admit under the current generation (section 5).
@@ -1196,14 +1226,20 @@ internal sealed partial class ShardRootGrain(
             }
             catch (LeafRetiredException fenceStale) when (fenceStale.ActivationSuperseded)
             {
+                progress.Failed(fenceStale);
                 // Epic #5605: the leaf activation was superseded. Retry the whole step,
                 // re-resolving the route, until the operation's deadline; the ordinary
                 // attempt budget is not consumed.
                 fenceRetry = await WalFenceSeamRetry.NextAsync(fenceRetry, WalFenceSeamRetry.CallerShardRoot, TreeId);
                 attempt--;
             }
+            catch (LatticeSaturatedException refused) when (progress.HasBegun && !ShouldRetryLeafDispatch(refused, attempt, retryDeadline))
+            {
+                throw progress.Tell(refused);
+            }
             catch (Exception ex) when (ShouldRetryLeafDispatch(ex, attempt, retryDeadline))
             {
+                progress.Failed(ex);
                 if (await BackOffIfLeafRetiredAsync(ex, retiredAttempts, retryDeadline)) { attempt--; retiredAttempts++; }
 
             }
@@ -1228,11 +1264,13 @@ internal sealed partial class ShardRootGrain(
         var retryDeadline = DateTime.UtcNow + LeafRetirementRetryDeadline;
         var retiredAttempts = 0;
         WalFenceSeamRetry? fenceRetry = null;
+        var progress = new WriteProgress();
         for (int attempt = 0; ; attempt++)
         {
             try
             {
                 var result = await TraverseForCrdtApplyAsync(key, mode, deltaBytes, expiresAtTicks, routing);
+                progress.Applied();
 
                 var splitResult = result.Split;
                 while (splitResult is not null)
@@ -1250,6 +1288,7 @@ internal sealed partial class ShardRootGrain(
             }
             catch (WalRoutingGenerationStaleException routingStale)
             {
+                progress.Failed(routingStale);
                 // Epic #5605, member 2: a hand-off close re-claimed the routing generation
                 // this write was admitted under. Re-run the phase check, which re-routes a
                 // moved slot, and re-admit under the current generation (section 5).
@@ -1260,14 +1299,20 @@ internal sealed partial class ShardRootGrain(
             }
             catch (LeafRetiredException fenceStale) when (fenceStale.ActivationSuperseded)
             {
+                progress.Failed(fenceStale);
                 // Epic #5605: the leaf activation was superseded. Retry the whole step,
                 // re-resolving the route, until the operation's deadline; the ordinary
                 // attempt budget is not consumed.
                 fenceRetry = await WalFenceSeamRetry.NextAsync(fenceRetry, WalFenceSeamRetry.CallerShardRoot, TreeId);
                 attempt--;
             }
+            catch (LatticeSaturatedException refused) when (progress.HasBegun && !ShouldRetryLeafDispatch(refused, attempt, retryDeadline))
+            {
+                throw progress.Tell(refused);
+            }
             catch (Exception ex) when (ShouldRetryLeafDispatch(ex, attempt, retryDeadline))
             {
+                progress.Failed(ex);
                 if (await BackOffIfLeafRetiredAsync(ex, retiredAttempts, retryDeadline)) { attempt--; retiredAttempts++; }
 
             }
@@ -2179,6 +2224,7 @@ internal sealed partial class ShardRootGrain(
         var retryDeadline = DateTime.UtcNow + LeafRetirementRetryDeadline;
         var retiredAttempts = 0;
         WalFenceSeamRetry? fenceRetry = null;
+        var progress = new WriteProgress();
         for (int attempt = 0; ; attempt++)
         {
             try
@@ -2205,6 +2251,7 @@ internal sealed partial class ShardRootGrain(
                 await RecordAffectedLeafIfPreparedAsync(leafId);
                 await MarkLeafDirtyAsync(leafId);
                 var deleted = await DeleteOnLeafAsync(leafGrain, key, routing);
+                progress.Applied();
                 result = deleted.Deleted;
 
                 // Link any leaf split the delete caused (issue #3523). A split
@@ -2234,6 +2281,7 @@ internal sealed partial class ShardRootGrain(
             }
             catch (WalRoutingGenerationStaleException routingStale)
             {
+                progress.Failed(routingStale);
                 // Epic #5605, member 2: a hand-off close re-claimed the routing generation
                 // this write was admitted under. Re-run the phase check, which re-routes a
                 // moved slot, and re-admit under the current generation (section 5).
@@ -2244,14 +2292,20 @@ internal sealed partial class ShardRootGrain(
             }
             catch (LeafRetiredException fenceStale) when (fenceStale.ActivationSuperseded)
             {
+                progress.Failed(fenceStale);
                 // Epic #5605: the leaf activation was superseded. Retry the whole step,
                 // re-resolving the route, until the operation's deadline; the ordinary
                 // attempt budget is not consumed.
                 fenceRetry = await WalFenceSeamRetry.NextAsync(fenceRetry, WalFenceSeamRetry.CallerShardRoot, TreeId);
                 attempt--;
             }
+            catch (LatticeSaturatedException refused) when (progress.HasBegun && !ShouldRetryLeafDispatch(refused, attempt, retryDeadline))
+            {
+                throw progress.Tell(refused);
+            }
             catch (Exception ex) when (ShouldRetryLeafDispatch(ex, attempt, retryDeadline))
             {
+                progress.Failed(ex);
                 if (await BackOffIfLeafRetiredAsync(ex, retiredAttempts, retryDeadline)) { attempt--; retiredAttempts++; }
 
                 // Retry - same rationale as SetAsync.

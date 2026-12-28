@@ -254,7 +254,7 @@ internal sealed partial class BPlusLeafGrain
     /// <inheritdoc />
     public async Task<CrdtApplyResult> ApplyCrdtDeltaAsync(string key, LatticeMergeMode mode, byte[] deltaBytes)
     {
-        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
+        await AwaitReplayBarrierForWriteAsync();
         return await ApplyCrdtDeltaAsync(key, mode, deltaBytes, expiresAtTicks: 0);
     }
 
@@ -268,7 +268,7 @@ internal sealed partial class BPlusLeafGrain
 
     private async Task<CrdtApplyResult> ApplyCrdtDeltaRoutedAsync(string key, LatticeMergeMode mode, byte[] deltaBytes, long expiresAtTicks, WalRoutingStamp routing)
     {
-        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
+        await AwaitReplayBarrierForWriteAsync();
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(deltaBytes);
         await ApplyDecidedDeletesBeforeAsync(key);
@@ -938,7 +938,17 @@ internal sealed partial class BPlusLeafGrain
         WalRecord? appended,
         long offset)
     {
-        var forwarded = await ForwardCrdtDeltaAsync(target, key, mode, deltaBytes, expiresAtTicks, routing);
+        CrdtApplyResult forwarded;
+        try
+        {
+            forwarded = await ForwardCrdtDeltaAsync(target, key, mode, deltaBytes, expiresAtTicks, routing);
+        }
+        catch (LatticeSaturatedException refused) when (refused.NothingApplied)
+        {
+            // Of the change itself that is no longer true: this leaf has logged it (issue #7015).
+            throw refused.AfterPartOfTheWrite();
+        }
+
         if (appended is { } record)
         {
             MarkLiveAppendApplied(record, offset);

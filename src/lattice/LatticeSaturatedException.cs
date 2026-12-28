@@ -236,6 +236,27 @@ public sealed class LatticeSaturatedException : InvalidOperationException, ILatt
     public IReadOnlyList<string>? UnappliedKeys { get; }
 
     /// <summary>
+    /// Whether the leaf refused a write of one key at its door, before it logged or changed anything, and no part of the
+    /// write had been done elsewhere before. Only then may the library send the write again on its own (issue #7015).
+    /// <see langword="false"/> means "not known", which is also what a host that predates this says.
+    /// </summary>
+    [Id(3)]
+    internal bool NothingApplied { get; set; }
+
+    /// <summary>
+    /// The refusal for the caller of a write whose first part is done: the shard has applied it, and a later step, such as
+    /// sending it on to the shard that takes the key over, was refused. That step's own text says that nothing was applied.
+    /// </summary>
+    internal LatticeSaturatedException AfterPartOfTheWrite() => WriteOutcomeUnknown
+        ? this
+        : new(
+            "The write may have been applied: an earlier step or try got through, and a later one was refused, see the inner exception. "
+            + "Repeat it only if that is harmless; otherwise read the key first.",
+            TreeId,
+            LatticeSaturationSource.WalStorageFault,
+            this);
+
+    /// <summary>
     /// <see langword="true"/> when this refusal, or one in its
     /// <see cref="Exception.InnerException"/> chain, carries
     /// <see cref="LatticeSaturationSource.WalStorageFault"/>: a transient storage fault

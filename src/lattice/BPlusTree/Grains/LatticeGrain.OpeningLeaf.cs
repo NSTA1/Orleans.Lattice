@@ -3,9 +3,9 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Orleans.Lattice.BPlusTree.Grains;
 
 /// <summary>
-/// Reads that meet a leaf which is still reading its log (issue #7015). After one full wait the leaf refuses at once, so
-/// that its shard can serve the other leaves. A caller who only waited before must not see that refusal, so the router
-/// waits for him: nobody queues behind it, up to <see cref="OpeningLeafWaiters.MaxPerTree"/> calls.
+/// Reads of given keys, and writes of one key, that meet a leaf which is still reading its log (issue #7015). After one
+/// full wait the leaf refuses at once, so that its shard can serve the other leaves. A caller who only waited before must
+/// not see that refusal, so the router waits for him: nobody queues behind it, up to <see cref="OpeningLeafWaiters.MaxPerTree"/> calls.
 /// </summary>
 internal sealed partial class LatticeGrain
 {
@@ -33,6 +33,45 @@ internal sealed partial class LatticeGrain
             }
 
             LatticeOpeningLeafContext.MarkRepeated();
+        }
+    }
+
+    /// <summary>
+    /// Whether a write of one key may be sent again because its leaf is opening. A shard may have applied the write and been
+    /// refused while it sent it on: a second try would then find its own value, or undo what another caller wrote since.
+    /// </summary>
+    private static bool IsRefusedAtTheDoor(LatticeSaturatedException refused) =>
+        refused.NothingApplied && ShardActivationRetry.IsRetryableSaturation(refused);
+
+    /// <summary>
+    /// <see cref="RetryOnStaleRoutingAsync{TResult, TState}(TState, Func{TState, Task{TResult}}, CancellationToken)"/> for a
+    /// write of one key, which also waits for a leaf that is opening.
+    /// </summary>
+    private async Task<TResult> WriteKeyAsync<TResult, TState>(
+        TState state, Func<TState, Task<TResult>> write, CancellationToken cancellationToken)
+    {
+        var startedTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        OpeningLeafWait? openingWait = null;
+        try
+        {
+            for (var pauses = 0; ; pauses++)
+            {
+                try
+                {
+                    return await RetryOnStaleRoutingAsync(state, write, cancellationToken);
+                }
+                catch (LatticeSaturatedException refused) when (IsRefusedAtTheDoor(refused))
+                {
+                    openingWait ??= WaitForOpeningLeaf(startedTicks);
+                    if (!await openingWait.PauseAsync(pauses, cancellationToken)) throw;
+                }
+
+                LatticeOpeningLeafContext.MarkRepeated();
+            }
+        }
+        finally
+        {
+            openingWait?.Dispose();
         }
     }
 }

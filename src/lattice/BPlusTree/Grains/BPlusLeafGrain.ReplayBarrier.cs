@@ -404,6 +404,29 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// The door of every write of one key: <see cref="AwaitReplayBarrierAsync"/>, before the leaf does anything. Its refusal
+    /// says so (<see cref="LatticeSaturatedException.NothingApplied"/>), and the router may send the write again.
+    /// </summary>
+    private ValueTask AwaitReplayBarrierForWriteAsync()
+    {
+        var open = AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
+        return open.IsCompletedSuccessfully ? open : MarkRefusalAsync(open);
+
+        static async ValueTask MarkRefusalAsync(ValueTask open)
+        {
+            try
+            {
+                await open;
+            }
+            catch (LatticeSaturatedException refused)
+            {
+                refused.NothingApplied = true;
+                throw;
+            }
+        }
+    }
+
+    /// <summary>
     /// The slow half of <see cref="AwaitReplayBarrierAsync"/>: arms the replay if it
     /// is not armed, waits for it, and - on a failure - disarms it so the next
     /// request re-attempts rather than inheriting a dead barrier.

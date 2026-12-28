@@ -136,14 +136,21 @@ internal sealed class WalFenceSeamRetry
     {
         ArgumentNullException.ThrowIfNull(call);
         WalFenceSeamRetry? retry = null;
+        var progress = new WriteProgress();
         while (true)
         {
             try
             {
                 return await call();
             }
+            catch (LatticeSaturatedException refused) when (refused.NothingApplied && progress.HasBegun)
+            {
+                // The live activation is opening. It does not know how far the superseded one got (issue #7015).
+                throw progress.Tell(refused);
+            }
             catch (LeafRetiredException fenceStale) when (fenceStale.ActivationSuperseded)
             {
+                progress.Failed(fenceStale);
                 retry = await NextAsync(retry, caller, treeId, cancellationToken);
             }
         }

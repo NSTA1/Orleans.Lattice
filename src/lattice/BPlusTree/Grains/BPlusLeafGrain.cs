@@ -1002,7 +1002,7 @@ internal sealed partial class BPlusLeafGrain(
 
     private async Task<GetOrSetResult> GetOrSetCoreAsync(string key, byte[] value, WalRoutingStamp routing)
     {
-        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
+        await AwaitReplayBarrierForWriteAsync();
 
         EnsureInternalOrigin(LatticeOperation.Write);
         // A row that is here and that no batch touches is the answer, also during a division.
@@ -1048,7 +1048,7 @@ internal sealed partial class BPlusLeafGrain(
 
     private async Task<CasResult> SetIfVersionCoreAsync(string key, byte[] value, HybridLogicalClock expectedVersion, WalRoutingStamp routing)
     {
-        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
+        await AwaitReplayBarrierForWriteAsync();
 
         EnsureInternalOrigin(LatticeOperation.Write);
         await ReadOwedBeforeDecidingAsync();
@@ -1224,21 +1224,21 @@ internal sealed partial class BPlusLeafGrain(
 
     public async Task<SplitResult?> SetAsync(string key, byte[] value)
     {
-        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
+        await AwaitReplayBarrierForWriteAsync();
         return await SetCoreAsync(key, value, 0L, WalRoutingStamp.Unstamped);
     }
 
     /// <inheritdoc />
     public async Task<SplitResult?> SetAsync(string key, byte[] value, long expiresAtTicks)
     {
-        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
+        await AwaitReplayBarrierForWriteAsync();
         return await SetCoreAsync(key, value, expiresAtTicks, WalRoutingStamp.Unstamped);
     }
 
     /// <inheritdoc />
     public async Task<SplitResult?> SetStampedAsync(string key, byte[] value, long expiresAtTicks, WalRoutingStamp routing)
     {
-        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
+        await AwaitReplayBarrierForWriteAsync();
         return await SetCoreAsync(key, value, expiresAtTicks, StampedRouting(routing));
     }
 
@@ -2326,7 +2326,7 @@ internal sealed partial class BPlusLeafGrain(
     /// </summary>
     private async Task<LeafDeleteResult> DeleteCoreAsync(string key, bool tracked, WalRoutingStamp routing)
     {
-        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
+        await AwaitReplayBarrierForWriteAsync();
 
         EnsureInternalOrigin(LatticeOperation.Delete);
         var isPrepared = LatticePreparedContext.Current;

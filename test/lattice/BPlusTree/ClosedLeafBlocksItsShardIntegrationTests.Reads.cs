@@ -46,7 +46,8 @@ public sealed partial class ClosedLeafBlocksItsShardIntegrationTests
         await UntilWaitingAsync(tree, 0);
     }
 
-    [TestCaseSource(nameof(ReadNames))]
+    [TestCase("get")]
+    [TestCase("many")]
     public async Task Read_of_a_leaf_that_never_opens_is_refused_before_its_caller_times_out(string read)
     {
         using var origin = LatticeAccessGateContext.EnterSystemOrigin();
@@ -60,7 +61,8 @@ public sealed partial class ClosedLeafBlocksItsShardIntegrationTests
         await UntilWaitingAsync(tree, 0);
     }
 
-    [TestCaseSource(nameof(ReadNames))]
+    [TestCase("get")]
+    [TestCase("many")]
     public async Task Cancelled_read_stops_waiting(string read)
     {
         using var origin = LatticeAccessGateContext.EnterSystemOrigin();
@@ -102,6 +104,8 @@ public sealed partial class ClosedLeafBlocksItsShardIntegrationTests
         Assert.That(all.Where(call => !call.IsFaulted).Select(call => call.Result), Is.All.EqualTo(Old));
         Assert.That(all.Where(call => call.IsFaulted).Select(call => call.Exception!.InnerException), Is.All.TypeOf<LatticeSaturatedException>());
     }
+
     private Task UntilWaitingAsync(ILattice tree, int calls) => TestPoll.UntilAsync(
-        () => Waiters.WaitingFor(tree.GetPrimaryKeyString()) == calls, $"{calls} calls to wait in the router");
+        () => Waiters.WaitingFor(tree.GetPrimaryKeyString()) == calls, $"{calls} calls to wait in the router",
+        timeout: TimeSpan.FromMinutes(1));
 }

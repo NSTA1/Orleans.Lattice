@@ -82,7 +82,7 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>A single-key set under <paramref name="routing"/>, as <see cref="SetAsync(string, byte[])"/> runs it.</summary>
     private async Task<SplitResult?> SetRoutedAsync(string key, byte[] value, WalRoutingStamp routing)
     {
-        await AwaitReplayBarrierAsync(refuseOnceWaitSpent: true);
+        await AwaitReplayBarrierForWriteAsync();
         return await SetCoreAsync(key, value, 0L, routing);
     }
 

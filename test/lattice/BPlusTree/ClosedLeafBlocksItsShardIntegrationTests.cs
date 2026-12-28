@@ -26,8 +26,8 @@ public sealed partial class ClosedLeafBlocksItsShardIntegrationTests
 
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(5);
 
-    /// <summary>A read waits for five sixths of it.</summary>
-    private static readonly TimeSpan ResponseTimeout = TimeSpan.FromSeconds(18);
+    /// <summary>A call waits for five sixths of it, which is less than the four budgets after which the leaf starts to read anew.</summary>
+    private static readonly TimeSpan ResponseTimeout = TimeSpan.FromSeconds(22);
 
     private static readonly Dictionary<string, Func<ILattice, string, Task>> Operations = new()
     {
@@ -69,6 +69,7 @@ public sealed partial class ClosedLeafBlocksItsShardIntegrationTests
     {
         _closed?.Open();
         _closed = null;
+        _onShard = null;
     }
 
     [TestCaseSource(nameof(OperationNames))]
@@ -81,8 +82,7 @@ public sealed partial class ClosedLeafBlocksItsShardIntegrationTests
         await _closed!.Called.WaitAsync(TimeSpan.FromSeconds(20));
         Assert.That(await tree.ExistsAsync(InOpen), Is.True);
         var waits = _closed.FullWaits;
-        foreach (var call in calls)
-            Assert.That(async () => await call, Throws.TypeOf<LatticeSaturatedException>());
+        await UntilWaitingAsync(tree, Callers);
 
         // The shard root lets point writes overlap, so those that are already there wait together.
         var together = operation == "set" ? Callers : 1;
@@ -93,10 +93,10 @@ public sealed partial class ClosedLeafBlocksItsShardIntegrationTests
         });
 
         _closed.Open();
-        await UntilOpenAsync(() => Operations[operation](tree, InClosed));
+        await Task.WhenAll(calls);
         Assert.That(
             await tree.GetAsync(InClosed),
-            Is.EqualTo(operation switch { "set" => New, "delete" => null, _ => Old }));
+            Is.EqualTo(operation == "set" ? New : null));
     }
 
     /// <summary>
@@ -140,23 +140,6 @@ public sealed partial class ClosedLeafBlocksItsShardIntegrationTests
         await _cluster.GrainFactory.GetGrain<IBPlusLeafGrain>(leaf).ForceDeactivateAsync();
         return tree;
     }
-
-    private static Task UntilOpenAsync(Func<Task> call) => TestPoll.UntilAsync(
-        async () =>
-        {
-            try
-            {
-                await call();
-                return true;
-            }
-            catch (LatticeSaturatedException)
-            {
-                return false;
-            }
-        },
-        "the leaf to open and serve the call",
-        timeout: TimeSpan.FromMinutes(2),
-        cadence: TimeSpan.FromMilliseconds(100));
 
     private static ClosedLeaf? _closed;
 
@@ -237,6 +220,7 @@ public sealed partial class ClosedLeafBlocksItsShardIntegrationTests
             siloBuilder.UseInMemoryReminderService();
             siloBuilder.Configure<SiloMessagingOptions>(o => o.ResponseTimeout = ResponseTimeout);
             siloBuilder.AddOutgoingGrainCallFilter<ClosedLeafFilter>();
+            siloBuilder.AddIncomingGrainCallFilter<ShardFilter>();
         }
     }
 }

@@ -2124,6 +2124,8 @@ internal sealed partial class LatticeGrain(
         // set-many path.
         var stageTagTree = StageTagTree;
         var setStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        OpeningLeafWait? openingWait = null;
+        var openingPauses = 0;
         try
         {
             var gateStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
@@ -2231,6 +2233,13 @@ internal sealed partial class LatticeGrain(
                         if (DateTime.UtcNow >= deadline) throw;
                         await Task.Delay(ShardActivationRetryBackoff, cancellationToken);
                     }
+                    catch (LatticeSaturatedException opening) when (IsRefusedAtTheDoor(opening))
+                    {
+                        // As WriteKeyAsync, inlined like the rest of this loop (issue #7015).
+                        openingWait ??= WaitForOpeningLeaf(setStartTicks);
+                        if (!await openingWait.PauseAsync(openingPauses++, cancellationToken)) throw;
+                        LatticeOpeningLeafContext.MarkRepeated();
+                    }
                     catch (InvalidOperationException ex)
                     {
 #if LATTICE_DIAG
@@ -2268,6 +2277,7 @@ internal sealed partial class LatticeGrain(
         }
         finally
         {
+            openingWait?.Dispose();
             LatticeMetrics.SetDuration.Record(
                 System.Diagnostics.Stopwatch.GetElapsedTime(setStartTicks).TotalMilliseconds,
                 stageTagTree,
@@ -2333,12 +2343,13 @@ internal sealed partial class LatticeGrain(
 
     private Task SetAsyncTtlCore(string key, byte[] value, long expiresAtTicks, CancellationToken cancellationToken)
     {
-        return RetryOnStaleRoutingAsync(
+        return WriteKeyAsync(
             (self: this, key, value, expiresAtTicks),
             static async args =>
             {
                 var shard = args.self.GetShardGrain(args.key, await args.self.GetRoutingAsync());
                 await shard.SetAsync(args.key, args.value, args.expiresAtTicks);
+                return true;
             },
             cancellationToken);
     }
@@ -2398,7 +2409,7 @@ internal sealed partial class LatticeGrain(
 
     private Task<bool> SetIfVersionAsyncCore(string key, byte[] value, HybridLogicalClock expectedVersion, CancellationToken cancellationToken)
     {
-        return RetryOnStaleRoutingAsync(
+        return WriteKeyAsync(
             (self: this, key, value, expectedVersion),
             static async args =>
             {
@@ -2465,7 +2476,7 @@ internal sealed partial class LatticeGrain(
 
     private Task<HybridLogicalClock> ApplyCrdtDeltaAsyncCore(string key, LatticeMergeMode mode, byte[] deltaBytes, long expiresAtTicks, CancellationToken cancellationToken)
     {
-        return RetryOnStaleRoutingAsync(
+        return WriteKeyAsync(
             (self: this, key, mode, deltaBytes, expiresAtTicks),
             static async args =>
             {
@@ -2639,7 +2650,7 @@ internal sealed partial class LatticeGrain(
 
     private Task<byte[]?> GetOrSetAsyncCore(string key, byte[] value, CancellationToken cancellationToken)
     {
-        return RetryOnStaleRoutingAsync(
+        return WriteKeyAsync(
             (self: this, key, value),
             static async args =>
             {
@@ -3743,7 +3754,7 @@ internal sealed partial class LatticeGrain(
         LatticeTransactionContext.EnsureCurrent();
         StartCompactionReminderEnsure();
         cancellationToken.ThrowIfCancellationRequested();
-        var existed = await RetryOnStaleRoutingAsync(
+        var existed = await WriteKeyAsync(
             (self: this, key),
             static async args =>
             {

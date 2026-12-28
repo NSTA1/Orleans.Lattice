@@ -180,7 +180,10 @@ internal sealed partial class BPlusLeafGrain
             $"Leaf {context.GrainId} opened while an append to its log was still running, and must read its log again before a delete or a conditional write: {why}. " +
             "Refusing the request before it applied anything. Retry with backoff.",
             state.State.TreeId ?? string.Empty,
-            LatticeSaturationSource.ReplayPermitAdmission);
+            LatticeSaturationSource.ReplayPermitAdmission)
+        {
+            NothingApplied = true,
+        };
 
     private void NoteReadOwedAboveGap(int partition, int partitionCount, in WalSplitCut cut)
     {
