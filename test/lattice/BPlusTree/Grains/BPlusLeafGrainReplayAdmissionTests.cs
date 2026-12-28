@@ -308,12 +308,15 @@ public sealed class BPlusLeafGrainReplayAdmissionTests
     [Test]
     public void NoteReplayPermitQueueWaitByClass_keeps_excluded_waits_out_of_the_wait_mean()
     {
+        // The mean is the whole process's, and a leaf of an earlier fixture that still opens can add its own short wait.
+        // This wait alone would add an eighth of 30 seconds.
+        BPlusLeafGrain.ResetReplayConcurrencyGateForTest();
         BPlusLeafGrain.NoteReplayPermitQueueWaitByClass(TimeSpan.FromSeconds(30), acquired: true, excludeFromWaitMean: true);
-        Assert.That(BPlusLeafGrain.ReplayPermitWaitMeanForTest, Is.EqualTo(TimeSpan.Zero),
+        Assert.That(BPlusLeafGrain.ReplayPermitWaitMeanForTest, Is.LessThan(TimeSpan.FromSeconds(1)),
             "an excluded wait must not move the saturation mean.");
 
         BPlusLeafGrain.NoteReplayPermitQueueWaitByClass(TimeSpan.FromSeconds(30), acquired: true, excludeFromWaitMean: false);
-        Assert.That(BPlusLeafGrain.ReplayPermitWaitMeanForTest, Is.GreaterThan(TimeSpan.Zero),
+        Assert.That(BPlusLeafGrain.ReplayPermitWaitMeanForTest, Is.GreaterThan(TimeSpan.FromSeconds(1)),
             "an interactive wait must still feed the saturation mean.");
     }
 }

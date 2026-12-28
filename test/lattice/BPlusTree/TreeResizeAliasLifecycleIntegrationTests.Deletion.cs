@@ -51,6 +51,8 @@ public partial class TreeResizeAliasLifecycleIntegrationTests
         Assert.That(await tree.TreeExistsAsync(), Is.False);
         Assert.That(await registry.ExistsAsync(physical), Is.False);
         Assert.That(await registry.ExistsAsync(name), Is.False);
+        // A purge that runs in the background counts itself last, after the tree has left the registry.
+        await TestPoll.UntilAsync(() => { lock (events) return events.Count >= 4; }, "the purge to be counted");
         lock (events)
             Assert.That(events, Is.EqualTo(new[]
             {
