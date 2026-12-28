@@ -160,7 +160,8 @@ internal sealed partial class BPlusLeafGrain
             return null;
         var staged = change;
         var later = OpenDeletesOf(key).Where(open => IsBeforeBatchDelete(named, staged, open.Delete) && (isOtherShards || !open.IsOtherShards)).Select(static open => open.Delete.Timestamp);
-        later = later.Concat(OpenValuesOf(key).Where(value => IsBeforeBatchDelete(named, staged, value)).Select(static value => value.Timestamp));
+        if (!ReplicatesToOthers)
+            later = later.Concat(OpenValuesOf(key).Where(value => IsBeforeBatchDelete(named, staged, value)).Select(static value => value.Timestamp));
         // An opening can have the note from its snapshot and not have read that delete yet.
         if (known is { Delete: var noted } && change.Timestamp < noted && (named is { } at ? at < noted : string.IsNullOrEmpty(change.OriginClusterId)))
             later = later.Append(noted);
@@ -193,7 +194,14 @@ internal sealed partial class BPlusLeafGrain
     /// if a delete, or another value, that is newer lies under the row. Nor does the whole value of a change that was removed.
     /// </summary>
     private bool GoesAboveRow(string key, in LwwValue<byte[]> prepared) =>
-        HoldsOnlyWhatIsBelow(key, prepared.Timestamp) && (prepared.IsTombstone || !IsBelowDeleteInRow(key, prepared.Timestamp));
+        HoldsOnlyWhatIsBelow(key, prepared.Timestamp) && (prepared.IsTombstone || (!ReplicatesToOthers && !IsBelowDeleteInRow(key, prepared.Timestamp)));
+
+    /// <summary>
+    /// Whether the cluster replicates; its id says so for every tree. A batch's plain value does not go above a newer row then. The other clusters
+    /// get the batch's value and the older change with other stamps, in most orders the value stays below there, and the clusters would
+    /// hold different values for good.
+    /// </summary>
+    private bool ReplicatesToOthers => LocalOrigin is { Length: > 0 };
 
     /// <summary>Whether the row is a delete that is not older than <paramref name="stamp"/>, or stands on one.</summary>
     private bool IsBelowDeleteInRow(string key, HybridLogicalClock stamp) =>

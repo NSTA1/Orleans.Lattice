@@ -256,8 +256,8 @@ with the new leaf's birth.
   names its stamp (#7169). A change that names a batch's plain value shows that the batch had ended, so an opening puts the
   value in first (#7172). A plain write says which batches with a change of its key were open (`WalRecord.DeleteScope`), as
   a delete does (#7173). A batch's plain value goes above a row that holds only what was prepared before it, and that row is
-  logged once more. A change asks first whether a batch that writes its key is confirmed, and applies its end then
-  (#7175). A log written before does not name the values: there the fault of #7172 stays. Pinned by
+  logged once more. Not where the cluster replicates, since the other clusters could not do the same. A change asks first
+  whether a batch that writes its key is confirmed, and applies its end then (#7175). A log written before does not name the values: there the fault of #7172 stays. Pinned by
   `BPlusLeafGrainTests.A_plain_value_replaces_what_came_before_it_and_keeps_what_came_after`,
   `BPlusLeafGrainTests.A_batchs_change_that_is_being_logged_at_a_plain_write_counts`,
   `BPlusLeafGrainTests.An_increase_that_a_plain_write_overtakes_came_before_it`,

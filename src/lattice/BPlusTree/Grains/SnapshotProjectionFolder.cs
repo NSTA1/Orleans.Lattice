@@ -255,7 +255,7 @@ internal sealed class SnapshotProjectionFolder(
 
     /// <summary>As on the live leaf (issue #7175): such a value goes above a row that holds only what was prepared before it.</summary>
     private bool IsMarkedPlainValue(Guid txId, string key) =>
-        _stampedHere.Contains((txId, key)) && _pendingTxDeltas.GetValueOrDefault(txId)?.ContainsKey(key) != true;
+        !ReplicatesToOthers && _stampedHere.Contains((txId, key)) && _pendingTxDeltas.GetValueOrDefault(txId)?.ContainsKey(key) != true;
 
     private RowBelowOpenDelete? OpenDeleteAbove(string key, in LwwValue<byte[]> change, bool isOtherShards, HybridLogicalClock? named = null)
     {
@@ -285,7 +285,10 @@ internal sealed class SnapshotProjectionFolder(
     /// <summary>As on the live leaf. A value that a newer delete or value under the row has removed does not.</summary>
     private bool GoesAboveRow(Guid txId, string key, in LwwValue<byte[]> prepared) =>
         HoldsOnlyWhatIsBelow(key, prepared.Timestamp)
-        && (prepared.IsTombstone || (_stampedHere.Contains((txId, key)) && !IsBelowDeleteInRow(key, prepared.Timestamp)));
+        && (prepared.IsTombstone || (!ReplicatesToOthers && _stampedHere.Contains((txId, key)) && !IsBelowDeleteInRow(key, prepared.Timestamp)));
+
+    /// <summary>As on the live leaf.</summary>
+    private bool ReplicatesToOthers => !string.IsNullOrEmpty(_localOrigin);
 
     private bool IsBelowDeleteInRow(string key, HybridLogicalClock stamp) =>
         (_deletesUnderRows.TryGetValue(key, out var under) && under >= stamp)

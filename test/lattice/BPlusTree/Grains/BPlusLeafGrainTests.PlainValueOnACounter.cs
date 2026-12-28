@@ -262,6 +262,64 @@ public partial class BPlusLeafGrainTests
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(want));
     }
 
+    /// <summary>
+    /// The two batches of <see cref="Two_batches_on_a_counter_count_in_the_order_of_their_ends"/> in a cluster that replicates, and as the
+    /// other cluster gets them (1 the change is prepared, 2 the value, ( the change ends, ) the value ends). The change gets a newer stamp
+    /// there, so the value stays below it. It does the same in its own cluster, or the two would differ for good.
+    /// </summary>
+    [Test]
+    public async Task A_batchs_value_does_not_go_above_an_older_change_where_clusters_replicate(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool hadAmount, [Values("12()", "1(2)", "12)(")] string there)
+    {
+        var (own, other) = (New("east"), New("west"));
+        await own.OpenAsync();
+        await other.OpenAsync();
+        var (change, value) = (Guid.NewGuid(), Guid.NewGuid());
+        Dictionary<char, HybridLogicalClock> stamps = [];
+        if (hadAmount)
+        {
+            await own.WriteAsync(own.Key, 8);
+            using (LatticeOriginContext.With("east"))
+                await other.WriteAsync(other.Key, 8);
+        }
+
+        await PlayAsync(own, there == "12)(" ? there : "12()", isTheirs: false);
+        await PlayAsync(other, there, isTheirs: true);
+
+        var want = there == "12)(" ? 5 : hadAmount ? 9 : 1;
+        Assert.That((await own.ReadAsync(own.Key), await other.ReadAsync(other.Key)), Is.EqualTo(((int?)want, (int?)want)));
+
+        DeletedBatchLeaf New(string cluster) => new(mode, false, 1, 0) { Undeclared = true, ClusterId = cluster };
+
+        async Task PlayAsync(DeletedBatchLeaf it, string steps, bool isTheirs)
+        {
+            foreach (var step in steps)
+            {
+                var batch = step is '1' or '(' ? change : value;
+                if (step is '(' or ')')
+                {
+                    await it.CommitAsync(batch);
+                    continue;
+                }
+
+                using var origin = LatticeOriginContext.With(isTheirs ? "east" : null);
+                using var stamp = LatticeHlcOverrideContext.With(isTheirs ? stamps[step] : null);
+                if (step == '1')
+                {
+                    using (LatticeStagedKindContext.With(it.Key, mode))
+                        await it.PrepareAsync(batch, 1);
+                }
+                else
+                {
+                    await StagePlainAsync(it, batch, mode, 4);
+                }
+
+                if (!isTheirs)
+                    stamps[step] = (await it.Leaf.Grain.GetPendingMutationsForSlotsAsync([.. Enumerable.Range(0, 64)], 64)).Single(prepare => prepare.TransactionId == batch).Timestamp;
+            }
+        }
+    }
+
     /// <summary>The leaf stops before the row it left is in the log.</summary>
     [Test]
     public async Task A_batchs_value_above_an_older_change_is_there_without_the_row_in_the_log()
