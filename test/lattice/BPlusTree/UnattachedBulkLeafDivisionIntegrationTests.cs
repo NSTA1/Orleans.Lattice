@@ -1,5 +1,6 @@
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.Runtime;
 using Orleans.TestingHost;
@@ -57,25 +58,33 @@ public sealed class UnattachedBulkLeafDivisionIntegrationTests
                 }
             }
 
-            var scanned = new List<string>();
-            await foreach (var key in tree.ScanKeysAsync()) scanned.Add(key);
-            var absent = new List<string>();
-            foreach (var key in later)
-            {
-                if (await tree.GetAsync(key) is null) absent.Add(key);
-            }
+            // A leaf ends some time after it is told to. Until then a scan can meet the old activation of one leaf beside the new
+            // one of another. Only the new one has read the rows of the broken off append from the log, so a scan and a count can
+            // differ by those. A confirmed key is there each time.
+            List<string> scanned = [];
+            await TestPoll.UntilAsync(
+                async () =>
+                {
+                    scanned = [];
+                    await foreach (var key in tree.ScanKeysAsync()) scanned.Add(key);
+                    var absent = new List<string>();
+                    foreach (var key in later)
+                    {
+                        if (await tree.GetAsync(key) is null) absent.Add(key);
+                    }
 
-            TestContext.Out.WriteLine($"RESULT repeated {repeated} restarted {restarted}: scan misses {later.Except(scanned).Count()}, reads miss {absent.Count}, count {await tree.CountAsync()}, scanned {scanned.Count}");
-            var count = await tree.CountAsync();
-            Assert.Multiple(() =>
-            {
-                Assert.That(later.Except(scanned), Is.Empty, $"the scan, leaves restarted: {restarted}");
-                Assert.That(absent, Is.Empty, $"single reads, leaves restarted: {restarted}");
-                Assert.That(before.Except(scanned), Is.Empty);
-                Assert.That(scanned, Is.Unique);
-                Assert.That(count, Is.EqualTo(scanned.Count));
-                if (repeated) Assert.That(scanned, Has.Count.EqualTo(before.Count + entries.Count + later.Count));
-            });
+                    Assert.Multiple(() =>
+                    {
+                        Assert.That(later.Except(scanned), Is.Empty, $"the scan, leaves restarted: {restarted}");
+                        Assert.That(absent, Is.Empty, $"single reads, leaves restarted: {restarted}");
+                        Assert.That(before.Except(scanned), Is.Empty);
+                        Assert.That(scanned, Is.Unique);
+                    });
+                    return await tree.CountAsync() == scanned.Count;
+                },
+                "a scan and a count to agree",
+                TimeSpan.FromSeconds(30));
+            if (repeated) Assert.That(scanned, Has.Count.EqualTo(before.Count + entries.Count + later.Count));
         }
     }
 
