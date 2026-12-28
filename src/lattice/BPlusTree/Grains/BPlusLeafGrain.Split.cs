@@ -251,22 +251,20 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private const int MaxByteOverflowSplitsPerPass = 8;
 
-    /// <summary>Whether this attempt at the opening has read every partition of the log to the head it found (issue #7042).</summary>
-    private bool _openingHasRead;
-
-    /// <summary>Whether a capture left this leaf over its byte limit because it could not divide yet.</summary>
+    /// <summary>Whether a capture left this leaf over its byte limit, or a division of it without a link, because it could not see to that yet.</summary>
     private bool _divisionPutOff;
 
     /// <summary>Whether the last division was put off until this leaf has read a part of the log (issue #7042).</summary>
     private bool _divisionAwaitsRead;
 
-    private bool IsReadingToOpen => _replayBarrierArmed && !_replayBarrierSatisfied && !_openingHasRead;
+    private bool IsReadingToOpen => _replayBarrierArmed && !_replayBarrierSatisfied;
 
     /// <summary>
-    /// Divides a leaf that a capture found over its byte limit while the opening was still reading (issue #7042). It
-    /// takes one more capture, as that is the seam which divides, up to <see cref="MaxByteOverflowSplitsPerPass"/>
-    /// times. Called before the leaf answers anything, so no write and no timer is needed. Best effort: if it fails,
-    /// the next capture divides the leaf.
+    /// Divides a leaf that a capture found over its byte limit while it was opening (issue #7042), and has a division linked
+    /// that nobody has linked yet. It takes one more capture, as that is the seam which does both, up to
+    /// <see cref="MaxByteOverflowSplitsPerPass"/> times. Started as soon as the leaf is open, so no write and no timer is
+    /// needed, and nobody waits for it: a caller of this leaf can be what the shard root waits for. Best effort: if it fails,
+    /// the next capture does it.
     /// </summary>
     private async Task DividePutOffLeafAsync()
     {
@@ -277,7 +275,7 @@ internal sealed partial class BPlusLeafGrain
 
         _divisionPutOff = false;
         var options = await GetOptionsAsync();
-        if (IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
+        if (HasUnlinkedSplit || IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
         {
             await TryCaptureSnapshotForAdvisoryAsync();
         }
@@ -393,6 +391,18 @@ internal sealed partial class BPlusLeafGrain
         RecordSplitFault(LatticeMetrics.LeafSplitFaultTimeout, 0);
         RecordSplitFault(LatticeMetrics.LeafSplitFaultOther, 0);
 
+        // An opening never waits for the shard root. If the link makes the leaf's parent divide, the new parent asks this leaf
+        // for its digest, and that waits until the leaf is open: a circle that only the wait budget breaks, while the shard root
+        // links nothing else. Nor may a leaf divide before it has read every partition (issue #7042). It has no position in
+        // one it has not begun, and both halves would take the head of the log there: a record below it would be read by
+        // neither. The capture goes on undivided, in segments, so an opening that is cut off keeps what it has read, and
+        // DividePutOffLeafAsync sees to both once the leaf is open.
+        if (IsReadingToOpen)
+        {
+            _divisionPutOff = true;
+            return false;
+        }
+
         // Capture is also the recovery driver for a split whose parent link
         // could not be recorded on an earlier attempt. Drain it even when the
         // donor is now under the byte bound; otherwise no later write may ever
@@ -423,12 +433,7 @@ internal sealed partial class BPlusLeafGrain
         // applied. The sibling would start reading past it, so the rows it covers would
         // stay live there (issue #6964). The replay applies it before it ends, and the
         // next capture divides the leaf.
-        // Nor may a leaf divide before its opening has read every partition (issue #7042).
-        // It has no position in one it has not begun, and both halves would take the head
-        // of the log there: a record below it would be read by neither. The capture goes
-        // on undivided, in segments, so an opening that is cut off keeps what it has read,
-        // and DividePutOffLeafAsync divides the leaf once everything is read.
-        if (HasUnappliedRangeDelete() || IsReadingToOpen)
+        if (HasUnappliedRangeDelete())
         {
             _divisionPutOff = true;
             return false;

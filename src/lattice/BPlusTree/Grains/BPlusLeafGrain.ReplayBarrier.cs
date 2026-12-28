@@ -887,6 +887,7 @@ internal sealed partial class BPlusLeafGrain
             _replayWorkMayPassLimit = false;
             RecordReplayBarrierOutcome(treeId, LatticeMetrics.ReplayBarrierCompleted);
             RequestDivisionOnceRead();
+            _ = DividePutOffLeafAsync();
         }
         catch (OperationCanceledException)
         {
