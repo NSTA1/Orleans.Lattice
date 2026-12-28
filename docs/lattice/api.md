@@ -3051,6 +3051,9 @@ string? names = await nameTrail.GetAsync<string>("30", cancellationToken);
   materialised views cannot be deleted: `DeleteTreeAsync` throws
   `InvalidOperationException` naming the dependent view(s). Tear the view(s) down
   first via `ILatticeViewFactory.DeleteAsync`, then delete the source.
+- **Plain values only.** A view does not follow changes of counters, sets and maps:
+  it is right only after a rebuild. See
+  [Counters, sets and maps](materialised-views.md#counters-sets-and-maps).
 - **No view-on-view.** A view's source must be a directly-writable tree, not
   another view. `Create` and the startup `AddView` / `AddAggregationView` /
   `AddFoldedView` builders reject a `view-*` source with `InvalidOperationException`.

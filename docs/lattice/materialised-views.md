@@ -13,6 +13,10 @@ source tree, maintained by tailing that tree's write-ahead log (WAL). The suppor
 - **Aggregation** - each source entry is mapped to a group key and the view
   materialises one reduced value per group (count, sum, min, max, set-union).
 
+> **Use views over plain values only.** A view does not follow changes of
+> counters, sets and maps. See
+> [Counters, sets and maps](#counters-sets-and-maps).
+
 A view lives in its own tree and is read through an `ILatticeView` handle. The
 handle uses ordinary lattice read operations under an authorised view-read scope;
 a raw `ILattice` bind to the backing `view-*` tree rejects public reads and
@@ -1306,6 +1310,30 @@ otherwise collapse the timeline, and per-tree retention modes bound the storage
 cost. See [Durable per-key history views](history-views.md).
 
 ## Limitations
+
+### Counters, sets and maps
+
+A view over a tree that holds CRDT values (counters, sets, maps and the like) is
+right only directly after a rebuild. The log holds a change of such a value alone,
+without the value it leads to, and a view is made from the log:
+
+- **A filter view drops the key** at the next ordinary change, for example one
+  increment of a counter or one element added to a set. It takes a change without
+  a value for a key that no longer belongs into the view.
+- **An aggregation or folded view ignores the change.** A new counter is not
+  counted, and a group keeps its old result.
+- **A change in an atomic batch** reaches the view with the value as it was when
+  the batch was prepared. If the key was changed beside the batch, the view lacks
+  that other change.
+
+The source tree is right in all of these cases, and the view stays wrong until it is
+rebuilt. Keep the values that a view reads in a tree of plain values, or call
+`ILatticeView.RebuildAsync` after the changes. A projection of your own can
+recognise such a change: `LatticeMutation.Value` is `null` and
+`LatticeMutation.Delta` is set. [History views](history-views.md) are not affected,
+as they record the change itself.
+
+### Further limitations
 
 - **WAL provider required.** Views tail the commit log, so a WAL-backed lattice
   must be registered (`AddLattice` supplies an in-memory baseline; a durable WAL
