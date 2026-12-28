@@ -6515,6 +6515,7 @@ internal sealed partial class BPlusLeafGrain
         if (!isReadOn)
         {
             await SelfTerminaliseResolvedPreparesAsync(cancellationToken);
+            NoteDoubtsBesideGap();
             await SettleBeforeDecidedDeletesElsewhereAsync();
         }
 
@@ -6566,6 +6567,7 @@ internal sealed partial class BPlusLeafGrain
         if (warmReplayProven && !_warmCacheTopologyChanged && _warmCacheHydrations == 1
             && !_warmCacheReplayFailed && _warmCacheReplaysInFlight == 1)
             _warmCacheProvenOffsets = perPartitionMaxScanned;
+        OpenAgainIfEndWasRead();
         return (anyAdvanced, readCap.IsSet);
     }
 

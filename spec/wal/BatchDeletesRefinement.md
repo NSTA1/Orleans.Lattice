@@ -133,6 +133,14 @@ found by a stress run of the whole cluster, since the first version of the modul
   `BPlusLeafGrainTests.A_batch_whose_prepare_only_the_second_pass_reads_counts` and
   `BPlusLeafGrainTests.An_opening_that_ends_between_its_passes_forgets_no_end`.
   Production symbols: `BPlusLeafGrain.ReplayWalSinceCheckpointCoreAsync`, `BPlusLeafGrain.SelfTerminaliseResolvedPreparesAsync`.
+- **An end that is still being logged when the leaf opens.** The log of the model has no open append. In the code the leaf reads what stands
+  above one, and the late end after that, so its place in the log no longer tells the order (#7199). The leaf puts the change on top of a
+  value that may have replaced it, notes the batch and stores no snapshot. When it reads that end, it closes, and the next opening finds
+  both ends in the log, in their order. If the append is given up, the change was the last and stays.
+  Not covered: a row that the leaf logs meanwhile for that key, as when a third batch ends there, or a division meanwhile, takes the change with it.
+  Pinned by `BPlusLeafGrainTests.An_end_that_lands_after_the_opening_gets_its_place_in_every_order_of_three_batches`.
+  Production symbols: `BPlusLeafGrain.NoteSettledBesideGap`, `BPlusLeafGrain.NoteDoubtsBesideGap`, `BPlusLeafGrain.OpenAgainIfEndWasRead`,
+  `BPlusLeafGrain.SelfTerminaliseResolvedPreparesAsync`.
 - **Batches of other shards.** Their stamps say nothing about this leaf's own deletes.
   Production symbols: `BPlusLeafGrain.IsBeforeBatchDelete`.
 - **Batches of two clusters.** The stamps of the prepares decide for them too, but the clocks can differ. A change that names the

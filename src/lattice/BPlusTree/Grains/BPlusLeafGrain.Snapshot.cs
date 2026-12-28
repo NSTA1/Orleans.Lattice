@@ -1624,7 +1624,7 @@ internal sealed partial class BPlusLeafGrain
             ObserveSnapshotCaptureDecline(LatticeMetrics.SnapshotDeclineNoTreeId);
             return;
         }
-        if (!await MayStoreReplayProgressAsync(forSnapshot: true))
+        if (IsInDoubt() || !await MayStoreReplayProgressAsync(forSnapshot: true))
         {
             ObserveSnapshotCaptureDecline(LatticeMetrics.SnapshotDeclineNoCoverageClaim);
             return;

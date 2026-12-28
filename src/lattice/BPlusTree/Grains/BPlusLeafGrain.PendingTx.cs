@@ -1658,6 +1658,7 @@ internal sealed partial class BPlusLeafGrain
             switch (decision)
             {
                 case TxStatus.Committed:
+                    NoteSettledBesideGap(txid);
                     await ApplyAheadOfItsEndAsync(txid, asReplay: true);
                     break;
                 case TxStatus.Aborted:

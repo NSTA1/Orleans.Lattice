@@ -152,6 +152,9 @@ public partial class BPlusLeafGrainTests
         /// <summary>Every row write faults while set.</summary>
         internal bool FailRowWrites { get; set; }
 
+        /// <summary>When set, the clock of each activation.</summary>
+        internal TimeProvider? Clock { get; set; }
+
         /// <summary>Whether the current activation asked to end.</summary>
         internal bool Deactivated { get; private set; }
 
@@ -357,6 +360,8 @@ public partial class BPlusLeafGrainTests
             var origin = Substitute.For<ILatticeOriginClusterIdResolver>();
             origin.Resolve(Arg.Any<string>()).Returns(ClusterId);
             Grain = new BPlusLeafGrain(context, State, factory, options, TestMutationObservers.NoObservers(), origin);
+            if (Clock is not null)
+                Grain.MissingValueClock = Clock;
             await LeafActivationHarness.ActivateAsync(Grain, CancellationToken.None);
         }
 

@@ -857,6 +857,15 @@ so it could miss its own acknowledged writes and deletes while an earlier append
 During a rolling upgrade a leaf does so still when its log partition runs on an older silo
 ([#6979](https://github.com/NSTA1/Orleans.Lattice/issues/6979)).
 
+The open append can be the end of an atomic batch that changed a counter, set or map, and a later
+batch may have replaced the same key with a plain value. The leaf cannot tell yet which of the two
+ended last, so a read can show the older batch's change on top of that value. Once the leaf has
+read the append, normally within seconds, it opens once more and the change is gone
+([#7199](https://github.com/NSTA1/Orleans.Lattice/issues/7199)). One limit stays: if another
+batch's change of that key ends before that, the key moves to another leaf, or the append's outcome
+is unknown for more than two minutes, the older change stays in the value for good. Write the value
+once more if you see that.
+
 **Deletes and conditional writes read first.** A silo that was wrongly taken for dead can still
 finish an append, and tell its caller so, after the leaf has opened on another silo. A read of
 that key can miss the value until the coverage-lag timer has read it. A delete, a range delete,
