@@ -153,8 +153,10 @@ the key keeps both that change and what was there before the delete, for good
 
 A plain value that a batch writes over a counter, set or map can be lost in the
 same way, although the batch is confirmed. The key then keeps what it had and the
-other change. Write the value again once the batch has committed, or do not write
-such keys as plain values.
+other change. In a cluster that replicates, one with a
+`LatticeReplicationOptions.ClusterId`, this also happens if the other change comes
+from a batch that had prepared it first. Write the value again once the batch has
+committed, or do not write such keys as plain values.
 
 This is the primitive behind atomic re-key retraction: when a logical row moves
 from key `A` to key `B`, the upsert at `B` and the delete at `A` flip together,
@@ -184,7 +186,10 @@ await tree.SetManyAtomicAsync(upserts, deletes, "rekey:order-42");
 On the cross-tree fluent builder, stage a retraction with `.Delete(key)`
 alongside `.Set(...)` calls under the same `ForTree(...)`; the deletes ride the
 cross-tree saga and flip jointly with the upserts (see
-[Cross-tree atomic writes](#cross-tree-multi-tree-atomic-writes)).
+[Cross-tree atomic writes](#cross-tree-multi-tree-atomic-writes)). Do not delete a
+counter, set or map in this way if the tree is replicated: the other cluster can
+keep it for good (see
+[Replication modes](../lattice.replication/replication-modes.md#single-shape-per-tree)).
 
 ## Guarded atomic writes
 

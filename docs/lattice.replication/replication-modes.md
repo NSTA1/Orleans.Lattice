@@ -158,6 +158,20 @@ separate coordinator saga; when a slice of a cross-tree batch targets a
 replicated tree, the same single-shape rule applies - stage the slice with the
 matching accessor's `Stage*` method rather than a plain value write.
 
+The builder does not check this, neither for one tree nor for several
+([#7192](https://github.com/NSTA1/Orleans.Lattice/issues/7192)). In a replicated
+tree, do not delete a counter, set or map in such a batch with `.Delete(key)`, and do
+not overwrite it with a plain `.Set(key, value)`. The clusters can end up with
+different values for good: one has deleted the key, and the other still shows what it
+held, or has lost the plain value. This happens if the batch is committed before the
+last change of the key has arrived in the other cluster, or if both clusters change
+the key at the same time. If you have done it, wait until all changes have arrived
+everywhere, and delete the key once more if one of the clusters still shows it.
+
+The same goes for a tree that is declared as `LwwRegister` and gets CRDT changes
+through the `Stage*` methods. The other clusters take these in, but a `DeleteAsync` or
+`SetAsync` of such a key can meet a change that is still on its way.
+
 ## How the mode is resolved at commit time
 
 The commit-time observer routes every mutation through
