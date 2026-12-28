@@ -43,6 +43,16 @@ internal sealed partial class BPlusLeafGrain
                     continue;
             }
 
+            // What a read shows between a batch's decision and its end can lack what the end does to the row (a delete that a later change hides).
+            // This write stores what its caller made of it. So the ends come first; whoever has read before them has another version then.
+            if (IsKeyPending(key))
+            {
+                var waiting = LookAt(key);
+                await ApplyDecidedDeletesAsync(key);
+                if (HasInterruptedSplit || LookAt(key) != waiting)
+                    continue;
+            }
+
             if (TryReadUntouchedByBatch(key, out var seen))
                 return (seen, recovered, null);
 
