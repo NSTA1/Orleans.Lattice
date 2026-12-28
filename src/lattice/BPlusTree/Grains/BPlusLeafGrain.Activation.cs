@@ -6476,6 +6476,7 @@ internal sealed partial class BPlusLeafGrain
         // discarding all of it. Both safety clamps still bound every flush:
         // the ceiling stays below the next unresolved deferred offset in that
         // partition and below any unresolved prepare in it.
+        _commitsRead = [.. deferredTerminals.Where(static read => read.Mutation.Kind == MutationKind.TxCommit).Select(static read => read.Mutation.TransactionId)];
         foreach (var terminal in InApplyOrder(deferredTerminals))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -6514,6 +6515,7 @@ internal sealed partial class BPlusLeafGrain
         await SettleBeforeDecidedDeletesElsewhereAsync();
         _stampsBeforeEarlyCommits = null;
         _changesRemovedByBatches = null;
+        _commitsRead = null;
         SettleLateChangesOnceRead(opens: !_replayBarrierSatisfied);
 
         // Final reconciliation: every pending-tx clamp has lifted now

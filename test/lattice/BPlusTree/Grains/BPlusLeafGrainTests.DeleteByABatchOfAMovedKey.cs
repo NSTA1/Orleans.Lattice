@@ -74,7 +74,7 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task A_batchs_delete_keeps_its_place_in_the_order_when_the_leaf_divides_before_the_ends(
         [Values("a write follows the confirmed delete", "the ends come in order", "the ends come the other way round")] string story,
-        [Values("no", "after the division", "between the ends")] string newLeafRestarts)
+        [Values("no", "after the division", "between the ends", "between the ends, and the registry has forgotten the first")] string newLeafRestarts)
     {
         const string key = "m06x";
         var decided = new HashSet<Guid>();
@@ -97,6 +97,12 @@ public partial class BPlusLeafGrainTests
 
         var inOrder = !story.EndsWith("round");
         await pair.Donor.Grain.ApplyTxTerminalAsync(inOrder ? a : b, committed: true);
+        if (newLeafRestarts.EndsWith("first"))
+        {
+            pair.Born.Wal[0].GrowTo(Math.Max(1, pair.Born.Wal[0].NewestOffset + 1), _ => BuildTerminal(inOrder ? a : b, committed: true));
+            decided.Remove(inOrder ? a : b);
+        }
+
         await RestartAsync("between the ends");
         await pair.Donor.Grain.ApplyTxTerminalAsync(inOrder ? b : a, committed: true);
         Assert.That(await ReadAsync(), Is.EqualTo(expected), "the running leaf");
@@ -107,7 +113,7 @@ public partial class BPlusLeafGrainTests
 
         async Task RestartAsync(string when)
         {
-            if (when != newLeafRestarts)
+            if (when != newLeafRestarts.Split(',')[0])
                 return;
             pair.Born.Crash();
             await pair.Born.ActivateAsync();

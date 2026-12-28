@@ -806,6 +806,11 @@ internal sealed partial class BPlusLeafGrain
                     {
                         dominateBase = state.State.Clock;
                     }
+                    // An opening may not have read the delete that the change names. It wins by its stamp later (issue #7174).
+                    if (DeleteNamed(deletesNamed, kvp.Key) is { } named && named > dominateBase)
+                    {
+                        dominateBase = named;
+                    }
                     var foldStamp = new Orleans.Lattice.HybridLogicalClock
                     {
                         WallClockTicks = dominateBase.WallClockTicks,

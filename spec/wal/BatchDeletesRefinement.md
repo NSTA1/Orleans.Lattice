@@ -17,8 +17,9 @@ depend on that order: a deleted value came back, or a confirmed delete did nothi
   confirmed batches (`BatchDeleteBeforeAWriteIsNotApplied`, `BatchDeleteBeforeAPrepareIsNotApplied`,
   `BatchDeleteOrdinaryDoesNotSettle`), and a write and a prepare name the delete they were made on
   (`BatchDeleteWriteNamesNothing`, `BatchDeletePrepareNamesNothing`).
-- An opening asks before it adds a change whether a later delete is confirmed (`BatchDeleteOpeningDoesNotAsk`). The leaf may
-  have applied that delete before a write, and the log does not say so.
+- An opening finds out before it adds a change whether a later delete is confirmed (`BatchDeleteOpeningDoesNotAsk`). The leaf may
+  have applied that delete before a write, and the log does not say so. If the end of the deleting batch is in the leaf's log it goes
+  by that, and asks the registry only about the others: the registry forgets a batch in time.
 
 - A running leaf reads its log again, and not always to the end. Its row can be ahead of that. A change that it has settled
   is not added again once a delete has removed it (#7044, `BatchDeleteCatchUpForgetsWhatIsSettled`). Nor is one that was in the
@@ -102,5 +103,19 @@ found by a stress run of the whole cluster, since the first version of the modul
 - **What overlaps while it is being logged.** Every call here is logged and applied in one step. Overlaps and range deletes
   are in [`WalDeleteOrder`](DeleteOrderRefinement.md), whose batch deletes nothing.
   No production symbol: the gap bounds the checked instance.
-- **Batches of other shards and clusters.** Their stamps say nothing about this leaf's own deletes.
+- **A registry that has forgotten a batch, or does not answer.** The registry of the model always knows. In the code it reports an
+  outcome for `TxDecisionRetention`, 60 seconds by default, and a leaf can open later than that.
+  Pinned by `BPlusLeafGrainTests.An_older_change_stays_deleted_when_the_registry_does_not_know_the_batches_any_more`.
+  Production symbols: `BPlusLeafGrain.CancelChangesBeforeDecidedDeletesAsync`.
+- **Batches that write a plain value.** It replaces what came before it as a delete does, and the code treats it in the same way. The
+  model has deletes only.
+  Pinned by `BPlusLeafGrainTests.An_increase_stays_replaced_by_a_batchs_plain_value_although_its_end_has_to_wait` and
+  `BPlusLeafGrainTests.A_plain_value_stays_over_an_older_change_whose_batch_has_another_key_with_later_changes`.
+  Production symbols: `BPlusLeafGrain.CancelWaitingChangesBelowValuesOf`.
+- **Batches of other shards.** Their stamps say nothing about this leaf's own deletes.
+  Production symbols: `BPlusLeafGrain.IsBeforeBatchDelete`.
+- **Batches of two clusters.** The stamps of the prepares decide for them too, but the clocks can differ. A change that names the
+  delete came after it, whatever its stamp, and one of v10.6.0 that names nothing counts. The model has one clock.
+  Pinned by `BPlusLeafGrainTests.Two_clusters_end_the_same_when_one_deletes_what_the_other_changes` and
+  `BPlusLeafGrainTests.A_change_stays_above_the_delete_it_names_although_its_commit_is_read_first`.
   Production symbols: `BPlusLeafGrain.IsBeforeBatchDelete`.

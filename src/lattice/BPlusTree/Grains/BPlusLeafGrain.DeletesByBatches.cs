@@ -291,10 +291,14 @@ internal sealed partial class BPlusLeafGrain
         }
     }
 
+    /// <summary>The batches whose commit the leaf has read from its log and is about to apply. Set while it applies them.</summary>
+    private HashSet<Guid>? _commitsRead;
+
     /// <summary>
     /// Call before an opening applies the end of <paramref name="batch"/>. A change that was prepared before the delete of a
     /// batch that is committed too never counts, but the ends come in any order, and a write in between can hide from the row
-    /// that the delete was applied before it. Asks only if a delete that was prepared later is open here. What was changed
+    /// that the delete was applied before it. Asks only if a delete that was prepared later is open here, and its commit is not among
+    /// those read from the log: the registry forgets a batch in time, and may not answer. What was changed
     /// beside the open delete keeps the row from it, so then the change counts as it did on the running leaf.
     /// </summary>
     private async Task CancelChangesBeforeDecidedDeletesAsync(Guid batch)
@@ -311,7 +315,7 @@ internal sealed partial class BPlusLeafGrain
                 TxStatus status;
                 try
                 {
-                    status = await ResolvePendingStatusForTerminalAsync(open.Batch);
+                    status = _commitsRead?.Contains(open.Batch) == true ? TxStatus.Committed : await ResolvePendingStatusForTerminalAsync(open.Batch);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {

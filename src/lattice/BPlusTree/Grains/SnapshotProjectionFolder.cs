@@ -817,8 +817,15 @@ internal sealed class SnapshotProjectionFolder(
         _batchesByKey.Remove(bucket.Keys, txId);
         foreach (var key in deltaBucket?.Keys ?? Enumerable.Empty<string>())
         {
-            if (NamedBy(txId, key) is { } named)
-                TakeBatchValueItWasMadeOn(key, named);
+            if (NamedBy(txId, key) is not { } named)
+                continue;
+            TakeBatchValueItWasMadeOn(key, named);
+            // As on the live leaf: what is older was gone when the change was made, and the delete may not have been read yet.
+            if (named != HybridLogicalClock.Zero && !(_entries.TryGetValue(key, out var older) && older.Timestamp >= named))
+            {
+                MergeIntoEntries(key, LwwValue<byte[]>.Tombstone(named) with { IsMigrated = older.IsMigrated });
+                _modes.Remove(key);
+            }
         }
 
         // As on the live leaf: the change of a batch lies before the delete of another that was prepared later.

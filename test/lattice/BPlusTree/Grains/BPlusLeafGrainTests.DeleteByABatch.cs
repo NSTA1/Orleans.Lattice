@@ -491,6 +491,99 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// A batch deletes a counter while a change is prepared beside it, which ends after the delete. That leaves a row in the log that names the
+    /// delete. The registry forgets batches in time, and may not answer. The leaf goes by the commits in its log then, and the older
+    /// changes stay deleted, however often it opens.
+    /// </summary>
+    [Test]
+    public async Task An_older_change_stays_deleted_when_the_registry_does_not_know_the_batches_any_more(
+        [Values] bool olderIsABatchs, [Values("answers", "forgets", "does not answer", "answers late")] string registry, [Values(0, 70)] int batchesAfter, [Values(0, 1)] int readLast, [Values("opens", "is rebuilt")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 1);
+        var (older, removes, beside) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        if (olderIsABatchs)
+        {
+            await StageOnAsync(it.Leaf.Grain, older, 2, it.Key);
+            await it.CommitAsync(older);
+        }
+
+        await StageDeleteAsync(it, removes, it.Key);
+        await StageOnAsync(it.Leaf.Grain, beside, 4, it.Key);
+        await it.CommitAsync(removes);
+        await it.CommitAsync(beside);
+        await it.GoOnAsync(batchesAfter);
+        await it.PadAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(4), "the open leaf");
+        if (registry != "answers")
+            it.Leaf.Registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns<Task<TxStatus>>(_ => registry == "forgets" ? Task.FromResult(TxStatus.InFlight) : throw new TimeoutException("the registry does not answer"));
+        for (var time = 1; time <= 3; time++)
+        {
+            if (how == "is rebuilt" && time > 1)
+            {
+                await RebuildAsync(it);
+            }
+            else
+            {
+                it.Leaf.Crash();
+                await it.Leaf.ActivateAsync();
+            }
+
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(4), $"opening {time}");
+            if (registry == "answers late")
+                it.Leaf.Registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns(Task.FromResult(TxStatus.Committed));
+        }
+    }
+
+    /// <summary>
+    /// Another cluster's change comes after our batch's delete and names it, but has an older stamp, because that cluster's clock is behind.
+    /// An opening applies its commit before the delete's. The change stays.
+    /// </summary>
+    [Test]
+    public async Task A_change_stays_above_the_delete_it_names_although_its_commit_is_read_first(
+        [Values("nothing", "a value", "an older delete")] string under, [Values(0, 70)] int batchesAfter, [Values(0, 1)] int readLast, [Values("opens from the log", "is rebuilt", "is in a snapshot of the shard")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
+        await it.OpenAsync();
+        LeafBaselineFreeze? frozen = null;
+        if (how.EndsWith("shard"))
+        {
+            it.Leaf.Map = ShardMap.CreateDefault(1, 1);
+            it.Leaf.Factory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId).GetShardMapAsync(Arg.Any<string>()).Returns(_ => Task.FromResult<ShardMap?>(it.Leaf.Map));
+            frozen = await it.Leaf.Grain.FreezeProjectionAsync(CancellationToken.None);
+        }
+
+        if (under != "nothing")
+            await it.WriteAsync(it.Key, 8);
+        if (under == "an older delete")
+            await it.Leaf.Grain.DeleteAsync(it.Key);
+        var (removes, theirs) = (Guid.NewGuid(), Guid.NewGuid());
+        await StageDeleteAsync(it, removes, it.Key);
+        it.Decide(removes);
+        await it.Leaf.Grain.ApplyTxTerminalAsync(removes, committed: true);
+        using (LatticeOriginContext.With("west"))
+        using (LatticeHlcOverrideContext.With(new() { WallClockTicks = DateTimeOffset.UtcNow.AddSeconds(-30).Ticks }))
+            await StageOnAsync(it.Leaf.Grain, theirs, 2, it.Key);
+        await it.CommitAsync(theirs);
+        it.LogEnd(removes, committed: true);
+        await it.GoOnAsync(batchesAfter);
+        await it.PadAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(2), "the open leaf");
+        if (frozen is not null)
+        {
+            var rows = await it.Leaf.Grain.FoldTailOntoFrozenAsync(frozen, [.. it.Leaf.Wal.Select(static wal => wal.NewestOffset + 1)], CancellationToken.None);
+            var row = rows.FirstOrDefault(row => row.Key == it.Key).Value;
+            Assert.That(row is { IsTombstone: false, Value: { } value } ? it.Decode(value) : (int?)null, Is.EqualTo(2));
+            return;
+        }
+
+        if (how == "is rebuilt")
+            await RebuildAsync(it);
+        Assert.That(how == "is rebuilt" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(2));
+    }
+
+    /// <summary>
     /// A batch adds to two keys. A later one adds to the first and writes the second as a plain value, and then the first is raised.
     /// The stamp that the older batch gives the second key when the leaf opens must not come from the first, or the plain value loses.
     /// </summary>
@@ -782,7 +875,7 @@ public partial class BPlusLeafGrainTests
     /// one (issue #7179). The older change is gone with the key, in any order of the ends and from any cluster.
     /// </summary>
     [Test]
-    public async Task A_batchs_delete_finds_a_change_that_is_open_on_the_leaf_the_key_came_from([Values] bool changeIsTheirs, [Values] bool deleteIsTheirs, [Values] bool changeEndsFirst, [Values] bool opensAgain)
+    public async Task A_batchs_delete_finds_a_change_that_is_open_on_the_leaf_the_key_came_from([Values] bool changeIsTheirs, [Values] bool deleteIsTheirs, [Values] bool changeEndsFirst, [Values("stays open", "opens", "opens, and the registry has forgotten")] string then)
     {
         const string key = "m06x", neighbour = "m06y";
         var decided = new HashSet<Guid>();
@@ -804,7 +897,9 @@ public partial class BPlusLeafGrainTests
             await (batch == a ? pair.Donor : pair.Born).Grain.ApplyTxTerminalAsync(batch, committed: true);
         }
 
-        if (opensAgain)
+        if (then.EndsWith("forgotten"))
+            decided.Clear();
+        if (then != "stays open")
         {
             pair.Born.Crash();
             await pair.Born.ActivateAsync();
