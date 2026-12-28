@@ -6404,9 +6404,9 @@ internal sealed partial class BPlusLeafGrain
                 if (replayCut.HighestStored > perPartitionMaxScanned[partition])
                 {
                     replayOwnership ??= LeafReplayOwnership.Capture(state.State, await ResolveReplayShardMapAsync(treeId));
-                    await ReplaySettledAboveGapAsync(
-                        treeId, partition, perPartitionMaxScanned[partition] + 1, replayCut, replayOwnership.Value, deferredTerminals, resolvedOptions, cancellationToken);
-                    NotePass(partition, partitionCount, replayCut.HighestStored.Value, replayOwnership.Value.Map, judgedFrom);
+                    if (await ReplaySettledAboveGapAsync(
+                        treeId, partition, perPartitionMaxScanned[partition] + 1, replayCut, replayOwnership.Value, deferredTerminals, resolvedOptions, cancellationToken))
+                        NotePass(partition, partitionCount, replayCut.HighestStored.Value, replayOwnership.Value.Map, judgedFrom);
                 }
             }
             else if (readCap.ReadsAboveGap && _readOwedAboveGap is { } owed && partition < owed.Length
@@ -6426,7 +6426,7 @@ internal sealed partial class BPlusLeafGrain
                     }
                     else
                     {
-                        await ReplaySettledAboveGapAsync(
+                        _owedReadIncomplete |= !await ReplaySettledAboveGapAsync(
                             treeId, partition, perPartitionMaxScanned[partition] + 1, cut with { HighestStored = through }, replayOwnership.Value, deferredTerminals, resolvedOptions, cancellationToken);
                     }
                 }

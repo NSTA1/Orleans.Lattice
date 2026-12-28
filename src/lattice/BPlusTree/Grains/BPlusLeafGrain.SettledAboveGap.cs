@@ -246,7 +246,11 @@ internal sealed partial class BPlusLeafGrain
     /// replay's own do. Read page by page at the replay's width, under its memory pressure
     /// narrowing, read deadline and turn budget.
     /// </summary>
-    private async Task ReplaySettledAboveGapAsync(
+    /// <returns>
+    /// Whether they were read to the end. Not if the log shard has moved to a silo of an earlier build, which does not know
+    /// this read, since it named its highest stored offset. The leaf then still owes the read, as when it opens there.
+    /// </returns>
+    private async Task<bool> ReplaySettledAboveGapAsync(
         string treeId,
         int partition,
         long fromInclusive,
@@ -273,8 +277,17 @@ internal sealed partial class BPlusLeafGrain
         for (var next = fromInclusive; next <= through;)
         {
             var from = next;
-            var page = await ReadAgainPastDeadlineAsync(
-                () => reader.ReadSettledPageAsync(shard, from, through, onNarrowed: null, cancellationToken), cancellationToken);
+            WalShardPage page;
+            try
+            {
+                page = await ReadAgainPastDeadlineAsync(
+                    () => reader.ReadSettledPageAsync(shard, from, through, onNarrowed: null, cancellationToken), cancellationToken);
+            }
+            catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
+            {
+                return false;
+            }
+
             NoteReplayHolderProgress();
             NoteReplayBarrierProgress();
             foreach (var entry in page.Entries)
@@ -332,6 +345,8 @@ internal sealed partial class BPlusLeafGrain
                 cut.Head,
                 through);
         }
+
+        return true;
     }
 
     /// <summary>

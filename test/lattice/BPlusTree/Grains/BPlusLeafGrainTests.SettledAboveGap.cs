@@ -354,4 +354,31 @@ public partial class BPlusLeafGrainTests
         Assert.That(await leaf.Grain.GetAsync(DeferredWorkKey(0, 1)), Is.EqualTo(DeferredWorkValue("v")));
         Assert.That(leaf.Wal[0].Shard.ReceivedCalls().Select(c => c.GetMethodInfo().Name), Has.None.EqualTo(nameof(IWalShardGrain.ReadSettledAsync)));
     }
+
+    /// <summary>The log shard names its highest stored offset, and then moves to a silo that does not know the read above the gap.</summary>
+    [Test]
+    public async Task Leaf_opens_and_still_owes_the_read_when_the_log_shard_moves_to_an_older_silo()
+    {
+        var (readable, acknowledged) = (DeferredWorkKey(0, 1), DeferredWorkKey(0));
+        var leaf = LeafThatOwesARead(gapStaysOpen: true, readable);
+        leaf.Wal[0].Land(3, BuildCommittedSet(acknowledged, ScoredJson(1), hlcPhysical: 200));
+        var isOlder = true;
+        leaf.Wal[0].Shard.When(shard => shard.ReadSettledAsync(
+                Arg.Any<long>(), Arg.Any<long>(), Arg.Any<int>(), Arg.Any<WalKeyFilter>(), Arg.Any<CancellationToken>()))
+            .Do(_ =>
+            {
+                if (isOlder)
+                    throw new TypeLoadException(WalAppendFenceMethodProbe.UnresolvedAliasPrefix + " \"x\".");
+            });
+
+        await leaf.ActivateAsync();
+
+        Assert.That(await leaf.Grain.GetAsync(readable), Is.EqualTo(ScoredJson(OldScore)));
+        Assert.That(leaf.Grain.GetCurrentCheckpointForPartition(0), Is.EqualTo(1), "it stays below the open append");
+        Assert.ThrowsAsync<LatticeSaturatedException>(
+            () => leaf.Grain.GetOrSetAsync(acknowledged, ScoredJson(10)), "it must not decide without the value it has not read");
+
+        isOlder = false;
+        Assert.That((await leaf.Grain.GetOrSetAsync(acknowledged, ScoredJson(10))).ExistingValue, Is.EqualTo(ScoredJson(1)));
+    }
 }
