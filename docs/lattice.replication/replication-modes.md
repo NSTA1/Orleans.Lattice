@@ -169,8 +169,11 @@ the key at the same time. If you have done it, wait until all changes have arriv
 everywhere, and delete the key once more if one of the clusters still shows it.
 
 The same goes for a tree that is declared as `LwwRegister` and gets CRDT changes
-through the `Stage*` methods. The other clusters take these in, but a `DeleteAsync` or
-`SetAsync` of such a key can meet a change that is still on its way.
+through the `Stage*` methods. The other clusters add such changes to what they hold
+([#7094](https://github.com/NSTA1/Orleans.Lattice/issues/7094)). Up to v10.6.0 they
+took them as plain values, so of two changes made at the same time only one stayed.
+But a `DeleteAsync` or `SetAsync` of such a key can meet a change that is still on its
+way, and then the clusters differ in the same way.
 
 ## How the mode is resolved at commit time
 
