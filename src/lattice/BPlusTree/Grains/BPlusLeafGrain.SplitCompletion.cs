@@ -264,15 +264,23 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// A merge has brought this leaf, or the one it is the new half of, more rows than a leaf holds. It
+    /// divides until it is within its limit, with no further write.
+    /// </summary>
+    private bool _dividesOn;
+
+    /// <summary>
     /// A division leaves this leaf over its limit, or it is the new half and has been given more rows than
-    /// it may hold: a merge or a batch write brought many at once (issues #6997 and #7133). After a merge
-    /// the shard root divides both halves further, but it knows of them only in memory. If it stops, a
-    /// leaf that stays open would keep its rows until its next write. If the shard root was faster, the
-    /// timer is gone or finds nothing to do.
+    /// it may hold, because a large merge brought them (issue #6997). The shard root divides both halves
+    /// further, but it knows of them only in memory. If it stops, a leaf that stays open would keep its
+    /// rows until its next write. If the shard root was faster, the timer is gone or finds nothing to do.
+    /// Not after a batch write: scans, counts and topology changes wait for the divisions a leaf asks for,
+    /// and a load of large batches would need thousands (issue #7133).
     /// </summary>
     private void RequestNextDivision(ResolvedLatticeOptions options)
     {
-        if (_divisionWatchdog is null && options.AsyncLeafSplitCompletion && IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
+        _dividesOn &= options.AsyncLeafSplitCompletion && IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes);
+        if (_dividesOn && _divisionWatchdog is null)
         {
             TryArmDivisionWatchdog(DivisionWatchdogInitialDelay);
         }
@@ -435,6 +443,7 @@ internal sealed partial class BPlusLeafGrain
     {
         _divisionRequested = false;
         _divisionRefused = false;
+        _dividesOn = false;
         _divisionWatchdogRequests = 0;
         System.Threading.Interlocked.Exchange(ref _divisionWatchdog, null)?.Dispose();
         if (HasHandOnToStore)

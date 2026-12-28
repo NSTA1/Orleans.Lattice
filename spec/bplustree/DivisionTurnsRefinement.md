@@ -123,18 +123,20 @@ arrive without end.
   Production symbols: `BPlusLeafGrain.WatchUnreportedDivision`,
   `BPlusLeafGrain.RecoverSplitForWriteAsync`,
   `BPlusLeafGrain.RequestDivisionOnActivation`.
-- **Leaves that a large merge or batch write left over capacity.** The model has one leaf, and
+- **Leaves that a large merge left over capacity.** The model has one leaf, and
   its division leaves both halves within capacity. A merge of more rows than a leaf holds
   divides once in its call, and the shard root then divides the halves further (#6997). It uses
   the same run, one at a time, beside those the cap counts, so a serial turn waits for one
-  division more. The shard root knows of these leaves only in memory. So a leaf that is over
-  its capacity after a division, or as the new half, also arms its watchdog, as does one that
+  division more. The shard root knows of these leaves only in memory. So a leaf that such a
+  merge left over its capacity, or the new half of one, also arms its watchdog, as does any that
   opens so. While the leaf waits its turn at the shard root, its request gets no run of its own.
-  After a large batch write only the leaves ask (#7133).
+  After a large batch write no leaf asks: a load of such batches would need thousands of
+  divisions, and scans, counts and topology changes wait for those under way (#7133).
   Pinned by
   `ShardRootGrainSplitLinkTests.A_large_merge_divides_once_in_the_call_and_its_leaves_divide_on_afterwards`,
-  `ShardRootGrainSplitLinkTests.A_leaf_that_waits_its_turn_after_a_merge_gets_no_second_run_when_it_asks`
-  and `BPlusLeafGrainTests.A_leaf_that_stays_over_its_limit_asks_for_its_next_division`.
+  `ShardRootGrainSplitLinkTests.A_leaf_that_waits_its_turn_after_a_merge_gets_no_second_run_when_it_asks`,
+  `BPlusLeafGrainTests.A_leaf_that_a_merge_left_over_its_limit_asks_for_its_next_division`
+  and `BPlusLeafGrainTests.A_batch_write_leaves_no_division_for_a_serial_turn_to_wait_for`.
   Production symbols: `ShardRootGrain.DivideFurtherAfterMergeAsync`,
   `ShardRootGrain.DivideLeavesOverLimitAsync`, `ShardRootGrain.RequestLeafDivisionAsync`,
   `BPlusLeafGrain.RequestNextDivision`, `BPlusLeafGrain.RequestDivisionOnceRead`.

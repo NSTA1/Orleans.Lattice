@@ -20,12 +20,13 @@ internal static class SplitTransferScope
     private const string TreeKindKey = "lattice.split.transfer.tree-kind";
     private const string CopiesKey = "lattice.split.transfer.copies";
     private const string StandOnlyOnKey = "lattice.split.transfer.stand-only-on";
+    private const string DividesOnKey = "lattice.split.transfer.divides-on";
 
     /// <summary>
     /// Every key of this scope. <see cref="LatticeCapabilityStrippingCallFilter"/> removes them from an external
     /// client's call, so a new key belongs here (issue #7137).
     /// </summary>
-    internal static readonly string[] Keys = [ContextKey, DeletesKey, DeletesUnknownUpToKey, KindsKey, TreeKindKey, CopiesKey, StandOnlyOnKey];
+    internal static readonly string[] Keys = [ContextKey, DeletesKey, DeletesUnknownUpToKey, KindsKey, TreeKindKey, CopiesKey, StandOnlyOnKey, DividesOnKey];
 
     /// <summary>What a donor says about the rows it transfers (issue #7080). One of an earlier build says nothing.</summary>
     /// <param name="DeletesUnderRows">The newest delete it knows under each row that stands on one.</param>
@@ -34,13 +35,15 @@ internal static class SplitTransferScope
     /// <param name="TreeKind">The kind the whole tree is declared for, if it is.</param>
     /// <param name="CopiesUnderRows">The newest copy from another shard in each CRDT row that holds one, by the stamp it was sent with (issue #7088).</param>
     /// <param name="StandOnlyOn">For each row that holds a copy which stands on an older delete than <paramref name="DeletesUnderRows"/> says: that delete (issue #7033).</param>
+    /// <param name="DividesOn">The rows came in a merge of more than a leaf holds, so the new leaf divides until it is within its limit (issue #6997).</param>
     internal readonly record struct Notes(
         Dictionary<string, HybridLogicalClock>? DeletesUnderRows,
         HybridLogicalClock? DeletesUnknownUpTo,
         Dictionary<string, LatticeMergeMode>? Kinds,
         LatticeMergeMode? TreeKind = null,
         Dictionary<string, HybridLogicalClock>? CopiesUnderRows = null,
-        Dictionary<string, HybridLogicalClock>? StandOnlyOn = null)
+        Dictionary<string, HybridLogicalClock>? StandOnlyOn = null,
+        bool DividesOn = false)
     {
         /// <summary>The kind of CRDT value <paramref name="key"/> holds; <see langword="null"/> for a plain value and when the donor did not say.</summary>
         internal LatticeMergeMode? KindOf(string key) =>
@@ -89,7 +92,8 @@ internal static class SplitTransferScope
             RequestContext.Get(KindsKey) as Dictionary<string, LatticeMergeMode>,
             RequestContext.Get(TreeKindKey) as LatticeMergeMode?,
             RequestContext.Get(CopiesKey) as Dictionary<string, HybridLogicalClock>,
-            RequestContext.Get(StandOnlyOnKey) as Dictionary<string, HybridLogicalClock>);
+            RequestContext.Get(StandOnlyOnKey) as Dictionary<string, HybridLogicalClock>,
+            RequestContext.Get(DividesOnKey) is true);
         RemoveNotes();
         return notes;
     }
@@ -102,6 +106,7 @@ internal static class SplitTransferScope
         RequestContext.Remove(TreeKindKey);
         RequestContext.Remove(CopiesKey);
         RequestContext.Remove(StandOnlyOnKey);
+        RequestContext.Remove(DividesOnKey);
     }
 
     /// <summary>Whether the call in flight is a split donor's transfer.</summary>
@@ -118,6 +123,7 @@ internal static class SplitTransferScope
         if (notes.CopiesUnderRows is { } copies) RequestContext.Set(CopiesKey, copies);
         if (notes.StandOnlyOn is { } standOnlyOn) RequestContext.Set(StandOnlyOnKey, standOnlyOn);
         if (notes.TreeKind is { } treeKind) RequestContext.Set(TreeKindKey, treeKind);
+        if (notes.DividesOn) RequestContext.Set(DividesOnKey, true);
         try
         {
             await call();

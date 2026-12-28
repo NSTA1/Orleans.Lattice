@@ -4635,6 +4635,7 @@ internal sealed partial class BPlusLeafGrain(
     private async Task MergeEntriesCoreAsync(Dictionary<string, LwwValue<byte[]>> entries, WalRoutingStamp routing, SplitTransferScope.Notes seedNotes = default)
     {
         var notes = SplitTransferScope.TakeNotes();
+        var dividesOn = notes.DividesOn;
         if (notes.DeletesUnknownUpTo is null)
             notes = seedNotes;
         using var routingMutation = EnterLeafRoutingMutation();
@@ -4904,7 +4905,10 @@ internal sealed partial class BPlusLeafGrain(
         }
 
         if (entries.Count > 0)
+        {
+            _dividesOn |= dividesOn;
             RequestNextDivision(await GetOptionsAsync());
+        }
 
         // Forward the projection-hash delta to the parent internal
         // node. See CommitSetAsync for the no-op semantics. CRDT
@@ -5480,6 +5484,7 @@ internal sealed partial class BPlusLeafGrain(
         var mergeOptions = await GetOptionsAsync();
         if (IsLeafOverCapacity(mergeOptions.MaxLeafKeys, mergeOptions.MaxLeafBytes))
         {
+            _dividesOn |= ShardRootGrain.HoldsMoreThanALeaf(entries, mergeOptions);
             splitResult = await SplitIfNeededUnderGateAsync(mergeOptions.MaxLeafKeys, mergeOptions.MaxLeafBytes, ownMutationScopes: 1);
         }
 

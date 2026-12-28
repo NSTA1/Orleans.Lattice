@@ -289,7 +289,7 @@ internal sealed partial class ShardRootGrain
         }
     }
 
-    private static bool HoldsMoreThanALeaf(Dictionary<string, LwwValue<byte[]>> rows, ResolvedLatticeOptions options)
+    internal static bool HoldsMoreThanALeaf(Dictionary<string, LwwValue<byte[]>> rows, ResolvedLatticeOptions options)
     {
         if (rows.Count > options.MaxLeafKeys)
             return true;

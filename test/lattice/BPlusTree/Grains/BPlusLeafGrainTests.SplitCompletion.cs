@@ -73,6 +73,9 @@ public partial class BPlusLeafGrainTests
         /// </summary>
         public required ConcurrentBag<SplitCompletionTimer> Timers { get; init; }
 
+        /// <summary>For each call that handed rows to a new leaf: whether it says that the leaf is to divide on.</summary>
+        public List<bool> TransfersToldToDivideOn { get; } = [];
+
         /// <summary>A fault for the next transfer of rows to the new leaf, if any.</summary>
         public Exception? TransferFault { get; set; }
 
@@ -117,6 +120,7 @@ public partial class BPlusLeafGrainTests
         sibling.MergeEntriesAsync(Arg.Any<Dictionary<string, LwwValue<byte[]>>>())
             .Returns(_ =>
             {
+                made?.TransfersToldToDivideOn.Add(SplitTransferScope.TakeNotes().DividesOn);
                 var fault = made?.TransferFault;
                 if (fault is not null) made!.TransferFault = null;
                 return FaultOr<SplitResult?>(fault, null);
@@ -791,8 +795,8 @@ public partial class BPlusLeafGrainTests
     /// limit asks by itself, also if it stays open.
     /// </summary>
     [Test]
-    public async Task A_leaf_that_stays_over_its_limit_asks_for_its_next_division(
-        [Values("a merge", "a batch write", "as the new half")] string rowsCome, [Values(4, 20)] int rows, [Values] bool asyncSplits)
+    public async Task A_leaf_that_a_merge_left_over_its_limit_asks_for_its_next_division(
+        [Values("a merge", "as the new half")] string rowsCome, [Values(4, 20)] int rows, [Values] bool asyncSplits)
     {
         const int MaxKeys = 3;
         var rig = CreateSplitCompletionRig(maxLeafKeys: MaxKeys, asyncCompletion: asyncSplits, asyncBatchCompletion: false);
@@ -800,10 +804,8 @@ public partial class BPlusLeafGrainTests
             .ToDictionary(SplitCompletionKey, i => LwwValue<byte[]>.Create(SplitCompletionValue(i), new HybridLogicalClock { WallClockTicks = i + 1 }));
         if (rowsCome == "a merge")
             await rig.Grain.MergeManyAsync(given);
-        else if (rowsCome == "a batch write")
-            await rig.Grain.SetManyAsync([.. given.Select(static row => new KeyValuePair<string, byte[]>(row.Key, row.Value.Value!))]);
         else
-            await rig.Grain.MergeEntriesAsync(given);
+            await SplitTransferScope.RunAsync(() => rig.Grain.MergeEntriesAsync(given), new(null, null, null, DividesOn: true));
 
         Assert.That(rig.Requests, Is.Empty, "not in the call");
         if (rows == 4 || !asyncSplits)
@@ -821,6 +823,52 @@ public partial class BPlusLeafGrainTests
         Assert.That(rig.Grain.EntriesForTest, Has.Count.LessThanOrEqualTo(MaxKeys));
         Assert.That(rig.Grain.DivisionRequestedForTest, Is.False);
         Assert.That(() => rig.LiveWatchdog(), Throws.InstanceOf<AssertionException>(), "no timer once it is within its limit");
+    }
+
+    /// <summary>
+    /// A load of large batches leaves many leaves over the limit. The shard root lets every count, scan and reshard wait for
+    /// a division that a leaf asks for, so there must be none to ask for: neither the leaf that took the batch nor its new half.
+    /// </summary>
+    [Test]
+    public async Task A_batch_write_leaves_no_division_for_a_serial_turn_to_wait_for([Values] bool asTheNewHalf)
+    {
+        const int MaxKeys = 3;
+        var rig = CreateSplitCompletionRig(maxLeafKeys: MaxKeys, asyncBatchCompletion: false);
+        if (asTheNewHalf)
+            await SplitTransferScope.RunAsync(() => rig.Grain.MergeEntriesAsync(Enumerable.Range(0, 10).ToDictionary(
+                SplitCompletionKey, i => LwwValue<byte[]>.Create(SplitCompletionValue(i), new HybridLogicalClock { WallClockTicks = i + 1 }))));
+        else
+            await rig.Grain.SetManyAsync([.. Enumerable.Range(0, 20).Select(i => new KeyValuePair<string, byte[]>(SplitCompletionKey(i), SplitCompletionValue(i)))]);
+
+        Assert.That(rig.Grain.EntriesForTest, Has.Count.GreaterThan(MaxKeys), "precondition");
+        Assert.That(rig.Timers, Is.Empty);
+        Assert.That(rig.Requests, Is.Empty);
+    }
+
+    /// <summary>The new half does not see where its rows come from, so the division tells it. A batch write does not, also not one that comes after a large merge.</summary>
+    [Test]
+    public async Task A_division_tells_the_new_half_to_divide_on_only_after_a_large_merge([Values("a merge", "a batch write", "a batch write later")] string rowsCome)
+    {
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3, asyncBatchCompletion: false);
+        static List<KeyValuePair<string, byte[]>> Batch(Func<int, string> key) => [.. Enumerable.Range(0, 20).Select(i => new KeyValuePair<string, byte[]>(key(i), SplitCompletionValue(i)))];
+        if (rowsCome == "a batch write")
+        {
+            await rig.Grain.SetManyAsync(Batch(SplitCompletionKey));
+        }
+        else
+        {
+            await rig.Grain.MergeManyAsync(Enumerable.Range(0, 20).ToDictionary(
+                SplitCompletionKey, i => LwwValue<byte[]>.Create(SplitCompletionValue(i), new HybridLogicalClock { WallClockTicks = i + 1 })));
+        }
+
+        if (rowsCome == "a batch write later")
+        {
+            await DivideAsTheShardRootDoesAsync(rig);
+            rig.TransfersToldToDivideOn.Clear();
+            await rig.Grain.SetManyAsync(Batch(static i => $"{SplitCompletionKey(0)}-{i:D2}"));
+        }
+
+        Assert.That(rig.TransfersToldToDivideOn, Is.Not.Empty.And.All.EqualTo(rowsCome == "a merge"));
     }
 
     /// <summary>Has the leaf divide until it is within its limit, and acknowledges the link of each new leaf.</summary>

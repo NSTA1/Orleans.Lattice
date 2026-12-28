@@ -9,7 +9,7 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// Issue #6997: rows that arrive in one large merge are spread over leaves of the configured size.
 /// A merge divides its leaf once, so an online copy or the drain of a dividing shard used to leave
 /// leaves of several times the limit until somebody wrote to them. Nothing here writes afterwards:
-/// the leaves divide on by themselves, a little later. So do those of one large batch write (issue #7133).
+/// the leaves divide on by themselves, a little later.
 /// </summary>
 [TestFixture]
 [Category("Integration")]
@@ -151,21 +151,6 @@ public class LargeMergeLeafSizeIntegrationTests
             "precondition: the root ended before its leaves were done");
 
         await AssertLeavesReachAsync(FourShardClusterFixture.SmallMaxLeafKeys, treeId, firstShard: FourShardClusterFixture.TestShardCount);
-        await AssertHoldsEveryKeyAsync(tree);
-    }
-
-    [Test]
-    public async Task One_large_batch_write_leaves_no_leaf_above_the_size([Values] bool rootStops)
-    {
-        var treeId = $"leaf-size-batch-{Guid.NewGuid():N}";
-        var tree = await _fixture.CreateTreeAsync(treeId);
-        await tree.SetManyAsync([.. Enumerable.Range(0, Keys).Select(i => new KeyValuePair<string, byte[]>(Key(i), BitConverter.GetBytes(i)))]);
-        Assert.That((await LeafSizesAsync(treeId)).Max(), Is.GreaterThan(FourShardClusterFixture.SmallMaxLeafKeys), "precondition: more rows came than one division can spread");
-
-        if (rootStops)
-            await Task.WhenAll(Enumerable.Range(0, FourShardClusterFixture.TestShardCount).Select(shard => StopShardRootAsync(treeId, shard)));
-
-        await AssertLeavesReachAsync(FourShardClusterFixture.SmallMaxLeafKeys, treeId);
         await AssertHoldsEveryKeyAsync(tree);
     }
 }
