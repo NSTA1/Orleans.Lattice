@@ -44,11 +44,19 @@ internal sealed partial class BPlusLeafGrain
         internal HybridLogicalClock? EarlierUnder { get; set; }
     }
 
-    /// <summary>Tells one stored row of a key from another. The number is new for each, also if stamp and value are the same. An expiry can change without.</summary>
-    private readonly record struct StoredRow(HybridLogicalClock Stamp, long Number, long ExpiresAtTicks);
+    /// <summary>
+    /// Tells one stored row of a key from another. The number is new each time the row is stored. A leaf that reads its log again stores it without
+    /// changing it, so then stamp and value say whether it is the same. An expiry can change without either.
+    /// </summary>
+    private readonly record struct StoredRow(HybridLogicalClock Stamp, long Number, long ExpiresAtTicks, byte[]? Value);
 
     private StoredRow? RowNow(string key) =>
-        Cache.TryPeekRow(key, out var row, out _) && _keyDeliverySequences?.TryGetValue(key, out var number) == true ? new(row.Timestamp, number, row.ExpiresAtTicks) : null;
+        Cache.TryGetRow(key, out var row) && _keyDeliverySequences?.TryGetValue(key, out var number) == true ? new(row.Timestamp, number, row.ExpiresAtTicks, row.Value) : null;
+
+    /// <summary>Whether the row is still the one that <paramref name="beside"/> left.</summary>
+    private bool IsRowOf(ChangesBeside beside, string key) =>
+        RowNow(key) is { } now && now.Stamp == beside.Row.Stamp && now.ExpiresAtTicks == beside.Row.ExpiresAtTicks
+        && (now.Number == beside.Row.Number || (now.Value is not null && beside.Row.Value is not null && now.Value.AsSpan().SequenceEqual(beside.Row.Value)));
 
     private Dictionary<(Guid Batch, string Key), ChangesBeside>? _changesBeside;
 
@@ -93,7 +101,7 @@ internal sealed partial class BPlusLeafGrain
                     IsGivenUp = hasRow && row.Timestamp >= prepared.Timestamp && !HoldsOnlyWhatIsBelow(key, prepared.Timestamp),
                 };
             }
-            else if (RowNow(key) != beside!.Row)
+            else if (!IsRowOf(beside, key))
             {
                 beside!.IsGivenUp = true;
             }
@@ -110,7 +118,7 @@ internal sealed partial class BPlusLeafGrain
             if (beside.IsGivenUp)
                 continue;
             // What was prepared before the batch and ends first goes with what was there.
-            if (isAfter)
+            if (isAfter && !beside.Changes.Exists(noted => noted.Mode == mode && noted.ExpiresAtTicks == expiresAtTicks && noted.Delta.AsSpan().SequenceEqual(delta)))
                 beside.Changes.Add((delta, mode, expiresAtTicks));
             var row = RowNow(key);
             beside.IsGivenUp = row is null || beside.Changes.Count > MaxChangesBesideBatch;
@@ -126,7 +134,7 @@ internal sealed partial class BPlusLeafGrain
     private ChangesBeside? ChangesMadeBeside(Guid batch, string key, in LwwValue<byte[]> prepared)
     {
         if (_changesBeside?.TryGetValue((batch, key), out var beside) != true || beside is not { IsGivenUp: false, Changes: var changes }
-            || beside.PreparedAt != prepared.Timestamp || RowNow(key) != beside.Row || MayBeReplicated
+            || beside.PreparedAt != prepared.Timestamp || !IsRowOf(beside, key) || MayBeReplicated
             || (NotedDeleteUnder(key) is { } under && under >= prepared.Timestamp && under != beside.EarlierUnder))
             return null;
         if (changes.Count == 0)
@@ -147,7 +155,7 @@ internal sealed partial class BPlusLeafGrain
             return null;
         foreach (var batch in _batchesByKey.Of(key) ?? [])
         {
-            if (kept.TryGetValue((batch, key), out var beside) && !beside.IsGivenUp && beside.Row == RowNow(key)
+            if (kept.TryGetValue((batch, key), out var beside) && !beside.IsGivenUp && IsRowOf(beside, key)
                 && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true && prepared.Timestamp > ended)
                 (later ??= []).Add(beside);
         }

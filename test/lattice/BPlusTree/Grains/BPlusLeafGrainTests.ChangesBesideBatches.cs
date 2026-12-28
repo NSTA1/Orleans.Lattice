@@ -449,6 +449,67 @@ public partial class BPlusLeafGrainTests
         Assert.That(await ReadCounterAsync(pair.Born.Grain, key), Is.Null, "after it opened again");
     }
 
+    /// <summary>
+    /// An open leaf reads its log again if its stored position is behind. That stores the row anew without changing it, and the batch's end
+    /// finds what it would have found without. Also if it does so more often than there is room for changes beside the batch.
+    /// </summary>
+    [Test]
+    public async Task A_batchs_delete_or_value_counts_although_the_open_leaf_reads_its_log_again_before_the_batch_ends(
+        [Values("a delete", "a plain value")] string with, [Values("a write", "a batch", "two writes and a batch")] string beside, [Values(1, 80)] int times,
+        [Values("a value", "a batch's value", "changes")] string before, [Values] bool changedAfter)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true, Cap = 0 };
+        await it.OpenAsync();
+        it.Leaf.OnSave = static _ => LeafSnapshotSaveOutcome.Declined;
+        // It holds the position back.
+        await StageOnAsync(it.Leaf.Grain, Guid.NewGuid(), 1, DeferredWorkKey(1, 30));
+        await it.WriteAsync(it.Key, OldAmount);
+        if (before == "a value")
+            await it.Leaf.Grain.SetAsync(it.Key, GCounterState(("r2", 2)));
+        if (before == "a batch's value")
+            await it.CommitAsync(await ReplaceAsync(it, "a plain value"));
+        await it.WriteAsync(it.Key, 16);
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        var replaces = Guid.NewGuid();
+        if (with == "a delete")
+            await StageDeleteAsync(it, replaces, it.Key);
+        else
+            await StageWholeCounterAsync(it, replaces, 256);
+        var expected = with == "a delete" ? 0 : 256;
+        if (beside != "a batch")
+        {
+            await it.WriteAsync(it.Key, BesideAmount);
+            expected += BesideAmount;
+        }
+
+        if (beside.EndsWith("batch"))
+        {
+            var batch = Guid.NewGuid();
+            await StageOnAsync(it.Leaf.Grain, batch, 64, it.Key);
+            await it.CommitAsync(batch);
+            expected += 64;
+        }
+
+        if (beside.StartsWith("two"))
+        {
+            await it.WriteAsync(it.Key, 128);
+            expected += 128;
+        }
+
+        for (var i = 0; i < times; i++)
+            await it.Leaf.Grain.DriveStarvedCheckpointAsync();
+        if (changedAfter)
+        {
+            await it.WriteAsync(it.Key, LastAmount);
+            expected += LastAmount;
+        }
+
+        await it.CommitAsync(replaces);
+
+        Assert.That(await it.ReadAsync(it.Key) ?? 0, Is.EqualTo(expected));
+    }
+
     private static readonly string[] WaysToWriteTheRow =
     [
         "a write", "a batch's change", "a plain write", "a delete", "a range delete", "another batch's delete", "another batch's value",
