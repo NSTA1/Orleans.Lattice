@@ -820,6 +820,63 @@ public partial class BPlusLeafGrainTests
         Assert.That(opens ? await ReadAfterAsync(it, "opens from the log", it.Key) : await it.ReadAsync(it.Key), Is.EqualTo((second == "a delete" ? 0 : 64) + BesideAmount));
     }
 
+    /// <summary>
+    /// The later of the two is still being logged when the first ends and goes above the row, and with that above the later one's stamp. The later
+    /// one counts all the same, and what was changed beside it.
+    /// </summary>
+    [Test]
+    public async Task A_batch_that_ends_while_a_later_one_is_logged_does_not_outlive_it(
+        [Values("a delete", "a plain value")] string first, [Values("a delete", "a plain value")] string second, [Values("before", "after", "before and after", "a batch before", "a batch prepared before both, and after", "a late write before, and after")] string changed,
+        [Values("is on its way", "waits for the answer", "is held")] string prepare, [Values] bool hadAmount, [Values("open", "opens from the log", "opens from a snapshot", "is rebuilt")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        await it.OpenAsync();
+        if (hadAmount)
+            await it.WriteAsync(it.Key, OldAmount);
+        var (change, b) = (Guid.NewGuid(), Guid.NewGuid());
+        if (changed.StartsWith("a batch prepared before"))
+            await StageOnAsync(it.Leaf.Grain, change, 2, it.Key);
+        // It has its stamp before both, and gets into the row once both are prepared.
+        var late = new TaskCompletionSource();
+        it.Leaf.Writer!.HoldAppends = late;
+        var write = changed.StartsWith("a late write") ? it.WriteAsync(it.Key, 2) : Task.CompletedTask;
+        it.Leaf.Writer.HoldAppends = null;
+        var a = await ReplaceAsync(it, first);
+        if (changed == "a batch before")
+            await StageOnAsync(it.Leaf.Grain, change, 2, it.Key);
+        var held = new TaskCompletionSource();
+        (it.Leaf.Writer.HoldReplies, it.Leaf.Writer.HoldAppends) = (prepare == "waits for the answer" ? held : null, prepare == "is on its way" ? held : null);
+        var logging = second == "a delete" ? StageDeleteAsync(it, b, it.Key) : StageWholeCounterAsync(it, b, 64);
+        (it.Leaf.Writer.HoldReplies, it.Leaf.Writer.HoldAppends) = (null, null);
+        var expected = second == "a delete" ? 0 : 64;
+        late.SetResult();
+        await write;
+        if (changed.StartsWith("a batch"))
+            await it.CommitAsync(change);
+        if (changed.StartsWith("before"))
+        {
+            await it.WriteAsync(it.Key, BesideAmount);
+            expected += BesideAmount;
+        }
+
+        await it.CommitAsync(a);
+        if (changed.EndsWith("after"))
+        {
+            await it.WriteAsync(it.Key, LastAmount);
+            expected += LastAmount;
+        }
+
+        held.SetResult();
+        await logging;
+        await it.CommitAsync(b);
+
+        Assert.That(await it.ReadAsync(it.Key) ?? 0, Is.EqualTo(expected), "at once");
+        await it.PadAsync();
+        if (how == "is rebuilt")
+            await RebuildAsync(it);
+        Assert.That((how is "open" or "is rebuilt" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key)) ?? 0, Is.EqualTo(expected), how);
+    }
+
     /// <summary>The list of changes has an end. After that the row is left alone, and nothing is lost.</summary>
     [Test]
     public async Task More_changes_beside_a_batch_than_are_kept_are_not_lost([Values(-1, 0, 1)] int over)

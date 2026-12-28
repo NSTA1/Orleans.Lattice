@@ -94,7 +94,9 @@ internal sealed partial class BPlusLeafGrain
             var isKnown = string.IsNullOrEmpty(prepared.OriginClusterId) && string.IsNullOrEmpty(origin) && !(hasRow && !string.IsNullOrEmpty(row.OriginClusterId))
                 && at != prepared.Timestamp;
             var isAfter = at > prepared.Timestamp;
-            if (_changesBeside?.TryGetValue((batch, key), out var beside) != true || beside!.PreparedAt != prepared.Timestamp)
+            // A list without a change begins anew if the row is another one: an earlier batch that has ended may have stored it below this one.
+            if (_changesBeside?.TryGetValue((batch, key), out var beside) != true || beside!.PreparedAt != prepared.Timestamp
+                || (!beside.IsGivenUp && beside.Changes.Count == 0 && !IsRowOf(beside, key)))
             {
                 (_changesBeside ??= [])[(batch, key)] = beside = new(batch, prepared.Timestamp)
                 {
@@ -145,8 +147,8 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// The lists of the batches that are open on <paramref name="key"/> and were prepared after <paramref name="ended"/>, which ends now and moves the
-    /// row. What it stores comes before them, so give them the row it leaves with <see cref="FollowRow"/>.
+    /// The lists of the batches that are open on <paramref name="key"/>, or being logged, and were prepared after <paramref name="ended"/>, which ends
+    /// now and moves the row. What it stores comes before them, so give them the row it leaves, and its new stamp, with <see cref="FollowRow"/>.
     /// </summary>
     private List<ChangesBeside>? ListsOfLaterBatches(string key, HybridLogicalClock ended)
     {
@@ -155,21 +157,28 @@ internal sealed partial class BPlusLeafGrain
             return null;
         foreach (var batch in _batchesByKey.Of(key) ?? [])
         {
-            if (kept.TryGetValue((batch, key), out var beside) && !beside.IsGivenUp && IsRowOf(beside, key)
-                && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true && prepared.Timestamp > ended)
-                (later ??= []).Add(beside);
+            if (_pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true)
+                Take(batch, prepared.Timestamp);
         }
 
+        foreach (var (batch, value) in ReplacementsBeingLogged(key))
+            Take(batch, value.Timestamp);
         return later;
+
+        void Take(Guid batch, HybridLogicalClock preparedAt)
+        {
+            if (preparedAt > ended && kept.TryGetValue((batch, key), out var beside) && !beside.IsGivenUp && IsRowOf(beside, key))
+                (later ??= []).Add(beside);
+        }
     }
 
-    private void FollowRow(List<ChangesBeside>? lists, string key)
+    private void FollowRow(List<ChangesBeside>? lists, string key, HybridLogicalClock ended)
     {
         foreach (var beside in lists ?? [])
         {
             beside.IsGivenUp = RowNow(key) is null;
             beside.Row = RowNow(key).GetValueOrDefault();
-            beside.EarlierUnder = NotedDeleteUnder(key);
+            beside.EarlierUnder = ended;
         }
     }
 

@@ -124,7 +124,7 @@ internal sealed partial class BPlusLeafGrain
             (_rowsToTell ??= []).Add(RowLeftByCommit(key, raised, LatticeMergeMode.LwwRegister, delete: null) with { TransactionId = batch, DeleteScope = scope });
         if (beside is not null)
             AddChangesAgain(key, beside, row);
-        FollowRow(later, key);
+        FollowRow(later, key, raised.Timestamp);
     }
 
     /// <summary>Whether a batch is open here, or on the leaf that some of the keys came from.</summary>
@@ -315,7 +315,7 @@ internal sealed partial class BPlusLeafGrain
             (_rowsToTell ??= []).Add(RowLeftByCommit(key, raised, ResolveMergeMode(), delete: null) with { KnowsDeletes = false, DeleteScope = ScopeOfDelete(key, raised.Timestamp) });
         if (beside is not null)
             AddChangesAgain(key, beside, row);
-        FollowRow(later, key);
+        FollowRow(later, key, raised.Timestamp);
     }
 
     /// <summary>
