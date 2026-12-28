@@ -141,6 +141,28 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// The end of a batch that writes plain values is applied while others, whose ends stand before it in the log, are still
+    /// <paramref name="held"/> back. Its values replaced what those had changed, and nothing tells that any more once it has ended.
+    /// </summary>
+    private void CancelWaitingChangesBelowValuesOf(in DeferredTerminal commit, List<DeferredTerminal> held)
+    {
+        var (batch, partition, offset) = (commit.Mutation.TransactionId, commit.Partition, commit.Offset);
+        if (_pendingTx?.TryGetValue(batch, out var prepared) != true)
+            return;
+        foreach (var (key, value) in prepared!)
+        {
+            if (value.IsTombstone || IsCrdtChange(batch, key) || _batchesByKey.Of(key) is not { Count: > 1 } open)
+                continue;
+            foreach (var other in open)
+            {
+                if (IsCrdtChange(other, key) && _pendingTx.GetValueOrDefault(other)?.TryGetValue(key, out var change) == true && change.Timestamp < value.Timestamp
+                    && held.Exists(waiting => waiting.Mutation.Kind == MutationKind.TxCommit && waiting.Mutation.TransactionId == other && waiting.Partition == partition && waiting.Offset < offset))
+                    CancelChange(other, key);
+            }
+        }
+    }
+
+    /// <summary>
     /// Whether the key's CRDT row is newer than the delete, which then changes nothing. The delete
     /// got its stamp before it reached the leaf, and a change came in between. An opening reads the
     /// changes one by one and would remove the older ones, so the delete records that it left the key alone.
@@ -396,6 +418,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         SettleHeldRangeDeletesFor(commit.Mutation.TransactionId, held);
+        CancelWaitingChangesBelowValuesOf(commit, held);
         NoteStampsBeforeEarlyCommit(commit.Mutation.TransactionId);
         using (LatticeApplyOffsetContext.BeginScope(commit.Partition, commit.Offset))
             await ApplyReplayMutationAsync(commit.Mutation);

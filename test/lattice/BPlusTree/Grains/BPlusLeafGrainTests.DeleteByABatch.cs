@@ -438,6 +438,59 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// A batch has prepared an increase of a counter, and a plain value replaces the counter. The batch ends after it, so the increase counts.
+    /// Then another batch writes a plain value, which replaces both. An opening with many batches to read lets the first batch's end wait, and
+    /// must not add the increase to the second value.
+    /// </summary>
+    [Test]
+    public async Task An_increase_stays_replaced_by_a_batchs_plain_value_although_its_end_has_to_wait(
+        [Values] bool firstValueIsABatchs, [Values] bool increaseEndsLast, [Values(0, 70)] int batchesAfter, [Values(0, 1)] int readLast, [Values("opens from the log", "opens from a snapshot that claims less", "is rebuilt")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
+        await it.OpenAsync();
+        var (a, first, second) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await StageOnAsync(it.Leaf.Grain, a, 1, it.Key);
+        if (firstValueIsABatchs)
+        {
+            await StageValueAsync(first, 2);
+            await it.CommitAsync(first);
+        }
+        else
+        {
+            await it.Leaf.Grain.SetAsync(it.Key, State(2));
+        }
+
+        if (!increaseEndsLast)
+            await it.CommitAsync(a);
+        await StageValueAsync(second, 8);
+        await it.CommitAsync(second);
+        if (increaseEndsLast)
+            await it.CommitAsync(a);
+        await it.GoOnAsync(batchesAfter);
+        await it.PadAsync();
+        var expected = increaseEndsLast ? 9 : 8;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        if (how == "is rebuilt")
+            await RebuildAsync(it);
+        Assert.That(how == "is rebuilt" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected));
+
+        async Task StageValueAsync(Guid batch, int amount)
+        {
+            using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
+            LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
+            await PrepareAsync(it.Leaf.Grain, batch, State(amount), it.Key);
+        }
+
+        static byte[] State(int amount)
+        {
+            var shape = CrdtShape.ForGCounter();
+            var state = shape.CreateEmpty();
+            shape.MergeDelta(state, shape.DeserializeDelta(GCounterDeltaBytes($"r{amount}", amount)));
+            return shape.SerializeState(state);
+        }
+    }
+
+    /// <summary>
     /// A batch adds to two keys. A later one adds to the first and writes the second as a plain value, and then the first is raised.
     /// The stamp that the older batch gives the second key when the leaf opens must not come from the first, or the plain value loses.
     /// </summary>
@@ -646,7 +699,8 @@ public partial class BPlusLeafGrainTests
         // The older one is prepared first.
         var changeIsOlder = order.Left is null;
         await StepAsync(changeIsOlder ? changes : deletes, changeIsOlder ? '1' : '2', isTheirs: false);
-        await Task.Delay(2);
+        var older = stamps.Values.Single().WallClockTicks;
+        Assert.That(SpinWait.SpinUntil(() => DateTimeOffset.UtcNow.UtcTicks > older, TimeSpan.FromSeconds(5)), "the clock moves on");
         await StepAsync(changeIsOlder ? deletes : changes, changeIsOlder ? '2' : '1', isTheirs: false);
         await PlayAsync(changes, order.Changes, own: '1');
         await PlayAsync(deletes, order.Deletes, own: '2');
