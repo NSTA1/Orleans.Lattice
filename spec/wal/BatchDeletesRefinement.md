@@ -112,6 +112,10 @@ found by a stress run of the whole cluster, since the first version of the modul
   Pinned by `BPlusLeafGrainTests.An_increase_stays_replaced_by_a_batchs_plain_value_although_its_end_has_to_wait` and
   `BPlusLeafGrainTests.A_plain_value_stays_over_an_older_change_whose_batch_has_another_key_with_later_changes`.
   Production symbols: `BPlusLeafGrain.CancelWaitingChangesBelowValuesOf`.
+- **Batches over several shards.** Each shard logs an end, in a partition of its own, and a leaf reads them all. The model has one
+  end for a batch. The leaf goes by its own shard's, which alone stands where the leaf heard of it (#7190).
+  Pinned by `BPlusLeafGrainTests.A_batch_over_two_shards_keeps_its_place_among_the_others_when_the_leaf_opens`.
+  Production symbols: `BPlusLeafGrain.IsOtherShardsCopyOfEnd`, `SnapshotProjectionFolder.IsOtherShardsCopyOfEnd`.
 - **Batches of other shards.** Their stamps say nothing about this leaf's own deletes.
   Production symbols: `BPlusLeafGrain.IsBeforeBatchDelete`.
 - **Batches of two clusters.** The stamps of the prepares decide for them too, but the clocks can differ. A change that names the

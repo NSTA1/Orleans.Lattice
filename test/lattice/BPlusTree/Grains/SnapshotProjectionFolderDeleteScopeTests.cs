@@ -51,7 +51,7 @@ public sealed class SnapshotProjectionFolderDeleteScopeTests
             held = [commit];
         }
 
-        foreach (var mutation in SnapshotProjectionFolder.InApplyOrder(held))
+        foreach (var mutation in folder.InApplyOrder(held))
             folder.Apply(mutation);
 
         var live = folder.Entries.TryGetValue("k", out var row) && !row.IsTombstone;

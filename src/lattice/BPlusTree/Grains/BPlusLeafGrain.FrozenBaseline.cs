@@ -335,7 +335,7 @@ internal sealed partial class BPlusLeafGrain
         // once every partition's per-key Set/Delete/prepare records have been
         // absorbed into the folder.
         folder.CancelChangesBeforeDeletesOf(deferred);
-        foreach (var mutation in SnapshotProjectionFolder.InApplyOrder(deferred))
+        foreach (var mutation in folder.InApplyOrder(deferred))
         {
             cancellationToken.ThrowIfCancellationRequested();
             folder.Apply(mutation);

@@ -803,10 +803,19 @@ internal sealed class SnapshotProjectionFolder(
 
     /// <summary>
     /// The order the deferred records are applied in: range deletes that say which batches were open
-    /// first, then the rest as read. See <see cref="DeleteScope"/>.
+    /// first, then the rest as read, and last the ends that another shard has logged for a batch of this one, as on the live
+    /// leaf (issue #7190). See <see cref="DeleteScope"/>.
     /// </summary>
-    public static List<LatticeMutation> InApplyOrder(List<LatticeMutation> deferred) =>
-        [.. deferred.Where(static m => m.DeleteScope is not null), .. deferred.Where(static m => m.DeleteScope is null)];
+    public List<LatticeMutation> InApplyOrder(IEnumerable<LatticeMutation> deferred) =>
+        [.. deferred.OrderBy(m => m.DeleteScope is not null ? 0 : IsOtherShardsCopyOfEnd(m) ? 2 : 1)];
+
+    private bool IsOtherShardsCopyOfEnd(in LatticeMutation end)
+    {
+        if (end.Kind is not (MutationKind.TxCommit or MutationKind.TxAbort) || !IsOtherShards(end) || !_pendingTx.TryGetValue(end.TransactionId, out var prepared))
+            return false;
+        var batch = end.TransactionId;
+        return prepared.Keys.Any(key => !_preparesOfOtherShards.Contains((batch, key)));
+    }
 
     private void ApplyTxCommit(Guid txId)
     {

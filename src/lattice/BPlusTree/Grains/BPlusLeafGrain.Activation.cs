@@ -8904,6 +8904,7 @@ internal sealed partial class BPlusLeafGrain
         // added on top of what had removed it.
         var hasCommitsLeftOver = drainDeferredInline
             && deferredTerminals.Exists(left => left.Partition == partition && left.Mutation.Kind == MutationKind.TxCommit);
+        HashSet<Guid>? ownEndsHeld = null;
         var coordinator = grainFactory.GetGrain<ILeafReplayCoordinatorGrain>(
             $"{treeId}/{partition}");
 
@@ -9553,16 +9554,23 @@ internal sealed partial class BPlusLeafGrain
                     // drainDeferredInline reports. Applying in place then costs
                     // nothing in safety and keeps the flush ceiling moving for
                     // the rest of the scan (issue #1831).
+                    var isCopyOfEnd = drainDeferredInline && IsOtherShardsCopyOfEnd(entry.Mutation);
                     var waitsForDeletes = recentCommits is not null
+                        && !isCopyOfEnd
                         && entry.Mutation.Kind == MutationKind.TxCommit
                         && _pendingTx?.ContainsKey(entry.Mutation.TransactionId) == true
                         && (recentCommits.Count > 0 || hasCommitsLeftOver || IsCrdtTree || _pendingTxDeltas?.ContainsKey(entry.Mutation.TransactionId) == true);
-                    if (drainDeferredInline && !waitsForDeletes && entry.Mutation.Kind == MutationKind.TxCommit)
+                    if (drainDeferredInline && !waitsForDeletes && !isCopyOfEnd && entry.Mutation.Kind == MutationKind.TxCommit)
                         SettleHeldRangeDeletesFor(entry.Mutation.TransactionId, deferredTerminals);
 
-                    if (entry.Mutation.Kind is MutationKind.TxCommit or MutationKind.TxAbort
+                    if (isCopyOfEnd && (ownEndsHeld ??= [.. deferredTerminals.Where(held => held.Mutation.Kind is MutationKind.TxCommit or MutationKind.TxAbort
+                        && !IsOtherShards(held.Mutation)).Select(static held => held.Mutation.TransactionId)]).Contains(entry.Mutation.TransactionId))
+                    {
+                        // The own shard's end is held already, and is kept until it has been applied.
+                    }
+                    else if (entry.Mutation.Kind is MutationKind.TxCommit or MutationKind.TxAbort
                         or MutationKind.DeleteRange
-                        && (!drainDeferredInline || waitsForDeletes))
+                        && (!drainDeferredInline || waitsForDeletes || isCopyOfEnd))
                     {
                         if (waitsForDeletes)
                             HoldRecentCommit(recentCommits!, new DeferredTerminal(partition, entry.Offset, entry.Mutation), deferredTerminals);
@@ -10090,10 +10098,12 @@ internal sealed partial class BPlusLeafGrain
     /// <para>
     ///     <see cref="MutationKind.TxCommit"/> /
     ///     <see cref="MutationKind.TxAbort"/> are applied
-    ///     unconditionally. The terminal's shard scope is enforced by
-    ///     the writer-side partition routing, and the per-leaf
-    ///     <c>_recentlyTerminal</c> dedup makes a terminal whose
-    ///     pending bucket is empty a trivial no-op.
+    ///     whichever shard logged them: a key that came here from
+    ///     another shard needs that shard's. A batch over several
+    ///     shards has one in the log of each, and this leaf reads
+    ///     them all (see <see cref="IsOtherShardsCopyOfEnd"/>). The
+    ///     per-leaf <c>_recentlyTerminal</c> dedup makes a terminal
+    ///     whose pending bucket is empty a trivial no-op.
     /// </para>
     /// <para>
     ///     Unknown <see cref="MutationKind"/> values are dropped -

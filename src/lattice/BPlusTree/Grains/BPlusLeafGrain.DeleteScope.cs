@@ -413,13 +413,15 @@ internal sealed partial class BPlusLeafGrain
     private const int RecentCommitsHeld = 64;
 
     /// <summary>Holds a commit back, behind those an interrupted opening had left in the leaf's row.</summary>
-    private static void HoldRecentCommit(List<DeferredTerminal> recent, in DeferredTerminal commit, List<DeferredTerminal> held)
+    private void HoldRecentCommit(List<DeferredTerminal> recent, in DeferredTerminal commit, List<DeferredTerminal> held)
     {
         if (recent.Count == 0)
         {
             var partition = commit.Partition;
-            recent.AddRange(held.Where(t => t.Partition == partition && t.Mutation.Kind == MutationKind.TxCommit));
-            held.RemoveAll(t => t.Partition == partition && t.Mutation.Kind == MutationKind.TxCommit);
+            recent.AddRange(held.Where(IsLeftOver));
+            held.RemoveAll(IsLeftOver);
+
+            bool IsLeftOver(DeferredTerminal t) => t.Partition == partition && t.Mutation.Kind == MutationKind.TxCommit && !IsOtherShardsCopyOfEnd(t.Mutation);
         }
 
         recent.Add(commit);
@@ -490,11 +492,30 @@ internal sealed partial class BPlusLeafGrain
         }
     }
 
-    /// <summary>The order pass 2 applies the held-back records in: range deletes that say which batches were open first.</summary>
-    private static List<DeferredTerminal> InApplyOrder(List<DeferredTerminal> held) =>
-        held.Exists(static t => IsScoped(t.Mutation))
-            ? [.. held.Where(static t => IsScoped(t.Mutation)), .. held.Where(static t => !IsScoped(t.Mutation))]
-            : held;
+    /// <summary>
+    /// The order pass 2 applies the held-back records in: range deletes that say which batches were open first, and last the ends
+    /// that another shard has logged for a batch of this one. They find nothing to do if this shard's own was read too.
+    /// </summary>
+    private List<DeferredTerminal> InApplyOrder(List<DeferredTerminal> held)
+    {
+        int Place(DeferredTerminal t) => IsScoped(t.Mutation) ? 0 : IsOtherShardsCopyOfEnd(t.Mutation) ? 2 : 1;
+        return held.Exists(t => Place(t) != 1) ? [.. held.OrderBy(Place)] : held;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="end"/> was logged by another shard, and this leaf has a prepare of the batch from its own shard. A batch over
+    /// several shards has an end in the log of each, and every leaf reads them all. Only its own shard's stands where the leaf heard of it,
+    /// among the ends of the other batches (issue #7190). What was prepared on another shard, before the key came here, goes by the
+    /// ends as they are read.
+    /// </summary>
+    private bool IsOtherShardsCopyOfEnd(in LatticeMutation end)
+    {
+        if (end.Kind is not (MutationKind.TxCommit or MutationKind.TxAbort) || !IsOtherShards(end)
+            || _pendingTx?.TryGetValue(end.TransactionId, out var prepared) != true)
+            return false;
+        var batch = end.TransactionId;
+        return prepared!.Keys.Any(key => !IsPrepareOfOtherShards(batch, key));
+    }
 
     private static bool IsScoped(in LatticeMutation mutation) => mutation.DeleteScope is not null;
 }

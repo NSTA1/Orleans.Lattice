@@ -29,11 +29,11 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>What a point-in-time snapshot shows that reads the log from its start.</summary>
-    private static async Task<int?> FoldFromStartAsync(DeletedBatchLeaf it)
+    private static async Task<int?> FoldFromStartAsync(DeletedBatchLeaf it, bool lastPartitionFirst = false)
     {
         var folder = new SnapshotProjectionFolder(MaterialiserTreeId, new()) { Shard = 0 };
         List<LatticeMutation> deferred = [];
-        for (var partition = 0; partition < 2; partition++)
+        foreach (var partition in lastPartitionFirst ? new[] { 1, 0 } : [0, 1])
         {
             foreach (var record in await LogOfAsync(it, partition))
             {
@@ -44,7 +44,7 @@ public partial class BPlusLeafGrainTests
             }
         }
 
-        foreach (var record in SnapshotProjectionFolder.InApplyOrder(deferred))
+        foreach (var record in folder.InApplyOrder(deferred))
             folder.Apply(record);
         return folder.Entries.TryGetValue(it.Key, out var row) && row is { IsTombstone: false, Value: { } value } ? it.Decode(value) : null;
     }

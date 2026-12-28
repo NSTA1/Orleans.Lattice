@@ -268,8 +268,9 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// The one partition that holds the commit and abort records of this leaf's batches: a
-    /// shard's terminals are routed by its index, and a leaf keeps its shard for life. Called
+    /// The one partition that holds the commit and abort records this leaf's shard has logged: a
+    /// shard's terminals are routed by its index, and a leaf keeps its shard for life. A batch over
+    /// several shards has one in the partition of each other shard too. Called
     /// only where <see cref="IsLiveAdvanceOverlapExcluded"/> found the index set.
     /// </summary>
     private int CommitPartition(int partitions) => state.State.ShardIndex.GetValueOrDefault() % partitions;

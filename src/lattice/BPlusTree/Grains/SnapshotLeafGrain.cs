@@ -799,10 +799,10 @@ internal sealed class SnapshotLeafGrain(
         // complete and each range tombstone iterates the full
         // pre-tombstone projection.
         _folder!.CancelChangesBeforeDeletesOf(deferred.Select(static d => d.Mutation));
-        foreach (var d in deferred.OrderBy(static d => d.Mutation.DeleteScope is null))
+        foreach (var mutation in _folder.InApplyOrder(deferred.Select(static d => d.Mutation)))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            _folder!.Apply(d.Mutation);
+            _folder!.Apply(mutation);
         }
 
         sw.Stop();
