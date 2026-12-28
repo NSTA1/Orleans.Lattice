@@ -474,7 +474,9 @@ public partial class BPlusLeafGrainTests
         // against the wedged leaf and is named individually below, so the failure
         // report is the list of uncovered sites rather than a count that differs
         // from an expected one.
-        using var leaf = new WedgedReplayLeaf();
+        // A leaf refuses its callers once one has waited out the budget (issue #7015), and a
+        // refusal counts as an answer here. On a busy host the calls together outlast the default.
+        using var leaf = new WedgedReplayLeaf(configureOptions: static o => o.LeafReplayBarrierWaitBudget = TimeSpan.FromHours(1));
         await leaf.ActivateAndParkAsync();
 
         var methods = typeof(IBPlusLeafGrain)
