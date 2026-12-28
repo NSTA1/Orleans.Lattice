@@ -1035,7 +1035,7 @@ internal sealed partial class BPlusLeafGrain(
     private async Task<GetOrSetResult> GetOrSetWriteAsync(string key, byte[] value, SplitResult? recovered, WalRoutingStamp routing)
     {
         await AwaitReplayBarrierAsync();
-        var splitResult = await SetCoreAsync(key, value, 0L, routing);
+        var splitResult = await SetCoreAsync(key, value, 0L, routing, isConditional: true);
         return new GetOrSetResult { Split = WithRecovered(recovered, splitResult) };
     }
 
@@ -1075,7 +1075,7 @@ internal sealed partial class BPlusLeafGrain(
     private async Task<CasResult> SetIfVersionWriteAsync(string key, byte[] value, SplitResult? recovered, WalRoutingStamp routing)
     {
         await AwaitReplayBarrierAsync();
-        var splitResult = await SetCoreAsync(key, value, 0L, routing);
+        var splitResult = await SetCoreAsync(key, value, 0L, routing, isConditional: true);
         // After SetAsync, the entry has a new timestamp.
         var newVersion = Cache.TryGetRow(key, out var committed) ? committed.Timestamp : default;
         return new CasResult
@@ -1295,13 +1295,23 @@ internal sealed partial class BPlusLeafGrain(
         return result;
     }
 
-    private async Task<SplitResult?> SetCoreAsync(string key, byte[] value, long expiresAtTicks, WalRoutingStamp routing)
+    /// <param name="key">The key.</param>
+    /// <param name="value">The value.</param>
+    /// <param name="expiresAtTicks">When the value expires; 0 for never.</param>
+    /// <param name="routing">The routing stamp the write was admitted under.</param>
+    /// <param name="isConditional">
+    /// Whether the caller has decided on what the key held. A change that is confirmed only since then must not be
+    /// applied below this write: the caller's value was made without it.
+    /// </param>
+    private async Task<SplitResult?> SetCoreAsync(string key, byte[] value, long expiresAtTicks, WalRoutingStamp routing, bool isConditional = false)
     {
         EnsureInternalOrigin(LatticeOperation.Write);
         if (LatticeAtomicBatchContext.Deletes(key))
             return (await DeleteCoreAsync(key, tracked: true, routing)).Split;
         if (LatticePreparedContext.Current)
             await ApplyDecidedDeletesBeforeStagingAsync(key);
+        else if (!isConditional)
+            await ApplyDecidedChangesBeforeAsync(key);
 
         using var _mutationScope = EnterMutationScope();
         // Recovery: if a previous split was interrupted, complete it first.
@@ -1598,8 +1608,9 @@ internal sealed partial class BPlusLeafGrain(
             foreach (var (key, _) in entries ?? [])
                 await ApplyDecidedDeletesBeforeStagingAsync(key);
         }
-        using var _mutationScope = EnterMutationScope();
         ArgumentNullException.ThrowIfNull(entries);
+        await ApplyDecidedChangesBeforeAsync(entries);
+        using var _mutationScope = EnterMutationScope();
         if (entries.Count == 0)
         {
             return null;
@@ -1724,8 +1735,11 @@ internal sealed partial class BPlusLeafGrain(
 
         EnsureInternalOrigin(LatticeOperation.Write);
         await ReadOwedBeforeDecidingAsync();
-        using var _mutationScope = EnterMutationScope();
         ArgumentNullException.ThrowIfNull(entries);
+
+        // Before the guard looks at the rows, so that it sees them.
+        await ApplyDecidedChangesBeforeAsync(entries);
+        using var _mutationScope = EnterMutationScope();
         if (entries.Count == 0)
         {
             return new ConditionalSetManyResult { WrittenKeys = Array.Empty<string>() };
@@ -1844,7 +1858,7 @@ internal sealed partial class BPlusLeafGrain(
             SplitResult? splits = null;
             foreach (var entry in matched)
             {
-                splits = SplitResult.Combine(splits, await SetRoutedAsync(entry.Key, entry.Value, routing));
+                splits = SplitResult.Combine(splits, await SetRoutedAsync(entry.Key, entry.Value, routing, isConditional: true));
             }
             split = splits;
         }

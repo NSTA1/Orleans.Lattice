@@ -113,17 +113,26 @@ public sealed class LatticeTransactionOutcomeUnavailableException : TimeoutExcep
     /// message. The key itself is carried on <see cref="Key"/> only and is kept
     /// out of the message, so a logged message never discloses key content.
     /// </summary>
+    /// <param name="treeId">The tree.</param>
+    /// <param name="key">The key, or <see langword="null"/> for a multi-key read.</param>
+    /// <param name="keyCount">How many keys depend on the outcome.</param>
+    /// <param name="transactionIds">The sagas.</param>
+    /// <param name="innerException">The transport failure, if there was one.</param>
+    /// <param name="isWrite">Whether a leaf refuses a write or delete for this, and has stored nothing of it.</param>
     internal static LatticeTransactionOutcomeUnavailableException Create(
         string treeId,
         string? key,
         int keyCount,
         IReadOnlyList<Guid> transactionIds,
-        Exception? innerException)
+        Exception? innerException,
+        bool isWrite = false)
     {
         var message =
             $"The outcome of {transactionIds.Count} atomic-write saga(s) on tree '{treeId}' could not be "
-            + $"established because the transaction registry could not be reached, and {keyCount} key(s) read "
-            + "depend on it. No value was guessed; the read is retryable once the registry is reachable.";
+            + $"established because the transaction registry could not be reached, and {keyCount} key(s) {(isWrite ? "to be written" : "read")} "
+            + (isWrite
+                ? "depend on it. The leaf has stored nothing of this write; it is retryable once the registry is reachable."
+                : "depend on it. No value was guessed; the read is retryable once the registry is reachable.");
         var ex = innerException is null
             ? new LatticeTransactionOutcomeUnavailableException(message)
             : new LatticeTransactionOutcomeUnavailableException(message, innerException);

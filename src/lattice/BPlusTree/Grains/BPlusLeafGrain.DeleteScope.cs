@@ -290,7 +290,7 @@ internal sealed partial class BPlusLeafGrain
             : string.CompareOrdinal(key, startInclusive) >= 0 && string.CompareOrdinal(key, endExclusive) < 0;
     }
 
-    /// <summary>What has become of the batch. A delete that cannot learn that is not made.</summary>
+    /// <summary>What has become of the batch. A delete or write that cannot learn that is not made.</summary>
     private async Task<TxStatus> StatusBeforeDeleteAsync(Guid batch, string key)
     {
         try
@@ -299,7 +299,7 @@ internal sealed partial class BPlusLeafGrain
         }
         catch (Exception ex) when (TxRegistryTransportFault.IsTransportFailure(ex))
         {
-            throw LatticeTransactionOutcomeUnavailableException.Create(state.State.TreeId ?? string.Empty, key, 1, [batch], ex);
+            throw LatticeTransactionOutcomeUnavailableException.Create(state.State.TreeId ?? string.Empty, key, 1, [batch], ex, isWrite: true);
         }
     }
 

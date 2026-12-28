@@ -43,6 +43,49 @@ internal sealed partial class BPlusLeafGrain
     private ValueTask ApplyDecidedDeletesBeforeStagingAsync(string key) =>
         LatticeAtomicBatchContext.ChangeOf(key) is null || LatticeAtomicBatchContext.Deletes(key) ? ValueTask.CompletedTask : ApplyDecidedDeletesBeforeAsync(key);
 
+    /// <summary>
+    /// Call before a plain write of <paramref name="key"/> gets its stamp (issue #7094). It replaces what is confirmed, and a
+    /// change is confirmed once its batch is decided. If the end came after the write, the change would be added to it. One that
+    /// is not decided yet is, once its end comes. Asks only if a batch changes the key and is open here.
+    /// Not for the plain value that a batch prepares: its prepare does not say what it has replaced, so an opening would add the change all the same.
+    /// </summary>
+    private ValueTask ApplyDecidedChangesBeforeAsync(string key) =>
+        ChangingBatches(null, key) is { } batches ? new(ApplyDecidedChangesAsync(batches)) : ValueTask.CompletedTask;
+
+    /// <summary>The same for all of <paramref name="entries"/>. Asks once for each batch.</summary>
+    private ValueTask ApplyDecidedChangesBeforeAsync(List<KeyValuePair<string, byte[]>> entries)
+    {
+        Dictionary<Guid, string>? batches = null;
+        if (_pendingTxDeltas is { Count: > 0 } && !LatticePreparedContext.Current)
+        {
+            foreach (var (key, _) in entries)
+                batches = ChangingBatches(batches, key);
+        }
+
+        return batches is null ? ValueTask.CompletedTask : new(ApplyDecidedChangesAsync(batches));
+    }
+
+    /// <summary>Adds the open batches that change <paramref name="key"/> as a CRDT.</summary>
+    private Dictionary<Guid, string>? ChangingBatches(Dictionary<Guid, string>? batches, string key)
+    {
+        foreach (var batch in _batchesByKey.Of(key) ?? [])
+        {
+            if (IsCrdtChange(batch, key))
+                (batches ??= [])[batch] = key;
+        }
+
+        return batches;
+    }
+
+    private async Task ApplyDecidedChangesAsync(Dictionary<Guid, string> batches)
+    {
+        foreach (var (batch, key) in batches)
+        {
+            if (await StatusBeforeDeleteAsync(batch, key) == TxStatus.Committed)
+                await ApplyTxTerminalAsync(batch, committed: true);
+        }
+    }
+
     /// <summary>Whether an open batch deletes the key or writes it as a plain value. Either replaces what the row holds.</summary>
     private bool IsReplacedByOpenBatch(string key) => KnowsOpenBatches && (OpenDeletesOf(key).Any() || OpenValuesOf(key).Any());
 

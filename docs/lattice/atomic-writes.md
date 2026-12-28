@@ -968,6 +968,12 @@ a genuine registry fault propagates as itself, and cancellation is
 never swallowed. A read of a key with no prepared mutation never
 consults the registry, so it is unaffected.
 
+A plain write or a delete asks too, but only if an open batch has prepared
+a change of its key that it has to replace. If the registry does not answer,
+it fails with the same exception, and the leaf that refuses it has stored
+nothing of it. A `SetManyAsync` can have stored keys on other leaves by then,
+as with any other failure, so repeat the whole call.
+
 Multi-key reads (`GetManyAsync`, `CountAsync` and `CountPerShardAsync`)
 resolve every key against one registry snapshot and then verify, after
 the fan-out, that no saga committed while it ran. When the registry

@@ -80,10 +80,10 @@ internal sealed partial class BPlusLeafGrain
             : writer.AppendManyAsync(entries);
 
     /// <summary>A single-key set under <paramref name="routing"/>, as <see cref="SetAsync(string, byte[])"/> runs it.</summary>
-    private async Task<SplitResult?> SetRoutedAsync(string key, byte[] value, WalRoutingStamp routing)
+    private async Task<SplitResult?> SetRoutedAsync(string key, byte[] value, WalRoutingStamp routing, bool isConditional = false)
     {
         await AwaitReplayBarrierForWriteAsync();
-        return await SetCoreAsync(key, value, 0L, routing);
+        return await SetCoreAsync(key, value, 0L, routing, isConditional);
     }
 
     /// <summary>The hand-off markers' storage, or <see langword="null"/> when the silo provides no fence.</summary>
