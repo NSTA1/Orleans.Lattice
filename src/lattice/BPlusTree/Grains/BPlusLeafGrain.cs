@@ -1309,7 +1309,11 @@ internal sealed partial class BPlusLeafGrain(
         if (LatticeAtomicBatchContext.Deletes(key))
             return (await DeleteCoreAsync(key, tracked: true, routing)).Split;
         if (LatticePreparedContext.Current)
+        {
             await ApplyDecidedDeletesBeforeStagingAsync(key);
+            if (MayReplaceDecidedChange)
+                await ApplyDecidedChangesBeforeStagingAsync([new(key, value)]);
+        }
         else if (!isConditional)
             await ApplyDecidedChangesBeforeAsync(key);
 
@@ -1609,7 +1613,10 @@ internal sealed partial class BPlusLeafGrain(
                 await ApplyDecidedDeletesBeforeStagingAsync(key);
         }
         ArgumentNullException.ThrowIfNull(entries);
-        await ApplyDecidedChangesBeforeAsync(entries);
+        if (!LatticePreparedContext.Current)
+            await ApplyDecidedChangesBeforeAsync(entries);
+        else if (MayReplaceDecidedChange)
+            await ApplyDecidedChangesBeforeStagingAsync(entries);
         using var _mutationScope = EnterMutationScope();
         if (entries.Count == 0)
         {

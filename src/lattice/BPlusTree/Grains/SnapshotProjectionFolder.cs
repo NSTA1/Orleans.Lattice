@@ -426,6 +426,15 @@ internal sealed class SnapshotProjectionFolder(
                         CancelChangesReplacedBy(mutation);
                     StorePlainValue(mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone));
                 }
+
+                // The row has the change of this batch. Its end can stand behind another batch's value that replaces it.
+                if (mutation is { IsBackstop: true, KnowsDeletes: true, JoinedAs: { } and not LatticeMergeMode.LwwRegister }
+                    && _pendingTxDeltas.GetValueOrDefault(mutation.TransactionId)?.Remove(mutation.Key) == true)
+                {
+                    _pendingTx.GetValueOrDefault(mutation.TransactionId)?.Remove(mutation.Key);
+                    _batchesByKey.Remove([mutation.Key], mutation.TransactionId);
+                }
+
                 break;
             case MutationKind.Delete:
                 if (mutation.IsPrepared)

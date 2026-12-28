@@ -92,7 +92,7 @@ public partial class BPlusLeafGrainTests
         var answers = false;
         it.Leaf.Registry.GetStatusForSettlementAsync(adds).Returns(_ => answers ? TxStatus.Committed : throw new TimeoutException("no answer"));
 
-        Assert.That(() => WritePlainValueAsync(it, many ? "set many" : "set"), 
+        Assert.That(() => WritePlainValueAsync(it, many ? "set many" : "set"),
             Throws.TypeOf<LatticeTransactionOutcomeUnavailableException>().With.Message.Contains("stored nothing of this write").And.Message.Not.Contains(it.Key));
 
         answers = true;

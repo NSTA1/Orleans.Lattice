@@ -306,7 +306,7 @@ internal sealed partial class BPlusLeafGrain
         foreach (var batch in batches)
         {
             if (await StatusBeforeDeleteAsync(batch, startInclusive) == TxStatus.Committed)
-                await ApplyTxTerminalAsync(batch, committed: true);
+                await ApplyAheadOfItsEndAsync(batch);
         }
 
         bool Reaches(string key) => endExclusive is null

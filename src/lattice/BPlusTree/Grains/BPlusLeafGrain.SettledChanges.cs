@@ -186,16 +186,23 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void DropSettledChangesReplacedSince(Guid batch)
     {
-        if (_settledChanges is null || _pendingTxDeltas?.TryGetValue(batch, out var changes) != true || _pendingTx?.TryGetValue(batch, out var prepared) != true)
+        if (_settledChanges is null || _pendingTxDeltas?.TryGetValue(batch, out var changes) != true)
             return;
         foreach (var key in changes!.Keys)
         {
-            if (!IsSettledChangeReadAgain(batch, key, out var heldAt) || !WasRemovedSince(key, heldAt))
-                continue;
-            CancelChange(batch, key);
-            prepared!.Remove(key);
-            _batchesByKey.Remove([key], batch);
+            if (IsSettledChangeReadAgain(batch, key, out var heldAt) && WasRemovedSince(key, heldAt))
+                DropSettledChange(batch, key);
         }
+    }
+
+    /// <summary>The batch's end does nothing to <paramref name="key"/> any more, and no snapshot names the prepare as missing.</summary>
+    private void DropSettledChange(Guid batch, string key)
+    {
+        if (!IsCrdtChange(batch, key))
+            return;
+        CancelChange(batch, key);
+        _pendingTx?.GetValueOrDefault(batch)?.Remove(key);
+        _batchesByKey.Remove([key], batch);
     }
 
     /// <summary>

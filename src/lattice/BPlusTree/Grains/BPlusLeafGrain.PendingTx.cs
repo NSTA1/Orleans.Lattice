@@ -1658,7 +1658,7 @@ internal sealed partial class BPlusLeafGrain
             switch (decision)
             {
                 case TxStatus.Committed:
-                    await ApplyReplayTxCommitAsync(txid, state.State.Clock);
+                    await ApplyAheadOfItsEndAsync(txid, asReplay: true);
                     break;
                 case TxStatus.Aborted:
                     ApplyTxAbort(txid);
@@ -2653,6 +2653,7 @@ internal sealed partial class BPlusLeafGrain
 
         if (transactionId == Guid.Empty)
             return;
+        _changesAheadOfTheirEnd?.Remove(transactionId);
         if (committed)
             await AwaitDeletesUnderCommitAsync(transactionId, committedValues);
         var changes = committed ? DeliveredChanges.OfThisCall() : default;

@@ -137,7 +137,7 @@ internal sealed partial class BPlusLeafGrain
         // changes, not with whole values, so a delete that came between is not undone.
         using var _mutationScope = EnterMutationScope();
         string[] keys = [.. bucket!.Keys];
-        await ApplyReplayTxCommitAsync(transactionId, state.State.Clock);
+        await ApplyAheadOfItsEndAsync(transactionId, asReplay: true);
         var visibleStamp = HybridLogicalClock.Zero;
         foreach (var key in keys)
         {

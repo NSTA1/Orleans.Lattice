@@ -1673,8 +1673,12 @@ internal sealed partial class BPlusLeafGrain
         if (!mutation.IsBackstop)
             return;
         RecordTerminalWitness(mutation.TransactionId, mutation.Key);
-        if (mutation.JoinedAs is { } and not LatticeMergeMode.LwwRegister)
-            NoteBroughtChangeSettled(mutation.TransactionId, mutation.Key, LatticeApplyOffsetContext.Current ?? -1);
+        if (mutation.JoinedAs is not { } or LatticeMergeMode.LwwRegister)
+            return;
+        NoteBroughtChangeSettled(mutation.TransactionId, mutation.Key, LatticeApplyOffsetContext.Current ?? -1);
+        // It was logged ahead of the batch's end. A later opening can begin behind this record, and still find the prepare unfinished.
+        if (mutation.KnowsDeletes)
+            DropSettledChange(mutation.TransactionId, mutation.Key);
     }
 
     /// <summary>

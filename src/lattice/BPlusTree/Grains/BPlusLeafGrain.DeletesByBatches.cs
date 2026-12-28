@@ -47,7 +47,7 @@ internal sealed partial class BPlusLeafGrain
     /// Call before a plain write of <paramref name="key"/> gets its stamp (issue #7094). It replaces what is confirmed, and a
     /// change is confirmed once its batch is decided. If the end came after the write, the change would be added to it. One that
     /// is not decided yet is, once its end comes. Asks only if a batch changes the key and is open here.
-    /// Not for the plain value that a batch prepares: its prepare does not say what it has replaced, so an opening would add the change all the same.
+    /// For the plain value that a batch prepares see <see cref="ApplyDecidedChangesBeforeStagingAsync"/>.
     /// </summary>
     private ValueTask ApplyDecidedChangesBeforeAsync(string key) =>
         ChangingBatches(null, key) is { } batches ? new(ApplyDecidedChangesAsync(batches)) : ValueTask.CompletedTask;
@@ -82,7 +82,66 @@ internal sealed partial class BPlusLeafGrain
         foreach (var (batch, key) in batches)
         {
             if (await StatusBeforeDeleteAsync(batch, key) == TxStatus.Committed)
-                await ApplyTxTerminalAsync(batch, committed: true);
+                await ApplyAheadOfItsEndAsync(batch);
+        }
+    }
+
+    /// <summary>
+    /// The CRDT changes of decided batches that this leaf has applied, and whose end has not come yet. The log does not say so either.
+    /// At most <see cref="MaxBatchesAheadOfTheirEnd"/> batches: one that is forgotten can count once more on top of a batch's plain value.
+    /// </summary>
+    private Dictionary<Guid, HashSet<string>>? _changesAheadOfTheirEnd;
+
+    /// <summary>
+    /// Whether a prepare may replace such a change at all. Decided without an allocation: nearly none does. Never where the cluster
+    /// replicates (<see cref="ReplicatesToOthers"/>).
+    /// </summary>
+    private bool MayReplaceDecidedChange => (_pendingTxDeltas is { Count: > 0 } || _changesAheadOfTheirEnd is { Count: > 0 }) && !ReplicatesToOthers;
+
+    internal const int MaxBatchesAheadOfTheirEnd = 1_000;
+
+    /// <summary>Applies a batch because the registry says that it is committed.</summary>
+    /// <param name="batch">The batch.</param>
+    /// <param name="asReplay">As an opening applies the ends it reads.</param>
+    private async Task ApplyAheadOfItsEndAsync(Guid batch, bool asReplay = false)
+    {
+        HashSet<string> changed = [.. _pendingTxDeltas?.GetValueOrDefault(batch)?.Keys ?? Enumerable.Empty<string>()];
+        await (asReplay ? ApplyReplayTxCommitAsync(batch, state.State.Clock) : ApplyTxTerminalAsync(batch, committed: true));
+        if (changed.Count == 0)
+            return;
+        if (_changesAheadOfTheirEnd is { Count: >= MaxBatchesAheadOfTheirEnd } ahead)
+            ahead.Clear();
+        (_changesAheadOfTheirEnd ??= [])[batch] = changed;
+    }
+
+    /// <summary>
+    /// The same before a batch prepares <paramref name="entries"/>, for the plain values among them. Their prepare does not say what they
+    /// replace, and the end of a batch that was decided before can come after theirs. So each row that has such a batch's change is
+    /// logged first, as it is, with the batch's name: an opening then knows that the change was in there, and does not add it to the
+    /// value. If that fails, nothing is prepared.
+    /// </summary>
+    private async ValueTask ApplyDecidedChangesBeforeStagingAsync(List<KeyValuePair<string, byte[]>> entries)
+    {
+        HashSet<string> plain = new(entries.Select(static entry => entry.Key).Where(static key =>
+            LatticeAtomicBatchContext.ChangeOf(key) is null && !LatticeAtomicBatchContext.Deletes(key)), StringComparer.Ordinal);
+        if (plain.Aggregate((Dictionary<Guid, string>?)null, ChangingBatches) is { } open)
+            await ApplyDecidedChangesAsync(open);
+
+        var told = (_changesAheadOfTheirEnd ?? []).SelectMany(ahead => ahead.Value.Where(plain.Contains).Select(key => (Batch: ahead.Key, Key: key))).ToArray();
+        // Those that an earlier call could not log are taken anew: the rows may have changed.
+        _rowsToTell?.RemoveAll(row => row.IsBackstop && told.Contains((row.TransactionId, row.Key)));
+        foreach (var (batch, key) in told)
+        {
+            // A row that has been replaced since says itself that the change is gone.
+            if (DeclaresKey(key) && Cache.TryGetRow(key, out var row) && !row.IsTombstone && !HasReplacedWhatIsOlder(key, row))
+                (_rowsToTell ??= []).Add(RowLeftByCommit(key, row, Cache.GetMergeMode(key) ?? ResolveMergeMode(), DeleteToName(key, row)) with { TransactionId = batch, IsBackstop = true });
+        }
+
+        await LogRowsLeftByCommitsAsync();
+        foreach (var (batch, key) in told)
+        {
+            if (_changesAheadOfTheirEnd!.TryGetValue(batch, out var left) && left.Remove(key) && left.Count == 0)
+                _changesAheadOfTheirEnd.Remove(batch);
         }
     }
 
