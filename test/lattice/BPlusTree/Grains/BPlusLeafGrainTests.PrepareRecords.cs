@@ -17,6 +17,9 @@ public partial class BPlusLeafGrainTests
     /// <summary>Appends a leaf's own records to the partition logs its replays read.</summary>
     private class DeferredWorkWriter(GrowingWal[] wal, bool reportsOffsets, LatticeMergeMode mode = LatticeMergeMode.LwwRegister) : ICommitLogWriter
     {
+        /// <summary>The log, by partition.</summary>
+        protected GrowingWal[] Wal => wal;
+
         /// <summary>While set, an append lands and its reply waits.</summary>
         internal TaskCompletionSource? HoldReplies { get; set; }
 
@@ -86,7 +89,7 @@ public partial class BPlusLeafGrainTests
             try
             {
                 var partition = WalPartitionHash.Compute(entry.Key, UnstampedByOthers.Length);
-                rig.ClaimHead = wal[partition].NewestOffset + 1;
+                rig.ClaimHead = Wal[partition].NewestOffset + 1;
                 var stamp = routing.ForcesUnstamped ? null : await fence.StampForAsync(rig.Shard, partition, cancellationToken);
                 var offset = await AppendAsync(entry, cancellationToken);
                 if (stamp is { } stamped)

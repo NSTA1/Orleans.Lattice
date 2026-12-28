@@ -1,4 +1,3 @@
-using System.Diagnostics.CodeAnalysis;
 using System.Reflection;
 using Castle.DynamicProxy;
 using Microsoft.Extensions.DependencyInjection;
@@ -213,21 +212,18 @@ public partial class BPlusLeafGrainTests
             var factory = Substitute.For<IGrainFactory>();
             var options = TestOptionsResolver.Create(new LatticeOptions { WalPartitions = Wal.Length }, _maxLeafKeys, maxInternalChildren: 4, shardCount: 1, factory: factory);
             Connect(factory);
-            LeafCacheGrain cache;
-            Task opening;
-            Open();
+            var (cache, opening) = Open();
             return _caches[leaf] = StoryReference.To<ILeafCacheGrain>(context.GrainId, (method, args) =>
             {
                 if (opening.IsFaulted)
-                    Open();
+                    (cache, opening) = Open();
                 return Call(method, args, () => cache, opening);
             });
 
-            [MemberNotNull(nameof(cache), nameof(opening))]
-            void Open()
+            (LeafCacheGrain Cache, Task Opening) Open()
             {
-                cache = new LeafCacheGrain(context, factory, monitor, options, TestOriginClusterIdResolver.Default());
-                opening = ((IGrainBase)cache).OnActivateAsync(CancellationToken.None);
+                var grain = new LeafCacheGrain(context, factory, monitor, options, TestOriginClusterIdResolver.Default());
+                return (grain, ((IGrainBase)grain).OnActivateAsync(CancellationToken.None));
             }
         }
 
