@@ -152,7 +152,8 @@ arrive without end.
   Production symbols: `ShardRootGrain.DivideFurtherAfterMergeAsync`,
   `ShardRootGrain.DivideLeavesOverLimitAsync`, `ShardRootGrain.RequestLeafDivisionAsync`,
   `BPlusLeafGrain.RequestNextDivision`, `BPlusLeafGrain.RequestDivisionOnceRead`,
-  `BPlusLeafGrain.KeepDividingWhileOverLimit`.
+  `BPlusLeafGrain.KeepDividingWhileOverLimit`, `LeafNodeState.DividesOnAfterMerge`,
+  `OpenedLeafDivisionQueue`.
 - **The watchdog gives up on a division that keeps failing.** The model's watchdog
   repeats for ever. Production stops after a fixed number of requests and leaves the
   leaf to its next write. A refusal for want of room does not count towards that
