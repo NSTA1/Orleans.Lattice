@@ -170,10 +170,13 @@ arrive without end.
   and `QuietLeafComesBackUnder` hold only from then on. The leaf then makes the request
   itself (`WatchdogRequests`), also for a division no request was outstanding for, such as
   one a merge declined. An activation that ends first forgets the wait and leaves the leaf
-  to its next write. Pinned by
-  `BPlusLeafGrainTests.Leaf_divides_only_once_the_prepares_it_would_record_fit_its_row` and
+  to its next write, as v10.6.0 does. So it is with a new leaf whose division waits for the
+  leaf before it to end the division that made it (#7084). Pinned by
+  `BPlusLeafGrainTests.Leaf_divides_only_once_the_prepares_it_would_record_fit_its_row`,
+  `BPlusLeafGrainTests.Leaf_stops_asking_for_a_division_that_waited_once_it`,
+  `BPlusLeafGrainTests.New_leaf_that_a_write_made_too_large_asks_until_the_old_one_has_ended_or_it_is_within_its_limit` and
   `BPlusLeafGrainTests.Division_that_waited_for_prepares_runs_without_another_write_once_the_wait_ends`.
-  Production symbols: `BPlusLeafGrain.DivisionAwaitsPrepares`,
+  Production symbols: `BPlusLeafGrain.DivisionAwaitsPrepares`, `BPlusLeafGrain.IsDonorStillDividingAsync`,
   `BPlusLeafGrain.ResumeDivisionThatAwaitedPrepares`,
   `BPlusLeafGrain.MaxRecordedPrepareBytesToDivide`.
 - **A write that hands a division back takes the gate in one step.** Production waits

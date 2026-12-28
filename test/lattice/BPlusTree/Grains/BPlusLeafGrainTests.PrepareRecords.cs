@@ -357,6 +357,51 @@ public partial class BPlusLeafGrainTests
         Assert.That(await leaf.Grain.CompleteRequestedDivisionAsync(), Is.Not.Null);
     }
 
+    /// <summary>
+    /// A division that waits is owed, but the leaf does not ask for ever. One it has given up on is asked for again when the
+    /// next saga ends.
+    /// </summary>
+    [TestCase("is within its limit again", 0)]
+    [TestCase("is declined each time", BPlusLeafGrain.MaxDivisionWatchdogRequests)]
+    [TestCase("is cleared", 0)]
+    public async Task Leaf_stops_asking_for_a_division_that_waited_once_it(string how, int asks)
+    {
+        var (first, second) = (Guid.NewGuid(), Guid.NewGuid());
+        var leaf = await LeafWhoseDivisionWaitsForPreparesAsync((first, "y"), (second, "z"));
+        leaf.ShardRoot.RequestLeafDivisionAsync(leaf.Id, false).Returns(true);
+        await leaf.Grain.ApplyTxTerminalAsync(first, committed: false);
+        Assert.That(ArmedDivisionWatchdog(leaf), Is.Not.Null, "precondition: it asks");
+        leaf.ShardRoot.ClearReceivedCalls();
+        if (how is "is cleared")
+        {
+            await leaf.Grain.ClearGrainStateAsync();
+        }
+        else if (how is "is within its limit again")
+        {
+            for (var i = 0; i < 6; i++)
+                await leaf.Grain.DeleteAsync($"m{i}");
+            Assert.That((await leaf.Grain.CompactTombstonesAsync(TimeSpan.Zero)).EntriesRemoved, Is.EqualTo(6), "precondition");
+        }
+
+        var turns = 0;
+        for (; turns < 40 && ArmedDivisionWatchdog(leaf) is { } armed; turns++)
+        {
+            await armed.Turn(CancellationToken.None);
+            if (asks > 0)
+                Assert.That(await leaf.Grain.CompleteRequestedDivisionAsync(), Is.Null, "the second saga holds it back");
+        }
+
+        Assert.That(turns, Is.EqualTo(asks + 1), "no timer is left");
+        await leaf.ShardRoot.Received(asks).RequestLeafDivisionAsync(leaf.Id, false);
+        if (asks == 0)
+            return;
+
+        await leaf.Grain.ApplyTxTerminalAsync(second, committed: false);
+        await ArmedDivisionWatchdog(leaf)!.Turn(CancellationToken.None);
+        await leaf.ShardRoot.Received(asks + 1).RequestLeafDivisionAsync(leaf.Id, false);
+        Assert.That(await leaf.Grain.CompleteRequestedDivisionAsync(), Is.Not.Null);
+    }
+
     [Test]
     public async Task Saga_that_ends_on_a_leaf_with_no_waiting_division_asks_for_none()
     {

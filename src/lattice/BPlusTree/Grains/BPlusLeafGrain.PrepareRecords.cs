@@ -196,6 +196,9 @@ internal sealed partial class BPlusLeafGrain
             return;
 
         _divisionAwaitsPrepares = false;
+
+        // Also if the watchdog had given up on it while it waited.
+        _divisionOwed = true;
         _divisionWatchdogRequests = 0;
         TryArmDivisionWatchdog(TimeSpan.Zero);
     }

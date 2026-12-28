@@ -1023,6 +1023,7 @@ internal sealed partial class BPlusLeafGrain
     private async Task<SplitResult?> SplitAsync(int ownMutationScopes)
     {
         _divisionWaits = false;
+        _divisionOwed = false;
         using var routingMutation = EnterLeafRoutingMutation();
         _warmCacheTopologyChanged = true;
 
@@ -1096,6 +1097,7 @@ internal sealed partial class BPlusLeafGrain
 
         if (await IsDonorStillDividingAsync())
         {
+            _divisionOwed = true;
             return null;
         }
 
@@ -1181,6 +1183,7 @@ internal sealed partial class BPlusLeafGrain
         _divisionAwaitsPrepares = DivisionAwaitsPrepares(splitKey);
         if (_divisionAwaitsPrepares)
         {
+            _divisionOwed = true;
             RecordSplitAttempt(LatticeMetrics.LeafSplitCommitsInFlight);
             return null;
         }

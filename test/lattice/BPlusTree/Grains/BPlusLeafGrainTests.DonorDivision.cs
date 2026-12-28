@@ -53,6 +53,43 @@ public partial class BPlusLeafGrainTests
         int Asked() => leaf.Sibling.ReceivedCalls().Count(c => c.GetMethodInfo().Name == nameof(IBPlusLeafGrain.GetKeyRangeAndPrevSiblingAsync));
     }
 
+    /// <summary>
+    /// A write asked for the division, so the leaf asks again by itself, but no more often than every 30 seconds, and not once
+    /// it is within its limit.
+    /// </summary>
+    [Test]
+    public async Task New_leaf_that_a_write_made_too_large_asks_until_the_old_one_has_ended_or_it_is_within_its_limit([Values] bool shrinks)
+    {
+        var dividing = true;
+        var leaf = new DeferredWorkLeaf { WritesLog = true, LogHasBegun = true, Timers = [], MaxLeafKeys = 3 };
+        leaf.EditRow(row => (row.LowKeyInclusive, row.PrevSibling) = ("m", GrainId.Create("leaf", Guid.NewGuid().ToString("N"))));
+        leaf.Sibling.GetKeyRangeAndPrevSiblingAsync().Returns(_ => new LeafPrevChainLink { DividedInto = leaf.Id, Dividing = dividing });
+        leaf.ShardRoot.RequestLeafDivisionAsync(leaf.Id, false).Returns(true);
+        await leaf.ActivateAsync();
+        await leaf.Grain.SetManyAsync([.. Enumerable.Range(0, 5).Select(static n => new KeyValuePair<string, byte[]>($"m{n}", [1]))]);
+
+        for (var i = 0; i < 20; i++)
+        {
+            await ArmedDivisionWatchdog(leaf)!.Turn(CancellationToken.None);
+            Assert.That(await leaf.Grain.CompleteRequestedDivisionAsync(), Is.Null);
+        }
+
+        Assert.That(ArmedDivisionWatchdog(leaf)?.Options.DueTime, Is.EqualTo(BPlusLeafGrain.DivisionWatchdogMaxDelay));
+        if (shrinks)
+        {
+            for (var i = 0; i < 5; i++)
+                await leaf.Grain.DeleteAsync($"m{i}");
+            await leaf.Grain.CompactTombstonesAsync(TimeSpan.Zero);
+            await ArmedDivisionWatchdog(leaf)!.Turn(CancellationToken.None);
+            Assert.That(ArmedDivisionWatchdog(leaf), Is.Null);
+            return;
+        }
+
+        dividing = false;
+        await ArmedDivisionWatchdog(leaf)!.Turn(CancellationToken.None);
+        Assert.That(await leaf.Grain.CompleteRequestedDivisionAsync(), Is.Not.Null);
+    }
+
     /// <summary>10.6.0 names only its range. A range that never ended may belong to a damaged chain.</summary>
     [TestCase("m", true)]
     [TestCase("p", false)]

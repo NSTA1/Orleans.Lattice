@@ -91,6 +91,13 @@ internal sealed partial class BPlusLeafGrain
     private bool _divisionWaits;
 
     /// <summary>
+    /// A write or a merge asked for a division, and it waits for the leaf before this one
+    /// (<see cref="IsDonorStillDividingAsync"/>) or for prepares (<see cref="DivisionAwaitsPrepares"/>). It is owed
+    /// until it begins, or the watchdog leaves the leaf to its next write.
+    /// </summary>
+    private bool _divisionOwed;
+
+    /// <summary>
     /// The shard root predates root-driven division (a rolling upgrade), so this
     /// activation divides inline.
     /// </summary>
@@ -371,11 +378,11 @@ internal sealed partial class BPlusLeafGrain
         => NeedsSplitRecovery || IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes);
 
     /// <summary>
-    /// Whether the watchdog has to see to a division. It also runs for other reasons, and a leaf that is merely over
-    /// its limit waits for its next write.
+    /// Whether the watchdog has to see to a division: one that has begun, or that somebody asked for and that had to wait.
+    /// It also runs for other reasons, and a leaf that is merely over its limit waits for its next write.
     /// </summary>
     private bool WantsDivision(ResolvedLatticeOptions options)
-        => NeedsSplitRecovery || ((_divisionRequested || _divisionWaits || state.State.DividesOnAfterMerge) && HasDivisionWork(options));
+        => NeedsSplitRecovery || ((_divisionRequested || _divisionWaits || _divisionOwed || state.State.DividesOnAfterMerge) && HasDivisionWork(options));
 
     private IShardRootGrain DivisionShardRoot()
         => grainFactory.GetGrain<IShardRootGrain>($"{state.State.TreeId}/{state.State.ShardIndex ?? 0}");
@@ -490,6 +497,7 @@ internal sealed partial class BPlusLeafGrain
     {
         _divisionRequested = false;
         _divisionRefused = false;
+        _divisionOwed = false;
         if (_options is { } options)
             KeepDividingWhileOverLimit(options);
         _divisionWatchdogRequests = 0;
