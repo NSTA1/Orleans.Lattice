@@ -417,6 +417,7 @@ internal sealed partial class BPlusLeafGrain
         if (_openingGivenUp)
             throw CreateOpeningGivenUpRefusal();
 
+        var repeated = LatticeOpeningLeafContext.TakeRepeated();
         EnsureReplayStarted();
 
         var barrier = _replayBarrier;
@@ -481,7 +482,7 @@ internal sealed partial class BPlusLeafGrain
         if (refuseWhileParkedForPermit && _replayRangeWaitSpent && !barrier.IsCompleted)
             throw CreateRearmedReplayRefusal(ReplayBarrierClock.GetElapsedTime(_replayBarrierArmedAt));
 
-        if (refuseOnceWaitSpent && _replayWaitSpent && !barrier.IsCompleted)
+        if (refuseOnceWaitSpent && (_replayWaitSpent || repeated) && !barrier.IsCompleted)
         {
             // Nobody waits here any more, so the rule for a replay that stands still applies here.
             var pendingFor = ReplayBarrierClock.GetElapsedTime(_replayBarrierArmedAt);

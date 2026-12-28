@@ -1,0 +1,38 @@
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Orleans.Lattice.BPlusTree.Grains;
+
+/// <summary>
+/// Reads that meet a leaf which is still reading its log (issue #7015). After one full wait the leaf refuses at once, so
+/// that its shard can serve the other leaves. A caller who only waited before must not see that refusal, so the router
+/// waits for him: nobody queues behind it, up to <see cref="OpeningLeafWaiters.MaxPerTree"/> calls.
+/// </summary>
+internal sealed partial class LatticeGrain
+{
+    private OpeningLeafWaiters? _openingLeafWaiters;
+
+    /// <summary>The wait of a call that began at <paramref name="startedTicks"/>. It ends before the caller's request times out.</summary>
+    private OpeningLeafWait WaitForOpeningLeaf(long startedTicks) =>
+        new(_openingLeafWaiters ??= services.GetService<OpeningLeafWaiters>(), TreeId, StaleRoutingReadRetryBudget, startedTicks);
+
+    /// <summary>
+    /// One shard's part of a read of many keys: as <see cref="ShardActivationRetry.RunAsync{T}(Func{Task{T}}, CancellationToken, bool)"/>,
+    /// but with <paramref name="wait"/> for a leaf that is opening.
+    /// </summary>
+    private static async Task<T> ReadShardAsync<T>(Func<Task<T>> read, OpeningLeafWait wait, CancellationToken cancellationToken)
+    {
+        for (var pauses = 0; ; pauses++)
+        {
+            try
+            {
+                return await ShardActivationRetry.RunAsync(read, cancellationToken, repeatSaturation: false);
+            }
+            catch (Exception refused) when (ShardActivationRetry.IsRetryableSaturation(refused))
+            {
+                if (!await wait.PauseAsync(pauses, cancellationToken)) throw;
+            }
+
+            LatticeOpeningLeafContext.MarkRepeated();
+        }
+    }
+}

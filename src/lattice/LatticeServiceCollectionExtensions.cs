@@ -142,6 +142,7 @@ public static class LatticeServiceCollectionExtensions
         builder.Services.TryAddSingleton<BPlusTree.Grains.WalAcutePartitionLedger>();
         builder.Services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, EstateLoadInputEvaluator>());
         builder.Services.TryAddSingleton<BPlusTree.Grains.RowlessLeafQuarantine>();
+        builder.Services.TryAddSingleton<BPlusTree.OpeningLeafWaiters>();
         builder.Services.TryAddSingleton(static _ => new BPlusTree.Grains.OpenedLeafDivisionQueue());
         builder.Services.AddOptions<Operations.LatticeOperationOptions>();
         builder.Services.TryAddSingleton<Operations.ILatticeOperationSiloLiveness, Operations.ClusterMembershipOperationSiloLiveness>();

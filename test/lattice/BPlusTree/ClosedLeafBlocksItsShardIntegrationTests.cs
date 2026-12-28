@@ -1,3 +1,5 @@
+using System.Collections.Concurrent;
+using Orleans.Configuration;
 using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
@@ -14,7 +16,7 @@ namespace Orleans.Lattice.Tests.BPlusTree;
 /// </summary>
 [TestFixture]
 [Category("Integration")]
-public sealed class ClosedLeafBlocksItsShardIntegrationTests
+public sealed partial class ClosedLeafBlocksItsShardIntegrationTests
 {
     private const int Callers = 3;
 
@@ -24,10 +26,11 @@ public sealed class ClosedLeafBlocksItsShardIntegrationTests
 
     private static readonly TimeSpan Budget = TimeSpan.FromSeconds(5);
 
+    /// <summary>A read waits for five sixths of it.</summary>
+    private static readonly TimeSpan ResponseTimeout = TimeSpan.FromSeconds(18);
+
     private static readonly Dictionary<string, Func<ILattice, string, Task>> Operations = new()
     {
-        ["get"] = (tree, key) => tree.GetAsync(key),
-        ["exists"] = (tree, key) => tree.ExistsAsync(key),
         ["set"] = (tree, key) => tree.SetAsync(key, New),
         ["delete"] = (tree, key) => tree.DeleteAsync(key),
     };
@@ -105,15 +108,16 @@ public sealed class ClosedLeafBlocksItsShardIntegrationTests
     {
         using var origin = LatticeAccessGateContext.EnterSystemOrigin();
         var tree = await CloseOneLeafAsync();
-        Assert.That(async () => await tree.GetAsync(InClosed), Throws.TypeOf<LatticeSaturatedException>());
+        var read = tree.GetAsync(InClosed);
+        await _closed!.Refused.WaitAsync(TimeSpan.FromSeconds(60));
 
         // Without the tree in between, which repeats a refused call twice.
         var treeId = tree.GetPrimaryKeyString();
         var batch = _cluster.GrainFactory.GetGrain<IAtomicWriteGrain>($"{treeId}/batch")
             .ExecuteGuardedAsync(treeId, [new(InClosed, New), new(InOpen, New)], AnyScore);
-        await _closed!.Refused.WaitAsync(TimeSpan.FromSeconds(20));
         Assert.That(await tree.ExistsAsync(InOpen), Is.True);
         _closed.Open();
+        await read;
         Assert.That(await batch, Is.EqualTo(AtomicWriteOutcome.Committed));
 
         Assert.That(await tree.GetAsync(InClosed), Is.EqualTo(New));
@@ -162,9 +166,17 @@ public sealed class ClosedLeafBlocksItsShardIntegrationTests
         private readonly TaskCompletionSource _called = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _refused = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly TaskCompletionSource _open = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private readonly ConcurrentDictionary<ActivationId, TaskCompletionSource> _brokenOff = new();
+        private ActivationId _reader;
         private int _fullWaits;
+        private int _refusals;
+
+        internal GrainId Id => id;
 
         internal Task Called => _called.Task;
+
+        /// <summary>How often it refused a call at once.</summary>
+        internal int Refusals => Volatile.Read(ref _refusals);
 
         internal Task Refused => _refused.Task;
 
@@ -172,10 +184,18 @@ public sealed class ClosedLeafBlocksItsShardIntegrationTests
 
         internal void Open() => _open.TrySetResult();
 
+        /// <summary>From now on the leaf's activation gets an error from its log instead of no answer, so that it can end.</summary>
+        internal void BreakOff() => _brokenOff[_reader].TrySetResult();
+
         internal async Task MeetAsync(IOutgoingGrainCallContext call)
         {
             if (call.SourceId == id && call.InterfaceMethod?.DeclaringType == typeof(ILeafReplayCoordinatorGrain))
-                await _open.Task;
+            {
+                var brokenOff = _brokenOff.GetOrAdd(_reader = call.SourceContext!.ActivationId, _ => new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+                if (await Task.WhenAny(_open.Task, brokenOff) == brokenOff)
+                    throw new TimeoutException("the log did not answer");
+            }
+
             if (call.TargetId != id)
             {
                 await call.Invoke();
@@ -195,6 +215,7 @@ public sealed class ClosedLeafBlocksItsShardIntegrationTests
             }
             catch (LatticeSaturatedException)
             {
+                Interlocked.Increment(ref _refusals);
                 _refused.TrySetResult();
                 throw;
             }
@@ -214,6 +235,7 @@ public sealed class ClosedLeafBlocksItsShardIntegrationTests
             siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
             siloBuilder.ConfigureLattice(o => o.LeafReplayBarrierWaitBudget = Budget);
             siloBuilder.UseInMemoryReminderService();
+            siloBuilder.Configure<SiloMessagingOptions>(o => o.ResponseTimeout = ResponseTimeout);
             siloBuilder.AddOutgoingGrainCallFilter<ClosedLeafFilter>();
         }
     }

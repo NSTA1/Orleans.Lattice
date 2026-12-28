@@ -356,7 +356,12 @@ internal static class ShardActivationRetry
     /// a distinct overload rather than wrapping the void path in a sentinel
     /// closure so the value path takes no extra closure allocation.
     /// </summary>
-    internal static async Task<T> RunAsync<T>(Func<Task<T>> operation, CancellationToken cancellationToken = default)
+    /// <param name="operation">The grain RPC to invoke.</param>
+    /// <param name="cancellationToken">Honoured between attempts, as in the void overload.</param>
+    /// <param name="repeatSaturation">
+    /// False for a caller that waits for an opening leaf itself, up to its own deadline (issue #7015).
+    /// </param>
+    internal static async Task<T> RunAsync<T>(Func<Task<T>> operation, CancellationToken cancellationToken = default, bool repeatSaturation = true)
     {
         ArgumentNullException.ThrowIfNull(operation);
 
@@ -370,7 +375,7 @@ internal static class ShardActivationRetry
             catch (Exception ex) when (
                 ex is ShardActivationTimeoutException
                 || IsTransientSiloChurn(ex)
-                || IsRetryableSaturation(ex)
+                || (repeatSaturation && IsRetryableSaturation(ex))
                 || GrainStateWriteFaults.IsTranslatedConflict(ex))
             {
                 last = ex;

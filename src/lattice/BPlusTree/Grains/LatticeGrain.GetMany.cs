@@ -9,7 +9,7 @@ internal sealed partial class LatticeGrain
     internal static readonly TimeSpan GetManyDecisionGateLease = TimeSpan.FromSeconds(30);
 
     private async Task<Dictionary<string, byte[]>> GetManyDecisionGatedAsync(
-        List<string> keys, KeyValuePair<string, object?> stageTagTree, CancellationToken cancellationToken)
+        List<string> keys, KeyValuePair<string, object?> stageTagTree, OpeningLeafWait openingWait, CancellationToken cancellationToken)
     {
         logger.LogInformation("GetManyAsync for tree {TreeId} entering bounded decision-gated fallback after {Attempts} optimistic attempts.",
             TreeId, Math.Max(1, Options.MaxScanRetries));
@@ -19,7 +19,7 @@ internal sealed partial class LatticeGrain
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeout.Token);
         try
         {
-            return await GetManyDecisionGatedCoreAsync(keys, stageTagTree, deadline.Token).WaitAsync(deadline.Token);
+            return await GetManyDecisionGatedCoreAsync(keys, stageTagTree, openingWait, deadline.Token).WaitAsync(deadline.Token);
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -34,7 +34,7 @@ internal sealed partial class LatticeGrain
     }
 
     private async Task<Dictionary<string, byte[]>> GetManyDecisionGatedCoreAsync(
-        List<string> keys, KeyValuePair<string, object?> stageTagTree, CancellationToken cancellationToken)
+        List<string> keys, KeyValuePair<string, object?> stageTagTree, OpeningLeafWait openingWait, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var token = Guid.NewGuid();
@@ -49,7 +49,7 @@ internal sealed partial class LatticeGrain
             // D0 is local and immutable. The ordinary reader snapshot can
             // contain an uncached delegated verdict outside this gate's cut.
             var snapshot = await TxRegistryFanOut.GetCaptureGateSnapshotAsync(grainFactory, TreeId, token);
-            result = await GetManyAsyncCore(keys, stageTagTree, cancellationToken, snapshot);
+            result = await GetManyAsyncCore(keys, stageTagTree, openingWait, cancellationToken, snapshot);
             cancellationToken.ThrowIfCancellationRequested();
         }
         finally

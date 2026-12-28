@@ -332,6 +332,12 @@ public static class LatticeEventConstants
     internal const string MissingValueRequestContextKey = "ol.scan.miss";
 
     /// <summary>
+    /// Request-context key that says the caller has been refused by an opening leaf before and asks again.
+    /// See <see cref="LatticeOpeningLeafContext"/>.
+    /// </summary>
+    internal const string OpeningLeafRequestContextKey = "ol.leaf.again";
+
+    /// <summary>
     /// <see cref="Orleans.Runtime.RequestContext"/> key carrying a create intent
     /// for one leaf: the string form of the leaf's grain id. A leaf whose state row
     /// is missing writes a first row only under an intent naming it, so a leaf whose

@@ -1155,10 +1155,12 @@ internal sealed partial class LatticeGrain(
         // allocation per call on the busiest public read entry point.
         var stageTagTree = StageTagTree;
         var envelopeStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        OpeningLeafWait? openingWait = null;
         try
         {
             var deadline = DateTime.UtcNow + StaleRoutingReadRetryBudget;
             var staleRetry = 0;
+            var openingPauses = 0;
             var invalidOpRetried = false;
             while (true)
             {
@@ -1234,6 +1236,13 @@ internal sealed partial class LatticeGrain(
                     if (DateTime.UtcNow >= deadline) throw;
                     await Task.Delay(ShardActivationRetryBackoff, cancellationToken);
                 }
+                catch (Exception opening) when (ShardActivationRetry.IsRetryableSaturation(opening))
+                {
+                    // The key's leaf is still opening and refuses at once (issue #7015).
+                    openingWait ??= WaitForOpeningLeaf(envelopeStartTicks);
+                    if (!await openingWait.PauseAsync(openingPauses++, cancellationToken)) throw;
+                    LatticeOpeningLeafContext.MarkRepeated();
+                }
                 catch (InvalidOperationException ex)
                 {
                     if (invalidOpRetried) throw;
@@ -1244,6 +1253,7 @@ internal sealed partial class LatticeGrain(
         }
         finally
         {
+            openingWait?.Dispose();
             LatticeMetrics.GetDuration.Record(
                 System.Diagnostics.Stopwatch.GetElapsedTime(envelopeStartTicks).TotalMilliseconds,
                 stageTagTree,
@@ -1298,10 +1308,12 @@ internal sealed partial class LatticeGrain(
         // four catch arms in the same order).
         var stageTagTree = StageTagTree;
         var envelopeStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        OpeningLeafWait? openingWait = null;
         try
         {
             var deadline = DateTime.UtcNow + StaleRoutingReadRetryBudget;
             var staleRetry = 0;
+            var openingPauses = 0;
             var invalidOpRetried = false;
             while (true)
             {
@@ -1350,6 +1362,13 @@ internal sealed partial class LatticeGrain(
                     if (DateTime.UtcNow >= deadline) throw;
                     await Task.Delay(ShardActivationRetryBackoff, cancellationToken);
                 }
+                catch (Exception opening) when (ShardActivationRetry.IsRetryableSaturation(opening))
+                {
+                    // The key's leaf is still opening and refuses at once (issue #7015).
+                    openingWait ??= WaitForOpeningLeaf(envelopeStartTicks);
+                    if (!await openingWait.PauseAsync(openingPauses++, cancellationToken)) throw;
+                    LatticeOpeningLeafContext.MarkRepeated();
+                }
                 catch (InvalidOperationException ex)
                 {
                     if (invalidOpRetried) throw;
@@ -1360,6 +1379,7 @@ internal sealed partial class LatticeGrain(
         }
         finally
         {
+            openingWait?.Dispose();
             LatticeMetrics.GetWithVersionDuration.Record(
                 System.Diagnostics.Stopwatch.GetElapsedTime(envelopeStartTicks).TotalMilliseconds,
                 stageTagTree,
@@ -1417,10 +1437,12 @@ internal sealed partial class LatticeGrain(
         // four catch arms in the same order).
         var stageTagTree = StageTagTree;
         var envelopeStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        OpeningLeafWait? openingWait = null;
         try
         {
             var deadline = DateTime.UtcNow + StaleRoutingReadRetryBudget;
             var staleRetry = 0;
+            var openingPauses = 0;
             var invalidOpRetried = false;
             while (true)
             {
@@ -1459,6 +1481,13 @@ internal sealed partial class LatticeGrain(
                     if (DateTime.UtcNow >= deadline) throw;
                     await Task.Delay(ShardActivationRetryBackoff, cancellationToken);
                 }
+                catch (Exception opening) when (ShardActivationRetry.IsRetryableSaturation(opening))
+                {
+                    // The key's leaf is still opening and refuses at once (issue #7015).
+                    openingWait ??= WaitForOpeningLeaf(envelopeStartTicks);
+                    if (!await openingWait.PauseAsync(openingPauses++, cancellationToken)) throw;
+                    LatticeOpeningLeafContext.MarkRepeated();
+                }
                 catch (InvalidOperationException ex)
                 {
                     if (invalidOpRetried) throw;
@@ -1469,6 +1498,7 @@ internal sealed partial class LatticeGrain(
         }
         finally
         {
+            openingWait?.Dispose();
             LatticeMetrics.ExistsDuration.Record(
                 System.Diagnostics.Stopwatch.GetElapsedTime(envelopeStartTicks).TotalMilliseconds,
                 stageTagTree,
@@ -1539,6 +1569,7 @@ internal sealed partial class LatticeGrain(
         // accumulation pattern on SetManyAsync.
         var stageTagTree = StageTagTree;
         var envelopeStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        using var openingWait = WaitForOpeningLeaf(envelopeStartTicks);
         try
         {
             // Deadline-bounded stale-routing retry loop, symmetric with
@@ -1560,7 +1591,7 @@ internal sealed partial class LatticeGrain(
                 cancellationToken.ThrowIfCancellationRequested();
                 try
                 {
-                    var many = await GetManyAsyncCore(keys, stageTagTree, cancellationToken);
+                    var many = await GetManyAsyncCore(keys, stageTagTree, openingWait, cancellationToken);
                     // Read-path value-decoder boundary: strip the per-value
                     // envelope from each returned value. Zero-cost when inactive
                     // (cached bool) - the dictionary is returned verbatim on the
@@ -1606,7 +1637,7 @@ internal sealed partial class LatticeGrain(
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
     private async ValueTask<Dictionary<string, byte[]>> GetManyAsyncCore(
-        List<string> keys, KeyValuePair<string, object?> stageTagTree,
+        List<string> keys, KeyValuePair<string, object?> stageTagTree, OpeningLeafWait openingWait,
         CancellationToken cancellationToken, Dictionary<Guid, TxStatus>? gatedSnapshot = null)
     {
         string physicalTreeId;
@@ -1830,8 +1861,8 @@ internal sealed partial class LatticeGrain(
                             var shardKeys = fastBucket;
                             using (BeginRegistryScope(snap1Pair, strictPass))
                             {
-                                singleShardFetched = await ShardActivationRetry.RunAsync(
-                                    () => shard.GetManyAsync(shardKeys));
+                                singleShardFetched = await ReadShardAsync(
+                                    () => shard.GetManyAsync(shardKeys), openingWait, cancellationToken);
                             }
                         }
                         else
@@ -1861,7 +1892,7 @@ internal sealed partial class LatticeGrain(
                                 foreach (var (shardIdx, bucket) in shardBuckets)
                                 {
                                     var shard = GetShardGrainByIndex(physicalTreeId, shardIdx);
-                                    tasks.Add(FetchFromShardAsync(shard, shardIdx, bucket, concurrent, attempt));
+                                    tasks.Add(FetchFromShardAsync(shard, shardIdx, bucket, concurrent, attempt, openingWait, cancellationToken));
                                 }
                                 await Task.WhenAll(tasks);
                             }
@@ -1964,7 +1995,7 @@ internal sealed partial class LatticeGrain(
             throw new LatticeTransactionOutcomeUnavailableException(
                 $"GetManyAsync for tree '{TreeId}' crossed a shard-map change during its decision-gated read.") { TreeId = TreeId };
 
-        return await GetManyDecisionGatedAsync(keys, stageTagTree, cancellationToken);
+        return await GetManyDecisionGatedAsync(keys, stageTagTree, openingWait, cancellationToken);
 
 #if LATTICE_DIAG
         static string DescribeBuckets(ShardFanoutBuckets<string> buckets)
@@ -1981,7 +2012,9 @@ internal sealed partial class LatticeGrain(
             int shardIdx,
             List<string> keys,
             ConcurrentDictionary<string, byte[]> result,
-            int attempt)
+            int attempt,
+            OpeningLeafWait openingWait,
+            CancellationToken cancellationToken)
         {
 #if LATTICE_DIAG
             DiagSink.Write($"[DIAG reader-shard-fanout-enter] shard={shardIdx} attempt={attempt} keys=[{string.Join(',', keys)}]");
@@ -1989,8 +2022,8 @@ internal sealed partial class LatticeGrain(
             // Per-shard ShardActivationRetry wrap: a single shard's cold-start
             // seed-timeout retries only that shard, not the whole fan-out.
             // Healthy sibling tasks continue uninterrupted.
-            var values = await ShardActivationRetry.RunAsync(
-                () => shard.GetManyAsync(keys));
+            var values = await ReadShardAsync(
+                () => shard.GetManyAsync(keys), openingWait, cancellationToken);
 #if LATTICE_DIAG
             DiagSink.Write($"[DIAG reader-shard-fanout-exit] shard={shardIdx} attempt={attempt} returnedCount={values.Count} rounds=[{string.Join(',', values.Select(kv => $"{kv.Key}=r{DiagSink.DecodeRound(kv.Value)}"))}]");
 #endif
