@@ -1,0 +1,150 @@
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+/// <summary>
+/// The end of a batch is still being logged when the leaf opens, and others have ended above it (issue #7199). Once it has landed, the leaf
+/// holds what it would hold had the append never been late, and so does one that opens after it.
+/// </summary>
+public partial class BPlusLeafGrainTests
+{
+    private static IEnumerable<TestCaseData> EndsInAGap() =>
+        from second in new[] { "a plain value", "a delete" }
+        from late in new[] { "V" }
+        from end in new[] { "lands", "lands and is told again", "fails" }
+        from steps in new[] { "aAbBvV", "aAsvV", "aAsvV, all in one log", "aAvVwW" }
+        where steps == "aAbBvV" || end == "lands" || (end != "fails" && steps == "aAvVwW")
+        where steps != "aAvVwW" || late != "V"
+        select new TestCaseData(second, late, end, steps);
+
+    /// <summary>
+    /// Two changes (a, b) and a batch that replaces the key (v), in every order. A small letter is a prepare and a capital one an end, and s is a
+    /// single change, w a second value. The appends of the <paramref name="late"/> ends stay open: the leaf opens at '|', and they land at '!'. It opens twice there
+    /// in every other story, but not beside a single change: a batch that has not ended by then can lose its effect without a late append too (#7182).
+    /// </summary>
+    [TestCaseSource(nameof(EndsInAGap))]
+    public async Task An_end_that_lands_after_the_opening_gets_its_place_in_every_order_of_three_batches(string second, string late, string end, string steps)
+    {
+        var (wrong, runs) = (new List<string>(), 0);
+        foreach (var order in Orders("", steps.Split(',')[0]))
+        {
+            for (var opens = late.Max(order.IndexOf) + 1; opens <= order.Length; opens++)
+            {
+                for (var lands = opens; lands <= order.Length; lands++)
+                {
+                    var story = order.Insert(lands, "!").Insert(opens, "|");
+                    runs++;
+                    if (await TellAsync(story, late, second == "a delete", end, endsIn: steps.EndsWith("log") ? 1 : 0, opensTwice: runs % 2 == 0 && !steps.Contains('s') && !steps.Contains('w')) is { } what)
+                        wrong.Add($"{story}: {what}");
+                }
+            }
+        }
+
+        TestContext.Out.WriteLine($"TABLE3|{second}|{late}|{end}|{steps}|{runs} stories, {wrong.Count} wrong");
+        Assert.That(wrong, Is.Empty);
+
+        static IEnumerable<string> Orders(string told, string left) => left.Length == 0 ? [told] :
+            left.Where(step => char.IsLower(step) || !left.Contains(char.ToLowerInvariant(step)))
+                .SelectMany(step => Orders(told + step, left.Replace(step.ToString(), "")));
+    }
+
+    private static async Task<string?> TellAsync(string story, string late, bool isDelete, string end, int endsIn, bool opensTwice)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        await it.OpenAsync();
+        await it.GoOnAsync(1);
+        var log = it.Leaf.Wal[endsIn];
+        var batches = "ABVW".ToDictionary(name => name, _ => Guid.NewGuid());
+        var open = new List<(char Name, long Offset, LatticeMutation End)>();
+        foreach (var step in story)
+        {
+            switch (step)
+            {
+                case 'a': await StageOnAsync(it.Leaf.Grain, batches['A'], 2, it.Key); break;
+                case 'b': await StageOnAsync(it.Leaf.Grain, batches['B'], 8, it.Key); break;
+                case 's': await it.WriteAsync(it.Key, 16); break;
+                case 'v' when isDelete: await StageDeleteAsync(it, batches['V'], it.Key); break;
+                case 'v': await StageWholeCounterAsync(it, batches['V'], 4); break;
+                case 'w': await StageWholeCounterAsync(it, batches['W'], 32); break;
+                case 'A' or 'B' or 'V' or 'W':
+                    var ended = await EndAsync(step);
+                    if (late.Contains(step))
+                    {
+                        open.Add((step, log.NewestOffset + 1, ended));
+                        log.HoldOpen(log.NewestOffset + 1);
+                    }
+
+                    log.GrowTo(log.NewestOffset + 1, _ => ended);
+                    break;
+                case '|':
+                    await it.GoOnAsync(1);
+                    await it.PadAsync();
+                    await OpenAgainAsync();
+                    if (opensTwice)
+                        await OpenAgainAsync();
+                    break;
+                case '!':
+                    foreach (var (_, offset, record) in open)
+                    {
+                        if (end == "fails")
+                            log.GiveUp(offset);
+                        else
+                            log.Land(offset, record);
+                    }
+
+                    foreach (var (name, _, _) in open.Where(_ => end != "lands"))
+                    {
+                        var repeated = await EndAsync(name);
+                        log.GrowTo(log.NewestOffset + 1, _ => repeated);
+                    }
+
+                    break;
+            }
+        }
+
+        await it.Leaf.Grain.ReadLogForADeleteForTestAsync();
+        var closed = await ReadAsync();
+        await OpenAgainAsync();
+        var again = await ReadAsync();
+        if (story.Contains('w'))
+        {
+            // Which of two values stays is not the point here, only that a late append makes no difference.
+            if (late.Length == 0)
+                return $"{closed}, then {again}";
+            var inTime = await TellAsync(story, "", isDelete, "lands", endsIn, opensTwice);
+            return $"{closed}, then {again}" == inTime ? null : $"{closed}, then {again}, instead of {inTime}";
+        }
+
+        // One that is logged a second time, because the first append failed, can stand above what had ended after it.
+        return closed == again && (closed == Expected(story.IndexOf) || (end == "fails" && closed == Expected(step => late.Contains(step) ? story.Length + story.IndexOf(step) : story.IndexOf(step) + (story.IndexOf(step) > story.IndexOf('!') ? 2 * story.Length : 0))))
+            ? null : $"{closed}, then {again}, instead of {Expected(story.IndexOf)}";
+
+        // A delete replaces what was prepared before it, a plain value what had ended before it as well.
+        int? Expected(Func<char, int> at)
+        {
+            var stays = (Stays('a', 'A') ? 2 : 0) + (Stays('b', 'B') ? 8 : 0) + (at('s') > at('v') ? 16 : 0);
+            return !isDelete ? 4 + stays : stays == 0 ? null : stays;
+
+            bool Stays(char prepared, char ended) => at(prepared) > at('v') || (!isDelete && at(ended) > at('V'));
+        }
+
+        // What a batch stages beside its change is no counter here, and never to be read.
+        async Task<int?> ReadAsync() => await it.Leaf.Grain.GetAsync(it.Key) is not { } value ? null : value.AsSpan().SequenceEqual("staged"u8) ? -1 : it.Decode(value);
+
+        Task OpenAgainAsync()
+        {
+            it.Leaf.Crash();
+            return it.Leaf.ActivateAsync();
+        }
+
+        // As a batch does it: the leaf is told first, and the end is logged after that.
+        async Task<LatticeMutation> EndAsync(char name)
+        {
+            it.Decide(batches[name]);
+            var ended = BuildTerminal(batches[name], committed: true) with { Timestamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()) };
+            await it.Leaf.Grain.ApplyTxTerminalAsync(batches[name], committed: true);
+            return ended;
+        }
+    }
+}

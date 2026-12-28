@@ -206,16 +206,26 @@ internal sealed partial class BPlusLeafGrain
             return;
         foreach (var key in changes!.Keys)
         {
-            if (_pendingTx.GetValueOrDefault(batch)?.TryGetValue(key, out var change) == true && _batchesByKey.Of(key) is { Count: > 1 } open
-                && open.Exists(other => _pendingTx.GetValueOrDefault(other)?.TryGetValue(key, out var value) == true && !value.IsTombstone
-                    && change.Timestamp < value.Timestamp && !IsCrdtChange(other, key) && HasLanded(key, value.Timestamp, open)))
+            if (_pendingTx.GetValueOrDefault(batch) is not { } prepared || !prepared.TryGetValue(key, out var change) || _batchesByKey.Of(key) is not { Count: > 1 } open)
+                continue;
+            var values = open.Select(other => _pendingTx.GetValueOrDefault(other)?.TryGetValue(key, out var value) == true && !value.IsTombstone
+                && change.Timestamp < value.Timestamp && !IsCrdtChange(other, key) ? value.Timestamp : default).Where(static value => value != default).ToList();
+            if (values.Exists(value => IsHere(key, value)))
+            {
                 CancelChange(batch, key);
+            }
+            else if (values.Exists(value => open.Exists(later => DeleteNamedBy(later, key) == value)))
+            {
+                CancelChange(batch, key);
+                // What is left of it is its whole value. That would be stored, for the plain one is not in the row yet (issue #7199).
+                prepared[key] = LwwValue<byte[]>.Tombstone(change.Timestamp) with { OriginClusterId = change.OriginClusterId, IsMigrated = change.IsMigrated };
+            }
         }
 
         // A row that has moved here does not say whether it is a plain one. It is if it has the stamp of such a value.
-        bool HasLanded(string key, HybridLogicalClock value, List<Guid> open) =>
+        bool IsHere(string key, HybridLogicalClock value) =>
             (Cache.TryPeekRow(key, out var row, out _) && row.Timestamp == value && (row.IsMigrated || HasReplacedWhatIsOlder(key, row)))
-            || NotedDeleteUnder(key) == value || open.Exists(later => DeleteNamedBy(later, key) == value);
+            || NotedDeleteUnder(key) == value;
     }
 
     /// <summary>

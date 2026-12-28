@@ -100,6 +100,9 @@ public partial class BPlusLeafGrainTests
             _open.Remove(offset);
         }
 
+        /// <summary>The append held open at <paramref name="offset"/> is given up, or its silo is gone. Nothing ever stands there.</summary>
+        internal void GiveUp(long offset) => _open.Remove(offset);
+
         internal ILeafReplayCoordinatorGrain Coordinator { get; }
 
         /// <summary>
