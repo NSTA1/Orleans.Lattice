@@ -168,7 +168,7 @@ internal sealed partial class BPlusLeafGrain
                 (standOnlyOn ??= new(StringComparer.Ordinal))[key] = older;
         }
 
-        return new(deletes, _deletesUnknownUpTo, kinds, IsCrdtTree ? ResolveMergeMode() : null, copies, standOnlyOn, _dividesOn);
+        return new(deletes, _deletesUnknownUpTo, kinds, IsCrdtTree ? ResolveMergeMode() : null, copies, standOnlyOn, state.State.DividesOnAfterMerge);
     }
 
     /// <summary>What a copy of the one row says (see <see cref="LwwEntry.DeletedUpTo"/>).</summary>

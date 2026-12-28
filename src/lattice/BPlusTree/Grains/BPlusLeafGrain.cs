@@ -107,6 +107,7 @@ internal sealed partial class BPlusLeafGrain(
         var coverageLagTimer = System.Threading.Interlocked.Exchange(ref _coverageLagTimer, null);
         coverageLagTimer?.Dispose();
         System.Threading.Interlocked.Exchange(ref _interleavedTimerDrive, null)?.Dispose();
+        _divisionPlace?.Dispose();
 
         // Issue #3643: the frontier_pin barrier may elide only against a pin
         // acknowledged IN THIS deactivation, so any record left from an earlier
@@ -3838,6 +3839,12 @@ internal sealed partial class BPlusLeafGrain(
                 changed = true;
             }
 
+            if (bornHere && init.DividesOnAfterMerge)
+            {
+                state.State.DividesOnAfterMerge = true;
+                changed = true;
+            }
+
             // Sibling pointers: a division sets them only with the range, in the same write
             // (issue #7084). A resumed one seeds the leaf again, and by then it may have
             // divided or have had a leaf attached behind it: the neighbour it was born with
@@ -4906,7 +4913,7 @@ internal sealed partial class BPlusLeafGrain(
 
         if (entries.Count > 0)
         {
-            _dividesOn |= dividesOn;
+            state.State.DividesOnAfterMerge |= dividesOn;
             RequestNextDivision(await GetOptionsAsync());
         }
 
@@ -5484,7 +5491,7 @@ internal sealed partial class BPlusLeafGrain(
         var mergeOptions = await GetOptionsAsync();
         if (IsLeafOverCapacity(mergeOptions.MaxLeafKeys, mergeOptions.MaxLeafBytes))
         {
-            _dividesOn |= ShardRootGrain.HoldsMoreThanALeaf(entries, mergeOptions);
+            state.State.DividesOnAfterMerge |= ShardRootGrain.HoldsMoreThanALeaf(entries, mergeOptions);
             splitResult = await SplitIfNeededUnderGateAsync(mergeOptions.MaxLeafKeys, mergeOptions.MaxLeafBytes, ownMutationScopes: 1);
         }
 

@@ -1661,6 +1661,7 @@ internal sealed partial class BPlusLeafGrain
             BatchesOpenElsewhere = BatchesOpenElsewhereFrom(splitKey),
             BatchesOpenAtBirth = BatchesOpenFrom(splitKey),
             SettledChangesOfDeletedKeys = SettledChangesFrom(splitKey),
+            DividesOnAfterMerge = state.State.DividesOnAfterMerge,
         };
 
         // What the sibling has a marker for or needs none for, so that no key is marked twice. In a resumed
@@ -2024,6 +2025,7 @@ internal sealed partial class BPlusLeafGrain
         // thrown deadline used to take the SplitResult below with it. The
         // caller publishes through PublishSplitDigestAsync once it has let
         // the gate go.
+        KeepDividingWhileOverLimit(transferOptions);
         using (AwaitDiagnostics.Begin("leaf.split.persist-final", context.GrainId, splitDiag))
         {
             await PersistAsync();

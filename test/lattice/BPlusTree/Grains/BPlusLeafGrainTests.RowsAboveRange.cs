@@ -382,6 +382,27 @@ public partial class BPlusLeafGrainTests
         Assert.That(ArmedDivisionWatchdog(leaf), Is.Null, "nothing left to do");
     }
 
+    /// <summary>The same timer sees to divisions. A leaf that is merely over its limit still waits for a write.</summary>
+    [Test]
+    public async Task Leaf_over_its_limit_drops_rows_above_its_range_and_does_not_divide()
+    {
+        var leaf = await LeafWithRowsAboveItsRangeAsync();
+        for (var i = 0; i < leaf.MaxLeafKeys; i++)
+            leaf.Grain.CacheForTest.StoreRow($"b{i:D3}", LwwValue<byte[]>.Create([1], At(100)));
+        await leaf.Grain.DriveStarvedCheckpointAsync();
+        await leaf.Grain.CaptureSnapshotAsync();
+        leaf.EditRow(row => (row.HighKeyExclusive, row.NextSibling) = ("m", GrainId.Create("leaf", Guid.NewGuid().ToString("N"))));
+        leaf.Crash();
+        await leaf.ActivateAsync();
+
+        await ArmedDivisionWatchdog(leaf)!.Turn(CancellationToken.None);
+
+        Assert.That(leaf.Grain.CacheForTest.ContainsKey("p"), Is.False);
+        Assert.That(leaf.Grain.CacheForTest.Count, Is.GreaterThan(leaf.MaxLeafKeys), "precondition");
+        await leaf.ShardRoot.DidNotReceiveWithAnyArgs().RequestLeafDivisionAsync(default, default);
+        Assert.That(ArmedDivisionWatchdog(leaf), Is.Null);
+    }
+
     [Test]
     public async Task Leaf_stops_asking_whether_rows_above_its_range_may_go_when_nobody_ever_says()
     {

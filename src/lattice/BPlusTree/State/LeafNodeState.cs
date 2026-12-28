@@ -603,4 +603,13 @@ internal sealed class LeafNodeState : ILatticeBinaryPersistedState
     /// rows from there on that are not its own, and no read may see them.
     /// </summary>
     [Id(39)] public string? NextLeafBegan { get; set; }
+
+    /// <summary>
+    /// Whether a merge of more rows than a leaf holds, as an online copy or the move of a shard's rows makes, has left
+    /// this leaf, or the one it is the new half of, over its limit (issue #6997). The shard root that divides it further
+    /// may stop. The leaf then asks for its division when it opens. Any other leaf over its limit waits for a write,
+    /// also every one that v10.6.0 left behind: a tree full of them would divide while it opens. Costs no write of its
+    /// own: it goes with those of the division that follows, and is cleared with the next one after the leaf is within its limit.
+    /// </summary>
+    [Id(40)] public bool DividesOnAfterMerge { get; set; }
 }

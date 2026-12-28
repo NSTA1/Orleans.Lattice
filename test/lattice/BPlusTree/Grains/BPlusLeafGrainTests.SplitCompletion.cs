@@ -7,6 +7,7 @@ using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.Runtime;
 using Orleans.Timers;
@@ -76,6 +77,9 @@ public partial class BPlusLeafGrainTests
         /// <summary>For each call that handed rows to a new leaf: whether it says that the leaf is to divide on.</summary>
         public List<bool> TransfersToldToDivideOn { get; } = [];
 
+        /// <summary>For each birth of a new leaf the same.</summary>
+        public List<bool> ToldAtBirth { get; } = [];
+
         /// <summary>A fault for the next transfer of rows to the new leaf, if any.</summary>
         public Exception? TransferFault { get; set; }
 
@@ -125,6 +129,9 @@ public partial class BPlusLeafGrainTests
                 if (fault is not null) made!.TransferFault = null;
                 return FaultOr<SplitResult?>(fault, null);
             });
+
+        sibling.When(s => s.InitializeSiblingAsync(Arg.Any<SiblingInitialization>()))
+            .Do(call => made?.ToldAtBirth.Add(call.Arg<SiblingInitialization>().DividesOnAfterMerge));
 
         var shardRoot = Substitute.For<IShardRootGrain>();
         var grainFactory = Substitute.For<IGrainFactory>();
@@ -896,21 +903,154 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
-    /// Issue #6997: a leaf that opens over its limit, which a large merge can leave behind, asks its shard
-    /// root to divide it. No write is needed.
+    /// Issue #6997: a leaf that a large merge left over its limit asks its shard root to divide it when it opens. No
+    /// write is needed.
     /// </summary>
     [TestCase(4, true, true)]
     [TestCase(3, true, false)]
     [TestCase(4, false, false)]
-    public async Task A_leaf_that_opens_over_its_limit_asks_for_its_division(int rows, bool asyncSplits, bool asks)
+    public async Task A_leaf_that_opens_over_its_limit_after_a_large_merge_asks_for_its_division(int rows, bool asyncSplits, bool asks)
     {
         var leaf = new DeferredWorkLeaf { MaxLeafKeys = 3, AsyncSplits = asyncSplits, Timers = [] };
+        leaf.EditRow(static row => row.DividesOnAfterMerge = true);
         leaf.Wal[1].GrowTo(rows, o => BuildCommittedSet(DeferredWorkKey(1, (int)o), [1], hlcPhysical: 100));
 
         await leaf.ActivateAsync();
-        foreach (var timer in leaf.Timers.Where(t => t.Options.DueTime == TimeSpan.Zero).ToArray())
-            await timer.Turn(CancellationToken.None);
+        await RunDueDivisionTimersAsync(leaf);
 
         await leaf.ShardRoot.Received(asks ? 1 : 0).RequestLeafDivisionAsync(leaf.Id, requestedByWrite: false);
+        Assert.That(leaf.State.State.DividesOnAfterMerge, Is.EqualTo(asks), "it forgets the merge once nothing is owed");
+    }
+
+    /// <summary>
+    /// A leaf over its limit that no large merge left behind, as in a tree that v10.6.0 wrote with atomic batches, waits for
+    /// a write. A division makes the log longer for each leaf that opens later, and wakes the leaves beside it: with
+    /// one at each opening, an update of a tree of such leaves did not come to an end.
+    /// </summary>
+    [Test]
+    public async Task Leaves_that_open_over_their_limit_neither_divide_nor_wake_a_neighbour_until_a_write()
+    {
+        var queue = new OpenedLeafDivisionQueue(static () => false, new ManualTimeProvider());
+        var neighbour = GrainId.Create("leaf", Guid.NewGuid().ToString("N"));
+        var leaves = Enumerable.Range(0, 5).Select(_ => new DeferredWorkLeaf { Key = Guid.NewGuid(), MaxLeafKeys = 3, Timers = [], DivisionQueue = queue, WritesLog = true }).ToArray();
+        foreach (var leaf in leaves)
+        {
+            leaf.Wal[1].GrowTo(8, o => BuildCommittedSet(DeferredWorkKey(1, (int)o), [1], hlcPhysical: 100));
+            leaf.EditRow(row => (row.LowKeyInclusive, row.HighKeyExclusive, row.PrevSibling, row.NextSibling) = ("!", "~", neighbour, neighbour));
+            await leaf.ActivateAsync();
+        }
+
+        foreach (var leaf in leaves)
+        {
+            await leaf.ShardRoot.DidNotReceiveWithAnyArgs().RequestLeafDivisionAsync(default, default);
+            await leaf.Sibling.DidNotReceive().GetKeyRangeAndPrevSiblingAsync();
+            await leaf.Sibling.DidNotReceiveWithAnyArgs().SetPrevSiblingAsync(default);
+            Assert.That(ArmedDivisionWatchdog(leaf), Is.Null, "nor will one later");
+        }
+
+        Assert.That(queue.Waiting, Is.Zero);
+        leaves[0].Sibling.GetKeyRangeAndPrevSiblingAsync().Returns(new LeafPrevChainLink { KeyRange = new LeafKeyRange { HighKeyExclusive = "!" } });
+        var division = await leaves[0].Grain.SetAsync(DeferredWorkKey(1, 0), [2]);
+        Assert.That(division, Is.Not.Null, "a write divides it");
+    }
+
+    private static SplitCompletionTimer[] DueDivisionTimers(DeferredWorkLeaf leaf) =>
+        [.. leaf.Timers!.Where(static t => t.Options is { DueTime.Ticks: 0, Interleave: true })];
+
+    private static async Task RunDueDivisionTimersAsync(DeferredWorkLeaf leaf)
+    {
+        foreach (var timer in DueDivisionTimers(leaf))
+            await timer.Turn(CancellationToken.None);
+    }
+
+    /// <summary>
+    /// The row says what the shard root would forget. The division that follows the merge writes it anyway, and the new half
+    /// is told at its birth.
+    /// </summary>
+    [TestCase("a merge", 20, true)]
+    [TestCase("a merge", 4, false)]
+    [TestCase("a batch write", 20, false)]
+    public async Task A_large_merge_is_noted_in_the_rows_that_its_division_writes(string rowsCome, int rows, bool noted)
+    {
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3, asyncBatchCompletion: false);
+        var writes = new List<bool>();
+        rig.State.OnWriteState = row => writes.Add(row.DividesOnAfterMerge);
+        if (rowsCome == "a merge")
+        {
+            await rig.Grain.MergeManyAsync(Enumerable.Range(0, rows).ToDictionary(
+                SplitCompletionKey, i => LwwValue<byte[]>.Create(SplitCompletionValue(i), new HybridLogicalClock { WallClockTicks = i + 1 })));
+        }
+        else
+        {
+            await rig.Grain.SetManyAsync([.. Enumerable.Range(0, rows).Select(i => new KeyValuePair<string, byte[]>(SplitCompletionKey(i), SplitCompletionValue(i)))]);
+        }
+
+        Assert.That(writes[^1], Is.EqualTo(noted));
+        Assert.That(rig.ToldAtBirth, Is.EqualTo(new[] { rowsCome == "a merge" }), "the new half forgets it itself if it holds few enough");
+        await DivideAsTheShardRootDoesAsync(rig);
+        Assert.That(writes[^1], Is.False, "no longer once it is within its limit");
+    }
+
+    [Test]
+    public async Task A_leaf_stores_with_its_birth_that_it_divides_on([Values] bool told)
+    {
+        var state = new FakePersistentState<LeafNodeState>();
+        var born = CreateGrain(state, maxLeafKeys: 3);
+        await born.InitializeSiblingAsync(new SiblingInitialization { TreeId = "tree", LowKeyInclusive = "m", SplitBirth = true, DividesOnAfterMerge = told });
+        Assert.That(state.State.DividesOnAfterMerge, Is.EqualTo(told));
+        Assert.That(state.WriteCount, Is.EqualTo(1));
+    }
+
+    /// <summary>
+    /// A silo opens many leaves at once that a large merge left over their limit. One that waits its turn has no timer and asks for
+    /// nothing. It gives its place back when it has divided, and when it closes, before its turn or after.
+    /// </summary>
+    [Test]
+    public async Task A_leaf_that_opens_with_divisions_owed_waits_until_others_of_its_silo_have_divided(
+        [Values("divides", "closes in its turn", "closes before its turn", "is divided by a write before its turn")] string then)
+    {
+        var queue = new OpenedLeafDivisionQueue(static () => false, new ManualTimeProvider());
+        var others = Enumerable.Range(0, OpenedLeafDivisionQueue.Places).Select(_ => queue.Enter()).ToArray();
+        var leaf = new DeferredWorkLeaf { MaxLeafKeys = 3, Timers = [], DivisionQueue = queue };
+        leaf.EditRow(static row => row.DividesOnAfterMerge = true);
+        leaf.Wal[1].GrowTo(4, o => BuildCommittedSet(DeferredWorkKey(1, (int)o), [1], hlcPhysical: 100));
+        leaf.ShardRoot.RequestLeafDivisionAsync(Arg.Any<GrainId>(), Arg.Any<bool>()).Returns(true);
+        await leaf.ActivateAsync();
+        SplitCompletionTimer[] DivisionTimers() => DueDivisionTimers(leaf);
+        Assert.That(DivisionTimers(), Is.Empty);
+        Assert.That(queue.Waiting, Is.EqualTo(1));
+
+        Task CloseAsync() => ((IGrainBase)leaf.Grain).OnDeactivateAsync(new(DeactivationReasonCode.ActivationIdle, "idle"), CancellationToken.None);
+        if (then == "closes before its turn")
+            await CloseAsync();
+        else if (then == "is divided by a write before its turn")
+            await DivideAndLinkAsync();
+
+        others[0].Dispose();
+        if (then is "divides" or "closes in its turn")
+        {
+            await TestPoll.UntilAsync(() => DivisionTimers().Length == 1, "the leaf to have its turn");
+            await DivisionTimers()[0].Turn(CancellationToken.None);
+            await leaf.ShardRoot.Received(1).RequestLeafDivisionAsync(leaf.Id, requestedByWrite: false);
+            var next = queue.Enter();
+            Assert.That(next.IsTurn, Is.False, "the leaf holds its place while it divides");
+            if (then == "divides")
+                await DivideAndLinkAsync();
+            else
+                await CloseAsync();
+            Assert.That(next.IsTurn, Is.True);
+            return;
+        }
+
+        var follows = queue.Enter();
+        await TestPoll.UntilAsync(() => follows.IsTurn, "the place to pass on");
+        Assert.That(DivisionTimers(), Is.Empty);
+        await leaf.ShardRoot.DidNotReceiveWithAnyArgs().RequestLeafDivisionAsync(default, default);
+
+        async Task DivideAndLinkAsync()
+        {
+            while (await leaf.Grain.CompleteRequestedDivisionAsync() is { } division)
+                await leaf.Grain.AcknowledgeSplitLinkRecordedAsync(division.NewSiblingId);
+        }
     }
 }

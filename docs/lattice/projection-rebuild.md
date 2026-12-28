@@ -1154,7 +1154,7 @@ That window is longest for leaves that have no snapshot yet, because
 each of them reads its shard's log from the start. A leaf normally
 stores its first snapshot within about 15 seconds of its first
 activation. So do not rebuild a shard right after many of its leaves
-have divided, for example after a large import or an upgrade (see
+have divided, for example after a large import (see
 [Leaf Splits](tree-structure.md#leaf-splits)). In one measurement with
 in-memory storage and about 500 leaves in three trees, reading every
 key once took 6 to 7 seconds when the rebuild followed at once, and 2

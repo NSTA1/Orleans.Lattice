@@ -128,18 +128,31 @@ arrive without end.
   divides once in its call, and the shard root then divides the halves further (#6997). It uses
   the same run, one at a time, beside those the cap counts, so a serial turn waits for one
   division more. The shard root knows of these leaves only in memory. So a leaf that such a
-  merge left over its capacity, or the new half of one, also arms its watchdog, as does any that
-  opens so. While the leaf waits its turn at the shard root, its request gets no run of its own.
+  merge left over its capacity, or the new half of one, also arms its watchdog. It notes in its
+  row that it divides on (`LeafNodeState.DividesOnAfterMerge`), and arms the watchdog again when
+  it opens with that note. It then first waits for a place among the leaves of its silo that
+  opened so (`OpenedLeafDivisionQueue`): the model does not say when a watchdog runs. The note
+  goes with the row that the merge's own division writes; if the merge could not divide at once
+  and its silo fails before the next row write, the leaf waits for its next write. While the leaf waits its turn at the shard root, its request gets no run of its own.
   After a large batch write no leaf asks: a load of such batches would need thousands of
-  divisions, and scans, counts and topology changes wait for those under way (#7133).
+  divisions, and scans, counts and topology changes wait for those under way (#7133). Nor does a
+  leaf that merely opens over its capacity: each division moves rows through the log that every
+  leaf still to open has to read, and wakes both neighbours, so one read could set off a whole
+  shard (#7131). `QuietLeafComesBackUnder` covers only a leaf with a request outstanding.
   Pinned by
   `ShardRootGrainSplitLinkTests.A_large_merge_divides_once_in_the_call_and_its_leaves_divide_on_afterwards`,
   `ShardRootGrainSplitLinkTests.A_leaf_that_waits_its_turn_after_a_merge_gets_no_second_run_when_it_asks`,
-  `BPlusLeafGrainTests.A_leaf_that_a_merge_left_over_its_limit_asks_for_its_next_division`
+  `BPlusLeafGrainTests.A_leaf_that_a_merge_left_over_its_limit_asks_for_its_next_division`,
+  `BPlusLeafGrainTests.A_leaf_that_opens_over_its_limit_after_a_large_merge_asks_for_its_division`,
+  `BPlusLeafGrainTests.A_leaf_that_opens_with_divisions_owed_waits_until_others_of_its_silo_have_divided`,
+  `BPlusLeafGrainTests.A_large_merge_is_noted_in_the_rows_that_its_division_writes`,
+  `BPlusLeafGrainTests.A_leaf_stores_with_its_birth_that_it_divides_on`,
+  `BPlusLeafGrainTests.Leaves_that_open_over_their_limit_neither_divide_nor_wake_a_neighbour_until_a_write`
   and `BPlusLeafGrainTests.A_batch_write_leaves_no_division_for_a_serial_turn_to_wait_for`.
   Production symbols: `ShardRootGrain.DivideFurtherAfterMergeAsync`,
   `ShardRootGrain.DivideLeavesOverLimitAsync`, `ShardRootGrain.RequestLeafDivisionAsync`,
-  `BPlusLeafGrain.RequestNextDivision`, `BPlusLeafGrain.RequestDivisionOnceRead`.
+  `BPlusLeafGrain.RequestNextDivision`, `BPlusLeafGrain.RequestDivisionOnceRead`,
+  `BPlusLeafGrain.KeepDividingWhileOverLimit`.
 - **The watchdog gives up on a division that keeps failing.** The model's watchdog
   repeats for ever. Production stops after a fixed number of requests and leaves the
   leaf to its next write. A refusal for want of room does not count towards that

@@ -111,6 +111,8 @@ public partial class BPlusLeafGrainTests
         /// <summary>When set, takes every timer the leaf arms; without it the leaf cannot arm any.</summary>
         internal ConcurrentBag<SplitCompletionTimer>? Timers { get; init; }
         internal IShardRootGrain ShardRoot { get; } = Substitute.For<IShardRootGrain>();
+        /// <summary>The silo's queue of leaves that opened over their limit. Without it the leaf does not wait.</summary>
+        internal OpenedLeafDivisionQueue? DivisionQueue { get; init; }
         internal ITxRegistryGrain Registry { get; } = Substitute.For<ITxRegistryGrain>();
 
         /// <summary>The leaf has no row yet: a division bears it.</summary>
@@ -292,6 +294,8 @@ public partial class BPlusLeafGrainTests
             // The process-wide one would keep every leaf that crashes, with all this harness gave it, until the run ends.
             services.AddSingleton(new LeafResidentWorkingSet(1L << 30));
             Cuts?.Register(services);
+            if (DivisionQueue is not null)
+                services.AddSingleton(DivisionQueue);
             if (WritesLog)
                 services.AddSingleton<ICommitLogWriter>(Writer = Cuts is null
                     ? new DeferredWorkWriter(Wal, ReportsOffsets, MergeMode ?? LatticeMergeMode.LwwRegister) { ClusterId = ClusterId }

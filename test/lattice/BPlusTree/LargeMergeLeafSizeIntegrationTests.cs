@@ -153,4 +153,44 @@ public class LargeMergeLeafSizeIntegrationTests
         await AssertLeavesReachAsync(FourShardClusterFixture.SmallMaxLeafKeys, treeId, firstShard: FourShardClusterFixture.TestShardCount);
         await AssertHoldsEveryKeyAsync(tree);
     }
+
+    [Test]
+    public async Task The_leaves_of_a_new_shard_divide_on_after_its_root_and_all_of_them_have_stopped()
+    {
+        var treeId = $"leaf-size-all-stop-{Guid.NewGuid():N}";
+        var tree = await CreateTreeAsync(treeId);
+        var split = _cluster.GrainFactory.GetGrain<ITreeShardSplitGrain>($"{treeId}/0");
+        await split.SplitAsync(sourceShardIndex: 0);
+        await split.RunSplitPassAsync();
+        await TestPoll.UntilAsync(
+            async () => (await LeafSizesAsync(treeId, firstShard: FourShardClusterFixture.TestShardCount)).Count >= 6,
+            "several leaves to wait for their next division",
+            cadence: TimeSpan.FromMilliseconds(5));
+        await StopShardRootAsync(treeId, FourShardClusterFixture.TestShardCount);
+        var large = await StopLeavesAsync(treeId, firstShard: FourShardClusterFixture.TestShardCount);
+        Assert.That(large, Is.Positive, "precondition: they ended before they were done");
+
+        await AssertLeavesReachAsync(FourShardClusterFixture.SmallMaxLeafKeys, treeId, firstShard: FourShardClusterFixture.TestShardCount);
+        await AssertHoldsEveryKeyAsync(tree);
+    }
+
+    /// <summary>Ends the activation of every leaf, and returns how many were over their limit.</summary>
+    private async Task<int> StopLeavesAsync(string treeId, int firstShard)
+    {
+        var large = 0;
+        foreach (var index in await TopologyDrivers.PhysicalShardsAsync(_cluster.GrainFactory, treeId))
+        {
+            if (index < firstShard) continue;
+            for (var leaf = await _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{treeId}/{index}").GetLeftmostLeafIdAsync(); leaf is { } id;)
+            {
+                var grain = _cluster.GrainFactory.GetGrain<IBPlusLeafGrain>(id);
+                if (await grain.CountAsync() > FourShardClusterFixture.SmallMaxLeafKeys)
+                    large++;
+                leaf = await grain.GetNextSiblingAsync();
+                await grain.AsReference<IGrainManagementExtension>().DeactivateOnIdle();
+            }
+        }
+
+        return large;
+    }
 }

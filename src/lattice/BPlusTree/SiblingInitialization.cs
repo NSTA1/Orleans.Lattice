@@ -216,4 +216,10 @@ internal readonly record struct SiblingInitialization
     /// <see langword="null"/> for none. An older silo skips the member.
     /// </summary>
     [Id(20)] public Dictionary<string, Guid[]>? SettledChangesOfDeletedKeys { get; init; }
+
+    /// <summary>
+    /// The donor divides because of a large merge, so the new leaf may be over its limit too (issue #6997):
+    /// <see cref="State.LeafNodeState.DividesOnAfterMerge"/>, which it becomes. An older silo skips the member.
+    /// </summary>
+    [Id(21)] public bool DividesOnAfterMerge { get; init; }
 }

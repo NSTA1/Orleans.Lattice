@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
 namespace Orleans.Lattice.BPlusTree.Grains;
@@ -249,38 +250,77 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// Has a leaf that opened over its limit divide (issue #6997). A large merge leaves such leaves, and
-    /// the shard root that divides them afterwards may have ended before it came to this one. Has it also
-    /// drop rows above its range (issue #7040): only now does the leaf have the rows it opens with.
+    /// Has a leaf that a large merge left over its limit divide on once it has opened (issue #6997): the shard
+    /// root that divides such leaves may have ended before it came to this one. No other leaf divides because it
+    /// opens over its limit. Has it also drop rows above its range (issue #7040): only now does the leaf have
+    /// the rows it opens with.
     /// </summary>
     private void RequestDivisionOnceRead()
     {
-        if (_divisionWatchdog is null
-            && (HoldsRowsAboveRange
-                || (_options is { AsyncLeafSplitCompletion: true } options && IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))))
+        if (_divisionWatchdog is not null)
+        {
+            return;
+        }
+
+        if (HoldsRowsAboveRange)
         {
             TryArmDivisionWatchdog(TimeSpan.Zero);
+        }
+        else if (_options is { } options)
+        {
+            KeepDividingWhileOverLimit(options);
+            if (state.State.DividesOnAfterMerge && _divisionPlace is null or { IsOver: true })
+                _ = DivideWhenItsTurnComesAsync(options);
         }
     }
 
     /// <summary>
-    /// A merge has brought this leaf, or the one it is the new half of, more rows than a leaf holds. It
-    /// divides until it is within its limit, with no further write.
+    /// The place of this leaf among those of its silo that opened with divisions owed, until it has divided.
     /// </summary>
-    private bool _dividesOn;
+    private OpenedLeafDivisionQueue.Place? _divisionPlace;
+
+    /// <summary>
+    /// Nobody waits for this division, so it takes its turn with those of the other leaves the silo has
+    /// opened. No timer runs meanwhile, and the leaf may close: it asks again when it next opens. A write
+    /// can still have the leaf divide at once.
+    /// </summary>
+    private async Task DivideWhenItsTurnComesAsync(ResolvedLatticeOptions options)
+    {
+        if (context.ActivationServices?.GetService<OpenedLeafDivisionQueue>() is not { } queue)
+        {
+            TryArmDivisionWatchdog(TimeSpan.Zero);
+            return;
+        }
+
+        var place = _divisionPlace = queue.Enter();
+        if (await place.Turn
+            && (_divisionWatchdog is not null || !WantsDivision(options) || !TryArmDivisionWatchdog(TimeSpan.Zero)))
+        {
+            place.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Forgets the large merge once the leaf is within its limit, or with
+    /// <see cref="LatticeOptions.AsyncLeafSplitCompletion"/> off. The row says so with its next write.
+    /// </summary>
+    private void KeepDividingWhileOverLimit(ResolvedLatticeOptions options) =>
+        state.State.DividesOnAfterMerge &= options.AsyncLeafSplitCompletion && IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes);
 
     /// <summary>
     /// A division leaves this leaf over its limit, or it is the new half and has been given more rows than
     /// it may hold, because a large merge brought them (issue #6997). The shard root divides both halves
     /// further, but it knows of them only in memory. If it stops, a leaf that stays open would keep its
-    /// rows until its next write. If the shard root was faster, the timer is gone or finds nothing to do.
+    /// rows until its next write. One that closes has it in its row
+    /// (<see cref="State.LeafNodeState.DividesOnAfterMerge"/>). If the shard root was faster, the timer is gone or
+    /// finds nothing to do.
     /// Not after a batch write: scans, counts and topology changes wait for the divisions a leaf asks for,
     /// and a load of large batches would need thousands (issue #7133).
     /// </summary>
     private void RequestNextDivision(ResolvedLatticeOptions options)
     {
-        _dividesOn &= options.AsyncLeafSplitCompletion && IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes);
-        if (_dividesOn && _divisionWatchdog is null)
+        KeepDividingWhileOverLimit(options);
+        if (state.State.DividesOnAfterMerge && _divisionWatchdog is null)
         {
             TryArmDivisionWatchdog(DivisionWatchdogInitialDelay);
         }
@@ -330,6 +370,13 @@ internal sealed partial class BPlusLeafGrain
     private bool HasDivisionWork(ResolvedLatticeOptions options)
         => NeedsSplitRecovery || IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes);
 
+    /// <summary>
+    /// Whether the watchdog has to see to a division. It also runs for other reasons, and a leaf that is merely over
+    /// its limit waits for its next write.
+    /// </summary>
+    private bool WantsDivision(ResolvedLatticeOptions options)
+        => NeedsSplitRecovery || ((_divisionRequested || _divisionWaits || state.State.DividesOnAfterMerge) && HasDivisionWork(options));
+
     private IShardRootGrain DivisionShardRoot()
         => grainFactory.GetGrain<IShardRootGrain>($"{state.State.TreeId}/{state.State.ShardIndex ?? 0}");
 
@@ -373,7 +420,7 @@ internal sealed partial class BPlusLeafGrain
             }
 
             if (HoldsRowsAboveRange && _divisionWatchdogRequests < MaxDivisionWatchdogRequests
-                && (RangeIsEmpty || !HasDivisionWork(await GetOptionsAsync())))
+                && (RangeIsEmpty || !WantsDivision(await GetOptionsAsync())))
             {
                 // The leaf that owns these rows did not take them, or nobody said whether they may go. Later again,
                 // each time after a longer wait. A division drops them itself before it begins.
@@ -392,7 +439,7 @@ internal sealed partial class BPlusLeafGrain
             }
 
             var options = await GetOptionsAsync();
-            if (!HasDivisionWork(options)
+            if (!WantsDivision(options)
                 || state.State.TreeId is null
                 || (!_divisionWaits && !_rowsMayBeAway
                     && (!options.AsyncLeafSplitCompletion || _divisionWatchdogRequests >= MaxDivisionWatchdogRequests)))
@@ -443,9 +490,12 @@ internal sealed partial class BPlusLeafGrain
     {
         _divisionRequested = false;
         _divisionRefused = false;
-        _dividesOn = false;
+        if (_options is { } options)
+            KeepDividingWhileOverLimit(options);
         _divisionWatchdogRequests = 0;
         System.Threading.Interlocked.Exchange(ref _divisionWatchdog, null)?.Dispose();
+        if (_divisionPlace is { IsTurn: true } place)
+            place.Dispose();
         if (HasHandOnToStore)
             TryArmDivisionWatchdog(DivisionWatchdogInitialDelay);
     }
