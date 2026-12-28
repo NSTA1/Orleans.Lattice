@@ -104,8 +104,12 @@ found by a stress run of the whole cluster, since the first version of the modul
   Pinned by `BPlusLeafGrainTests.A_batchs_delete_removes_an_older_change_although_a_write_hides_it`.
   Production symbols: `SnapshotProjectionFolder.CancelChangesBeforeDeletesOf`, `SnapshotProjectionFolder.OpenDeleteAbove`.
 - **What overlaps while it is being logged.** Every call here is logged and applied in one step. Overlaps and range deletes
-  are in [`WalDeleteOrder`](DeleteOrderRefinement.md), whose batch deletes nothing.
-  No production symbol: the gap bounds the checked instance.
+  are in [`WalDeleteOrder`](DeleteOrderRefinement.md), whose batch deletes nothing. A change that gets into the row after a batch's
+  delete has its stamp, and before the leaf holds its prepare, is therefore in neither model. The leaf counts a prepare that is being
+  logged as open (#7182).
+  Pinned by `BPlusLeafGrainTests.A_batchs_delete_or_value_counts_although_the_counter_is_changed_while_its_prepare_is_logged` and
+  `BPlusLeafGrainTests.A_change_beside_a_prepare_that_is_made_again_goes_with_what_was_there`.
+  Production symbols: `BPlusLeafGrain.ReplacementsBeingLogged`, `BPlusLeafGrain.OpenDeleteAbove`.
 - **A registry that has forgotten a batch, or does not answer.** The registry of the model always knows. In the code it reports an
   outcome for `TxDecisionRetention`, 60 seconds by default, and a leaf can open later than that.
   Pinned by `BPlusLeafGrainTests.An_older_change_stays_deleted_when_the_registry_does_not_know_the_batches_any_more`.

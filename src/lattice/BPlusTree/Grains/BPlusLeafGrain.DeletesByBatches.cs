@@ -160,12 +160,14 @@ internal sealed partial class BPlusLeafGrain
     private RowBelowOpenDelete? OpenDeleteAbove(string key, in LwwValue<byte[]> change, bool isOtherShards, HybridLogicalClock? named = null)
     {
         var known = _rowsBelowOpenDeletes?.TryGetValue(key, out var below) == true ? below : (RowBelowOpenDelete?)null;
-        if (known is null && !IsReplacedByOpenBatch(key))
+        if (known is null && !IsReplacedByOpenBatch(key) && !IsReplacedByPrepareBeingLogged(key))
             return null;
         var staged = change;
         var later = OpenDeletesOf(key).Where(open => IsBeforeBatchDelete(named, staged, open.Delete) && (isOtherShards || !open.IsOtherShards)).Select(static open => open.Delete.Timestamp);
         if (!ReplicatesToOthers)
             later = later.Concat(OpenValuesOf(key).Where(value => IsBeforeBatchDelete(named, staged, value)).Select(static value => value.Timestamp));
+        later = later.Concat(ReplacementsBeingLogged(key).Where(open => (open.Value.IsTombstone || !ReplicatesToOthers) && IsBeforeBatchDelete(named, staged, open.Value))
+            .Select(static open => open.Value.Timestamp));
         // An opening can have the note from its snapshot and not have read that delete yet.
         if (known is { Delete: var noted } && change.Timestamp < noted && (named is { } at ? at < noted : string.IsNullOrEmpty(change.OriginClusterId)))
             later = later.Append(noted);
@@ -376,7 +378,7 @@ internal sealed partial class BPlusLeafGrain
         foreach (var key in _rowsBelowOpenDeletes?.Keys ?? Enumerable.Empty<string>())
         {
             // A leaf stores snapshots while it opens too, and need not have read the delete's prepare by then.
-            if ((_replayBarrierSatisfied && !IsReplacedByOpenBatch(key)) || !DeclaresKey(key))
+            if ((_replayBarrierSatisfied && !IsReplacedByOpenBatch(key) && !IsReplacedByPrepareBeingLogged(key)) || !DeclaresKey(key))
                 _rowsBelowOpenDeletes!.Remove(key);
         }
 

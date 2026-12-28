@@ -25,9 +25,12 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>More than this many changes beside one open batch are not kept.</summary>
     internal const int MaxChangesBesideBatch = 64;
 
-    private sealed class ChangesBeside(Guid batch)
+    private sealed class ChangesBeside(Guid batch, HybridLogicalClock preparedAt)
     {
         internal Guid Batch { get; } = batch;
+
+        /// <summary>The stamp of the prepare. One that is made again has a newer one, and what was changed until then came before it.</summary>
+        internal HybridLogicalClock PreparedAt { get; } = preparedAt;
 
         /// <summary>The changes in their order. One of a batch has no expiry, and ends that of the row.</summary>
         internal List<(byte[] Delta, LatticeMergeMode Mode, long? ExpiresAtTicks)> Changes { get; } = [];
@@ -61,21 +64,31 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private List<(ChangesBeside Beside, bool IsAfter)>? OpenBatchesOver(string key, HybridLogicalClock at, string? origin)
     {
-        if (_batchesByKey.Of(key) is not { } open || MayBeReplicated)
+        var open = _batchesByKey.Of(key);
+        if ((open is null && !IsReplacedByPrepareBeingLogged(key)) || MayBeReplicated)
             return null;
         List<(ChangesBeside, bool)>? over = null;
-        foreach (var batch in open)
+        foreach (var batch in open ?? [])
         {
             if (_pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) != true || IsCrdtChange(batch, key)
                 || WasChangeCancelled(batch, key) || IsPrepareOfOtherShards(batch, key))
                 continue;
+            Note(batch, prepared);
+        }
+
+        foreach (var (batch, value) in ReplacementsBeingLogged(key))
+            Note(batch, value);
+        return over;
+
+        void Note(Guid batch, in LwwValue<byte[]> prepared)
+        {
             var hasRow = Cache.TryPeekRow(key, out var row, out _);
             var isKnown = string.IsNullOrEmpty(prepared.OriginClusterId) && string.IsNullOrEmpty(origin) && !(hasRow && !string.IsNullOrEmpty(row.OriginClusterId))
                 && at != prepared.Timestamp;
             var isAfter = at > prepared.Timestamp;
-            if (_changesBeside?.TryGetValue((batch, key), out var beside) != true)
+            if (_changesBeside?.TryGetValue((batch, key), out var beside) != true || beside!.PreparedAt != prepared.Timestamp)
             {
-                (_changesBeside ??= [])[(batch, key)] = beside = new(batch)
+                (_changesBeside ??= [])[(batch, key)] = beside = new(batch, prepared.Timestamp)
                 {
                     IsGivenUp = hasRow && row.Timestamp >= prepared.Timestamp && !HoldsOnlyWhatIsBelow(key, prepared.Timestamp),
                 };
@@ -88,8 +101,6 @@ internal sealed partial class BPlusLeafGrain
             beside!.IsGivenUp |= !isKnown;
             (over ??= []).Add((beside, isAfter));
         }
-
-        return over;
     }
 
     private void NoteChangeBeside(List<(ChangesBeside Beside, bool IsAfter)>? over, string key, byte[] delta, LatticeMergeMode mode, long? expiresAtTicks)
@@ -115,7 +126,7 @@ internal sealed partial class BPlusLeafGrain
     private ChangesBeside? ChangesMadeBeside(Guid batch, string key, in LwwValue<byte[]> prepared)
     {
         if (_changesBeside?.TryGetValue((batch, key), out var beside) != true || beside is not { IsGivenUp: false, Changes: var changes }
-            || RowNow(key) != beside.Row || MayBeReplicated
+            || beside.PreparedAt != prepared.Timestamp || RowNow(key) != beside.Row || MayBeReplicated
             || (NotedDeleteUnder(key) is { } under && under >= prepared.Timestamp && under != beside.EarlierUnder))
             return null;
         if (changes.Count == 0)

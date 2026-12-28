@@ -35,22 +35,71 @@ internal sealed partial class BPlusLeafGrain
             return false;
         }
 
-        public void Dispose() => leaf._preparesBeingLogged?.Remove(this);
+        /// <summary>The delete or plain value of a prepare of one key.</summary>
+        internal LwwValue<byte[]>? Replaces { private get; init; }
+
+        /// <summary>The records of a prepare of several keys.</summary>
+        internal WalRecord[]? Records { private get; init; }
+
+        /// <summary>The delete, or the plain value with its own stamp, that this prepare brings for the key; none if it changes the key as a CRDT.</summary>
+        internal LwwValue<byte[]>? ReplacementOf(string prepared)
+        {
+            if (Records is null)
+                return key is not null && key == prepared ? Replaces : null;
+            for (var i = 0; i < entries!.Count; i++)
+            {
+                if (Records[i] is { } record && record.Key == prepared)
+                    return record.Delta is null && (record.IsTombstone || record.PrepareStampOriginal)
+                        ? new() { Timestamp = record.Timestamp, IsTombstone = record.IsTombstone, OriginClusterId = record.OriginClusterId } : null;
+            }
+
+            return null;
+        }
+
+        public void Dispose()
+        {
+            if (leaf._preparesBeingLogged?.Remove(this) == true && leaf._changesBeside is { Count: > 0 } kept)
+            {
+                // One that was not logged, or whose answer was lost, is made again with a newer stamp, and begins anew.
+                foreach (var prepared in Keys)
+                {
+                    if (leaf._pendingTx?.GetValueOrDefault(batch)?.ContainsKey(prepared) != true
+                        && !leaf.ReplacementsBeingLogged(prepared).Any(other => other.Batch == batch))
+                        kept.Remove((batch, prepared));
+                }
+            }
+        }
     }
 
     /// <summary>
     /// Call as the prepare is stamped, with no await between. Dispose as it enters
     /// <see cref="_pendingTx"/>, and on every way out; a second call does nothing.
     /// </summary>
-    private PrepareBeingLogged BeginLoggingPrepare(string? key, List<KeyValuePair<string, byte[]>>? entries = null) =>
-        BeginLoggingPrepare(LatticeTransactionContext.Current, key, entries);
+    private PrepareBeingLogged BeginLoggingPrepare(string? key, List<KeyValuePair<string, byte[]>>? entries = null, LwwValue<byte[]>? replaces = null, WalRecord[]? records = null) =>
+        BeginLoggingPrepare(LatticeTransactionContext.Current, key, entries, replaces, records);
 
-    private PrepareBeingLogged BeginLoggingPrepare(Guid batch, string? key, List<KeyValuePair<string, byte[]>>? entries)
+    private PrepareBeingLogged BeginLoggingPrepare(Guid batch, string? key, List<KeyValuePair<string, byte[]>>? entries, LwwValue<byte[]>? replaces = null, WalRecord[]? records = null)
     {
-        var prepare = new PrepareBeingLogged(this, batch, key, entries);
+        var prepare = new PrepareBeingLogged(this, batch, key, entries) { Replaces = replaces, Records = records };
         (_preparesBeingLogged ??= []).Add(prepare);
         return prepare;
     }
+
+    /// <summary>
+    /// The deletes and plain values of <paramref name="key"/> that have their stamp and are still being logged. A change that gets into the row
+    /// before the leaf holds them lies above them all the same. Of two prepares of one batch only the newer.
+    /// </summary>
+    private IEnumerable<(Guid Batch, LwwValue<byte[]> Value)> ReplacementsBeingLogged(string key)
+    {
+        foreach (var prepare in _preparesBeingLogged ?? [])
+        {
+            if (prepare.ReplacementOf(key) is { } value && _pendingTx?.GetValueOrDefault(prepare.Batch)?.ContainsKey(key) != true
+                && !_preparesBeingLogged!.Exists(other => other.Batch == prepare.Batch && other.ReplacementOf(key)?.Timestamp > value.Timestamp))
+                yield return (prepare.Batch, value);
+        }
+    }
+
+    private bool IsReplacedByPrepareBeingLogged(string key) => _preparesBeingLogged is { Count: > 0 } && ReplacementsBeingLogged(key).Any();
 
     private bool HoldsPrepares => _pendingTx is { Count: > 0 } || _preparesBeingLogged is { Count: > 0 } || HasMarkers;
 

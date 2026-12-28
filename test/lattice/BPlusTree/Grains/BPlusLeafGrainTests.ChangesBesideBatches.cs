@@ -296,6 +296,159 @@ public partial class BPlusLeafGrainTests
             Assert.That(after, Is.EqualTo(found));
     }
 
+    /// <summary>
+    /// The batch's delete or value has its stamp, and the leaf waits for its log. What gets into the row meanwhile lies above that stamp, and
+    /// the leaf does not hold the prepare yet. The batch counts all the same.
+    /// </summary>
+    [Test]
+    public async Task A_batchs_delete_or_value_counts_although_the_counter_is_changed_while_its_prepare_is_logged(
+        [Values("a delete", "a plain value")] string with, [Values("a write", "a batch", "a batch prepared before", "a batch prepared before, and a write")] string beside,
+        [Values] bool hasLanded, [Values] bool inOneCall, [Values] bool isReplicated, [Values("open", "opens from the log", "opens from a snapshot", "is rebuilt")] string how)
+    {
+        if (isReplicated && (with != "a delete" || beside != "a batch prepared before"))
+            Assert.Ignore("Each cluster would decide this for itself (issue #7192).");
+        var it = isReplicated ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true, ClusterId = "east" }
+            : new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, OldAmount);
+        var (earlier, replaces) = (Guid.NewGuid(), Guid.NewGuid());
+        if (beside.StartsWith("a batch prepared before"))
+            await StageOnAsync(it.Leaf.Grain, earlier, 2, it.Key);
+        var held = new TaskCompletionSource();
+        (it.Leaf.Writer!.HoldReplies, it.Leaf.Writer.HoldAppends) = (hasLanded ? held : null, hasLanded ? null : held);
+        var logging = StageAsync();
+        (it.Leaf.Writer.HoldReplies, it.Leaf.Writer.HoldAppends) = (null, null);
+        Assert.That(logging.IsCompleted, Is.False, "precondition: the prepare is being logged");
+        var expected = with == "a delete" ? 0 : PlainAmount;
+        if (beside.StartsWith("a batch prepared before"))
+            await it.CommitAsync(earlier);
+        if (beside.EndsWith("a write"))
+        {
+            await it.WriteAsync(it.Key, BesideAmount);
+            expected += BesideAmount;
+        }
+
+        if (beside == "a batch")
+        {
+            var batch = Guid.NewGuid();
+            await StageOnAsync(it.Leaf.Grain, batch, 64, it.Key);
+            await it.CommitAsync(batch);
+            expected += 64;
+        }
+
+        held.SetResult();
+        await logging;
+        await it.CommitAsync(replaces);
+
+        Assert.That(await it.ReadAsync(it.Key) ?? 0, Is.EqualTo(expected), "at once");
+        await it.PadAsync();
+        if (how == "is rebuilt")
+            await RebuildAsync(it);
+        Assert.That((how is "open" or "is rebuilt" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key)) ?? 0, Is.EqualTo(expected), how);
+
+        async Task StageAsync()
+        {
+            if (!inOneCall)
+            {
+                if (with == "a delete")
+                    await StageDeleteAsync(it, replaces, it.Key);
+                else
+                    await StageWholeCounterAsync(it, replaces, PlainAmount);
+                return;
+            }
+
+            using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
+            LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
+            using var deletes = LatticeAtomicBatchContext.With((2, 0), null, null, with == "a delete" ? new HashSet<string> { it.Key } : null);
+            await PrepareAsync(it.Leaf.Grain, replaces, GCounterState(($"r{PlainAmount}", PlainAmount)), it.Key, DeferredWorkKey(1, 41));
+        }
+    }
+
+    /// <summary>
+    /// The prepare is not logged, or it is and the answer is lost. Either way it is made again with a newer stamp, and what was changed before
+    /// that came first, for the open leaf and for one that opens. Also if both prepares are on their way at once.
+    /// </summary>
+    [Test]
+    public async Task A_change_beside_a_prepare_that_is_made_again_goes_with_what_was_there(
+        [Values("a delete", "a plain value")] string with, [Values("is not logged", "is logged and the answer is lost", "is still on its way", "is still on its way, and fails")] string first,
+        [Values] bool changedAfter, [Values("open", "opens from the log", "is rebuilt")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, OldAmount);
+        var replaces = Guid.NewGuid();
+        var held = new TaskCompletionSource();
+        var hasLanded = first != "is not logged" && !first.EndsWith("fails");
+        (it.Leaf.Writer!.HoldReplies, it.Leaf.Writer.HoldAppends) = (hasLanded ? held : null, hasLanded ? null : held);
+        var logging = StageAsync();
+        (it.Leaf.Writer.HoldReplies, it.Leaf.Writer.HoldAppends) = (null, null);
+        await it.WriteAsync(it.Key, BesideAmount);
+        if (!first.StartsWith("is still"))
+            await FailAsync();
+        await StageAsync();
+        if (changedAfter)
+            await it.WriteAsync(it.Key, LastAmount);
+        if (first.EndsWith("fails"))
+        {
+            await FailAsync();
+        }
+        else if (first == "is still on its way")
+        {
+            held.SetResult();
+            await logging;
+        }
+
+        await it.CommitAsync(replaces);
+
+        var expected = (changedAfter ? LastAmount : 0) + (with == "a delete" ? 0 : PlainAmount);
+        Assert.That(await it.ReadAsync(it.Key) ?? 0, Is.EqualTo(expected), "at once");
+        await it.PadAsync();
+        if (how == "is rebuilt")
+            await RebuildAsync(it);
+        Assert.That((how == "opens from the log" ? await ReadAfterAsync(it, how, it.Key) : await it.ReadAsync(it.Key)) ?? 0, Is.EqualTo(expected), how);
+
+        Task StageAsync() => with == "a delete" ? StageDeleteAsync(it, replaces, it.Key) : StageWholeCounterAsync(it, replaces, PlainAmount);
+
+        async Task FailAsync()
+        {
+            held.SetException(new TimeoutException("no answer"));
+            await Assert.ThatAsync(async () => await logging, Throws.InstanceOf<TimeoutException>());
+        }
+    }
+
+    /// <summary>The leaf divides while the delete's prepare is on its way to the log, and an older change ends before that. The new leaf deletes the counter all the same.</summary>
+    [Test]
+    public async Task A_batchs_delete_finds_the_counter_on_the_new_leaf_if_the_old_one_divides_while_its_prepare_is_logged([Values] bool hasLanded, [Values] bool opensAgain)
+    {
+        const string key = "m06x";
+        var decided = new HashSet<Guid>();
+        var pair = await PairWithBatchesAsync(decided);
+        await pair.Donor.Grain.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes("r8", 8));
+        var (change, deletes) = (Guid.NewGuid(), Guid.NewGuid());
+        await StageOnAsync(pair.Donor.Grain, change, 2, key);
+        var held = new TaskCompletionSource();
+        (pair.Donor.Writer!.HoldReplies, pair.Donor.Writer.HoldAppends) = (hasLanded ? held : null, hasLanded ? null : held);
+        var logging = StageOnAsync(pair.Donor.Grain, deletes, null, key);
+        (pair.Donor.Writer.HoldReplies, pair.Donor.Writer.HoldAppends) = (null, null);
+        decided.Add(change);
+        await pair.Donor.Grain.ApplyTxTerminalAsync(change, committed: true);
+        var dividing = pair.DivideAsync();
+        held.SetResult();
+        await logging;
+        await dividing;
+        Assert.That(string.CompareOrdinal(key, pair.Born.Row.LowKeyInclusive), Is.GreaterThanOrEqualTo(0), "precondition: the counter has moved");
+
+        decided.Add(deletes);
+        await pair.Donor.Grain.ApplyTxTerminalAsync(deletes, committed: true);
+
+        Assert.That(await ReadCounterAsync(pair.Born.Grain, key), Is.Null, "the running leaf");
+        if (!opensAgain)
+            return;
+        pair.Born.Crash();
+        await pair.Born.ActivateAsync();
+        Assert.That(await ReadCounterAsync(pair.Born.Grain, key), Is.Null, "after it opened again");
+    }
+
     private static readonly string[] WaysToWriteTheRow =
     [
         "a write", "a batch's change", "a plain write", "a delete", "a range delete", "another batch's delete", "another batch's value",

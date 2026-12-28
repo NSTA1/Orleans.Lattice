@@ -1416,7 +1416,9 @@ internal sealed partial class BPlusLeafGrain(
             (stamp, stampOriginal, stampCarried) = MintPreparedStamp(key);
         else
             stamp = AdvanceClockOrOverride();
-        using var beingLogged = isPrepared ? BeginLoggingPrepare(key) : null;
+        using var beingLogged = isPrepared
+            ? BeginLoggingPrepare(key, replaces: stampOriginal && LatticeAtomicBatchContext.ChangeOf(key) is null ? new() { Timestamp = stamp, OriginClusterId = LatticeOriginContext.Current } : null)
+            : null;
         HybridLogicalClock? deleteUnder = isPrepared && LatticeAtomicBatchContext.ChangeOf(key) is not null ? DeleteUnderPrepare(key) ?? HybridLogicalClock.Zero : null;
         if (!isPrepared)
             PublishVersionAdvance(stamp);
@@ -2086,7 +2088,7 @@ internal sealed partial class BPlusLeafGrain(
         // local revision does not move here: it moves with each row,
         // or prepared bucket, once the append has landed (issue #6975).
         var highStamp = stamps[count - 1];
-        using var beingLogged = isPrepared ? BeginLoggingPrepare(null, entries) : null;
+        using var beingLogged = isPrepared ? BeginLoggingPrepare(null, entries, records: walEntries) : null;
         if (!isPrepared)
         {
             PublishVersionAdvance(highStamp);
@@ -2454,7 +2456,7 @@ internal sealed partial class BPlusLeafGrain(
             stamp = AdvanceClockOrOverride();
         if (!isPrepared && IsNewerChangeBeingLogged(key, stamp))
             return new LeafDeleteResult { Split = recovered };
-        using var beingLogged = isPrepared ? BeginLoggingPrepare(key) : null;
+        using var beingLogged = isPrepared ? BeginLoggingPrepare(key, replaces: LwwValue<byte[]>.Tombstone(stamp) with { OriginClusterId = LatticeOriginContext.Current }) : null;
         using var deleteBeingLogged = isPrepared ? null : BeginLoggingDelete(key, endExclusive: null);
         var deletesCrdt = deleteBeingLogged is not null && IsCrdtRow(key);
         var scope = isPrepared ? null : ScopeOfDelete(key, stamp, confirmedElsewhere);
