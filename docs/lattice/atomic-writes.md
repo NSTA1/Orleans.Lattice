@@ -165,6 +165,11 @@ change beside both: if the leaf stops after one of them has ended, and opens bef
 the other does, that other one has no effect on the key. Delete the key, or write the
 value, once more if you see that.
 
+A call that changes the key beside the batch can fail without an answer, for example with
+a timeout, and be stored all the same. If the leaf opens before it has read that record,
+the batch's delete or value has no effect either. Repeat such a call only after the batch
+has ended: that also puts a deleted key right.
+
 The other way round, if a batch changes a counter, set or map and the key moves to
 another leaf before the commit, and is written as a plain value there, reads and
 conditional writes show that value until the end of the batch arrives, normally a
