@@ -121,7 +121,7 @@ internal sealed partial class BPlusLeafGrain
     private Dictionary<string, Guid[]>? CaptureBatchesOpenElsewhere()
     {
         Dictionary<string, Guid[]>? captured = null;
-        var sinceBirth = (state.State.BatchesOpenAtBirth ?? [])
+        var sinceBirth = StillOpenSinceBirth()
             .Select(static open => KeyValuePair.Create(open.Key, new HashSet<Guid> { open.Batch }));
         foreach (var (key, batches) in Markers().Concat(sinceBirth))
         {
@@ -232,17 +232,32 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// Drops the batches that are no longer open for a key from the leaf's row. One stays for longer: a change that has ended
+    /// The batches the row still names although they are over. It has to while it says up to where all but the named ones were settled
+    /// (<see cref="State.LeafNodeState.SettledAtBirth"/>): an opening without a snapshot passes over what has no name, also what this leaf
+    /// has taken in since (issue #7131). That opening finds the end in the log again. Not stored: a leaf that stops before its row is written has the names too.
+    /// </summary>
+    private HashSet<(Guid Batch, string Key)>? _endedSinceBirth;
+
+    private IEnumerable<BatchOpenElsewhere> StillOpenSinceBirth() =>
+        (state.State.BatchesOpenAtBirth ?? []).Where(named => _endedSinceBirth?.Contains((named.Batch, named.Key)) != true);
+
+    /// <summary>
+    /// Drops the batches that are no longer open for a key from those that the leaf was born beside. One stays for longer: a change that has ended
     /// while a delete that was prepared after it is open. The logged value does not say when the change was prepared.
     /// </summary>
     private void KeepOpenAtBirth(Predicate<BatchOpenElsewhere> isOpen)
     {
-        if (state.State.BatchesOpenAtBirth is not { } atBirth)
+        if (state.State.BatchesOpenAtBirth is null)
             return;
-        var left = Array.FindAll(atBirth, open => open.ChangedAt is { } changedAt && IsBelowOpenDelete(open.Batch, open.Key, changedAt)
+        var known = StillOpenSinceBirth().ToArray();
+        var left = Array.FindAll(known, open => open.ChangedAt is { } changedAt && IsBelowOpenDelete(open.Batch, open.Key, changedAt)
             || (isOpen(open) && (open.ChangedAt is null || !IsTerminalWitnessed(open.Batch, open.Key) || HasValueToLog(open.Batch, open.Key))));
-        if (left.Length != atBirth.Length)
+        if (left.Length == known.Length)
+            return;
+        if (state.State.SettledAtBirth is null)
             state.State.BatchesOpenAtBirth = left.Length > 0 ? left : null;
+        else
+            (_endedSinceBirth ??= []).UnionWith(Named(known).Except(Named(left)));
     }
 
     /// <summary>What the batch wrote to the key is here, or a later write or delete has taken its place: no read waits for it.</summary>
