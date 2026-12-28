@@ -439,6 +439,7 @@ internal sealed class SnapshotProjectionFolder(
                 ApplyDeleteRange(mutation);
                 break;
             case MutationKind.TxCommit:
+                CancelChangesReplacedAfterEnd(mutation);
                 ApplyTxCommit(mutation.TransactionId);
                 break;
             case MutationKind.TxAbort:
@@ -815,6 +816,37 @@ internal sealed class SnapshotProjectionFolder(
             return false;
         var batch = end.TransactionId;
         return prepared.Keys.Any(key => !_preparesOfOtherShards.Contains((batch, key)));
+    }
+
+    private readonly Dictionary<string, HybridLogicalClock> _endsOfPlainValues = new(StringComparer.Ordinal);
+
+    /// <summary>As on the live leaf (issue #7190).</summary>
+    private void CancelChangesReplacedAfterEnd(in LatticeMutation end)
+    {
+        if (end.Timestamp == default || !_pendingTx.TryGetValue(end.TransactionId, out var prepared))
+            return;
+        var (txId, endedAt) = (end.TransactionId, end.Timestamp);
+        var isCopy = IsOtherShardsCopyOfEnd(end);
+        var changes = _pendingTxDeltas.GetValueOrDefault(txId);
+        foreach (var (key, value) in prepared)
+        {
+            if (value.IsTombstone || !string.IsNullOrEmpty(value.OriginClusterId))
+                continue;
+            if (changes?.ContainsKey(key) != true)
+            {
+                if (_batchesByKey.Of(key) is { Count: > 1 })
+                    _endsOfPlainValues[key] = endedAt;
+                continue;
+            }
+
+            if (!isCopy || endedAt <= value.Timestamp)
+                continue;
+            HybridLogicalClock? replaced = _entries.TryGetValue(key, out var row) && HasReplacedWhatIsOlder(key, row) && string.IsNullOrEmpty(row.OriginClusterId)
+                ? row.Timestamp : _deletesUnderRows.TryGetValue(key, out var under) ? under : null;
+            if (replaced is { } at && !(NamedBy(txId, key) >= at)
+                && (endedAt < at || (_endsOfPlainValues.TryGetValue(key, out var ended) && endedAt < ended)))
+                changes.Remove(key);
+        }
     }
 
     private void ApplyTxCommit(Guid txId)

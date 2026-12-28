@@ -487,9 +487,10 @@ internal sealed partial class BPlusLeafGrain
     /// <paramref name="offset"/>) off the ledger once its work has actually
     /// been applied - a deferred terminal draining in pass 2. Ignores an
     /// offset that was never recorded. An entry a snapshot may claim past stays
-    /// until a snapshot holds its effect; see <see cref="KeepUntilSnapshotHoldsEffect"/>.
+    /// until a snapshot holds its effect; see <see cref="KeepUntilSnapshotHoldsEffect"/>. One that
+    /// <paramref name="hasNoEffect"/> goes at once.
     /// </summary>
-    private void ResolveUnresolvedReplayWork(int partition, long offset)
+    private void ResolveUnresolvedReplayWork(int partition, long offset, bool hasNoEffect = false)
     {
         var work = state.State.UnresolvedReplayWork;
         if (work is null || work.Count == 0)
@@ -499,7 +500,7 @@ internal sealed partial class BPlusLeafGrain
         {
             if (work[i].Partition != partition || work[i].Offset != offset)
                 continue;
-            if (work[i].Mutation.Kind != MutationKind.TxAbort && KeepUntilSnapshotHoldsEffect(work[i]))
+            if (!hasNoEffect && work[i].Mutation.Kind != MutationKind.TxAbort && KeepUntilSnapshotHoldsEffect(work[i]))
                 return;
             work.RemoveAt(i);
             _durableReplayWorkIndex?.Remove((partition, offset));

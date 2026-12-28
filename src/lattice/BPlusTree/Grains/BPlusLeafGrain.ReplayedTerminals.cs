@@ -5,6 +5,7 @@ internal sealed partial class BPlusLeafGrain
     private ValueTask ApplyReplayMutationAsync(LatticeMutation mutation)
     {
         NoteReplayBarrierProgress();
+        CancelChangesReplacedAfterEnd(mutation);
         if (mutation.Kind == MutationKind.TxCommit)
             return new ValueTask(ApplyReplayTxCommitAsync(mutation.TransactionId, mutation.Timestamp));
 

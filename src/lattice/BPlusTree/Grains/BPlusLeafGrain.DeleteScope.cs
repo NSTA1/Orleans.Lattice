@@ -413,18 +413,27 @@ internal sealed partial class BPlusLeafGrain
     private const int RecentCommitsHeld = 64;
 
     /// <summary>Holds a commit back, behind those an interrupted opening had left in the leaf's row.</summary>
-    private void HoldRecentCommit(List<DeferredTerminal> recent, in DeferredTerminal commit, List<DeferredTerminal> held)
+    private static void HoldRecentCommit(List<DeferredTerminal> recent, in DeferredTerminal commit, List<DeferredTerminal> held)
     {
         if (recent.Count == 0)
         {
             var partition = commit.Partition;
-            recent.AddRange(held.Where(IsLeftOver));
-            held.RemoveAll(IsLeftOver);
-
-            bool IsLeftOver(DeferredTerminal t) => t.Partition == partition && t.Mutation.Kind == MutationKind.TxCommit && !IsOtherShardsCopyOfEnd(t.Mutation);
+            recent.AddRange(held.Where(t => t.Partition == partition && t.Mutation.Kind == MutationKind.TxCommit));
+            held.RemoveAll(t => t.Partition == partition && t.Mutation.Kind == MutationKind.TxCommit);
         }
 
         recent.Add(commit);
+    }
+
+    /// <summary>Applies the oldest commits held back, down to <see cref="RecentCommitsHeld"/> with the copies of them that were dropped.</summary>
+    private async ValueTask ApplyCommitsPastWindowAsync(
+        List<DeferredTerminal> recent, CopiesOfEnds copies, List<DeferredTerminal> held, DeferredOffsetLedger deferredOffsets)
+    {
+        while (recent.Count > 0 && recent.Count + copies.OfHeldCommits > RecentCommitsHeld)
+        {
+            copies.NoteCommitLeft(recent[0].Mutation.TransactionId);
+            await ApplyOldestHeldCommitAsync(recent, held, deferredOffsets);
+        }
     }
 
     private async Task ApplyOldestHeldCommitAsync(
@@ -515,6 +524,104 @@ internal sealed partial class BPlusLeafGrain
             return false;
         var batch = end.TransactionId;
         return prepared!.Keys.Any(key => !IsPrepareOfOtherShards(batch, key));
+    }
+
+    /// <summary>By key, when the batch ended whose plain value was applied last, while a leaf applies what it has read. Only for keys that another batch changes too.</summary>
+    private Dictionary<string, HybridLogicalClock>? _endsOfPlainValues;
+
+    /// <summary>
+    /// Call before an <paramref name="end"/> that is read is applied. If only another shard's copy of it is left, its place among the other ends
+    /// is not known: its own shard's log can be trimmed past the own one, and the key's not yet. The time tells then. A batch that ended before
+    /// the plain value that is in the row, or under it, has been replaced by that. One that ended later counts.
+    /// </summary>
+    private void CancelChangesReplacedAfterEnd(in LatticeMutation end)
+    {
+        if (end.Kind != MutationKind.TxCommit || end.Timestamp == default || _pendingTx?.TryGetValue(end.TransactionId, out var prepared) != true)
+            return;
+        var (batch, endedAt) = (end.TransactionId, end.Timestamp);
+        var isCopy = IsOtherShardsCopyOfEnd(end);
+        foreach (var (key, value) in prepared!)
+        {
+            // Another cluster's stamps are from another clock.
+            if (value.IsTombstone || !string.IsNullOrEmpty(value.OriginClusterId))
+                continue;
+            if (!IsCrdtChange(batch, key))
+            {
+                if (_batchesByKey.Of(key) is { Count: > 1 })
+                    (_endsOfPlainValues ??= new(StringComparer.Ordinal))[key] = endedAt;
+                continue;
+            }
+
+            if (!isCopy || endedAt <= value.Timestamp)
+                continue;
+            var replaced = Cache.TryPeekRow(key, out var row, out _) && HasReplacedWhatIsOlder(key, row) && string.IsNullOrEmpty(row.OriginClusterId)
+                ? row.Timestamp : NotedDeleteUnder(key);
+            if (replaced is { } at && !(DeleteNamedBy(batch, key) >= at)
+                && (endedAt < at || (_endsOfPlainValues?.TryGetValue(key, out var ended) == true && endedAt < ended)))
+                CancelChange(batch, key);
+        }
+    }
+
+    /// <summary>
+    /// The copies of ends in the partition that is applied while it is read, until this shard's own end of the batch is read there.
+    /// Shards that share a partition write theirs next to each other, so few wait at a time. More would fill the leaf's row, and an opening
+    /// that is cut off again and again would stop getting further.
+    /// </summary>
+    private sealed class CopiesOfEnds
+    {
+        private readonly Dictionary<Guid, List<DeferredTerminal>> _waiting = [];
+        private readonly HashSet<Guid> _ownRead;
+        private readonly Dictionary<Guid, int> _ofHeldCommits = [];
+
+        /// <summary>
+        /// How many copies of the commits that are held back now have been dropped. They count for <see cref="RecentCommitsHeld"/>, which bounds the
+        /// stretch of the log that is read before the first of them is applied: an opening that is cut off sooner keeps nothing.
+        /// </summary>
+        internal int OfHeldCommits { get; private set; }
+
+        /// <summary>Takes the copies that an earlier opening has left in <paramref name="partition"/> out of <paramref name="held"/>.</summary>
+        internal CopiesOfEnds(int partition, List<DeferredTerminal> held, Func<LatticeMutation, bool> isCopy)
+        {
+            _ownRead = [.. held.Where(end => end.Mutation.Kind is MutationKind.TxCommit or MutationKind.TxAbort && !isCopy(end.Mutation)).Select(static end => end.Mutation.TransactionId)];
+            foreach (var copy in held.Where(end => end.Partition == partition && isCopy(end.Mutation)))
+                Hold(copy);
+            held.RemoveAll(end => end.Partition == partition && _waiting.TryGetValue(end.Mutation.TransactionId, out var copies) && copies.Contains(end));
+        }
+
+        /// <summary>Whether this shard's own end of the batch is held back or applied, so that a copy has nothing to add.</summary>
+        internal bool IsNeedless(Guid batch) => _ownRead.Contains(batch);
+
+        internal void Hold(in DeferredTerminal copy)
+        {
+            if (!_waiting.TryGetValue(copy.Mutation.TransactionId, out var copies))
+                _waiting[copy.Mutation.TransactionId] = copies = [];
+            copies.Add(copy);
+        }
+
+        /// <summary>This shard's own end of an open batch is read. Returns the copies that waited for it.</summary>
+        internal List<DeferredTerminal>? NoteOwnRead(Guid batch)
+        {
+            _ownRead.Add(batch);
+            return _waiting.Remove(batch, out var copies) ? copies : null;
+        }
+
+        internal void NoteCommitHeld(Guid batch) => _ofHeldCommits[batch] = 0;
+
+        internal void NoteDropped(Guid batch, int copies = 1)
+        {
+            if (!_ofHeldCommits.TryGetValue(batch, out var known))
+                return;
+            _ofHeldCommits[batch] = known + copies;
+            OfHeldCommits += copies;
+        }
+
+        internal void NoteCommitLeft(Guid batch)
+        {
+            if (_ofHeldCommits.Remove(batch, out var copies))
+                OfHeldCommits -= copies;
+        }
+
+        internal IEnumerable<DeferredTerminal> StillWaiting => _waiting.Values.SelectMany(static copies => copies);
     }
 
     private static bool IsScoped(in LatticeMutation mutation) => mutation.DeleteScope is not null;

@@ -6516,6 +6516,7 @@ internal sealed partial class BPlusLeafGrain
         _stampsBeforeEarlyCommits = null;
         _changesRemovedByBatches = null;
         _commitsRead = null;
+        _endsOfPlainValues = null;
         SettleLateChangesOnceRead(opens: !_replayBarrierSatisfied);
 
         // Final reconciliation: every pending-tx clamp has lifted now
@@ -8900,11 +8901,11 @@ internal sealed partial class BPlusLeafGrain
     {
         // The leaf's newest commits that change a CRDT value wait for a delete right behind them.
         var recentCommits = drainDeferredInline ? new List<DeferredTerminal>() : null;
+        var copiesOfEnds = drainDeferredInline ? new CopiesOfEnds(partition, deferredTerminals, end => IsOtherShardsCopyOfEnd(end)) : null;
         // Those an earlier opening has left. Applied after a commit that stands behind them in the log, a change would be
         // added on top of what had removed it.
         var hasCommitsLeftOver = drainDeferredInline
             && deferredTerminals.Exists(left => left.Partition == partition && left.Mutation.Kind == MutationKind.TxCommit);
-        HashSet<Guid>? ownEndsHeld = null;
         var coordinator = grainFactory.GetGrain<ILeafReplayCoordinatorGrain>(
             $"{treeId}/{partition}");
 
@@ -9554,7 +9555,19 @@ internal sealed partial class BPlusLeafGrain
                     // drainDeferredInline reports. Applying in place then costs
                     // nothing in safety and keeps the flush ceiling moving for
                     // the rest of the scan (issue #1831).
-                    var isCopyOfEnd = drainDeferredInline && IsOtherShardsCopyOfEnd(entry.Mutation);
+                    var isCopyOfEnd = copiesOfEnds is not null && IsOtherShardsCopyOfEnd(entry.Mutation);
+                    List<DeferredTerminal>? needless = null;
+                    if (copiesOfEnds is not null && !isCopyOfEnd && entry.Mutation.Kind is MutationKind.TxCommit or MutationKind.TxAbort
+                        && _pendingTx?.ContainsKey(entry.Mutation.TransactionId) == true)
+                    {
+                        needless = copiesOfEnds!.NoteOwnRead(entry.Mutation.TransactionId);
+                        foreach (var copy in needless ?? [])
+                        {
+                            deferredOffsets.Resolve(copy.Partition, copy.Offset);
+                            ResolveUnresolvedReplayWork(copy.Partition, copy.Offset, hasNoEffect: true);
+                        }
+                    }
+
                     var waitsForDeletes = recentCommits is not null
                         && !isCopyOfEnd
                         && entry.Mutation.Kind == MutationKind.TxCommit
@@ -9563,17 +9576,24 @@ internal sealed partial class BPlusLeafGrain
                     if (drainDeferredInline && !waitsForDeletes && !isCopyOfEnd && entry.Mutation.Kind == MutationKind.TxCommit)
                         SettleHeldRangeDeletesFor(entry.Mutation.TransactionId, deferredTerminals);
 
-                    if (isCopyOfEnd && (ownEndsHeld ??= [.. deferredTerminals.Where(held => held.Mutation.Kind is MutationKind.TxCommit or MutationKind.TxAbort
-                        && !IsOtherShards(held.Mutation)).Select(static held => held.Mutation.TransactionId)]).Contains(entry.Mutation.TransactionId))
+                    if (isCopyOfEnd && copiesOfEnds!.IsNeedless(entry.Mutation.TransactionId))
                     {
-                        // The own shard's end is held already, and is kept until it has been applied.
+                        // This shard's own end is held already, and is kept until it has been applied.
+                        copiesOfEnds.NoteDropped(entry.Mutation.TransactionId);
+                        await ApplyCommitsPastWindowAsync(recentCommits!, copiesOfEnds, deferredTerminals, deferredOffsets);
                     }
                     else if (entry.Mutation.Kind is MutationKind.TxCommit or MutationKind.TxAbort
                         or MutationKind.DeleteRange
                         && (!drainDeferredInline || waitsForDeletes || isCopyOfEnd))
                     {
                         if (waitsForDeletes)
+                        {
                             HoldRecentCommit(recentCommits!, new DeferredTerminal(partition, entry.Offset, entry.Mutation), deferredTerminals);
+                            copiesOfEnds!.NoteCommitHeld(entry.Mutation.TransactionId);
+                            copiesOfEnds.NoteDropped(entry.Mutation.TransactionId, needless?.Count ?? 0);
+                        }
+                        else if (isCopyOfEnd)
+                            copiesOfEnds!.Hold(new DeferredTerminal(partition, entry.Offset, mutation));
                         else
                             deferredTerminals.Add(new DeferredTerminal(partition, entry.Offset, mutation));
 
@@ -9622,8 +9642,8 @@ internal sealed partial class BPlusLeafGrain
                                 LatticeTenantLabel.ForTree(treeId));
                         }
 
-                        while (recentCommits?.Count > RecentCommitsHeld)
-                            await ApplyOldestHeldCommitAsync(recentCommits, deferredTerminals, deferredOffsets);
+                        if (recentCommits is not null)
+                            await ApplyCommitsPastWindowAsync(recentCommits, copiesOfEnds!, deferredTerminals, deferredOffsets);
                     }
                     else
                     {
@@ -9830,6 +9850,8 @@ internal sealed partial class BPlusLeafGrain
 
         if (recentCommits is not null)
             deferredTerminals.AddRange(recentCommits);
+        if (copiesOfEnds is not null)
+            deferredTerminals.AddRange(copiesOfEnds.StillWaiting);
 
         // Issue #6877. A partition trimmed through before this leaf ever
         // checkpointed it has nothing left to read, so the scan above cannot

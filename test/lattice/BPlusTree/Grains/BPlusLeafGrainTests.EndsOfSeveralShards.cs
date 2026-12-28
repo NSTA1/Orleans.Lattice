@@ -12,9 +12,12 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// </summary>
 public partial class BPlusLeafGrainTests
 {
-    /// <summary>A second shard's copy of the end, in the partition that the leaf's key is in too.</summary>
-    private static void LogEndOfOtherShard(DeletedBatchLeaf it, Guid batch, bool committed = true) =>
-        it.Leaf.Wal[1].GrowTo(Math.Max(1, it.Leaf.Wal[1].NewestOffset + 1), _ => BuildTerminal(batch, committed) with { Key = "1", ShardIndex = 1 });
+    /// <summary>Another shard's copy of the end. An odd shard's stands in the partition that the leaf's key is in, an even one's beside the leaf's own.</summary>
+    private static void LogEndOfOtherShard(DeletedBatchLeaf it, Guid batch, int shard = 1)
+    {
+        var wal = it.Leaf.Wal[shard % 2];
+        wal.GrowTo(Math.Max(1, wal.NewestOffset + 1), _ => BuildTerminal(batch, committed: true) with { Key = $"{shard}", ShardIndex = shard });
+    }
 
     private static async Task StageWholeCounterAsync(DeletedBatchLeaf it, Guid batch, int amount)
     {
@@ -81,6 +84,138 @@ public partial class BPlusLeafGrainTests
             if (isOverBoth && !othersEndIsLoggedFirst)
                 LogEndOfOtherShard(it, batch);
         }
+    }
+
+    /// <summary>
+    /// The log of this shard's ends is trimmed past the first batch's, and the key's own is not yet. Then only the other shard's copy of that end is
+    /// left, and says by its time alone whether the plain value came before it.
+    /// </summary>
+    [Test]
+    public async Task A_change_goes_by_the_time_of_its_end_if_only_another_shards_copy_of_that_is_left(
+        [Values("the value is prepared after the first end", "the value is prepared before the first end", "the change ends last", "the change is made on the value")] string story,
+        [Values] bool replacesOverBothToo, [Values(0, 70)] int batchesAfter, [Values(0, 1)] int readLast, [Values("is rebuilt", "is folded")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
+        await it.OpenAsync();
+        var (adds, replaces, last) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        var trimmed = 0L;
+        switch (story)
+        {
+            case "the value is prepared after the first end":
+                await StageOnAsync(it.Leaf.Grain, adds, 2, it.Key);
+                await EndAsync(adds, true);
+                await StageWholeCounterAsync(it, replaces, 4);
+                await EndAsync(replaces, replacesOverBothToo);
+                break;
+            case "the value is prepared before the first end":
+                await StageOnAsync(it.Leaf.Grain, adds, 2, it.Key);
+                await StageWholeCounterAsync(it, replaces, 4);
+                await EndAsync(adds, true);
+                await EndAsync(replaces, replacesOverBothToo);
+                break;
+            case "the change ends last":
+                await StageOnAsync(it.Leaf.Grain, adds, 2, it.Key);
+                await StageWholeCounterAsync(it, replaces, 4);
+                await EndAsync(replaces, replacesOverBothToo);
+                await EndAsync(adds, true);
+                break;
+            default:
+                await StageWholeCounterAsync(it, replaces, 4);
+                await EndAsync(replaces, replacesOverBothToo);
+                await StageOnAsync(it.Leaf.Grain, adds, 2, it.Key);
+                await EndAsync(adds, true);
+                break;
+        }
+
+        await StageOnAsync(it.Leaf.Grain, last, 8, it.Key);
+        await EndAsync(last, false);
+        await it.GoOnAsync(batchesAfter);
+        await it.PadAsync();
+        var expected = story.StartsWith("the value") ? 12 : 14;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+
+        // Only the first batch's end is gone, or all up to it.
+        if (story.StartsWith("the value"))
+            it.Leaf.Wal[0].TrimThrough(trimmed);
+        else
+            it.Leaf.Wal[0].Rewrite(record => record.TransactionId == adds ? BuildTerminal(Guid.NewGuid(), committed: false) : record);
+        it.Leaf.Registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns(Task.FromResult(TxStatus.InFlight));
+        if (how == "is folded")
+        {
+            Assert.That(await FoldFromStartAsync(it), Is.EqualTo(expected));
+            return;
+        }
+
+        await RebuildAsync(it);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected));
+
+        async Task EndAsync(Guid batch, bool isOverBoth)
+        {
+            var at = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+            it.Decide(batch);
+            it.Leaf.Wal[0].GrowTo(Math.Max(1, it.Leaf.Wal[0].NewestOffset + 1), _ => BuildTerminal(batch, committed: true) with { Timestamp = at });
+            if (batch == adds)
+                trimmed = it.Leaf.Wal[0].NewestOffset;
+            if (isOverBoth)
+                it.Leaf.Wal[1].GrowTo(Math.Max(1, it.Leaf.Wal[1].NewestOffset + 1), _ => BuildTerminal(batch, committed: true) with { Key = "1", ShardIndex = 1, Timestamp = at });
+            await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true);
+        }
+    }
+
+    /// <summary>
+    /// Shards that share a partition put their ends of a batch next to each other. An opening that is cut off again and again keeps what it
+    /// holds back in the leaf's row, which has little room, so the copies must not stay there once the own end has been read.
+    /// </summary>
+    [Test]
+    public async Task An_opening_does_not_hold_the_ends_back_that_other_shards_log_beside_its_own([Values(0, 1)] int readLast, [Values(0, 25)] int cutAfter)
+    {
+        const int Batches = 300, Room = 100;
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true, Cap = Room };
+        await it.OpenAsync();
+        for (var i = 0; i < Batches; i++)
+        {
+            var batch = Guid.NewGuid();
+            await StageOnAsync(it.Leaf.Grain, batch, 1, it.Key);
+            LogEndOfOtherShard(it, batch, 2);
+            LogEndOfOtherShard(it, batch, 4);
+            await it.CommitAsync(batch);
+            LogEndOfOtherShard(it, batch, 6);
+        }
+
+        if (readLast == 1)
+            await it.GoOnAsync(5 * Batches);
+        it.Leaf.Crash();
+        var (reads, most, attempts) = (0, 0, 0);
+        foreach (var wal in it.Leaf.Wal)
+        {
+            wal.MaxRecordsPerSlice = 10;
+            wal.OnRead = () =>
+            {
+                most = Math.Max(most, it.Leaf.State.State.UnresolvedReplayWork?.Count(static work => work.Mutation is { Kind: MutationKind.TxCommit, ShardIndex: not 0 }) ?? 0);
+                return cutAfter > 0 && ++reads % cutAfter == 0 ? throw new OperationCanceledException("cut short") : Task.CompletedTask;
+            };
+        }
+
+        for (var isOpen = false; !isOpen; attempts++)
+        {
+            Assert.That(attempts, Is.LessThan(50), "the opening gets no further");
+            try
+            {
+                await it.Leaf.ActivateAsync();
+                isOpen = true;
+            }
+            catch (OperationCanceledException)
+            {
+                it.Leaf.Crash();
+            }
+        }
+
+        Assert.Multiple(async () =>
+        {
+            Assert.That(most, Is.LessThanOrEqualTo(3), "ends of other shards held back at a time");
+            Assert.That(attempts, Is.LessThanOrEqualTo(readLast == 0 ? 10 : 25));
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(1));
+        });
     }
 
     /// <summary>
