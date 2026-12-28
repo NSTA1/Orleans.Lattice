@@ -14,6 +14,7 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
     public async Task A_commit_that_reaches_a_shard_after_it_was_merged_away_still_delivers_its_values()
     {
         var (tree, router, _) = await CreateTreeAsync("backstop-retired", shardCount: 2);
+        HasWaitedForBatches.In(tree);
         const int Survivor = 0, Donor = 1;
         var map = (await router.GetRoutingAsync(forceRefresh: true)).Map;
         var onDonor = Enumerable.Range(0, KeyCount).Select(Key).Where(k => map.Resolve(k) == Donor).ToArray();

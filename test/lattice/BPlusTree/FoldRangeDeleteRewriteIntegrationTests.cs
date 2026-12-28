@@ -674,7 +674,7 @@ public sealed class FoldRangeDeleteRewriteIntegrationTests
                 transaction, atomicBatchSize: keys.Length, atomicBatchIndex: i);
         }
 
-        return () => apply.ApplyTxTerminalAsync(transaction, committed: true, shardIndex: Donor, stamp with { Counter = 1 }, Origin).WaitAsync(Limit);
+        return () => apply.ApplyTxTerminalAsync(transaction, committed: true, shardIndex: Donor, stamp with { Counter = 1 }, Origin, atomicShardCount: 1).WaitAsync(Limit);
     }
 
     /// <summary>What a scan shows of the keys.</summary>

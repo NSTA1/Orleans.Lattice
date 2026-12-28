@@ -93,6 +93,7 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
         var map = (await router.GetRoutingAsync(forceRefresh: true)).Map;
         var donated = Enumerable.Range(0, 160).Select(i => $"k-{i:D3}").Where(k => map.Resolve(k) == 1).ToArray();
         var (deleted, written) = (donated[^1], donated[^2]);
+        HasWaitedForBatches.In(tree);
         var fold = _cluster.GrainFactory.GetGrain<ITreeShardConsolidationGrain>($"{tree}/1");
         var survivor = _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{tree}/0");
         DecisionHold.Arm();

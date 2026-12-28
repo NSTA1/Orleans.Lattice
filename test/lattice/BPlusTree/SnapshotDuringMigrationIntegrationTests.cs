@@ -135,6 +135,7 @@ public sealed class SnapshotDuringMigrationIntegrationTests
         var folded = await OwnedByAsync(id, expected.Keys, 3);
         Assert.That(folded, Is.Not.Empty, "precondition: the donor owns keys");
         CommitGate.Close(id);
+        HasWaitedForBatches.In(id);
         try
         {
             foreach (var key in folded) expected[key] = $"batch-{key}";
@@ -351,6 +352,7 @@ public sealed class SnapshotDuringMigrationIntegrationTests
             siloBuilder.UseInMemoryReminderService();
             siloBuilder.AddOutgoingGrainCallFilter<CopyGate>();
             siloBuilder.AddOutgoingGrainCallFilter<CommitGate>();
+            siloBuilder.AddIncomingGrainCallFilter<HasWaitedForBatches>();
         }
     }
 }

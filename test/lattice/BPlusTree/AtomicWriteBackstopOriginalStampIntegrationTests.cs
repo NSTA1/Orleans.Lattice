@@ -455,6 +455,7 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
             siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
             siloBuilder.UseInMemoryReminderService();
             siloBuilder.Services.AddSingleton<IOutgoingGrainCallFilter, HookFilter>();
+            siloBuilder.Services.AddSingleton<IIncomingGrainCallFilter, HasWaitedForBatches>();
             siloBuilder.Services.AddSingleton<Microsoft.Extensions.Options.IConfigureOptions<LatticeOptions>, PrefixedTreeOptions>();
         }
     }
