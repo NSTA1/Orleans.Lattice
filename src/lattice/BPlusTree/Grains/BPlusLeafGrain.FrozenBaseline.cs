@@ -176,7 +176,7 @@ internal sealed partial class BPlusLeafGrain
                     mode = dm.Mode;
                 }
                 var carried = CarriedPrepareOf(txId, key);
-                pending.Add(new LeafBaselinePendingEntry(txId, key, value, delta, mode)
+                pending.Add(new LeafBaselinePendingEntry(txId, key, AsHandedOn(txId, key, value), delta, mode)
                 {
                     StampedHere = IsPrepareStampOriginal(txId, key) && !value.IsMigrated,
                     CarriedShard = carried?.Shard,

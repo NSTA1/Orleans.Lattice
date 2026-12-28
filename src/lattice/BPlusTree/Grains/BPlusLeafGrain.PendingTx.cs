@@ -539,6 +539,7 @@ internal sealed partial class BPlusLeafGrain
             // delta join is commutative, associative, and idempotent), so
             // last-write-here is safe under re-delivery.
             deltaBucket[key] = (delta, mode);
+            _cancelledChanges?.Remove((transactionId, key));
             NoteDeleteUnderPrepare(transactionId, key, deleteUnder);
         }
 
@@ -727,6 +728,7 @@ internal sealed partial class BPlusLeafGrain
         _pendingTxDeltas?.Remove(transactionId, out deltaBucket);
         Dictionary<string, HybridLogicalClock>? deletesNamed = null;
         _deletesUnderPrepares?.Remove(transactionId, out deletesNamed);
+        ForgetCancelledChangesOf(transactionId);
         _pendingTxBatches?.Remove(transactionId);
         foreach (var (key, change) in deltaBucket ?? [])
         {
@@ -1273,6 +1275,7 @@ internal sealed partial class BPlusLeafGrain
         // as it discards the pending LWW value.
         _pendingTxDeltas?.Remove(transactionId);
         _deletesUnderPrepares?.Remove(transactionId);
+        ForgetCancelledChangesOf(transactionId);
         _pendingTxBatches?.Remove(transactionId);
         _preparesOfOtherShards?.RemoveWhere(prepare => prepare.Batch == transactionId);
         RemovePendingTxOffsetsForTransaction(transactionId, committed: false);
@@ -2725,7 +2728,7 @@ internal sealed partial class BPlusLeafGrain
                 (missingKeys ??= []).Add(kvp);
                 // A saga of an older build does not say that it deletes the key; the prepare does.
                 if (carriedDeletes?.ContainsKey(kvp.Key) == true
-                    || (bucket is not null && bucket.TryGetValue(kvp.Key, out var own) && own.IsTombstone))
+                    || (bucket is not null && bucket.TryGetValue(kvp.Key, out var own) && AsHandedOn(transactionId, kvp.Key, own).IsTombstone))
                 {
                     (missingDeletes ??= new HashSet<string>(StringComparer.Ordinal)).Add(kvp.Key);
                 }
@@ -2751,7 +2754,7 @@ internal sealed partial class BPlusLeafGrain
                     continue;
                 if (missingDeletes?.Contains(key) == true)
                     continue;
-                var prepared = bucket![key];
+                var prepared = AsHandedOn(transactionId, key, bucket![key]);
                 if (HasChange(transactionId, key) && IsChangeSettledHere(transactionId, key, changes))
                     continue;
                 (missingKeys ??= []).Add(new KeyValuePair<string, byte[]>(key, prepared.IsTombstone ? [] : prepared.Value!));

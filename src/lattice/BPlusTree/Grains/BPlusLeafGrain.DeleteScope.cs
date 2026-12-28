@@ -342,6 +342,28 @@ internal sealed partial class BPlusLeafGrain
         CancelChange(batch, key);
     }
 
+    /// <summary>The CRDT changes of open batches that a delete or a plain value has removed. Their whole values are still staged.</summary>
+    private HashSet<(Guid Batch, string Key)>? _cancelledChanges;
+
+    private bool WasChangeCancelled(Guid batch, string key) => _cancelledChanges?.Contains((batch, key)) == true;
+
+    private void ForgetCancelledChangesOf(Guid batch)
+    {
+        // Nearly every batch ends without one, and then without an allocation.
+        if (_cancelledChanges is { Count: > 0 } changes)
+            Forget(changes, batch);
+
+        static void Forget(HashSet<(Guid Batch, string Key)> changes, Guid batch) => changes.RemoveWhere(change => change.Batch == batch);
+    }
+
+    /// <summary>
+    /// What a batch has prepared, as another leaf gets it. A change that was removed here goes as a delete with its own stamp:
+    /// what removed it is newer, and its whole value would be a plain one there, without a kind.
+    /// </summary>
+    private LwwValue<byte[]> AsHandedOn(Guid batch, string key, in LwwValue<byte[]> prepared) => WasChangeCancelled(batch, key)
+        ? LwwValue<byte[]>.Tombstone(prepared.Timestamp) with { OriginClusterId = prepared.OriginClusterId, VectorClock = prepared.VectorClock, IsMigrated = prepared.IsMigrated }
+        : prepared;
+
     private void CancelChange(Guid batch, string key, bool byABatch = false)
     {
         NoteBatchSettledKey(batch, key);
@@ -349,6 +371,7 @@ internal sealed partial class BPlusLeafGrain
             (_changesRemovedByBatches ??= []).Add((batch, key));
         if (_pendingTxDeltas?.TryGetValue(batch, out var deltas) == true && deltas.Remove(key))
         {
+            (_cancelledChanges ??= []).Add((batch, key));
             SettleReplayWorkOfPrepare(batch, key);
             // The batch's end may still bring the change once more, and a later opening its prepare.
             RecordTerminalWitness(batch, key);

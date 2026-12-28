@@ -175,6 +175,7 @@ internal sealed partial class BPlusLeafGrain
     private PendingMutationSnapshot CaptureReplayPrepare(
         Guid transactionId, string key, Primitives.LwwValue<byte[]> value)
     {
+        value = AsHandedOn(transactionId, key, value);
         var delta = _pendingTxDeltas is not null
             && _pendingTxDeltas.TryGetValue(transactionId, out var deltas)
             && deltas.TryGetValue(key, out var item) ? item : default;

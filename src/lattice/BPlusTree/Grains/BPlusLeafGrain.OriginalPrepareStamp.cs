@@ -284,6 +284,18 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// Whether a prepare that is not marked is passed on with its stamp all the same. That of another cluster has the stamp it
+    /// got there, and is applied at it wherever the leaf has it itself. Under a new stamp it replaced what was confirmed since
+    /// on the leaf that has the key now. A change that was removed here stays below what removed it.
+    /// </summary>
+    private bool IsPrepareAtItsOwnStamp(
+        Guid transactionId,
+        string key,
+        in LwwValue<byte[]> prepared,
+        Dictionary<string, (byte[] Delta, LatticeMergeMode Mode)>? deltaBucket) =>
+        deltaBucket?.ContainsKey(key) != true && (!string.IsNullOrEmpty(prepared.OriginClusterId) || WasChangeCancelled(transactionId, key));
+
+    /// <summary>
     /// The original prepare stamp of each committed-values backstop key that
     /// has one, or <see langword="null"/> when none does: a stamp carried by the
     /// terminal delivery (a forwarder's <see cref="LatticeOriginalPrepareStampContext"/>
@@ -326,7 +338,7 @@ internal sealed partial class BPlusLeafGrain
                 && strandedPrepared.Contains(kvp.Key)
                 && bucket is not null
                 && bucket.TryGetValue(kvp.Key, out var prepared)
-                && IsMarkedLwwPrepare(transactionId, kvp.Key, deltaBucket))
+                && (IsMarkedLwwPrepare(transactionId, kvp.Key, deltaBucket) || IsPrepareAtItsOwnStamp(transactionId, kvp.Key, prepared, deltaBucket)))
             {
                 (stamps ??= new Dictionary<string, HybridLogicalClock>(missingKeys.Count, StringComparer.Ordinal))[kvp.Key] = prepared.Timestamp;
                 if (prepared.IsMigrated)
