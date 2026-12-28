@@ -113,10 +113,17 @@ internal sealed partial class BPlusLeafGrain
     private bool HasUnstampedMarker(Guid batch, string key) =>
         TryGetShadowedSagas(key, out var batches) && batches.Contains(batch) && ShadowMarkerStamp(key, batch) is null;
 
+    /// <summary>
+    /// The batches a snapshot has to name. Not only those with a marker: a division marks a key without a row last, and the new
+    /// leaf may store a snapshot before that. Its row has the name from its birth on, but a leaf that opens from a
+    /// snapshot goes by the snapshot alone.
+    /// </summary>
     private Dictionary<string, Guid[]>? CaptureBatchesOpenElsewhere()
     {
         Dictionary<string, Guid[]>? captured = null;
-        foreach (var (key, batches) in Markers())
+        var sinceBirth = (state.State.BatchesOpenAtBirth ?? [])
+            .Select(static open => KeyValuePair.Create(open.Key, new HashSet<Guid> { open.Batch }));
+        foreach (var (key, batches) in Markers().Concat(sinceBirth))
         {
             if (!DeclaresKey(key) || batches.Where(batch => !IsTerminalWitnessed(batch, key)).ToArray() is not { Length: > 0 } open)
                 continue;
@@ -134,12 +141,15 @@ internal sealed partial class BPlusLeafGrain
         {
             foreach (var batch in open)
             {
-                if (Described(key, batch, ShadowMarkerStamp(key, batch)) is { } known && known != new BatchOpenElsewhere(key, batch, null))
+                if (Described(key, batch, ShadowMarkerStamp(key, batch) ?? StampAtBirth(key, batch)) is { } known && known != new BatchOpenElsewhere(key, batch, null))
                     (stamps ??= []).Add(known);
             }
         }
 
         return stamps?.ToArray();
+
+        HybridLogicalClock? StampAtBirth(string key, Guid batch) =>
+            Array.Find(state.State.BatchesOpenAtBirth ?? [], open => open.Key == key && open.Batch == batch).PreparedAt;
     }
 
     /// <summary>

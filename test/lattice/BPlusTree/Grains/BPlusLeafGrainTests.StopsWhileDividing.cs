@@ -806,6 +806,146 @@ public partial class BPlusLeafGrainTests
         Assert.That(wasAway, Is.True);
     });
 
+    /// <summary>
+    /// An undecided batch creates a key, and its leaf divides. The new leaf stores a snapshot before it is told of a key without
+    /// a row. It stops and opens from that snapshot, and must still know that the key waits for the batch: once the batch has
+    /// committed, a read is refused until the value has come, and never answered without it.
+    /// </summary>
+    [Test]
+    public Task A_new_leaf_that_opens_from_a_snapshot_knows_which_batches_are_open(
+        [Values("new counter", "new set", "new value", "known counter", "known value")] string what,
+        [Values] bool changedOnTheNewLeaf,
+        [Values] bool scans) => OneTurnAtATimeAsync(async () =>
+    {
+        if (changedOnTheNewLeaf && what is not ("new counter" or "known counter"))
+            return;
+        var kept = 0;
+        var shard = new StoryShard(maxLeafKeys: 6) { OnSave = () => { kept++; return LeafSnapshotSaveOutcome.Kept; } };
+        await shard.OpenRootAsync();
+        foreach (var key in new[] { "a10", "a20", "a30", "a40", "z10", "z20" })
+            await shard.Root.SetAsync(key, Encoding.UTF8.GetBytes(key));
+        var (batch, right) = await StageAsync(shard, what);
+        Assert.That(await shard.PrepareAsync(batch), Is.True);
+        var before = kept;
+        for (var more = 0; shard.Leaves.Count == 1; more++)
+            await shard.Root.SetAsync($"a0{more}", [5]);
+        var born = shard.LeafOf((await shard.Root.GetLeafIdForKeyAsync(KeyThatMoves))!.Value);
+        Assert.That(born, Is.Not.SameAs(shard.Leaves.Values.First()), "precondition: the key has moved");
+        Assert.That(kept, Is.GreaterThan(before), "precondition: a snapshot was stored in the division");
+
+        if (changedOnTheNewLeaf)
+        {
+            await shard.Root.ApplyCrdtDeltaAsync(KeyThatMoves, LatticeMergeMode.GCounter, GCounterDeltaBytes("r3", 4));
+            right = $"{int.Parse(right!) + 4}";
+        }
+
+        born.Crash();
+        await shard.ReopenAsync(born);
+        await shard.DecideAsync(batch, committed: true);
+        try
+        {
+            await ReadAsync();
+        }
+        catch (StaleShardRoutingException)
+        {
+        }
+
+        // The batch has ended, and the registry forgets it: a snapshot that still names it would have reads refused for good.
+        await shard.EndAsync(batch, logs: true);
+        await ReadAsync();
+        await born.Grain.CaptureSnapshotAsync();
+        born.Crash();
+        await shard.ReopenAsync(born);
+        await ReadAsync();
+
+        async Task ReadAsync()
+        {
+            var held = scans
+                ? Held((await LatticeMissingValueContext.AskAsync(() => born.Grain.GetEntriesAsync("m", "n"))).SingleOrDefault().Value, what)
+                : await HeldAsync(shard, what);
+            Assert.That(held, Is.EqualTo(right));
+        }
+    });
+
+    /// <summary>
+    /// As above, and the leaf that divides stops as well, after each call and row write there is. So it also stops when the new
+    /// leaf has its snapshot and has not been told of the key yet.
+    /// </summary>
+    [Test]
+    public Task A_new_leaf_knows_which_batches_are_open_wherever_its_division_breaks_off(
+        [Values("new counter", "new set", "new value", "known counter")] string what,
+        [Values] bool endsTheDivisionFirst) => OneTurnAtATimeAsync(async () =>
+    {
+        var keptBeforeTheName = false;
+        for (var (calls, struck) = (0, true); struck; calls++)
+        {
+            StoryShard shard = null!;
+            shard = new StoryShard(maxLeafKeys: 6)
+            {
+                OnSave = () =>
+                {
+                    keptBeforeTheName |= shard.Leaves.Count > 1 && !shard.Calls.ContainsKey(nameof(IBPlusLeafGrain.MarkSagaShadowAsync));
+                    return LeafSnapshotSaveOutcome.Kept;
+                },
+            };
+            await shard.OpenRootAsync();
+            foreach (var key in new[] { "a10", "a20", "a30", "a40", "z10", "z20" })
+                await shard.Root.SetAsync(key, Encoding.UTF8.GetBytes(key));
+            var (batch, right) = await StageAsync(shard, what);
+            Assert.That(await shard.PrepareAsync(batch), Is.True);
+            var leaf = shard.Leaves.Values.Single();
+            shard.Cut(calls, leaf.Crash);
+            await WriteUntilDividedAsync();
+            struck = shard.WasCut;
+            shard.Heal();
+
+            await ReopenAllAsync();
+            if (endsTheDivisionFirst)
+            {
+                await WriteUntilDividedAsync();
+                await ReopenAllAsync();
+            }
+
+            await shard.DecideAsync(batch, committed: true);
+            try
+            {
+                Assert.That(await HeldAsync(shard, what), Is.EqualTo(right), $"stopped after {calls} calls");
+            }
+            catch (StaleShardRoutingException)
+            {
+            }
+
+            await shard.EndAsync(batch, logs: true);
+            Assert.That(await HeldAsync(shard, what), Is.EqualTo(right), $"after the end, stopped after {calls} calls");
+            await ReopenAllAsync();
+            Assert.That(await HeldAsync(shard, what), Is.EqualTo(right), $"opened after the end, stopped after {calls} calls");
+
+            async Task ReopenAllAsync()
+            {
+                foreach (var each in shard.Leaves.Values.ToArray())
+                {
+                    each.Crash();
+                    await shard.ReopenAsync(each);
+                }
+            }
+
+            async Task WriteUntilDividedAsync()
+            {
+                try
+                {
+                    for (var more = 0; more < 4 && (shard.Leaves.Count == 1 || leaf.Row.HighKeyExclusive is null); more++)
+                        await shard.Root.SetAsync($"a0{more}", [5]);
+                }
+                catch (IOException)
+                {
+                }
+            }
+        }
+
+        if (what is not "known counter")
+            Assert.That(keptBeforeTheName, Is.True, "the new leaf stored a snapshot before it was told of the key");
+    });
+
     /// <summary>The batch's one key, and what it has to hold once the batch has committed.</summary>
     private static async Task<(StoryBatch Batch, string? Right)> StageAsync(StoryShard shard, string what)
     {
