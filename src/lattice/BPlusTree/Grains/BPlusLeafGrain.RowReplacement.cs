@@ -75,6 +75,7 @@ internal sealed partial class BPlusLeafGrain
         _carriedPrepares = null;
         _carriedPreparesUpTo = null;
         _openElsewhere = null;
+        _endedSinceBirth = null;
         AdoptSettledAtBirth(null, []);
         _preparesOpenElsewhere = null;
         ForgetValuesOfOldPrepares();

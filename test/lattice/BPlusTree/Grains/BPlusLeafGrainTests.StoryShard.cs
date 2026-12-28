@@ -408,18 +408,19 @@ public partial class BPlusLeafGrainTests
             return committed ? Registry.MarkCommittedAsync(batch.Id) : Registry.MarkAbortedAsync(batch.Id);
         }
 
-        /// <summary>Tells the shard how the batch ended. The coordinator logs that after it, and then the decision may be forgotten.</summary>
-        internal async Task EndAsync(StoryBatch batch, bool logs)
+        /// <summary>Tells the shard how the batch ended. The coordinator logs that after it, and then the decision may be forgotten. Returns what it logs.</summary>
+        internal async Task<WalRecord?> EndAsync(StoryBatch batch, bool logs)
         {
             using var stamps = LatticeOriginalPrepareStampContext.With(batch.Committed ? batch.Stamps : null);
             using var changes = LatticeTerminalChangeContext.With(EndsBringChanges && batch.Committed && batch.Changes.Count > 0 ? new(batch.Changes) : null);
             using var deletes = LatticeTerminalDeleteContext.With(batch.Committed && batch.Deletes.Count > 0 ? batch.Deletes.ToDictionary(static key => key, static _ => true) : null);
             var end = await Root.AppendTxTerminalAsync(batch.Id, batch.Committed, batch.Committed ? batch.Values : null, CancellationToken.None, inlineWalAppend: false);
             if (!logs)
-                return;
+                return end;
             if (end is { } record)
                 await Terminals.AppendAsync(record);
             await Registry.ForgetAsync(batch.Id);
+            return end;
         }
 
         internal async Task DeleteRangeAsync(string from, string to)
