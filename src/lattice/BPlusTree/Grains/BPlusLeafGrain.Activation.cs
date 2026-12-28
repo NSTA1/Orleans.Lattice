@@ -6084,9 +6084,15 @@ internal sealed partial class BPlusLeafGrain
         // re-read that span on every drive - the whole log, for a bulk-born leaf whose birth
         // hint is held unpersisted until a capture covers it (#5877, H2), which the shard
         // root's per-chunk catch-up of its rightmost leaf did on every chunk. Durable saga
-        // work keys its restore on the persisted position, so its presence keeps that start.
+        // work keys its restore on the persisted position, so its presence keeps that start,
+        // but not in the second pass of an opening, whose first has read it in this activation.
         var resumeFromCurrent = checkpointOverride is null
-            && !HasUnappliedReplayWork;
+            && (activationCut == ActivationCut.Final || !HasUnappliedReplayWork);
+
+        // A capped opening is read on in a second pass, and each partition has its own cap. A batch can have its end below
+        // one and its prepare, or the end of an earlier batch, above another. So this pass applies no end and does not ask
+        // the registry either: what it reads of them stays in the ledger, from which the second takes it (issue #7198).
+        var isReadOn = activationCut == ActivationCut.CatchUpAllowed && readCap.IsSet;
 
         // Issue #2165. Reconstruct the deferred work a previous activation
         // recorded durably, BEFORE pass 1 reads anything. This is what makes
@@ -6386,7 +6392,7 @@ internal sealed partial class BPlusLeafGrain
                 NoteReplayStart(partition, partitionCount, checkpoint);
 
             var partitionCallStarted = census is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
-            var (advanced, maxScanned) = await ReplayPartitionAsync(treeId, partition, checkpoint, projection, deferredTerminals, deferredOffsets, partitionsAbsorbed == partitionCount - 1, replayOwnership ?? default, resolvedOptions.WalReplayMaxRecordsPerTurn,             resolvedOptions.MaxDurableUnresolvedReplayWork, partitionHead, resolvedOptions.MaxLeafReplayEntries, readCap, cancellationToken);
+            var (advanced, maxScanned) = await ReplayPartitionAsync(treeId, partition, checkpoint, projection, deferredTerminals, deferredOffsets, partitionsAbsorbed == partitionCount - 1 && !isReadOn, replayOwnership ?? default, resolvedOptions.WalReplayMaxRecordsPerTurn,             resolvedOptions.MaxDurableUnresolvedReplayWork, partitionHead, resolvedOptions.MaxLeafReplayEntries, readCap, cancellationToken);
             census?.AddStep(ActivationReplayCensus.Step.PartitionCall, partitionCallStarted);
             partitionsAbsorbed++;
             if (advanced)
@@ -6478,7 +6484,7 @@ internal sealed partial class BPlusLeafGrain
         // the ceiling stays below the next unresolved deferred offset in that
         // partition and below any unresolved prepare in it.
         _commitsRead = [.. deferredTerminals.Where(static read => read.Mutation.Kind == MutationKind.TxCommit).Select(static read => read.Mutation.TransactionId)];
-        foreach (var terminal in InApplyOrder(deferredTerminals))
+        foreach (var terminal in isReadOn ? [] : InApplyOrder(deferredTerminals))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -6512,13 +6518,18 @@ internal sealed partial class BPlusLeafGrain
         // activation. A prepare the registry has not decided - or whose decision
         // has aged out of retention - is left resident and still clamps, exactly
         // as before.
-        await SelfTerminaliseResolvedPreparesAsync(cancellationToken);
-        await SettleBeforeDecidedDeletesElsewhereAsync();
+        if (!isReadOn)
+        {
+            await SelfTerminaliseResolvedPreparesAsync(cancellationToken);
+            await SettleBeforeDecidedDeletesElsewhereAsync();
+        }
+
         _stampsBeforeEarlyCommits = null;
         _changesRemovedByBatches = null;
         _commitsRead = null;
         _endsOfPlainValues = null;
-        SettleLateChangesOnceRead(opens: !_replayBarrierSatisfied);
+        if (!isReadOn)
+            SettleLateChangesOnceRead(opens: !_replayBarrierSatisfied);
 
         // Final reconciliation: every pending-tx clamp has lifted now
         // that the terminals have drained, so the per-partition
@@ -6533,7 +6544,8 @@ internal sealed partial class BPlusLeafGrain
         // already absorbed into the Cache.
         for (var partition = 0; partition < partitionCount; partition++)
         {
-            var maxScanned = perPartitionMaxScanned[partition];
+            // An end that is left, and that the ledger had no room for, is read again.
+            var maxScanned = Math.Min(perPartitionMaxScanned[partition], deferredOffsets.MinUnresolved(partition) - 1);
             if (maxScanned <= GetPersistedCheckpointForPartition(partition))
                 continue;
             using (LatticeApplyOffsetContext.BeginScope(partition, maxScanned))

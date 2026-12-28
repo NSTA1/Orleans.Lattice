@@ -126,6 +126,13 @@ found by a stress run of the whole cluster, since the first version of the modul
   `BPlusLeafGrainTests.A_change_goes_by_the_time_of_its_end_if_only_another_shards_copy_of_that_is_left`.
   Production symbols: `BPlusLeafGrain.IsOtherShardsCopyOfEnd`, `BPlusLeafGrain.CancelChangesReplacedAfterEnd`,
   `SnapshotProjectionFolder.IsOtherShardsCopyOfEnd`, `SnapshotProjectionFolder.CancelChangesReplacedAfterEnd`.
+- **An opening that reads its log in two passes.** With a long log behind it a leaf first reads each partition as far as its cut asks, and
+  then all of them to the end. The model opens in one step. The code applies no end, and does not ask the registry, before the last pass:
+  each partition has its own cap, so the first can read an end without the prepare, or without the end of a batch before it (#7198).
+  Pinned by `BPlusLeafGrainTests.A_batch_whose_end_the_first_pass_does_not_read_keeps_its_place`,
+  `BPlusLeafGrainTests.A_batch_whose_prepare_only_the_second_pass_reads_counts` and
+  `BPlusLeafGrainTests.An_opening_that_ends_between_its_passes_forgets_no_end`.
+  Production symbols: `BPlusLeafGrain.ReplayWalSinceCheckpointCoreAsync`, `BPlusLeafGrain.SelfTerminaliseResolvedPreparesAsync`.
 - **Batches of other shards.** Their stamps say nothing about this leaf's own deletes.
   Production symbols: `BPlusLeafGrain.IsBeforeBatchDelete`.
 - **Batches of two clusters.** The stamps of the prepares decide for them too, but the clocks can differ. A change that names the
