@@ -222,4 +222,11 @@ internal readonly record struct SiblingInitialization
     /// <see cref="State.LeafNodeState.DividesOnAfterMerge"/>, which it becomes. An older silo skips the member.
     /// </summary>
     [Id(21)] public bool DividesOnAfterMerge { get; init; }
+
+    /// <summary>
+    /// Per WAL partition, up to where every batch that had prepared a moved key was over when the leaf was born, but for those in
+    /// <see cref="BatchesOpenAtBirth"/>: <see cref="State.LeafNodeState.SettledAtBirth"/>, which it becomes. <see langword="null"/>
+    /// when the donor cannot vouch for that. An older silo skips the member.
+    /// </summary>
+    [Id(22)] public long[]? SettledAtBirth { get; init; }
 }

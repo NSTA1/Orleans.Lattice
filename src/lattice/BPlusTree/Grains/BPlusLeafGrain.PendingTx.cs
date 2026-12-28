@@ -3398,6 +3398,7 @@ internal sealed partial class BPlusLeafGrain
                 _shadowedSagas[key] = sagas;
             }
             sagas.Add(transactionId);
+            _openAtBirth?.Add((transactionId, key));
 
             if (carriesStamps && LatticeOriginalPrepareStampContext.TryGetStamp(key, out var prepareStamp))
             {

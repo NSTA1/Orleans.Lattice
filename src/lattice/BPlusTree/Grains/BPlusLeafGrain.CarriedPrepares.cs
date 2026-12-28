@@ -203,6 +203,7 @@ internal sealed partial class BPlusLeafGrain
     private void AdoptBatchesOpenAtBirth()
     {
         var atBirth = state.State.BatchesOpenAtBirth;
+        AdoptSettledAtBirth(state.State.SettledAtBirth, Named(atBirth));
         foreach (var (key, batch, _, _, _) in atBirth ?? [])
             AddOpenElsewhere(key, batch);
         AdoptBatchesOpenElsewhere(null, atBirth);

@@ -4694,6 +4694,7 @@ internal sealed partial class BPlusLeafGrain
 
                 // The snapshot names the batches of the birth that are still open.
                 state.State.BatchesOpenAtBirth = null;
+                state.State.SettledAtBirth = null;
             }
             else
             {

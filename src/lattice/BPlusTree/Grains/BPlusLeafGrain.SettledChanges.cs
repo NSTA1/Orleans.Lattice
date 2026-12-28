@@ -107,8 +107,10 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Whether a delete has removed what this prepare's batch did to its key, so that it is not taken in again.</summary>
     private bool IsSettledChange(in LatticeMutation prepare, long? offset)
     {
-        if (!prepare.IsPrepared || prepare.Delta is null || (_settledBySnapshot is null && _settledChanges is null && _copiesTakenIn is null))
+        if (!prepare.IsPrepared || prepare.Delta is null || (_settledBySnapshot is null && _settledChanges is null && _copiesTakenIn is null && _settledAtBirth is null))
             return false;
+        if (WasSettledBeforeBirth(prepare, offset))
+            return true;
         var change = (prepare.TransactionId, prepare.Key);
         (long Offset, HybridLogicalClock HeldAt, long EndsRead)? removed =
             _settledChanges?.TryGetValue(change, out var settled) == true && WasRemovedSince(prepare.Key, settled.HeldAt) ? settled : null;

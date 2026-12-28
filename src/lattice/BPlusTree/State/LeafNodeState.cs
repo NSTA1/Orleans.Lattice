@@ -612,4 +612,13 @@ internal sealed class LeafNodeState : ILatticeBinaryPersistedState
     /// own: it goes with those of the division that follows, and is cleared with the next one after the leaf is within its limit.
     /// </summary>
     [Id(40)] public bool DividesOnAfterMerge { get; set; }
+
+    /// <summary>
+    /// For a leaf born by a division: per WAL partition, up to where every batch that had prepared one of its keys
+    /// was over by then, but for those in <see cref="BatchesOpenAtBirth"/>. What is left of their changes came with the rows, so their
+    /// prepares are passed over when the log is read. It counts only with those names, so an opening from a snapshot clears both and
+    /// goes by <see cref="LeafSnapshotBlob.SettledAtBirth"/>. <see langword="null"/> when it is not known, also after a write by
+    /// a build that does not store it: every prepare is taken in then.
+    /// </summary>
+    [Id(41)] public long[]? SettledAtBirth { get; set; }
 }

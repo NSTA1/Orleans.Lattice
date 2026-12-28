@@ -1617,6 +1617,7 @@ internal sealed partial class BPlusLeafGrain
         }
         var spanRouting = SpanRoutingForSibling();
         var besideABatch = HoldsUndecidedWorkFrom(splitKey);
+        var openAtBirth = BatchesOpenFrom(splitKey);
         var siblingInit = new SiblingInitialization
         {
             SplitBirth = true,
@@ -1662,7 +1663,8 @@ internal sealed partial class BPlusLeafGrain
             // already applied to one of those keys is recognised there too.
             TerminalWitnesses = CollectTerminalWitnessesForSibling(splitKey),
             BatchesOpenElsewhere = BatchesOpenElsewhereFrom(splitKey),
-            BatchesOpenAtBirth = BatchesOpenFrom(splitKey),
+            BatchesOpenAtBirth = openAtBirth,
+            SettledAtBirth = SettledBefore(readFrom, splitKey, openAtBirth),
             SettledChangesOfDeletedKeys = SettledChangesFrom(splitKey),
             DividesOnAfterMerge = state.State.DividesOnAfterMerge,
         };

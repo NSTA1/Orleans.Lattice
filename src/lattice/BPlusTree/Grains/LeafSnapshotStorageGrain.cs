@@ -1001,6 +1001,8 @@ internal sealed class LeafSnapshotStorageGrain(
             CarriedPreparesUpTo = HighestOffsets(existing.CarriedPreparesUpTo, incoming.CarriedPreparesUpTo),
             // Both sides': an entry too many changes nothing, one that is missing can lose a value.
             BatchesOpenElsewhere = BatchesOfBoth(existing.BatchesOpenElsewhere, incoming.BatchesOpenElsewhere),
+            // It counts only with all the names, and a side that does not know it may lack some.
+            SettledAtBirth = existing.SettledAtBirth is { } settled && incoming.SettledAtBirth is { } same && settled.AsSpan().SequenceEqual(same) ? settled : null,
             SettledChangesOfDeletedKeys = BatchesOfBoth(existing.SettledChangesOfDeletedKeys, incoming.SettledChangesOfDeletedKeys),
             // The stamps tell of the merged row whether such a change is still in it. Of one that both name, the newer stamp counts.
             SettledChangesInRows = (existing.SettledChangesInRows ?? []).Concat(incoming.SettledChangesInRows ?? [])

@@ -3797,6 +3797,7 @@ internal sealed partial class BPlusLeafGrain(
             var prevReadPositions = state.State.BirthReadPositions;
             var prevLogEnds = state.State.LogEndsAtBirth;
             var prevOpenBatches = state.State.BatchesOpenAtBirth;
+            var (prevSettledRow, prevSettled, prevOpenAtBirth) = (state.State.SettledAtBirth, _settledAtBirth, _openAtBirth);
             var prevBirthHints = _birthHints;
 
             // #5837, P1: this call performs the birth only if it seeds the unseeded range.
@@ -3847,6 +3848,17 @@ internal sealed partial class BPlusLeafGrain(
             {
                 state.State.LogEndsAtBirth = [.. logEnds];
                 changed = true;
+            }
+
+            if (bornHere && init.SettledAtBirth is { } settledAtBirth)
+            {
+                state.State.SettledAtBirth = [.. settledAtBirth];
+                AdoptSettledAtBirth(settledAtBirth, Named(init.BatchesOpenAtBirth));
+                changed = true;
+            }
+            else if (!bornHere)
+            {
+                changed |= ForgetSettledAtBirthUnlessNamed(init.BatchesOpenAtBirth);
             }
 
             if (bornHere && init.BatchesOpenAtBirth is { } openBatches)
@@ -3970,6 +3982,7 @@ internal sealed partial class BPlusLeafGrain(
                     state.State.BirthReadPositions = prevReadPositions;
                     state.State.LogEndsAtBirth = prevLogEnds;
                     state.State.BatchesOpenAtBirth = prevOpenBatches;
+                    (state.State.SettledAtBirth, _settledAtBirth, _openAtBirth) = (prevSettledRow, prevSettled, prevOpenAtBirth);
                     _birthHints = prevBirthHints;
                     throw;
                 }

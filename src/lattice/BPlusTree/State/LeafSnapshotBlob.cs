@@ -429,6 +429,12 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     [Id(25)] public SettledChangeInRow[]? SettledChangesInRows { get; set; }
 
     /// <summary>
+    /// <see cref="LeafNodeState.SettledAtBirth"/>, which counts for this snapshot only with the names in <see cref="BatchesOpenElsewhere"/>.
+    /// <see langword="null"/> when it is not known, and from a build that does not record it.
+    /// </summary>
+    [Id(26)] public long[]? SettledAtBirth { get; set; }
+
+    /// <summary>
     /// The atomic batches whose end the rows have, by key, as far as the leaf had not stored that yet beside its row
     /// (<see cref="Grains.ILeafTerminalWitnessGrain"/>, issue #7141). A leaf that opens from here adds them to those it has
     /// stored. At most about <see cref="Grains.BPlusLeafGrain.MaxWitnessKeysInSnapshot"/> keys. <see langword="null"/> for

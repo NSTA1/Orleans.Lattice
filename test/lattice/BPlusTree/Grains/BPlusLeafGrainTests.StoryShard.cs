@@ -84,6 +84,9 @@ public partial class BPlusLeafGrainTests
         /// <summary>Whether the registry leaves the questions of leaves unanswered.</summary>
         internal bool IsRegistrySilent { get; set; }
 
+        /// <summary>Whether the end of a batch says what the batch had changed. That of a v10.6.0 coordinator does not.</summary>
+        internal bool EndsBringChanges { get; set; } = true;
+
         /// <summary>The name of the tree, if the shard is one of a copy. Its batches are on record under that name.</summary>
         internal string? CopyOf { get; init; }
         internal int NodeCount => _nodes.Count;
@@ -230,8 +233,6 @@ public partial class BPlusLeafGrainTests
         private IBPlusLeafGrain LeafReference(GrainId id) => _leafReferences.TryGetValue(id, out var known) ? known
             : _leafReferences[id] = StoryReference.To<IBPlusLeafGrain>(id, (method, args) =>
             {
-                if (method.Name == nameof(IBPlusLeafGrain.InitializeSiblingAsync) && ((SiblingInitialization)args[0]!).WalHeadsAtBirth is { } heads)
-                    RaisePins(id, (long[])heads.Clone());
                 var leaf = LeafOf(id);
                 if (leaf.IsGone || _openings[id].IsFaulted)
                     _openings[id] = leaf.ActivateAsync();
@@ -336,6 +337,13 @@ public partial class BPlusLeafGrainTests
                 if (Strikes())
                     throw new IOException("the leaf's row was not stored");
             };
+            // The leaf pins the log at its birth, once its row is stored. A call that does not reach it pins nothing.
+            leaf.Reporter.SeedDurableMaterialiserBlockManyAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<MaterialiserPinReport>>(), Arg.Any<CancellationToken>())
+                .Returns(call =>
+                {
+                    RaisePins(id, [.. call.ArgAt<IReadOnlyList<MaterialiserPinReport>>(1).Select(static report => report.CheckpointOffset)]);
+                    return Task.FromResult(true);
+                });
             leaf.Reporter.FlushDurableMaterialiserFrontierAsync(Arg.Any<string>(), Arg.Any<IReadOnlyList<MaterialiserPinReport>>(), Arg.Any<CancellationToken>())
                 .Returns(call =>
                 {
@@ -404,7 +412,7 @@ public partial class BPlusLeafGrainTests
         internal async Task EndAsync(StoryBatch batch, bool logs)
         {
             using var stamps = LatticeOriginalPrepareStampContext.With(batch.Committed ? batch.Stamps : null);
-            using var changes = LatticeTerminalChangeContext.With(batch.Committed && batch.Changes.Count > 0 ? new(batch.Changes) : null);
+            using var changes = LatticeTerminalChangeContext.With(EndsBringChanges && batch.Committed && batch.Changes.Count > 0 ? new(batch.Changes) : null);
             using var deletes = LatticeTerminalDeleteContext.With(batch.Committed && batch.Deletes.Count > 0 ? batch.Deletes.ToDictionary(static key => key, static _ => true) : null);
             var end = await Root.AppendTxTerminalAsync(batch.Id, batch.Committed, batch.Committed ? batch.Values : null, CancellationToken.None, inlineWalAppend: false);
             if (!logs)
@@ -436,10 +444,10 @@ public partial class BPlusLeafGrainTests
             }
         }
 
-        /// <summary>Trims each partition as far as every leaf allows.</summary>
-        internal string Trim()
+        /// <summary>Trims each partition, or one alone, as far as every leaf allows.</summary>
+        internal string Trim(int? only = null)
         {
-            for (var p = 0; p < Wal.Length; p++)
+            for (var p = only ?? 0; p <= (only ?? Wal.Length - 1); p++)
             {
                 var allowed = Leaves.Keys.Min(leaf => Pins.TryGetValue(leaf, out var pins) ? pins[p] : -1L);
                 if (allowed > (Wal[p].TrimWatermark ?? -1))
