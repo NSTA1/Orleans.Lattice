@@ -619,13 +619,17 @@ internal sealed partial class BPlusLeafGrain
         return prepared!.Keys.Any(key => !IsPrepareOfOtherShards(batch, key));
     }
 
-    /// <summary>By key, when the batch ended whose plain value was applied last, while a leaf applies what it has read. Only for keys that another batch changes too.</summary>
-    private Dictionary<string, HybridLogicalClock>? _endsOfPlainValues;
+    /// <summary>
+    /// By key, when the batch ended whose plain value was applied last, and when it had prepared that, while a leaf applies what it has read. Only for
+    /// keys that another batch changes too.
+    /// </summary>
+    private Dictionary<string, (HybridLogicalClock EndedAt, HybridLogicalClock PreparedAt)>? _endsOfPlainValues;
 
     /// <summary>
     /// Call before an <paramref name="end"/> that is read is applied. If only another shard's copy of it is left, its place among the other ends
     /// is not known: its own shard's log can be trimmed past the own one, and the key's not yet. The time tells then. A batch that ended before
-    /// the plain value that is in the row, or under it, has been replaced by that. One that ended later counts.
+    /// the plain value that is in the row, or under it, has been replaced by that. One that ended later counts, and so does a change that was prepared after
+    /// a batch's value, whichever of the two ended first.
     /// </summary>
     private void CancelChangesReplacedAfterEnd(in LatticeMutation end)
     {
@@ -641,7 +645,7 @@ internal sealed partial class BPlusLeafGrain
             if (!IsCrdtChange(batch, key))
             {
                 if (_batchesByKey.Of(key) is { Count: > 1 })
-                    (_endsOfPlainValues ??= new(StringComparer.Ordinal))[key] = endedAt;
+                    (_endsOfPlainValues ??= new(StringComparer.Ordinal))[key] = (endedAt, value.Timestamp);
                 continue;
             }
 
@@ -650,7 +654,7 @@ internal sealed partial class BPlusLeafGrain
             var replaced = Cache.TryPeekRow(key, out var row, out _) && HasReplacedWhatIsOlder(key, row) && string.IsNullOrEmpty(row.OriginClusterId)
                 ? row.Timestamp : NotedDeleteUnder(key);
             if (replaced is { } at && !(DeleteNamedBy(batch, key) >= at)
-                && (endedAt < at || (_endsOfPlainValues?.TryGetValue(key, out var ended) == true && endedAt < ended)))
+                && (endedAt < at || (_endsOfPlainValues?.TryGetValue(key, out var plain) == true && endedAt < plain.EndedAt && value.Timestamp < plain.PreparedAt)))
                 CancelChange(batch, key);
         }
     }

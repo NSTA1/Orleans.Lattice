@@ -830,7 +830,7 @@ internal sealed class SnapshotProjectionFolder(
         return prepared.Keys.Any(key => !_preparesOfOtherShards.Contains((batch, key)));
     }
 
-    private readonly Dictionary<string, HybridLogicalClock> _endsOfPlainValues = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (HybridLogicalClock EndedAt, HybridLogicalClock PreparedAt)> _endsOfPlainValues = new(StringComparer.Ordinal);
 
     /// <summary>As on the live leaf (issue #7190).</summary>
     private void CancelChangesReplacedAfterEnd(in LatticeMutation end)
@@ -847,7 +847,7 @@ internal sealed class SnapshotProjectionFolder(
             if (changes?.ContainsKey(key) != true)
             {
                 if (_batchesByKey.Of(key) is { Count: > 1 })
-                    _endsOfPlainValues[key] = endedAt;
+                    _endsOfPlainValues[key] = (endedAt, value.Timestamp);
                 continue;
             }
 
@@ -856,7 +856,7 @@ internal sealed class SnapshotProjectionFolder(
             HybridLogicalClock? replaced = _entries.TryGetValue(key, out var row) && HasReplacedWhatIsOlder(key, row) && string.IsNullOrEmpty(row.OriginClusterId)
                 ? row.Timestamp : _deletesUnderRows.TryGetValue(key, out var under) ? under : null;
             if (replaced is { } at && !(NamedBy(txId, key) >= at)
-                && (endedAt < at || (_endsOfPlainValues.TryGetValue(key, out var ended) && endedAt < ended)))
+                && (endedAt < at || (_endsOfPlainValues.TryGetValue(key, out var plain) && endedAt < plain.EndedAt && value.Timestamp < plain.PreparedAt)))
                 changes.Remove(key);
         }
     }

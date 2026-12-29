@@ -3,6 +3,7 @@ using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
+using Orleans.Runtime;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -161,6 +162,81 @@ public partial class BPlusLeafGrainTests
             await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true);
         }
     }
+
+    /// <summary>
+    /// A plain value is prepared, then a change, and both batches are committed. Another shard has logged the end of the change's batch before the leaf hears
+    /// of either. By the time of that end the value came later. But the change was prepared after it, so it counts on top. The opening that read the
+    /// value's end first took the change for replaced, and stored what the batch had prepared as a whole instead: the value was lost, and what it had replaced was back.
+    /// </summary>
+    [Test]
+    public Task A_change_prepared_after_a_plain_value_counts_although_another_shard_logs_its_end_first(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values(0, 1)] int partition, [Values(1, 2)] int otherShard, [Values] bool closesCleanly) => OneTurnAtATimeAsync(async () =>
+    {
+        var shard = new StoryShard(maxLeafKeys: 6);
+        await shard.OpenRootAsync();
+        var x = KeyIn('m', partition);
+        foreach (var other in new[] { "b10", "z20", "z21" })
+            await shard.Root.SetAsync(other, [1]);
+        await shard.Root.ApplyCrdtDeltaAsync(x, mode, Change(1));
+        var (value, change) = (new StoryBatch(4), new StoryBatch(2));
+        value.Values[x] = await PlainAsync(mode, 4);
+        change.Changes[x] = (Change(2), mode);
+        Assert.That(await shard.PrepareAsync(value), Is.True);
+        change.Values[x] = Merged(await shard.Root.GetAsync(x));
+        Assert.That(await shard.PrepareAsync(change), Is.True);
+        await shard.DecideAsync(change, committed: true);
+        await shard.Terminals.AppendAsync(new WalRecord
+        {
+            TreeId = MaterialiserTreeId,
+            Op = MutationKind.TxCommit,
+            Key = $"{otherShard}",
+            ShardIndex = otherShard,
+            Timestamp = HybridLogicalClock.Tick(HybridLogicalClock.Zero),
+            TransactionId = change.Id,
+            AtomicShardCount = 2,
+        });
+        await shard.DecideAsync(value, committed: true);
+        var leaf = shard.Leaves.Values.Single();
+        if (closesCleanly)
+            await ((IGrainBase)leaf.Grain).OnDeactivateAsync(new DeactivationReason(DeactivationReasonCode.ShuttingDown, "restart"), CancellationToken.None);
+        else
+            leaf.Crash();
+        await shard.ReopenAsync(leaf);
+        Assert.That(await ReadAsync(), Is.EqualTo(4 + 2), "opened before either end");
+        await shard.EndAsync(value, logs: true);
+        await shard.EndAsync(change, logs: false);
+        leaf.Crash();
+        await shard.ReopenAsync(leaf);
+        Assert.That(await ReadAsync(), Is.EqualTo(4 + 2), "opened with the value's end in the log");
+        Assert.That(Folded(), Is.EqualTo(4 + 2), "in a backup of that log");
+        await shard.EndAsync(change, logs: true);
+        leaf.Crash();
+        await shard.ReopenAsync(leaf);
+        Assert.That(await ReadAsync(), Is.EqualTo(4 + 2), "opened with both");
+
+        async Task<int?> ReadAsync() => await shard.Root.GetAsync(x) is { } held ? CounterLeaf(mode, undeclared: false).Decode(held) : null;
+
+        byte[] Change(int by) => mode == LatticeMergeMode.GCounter ? GCounterDeltaBytes($"r{by}", by) : SingleAddOrSetDelta($"{by}");
+
+        int? Folded()
+        {
+            var folder = new SnapshotProjectionFolder(MaterialiserTreeId, new()) { Shard = 0 };
+            var records = shard.Wal.SelectMany(static log => log.Records).ToArray();
+            foreach (var record in records.Where(static record => !SnapshotProjectionFolder.IsDeferredKind(record.Kind)))
+                folder.Apply(record);
+            foreach (var record in folder.InApplyOrder([.. records.Where(static record => SnapshotProjectionFolder.IsDeferredKind(record.Kind))]))
+                folder.Apply(record);
+            return CounterLeaf(mode, undeclared: false).Decode(folder.Entries[x].Value!);
+        }
+
+        byte[] Merged(byte[]? held)
+        {
+            var shape = mode == LatticeMergeMode.GCounter ? CrdtShape.ForGCounter() : CrdtShape.ForOrSet();
+            var state = shape.DeserializeState(held!);
+            shape.MergeDelta(state, shape.DeserializeDelta(Change(2)));
+            return shape.SerializeState(state);
+        }
+    });
 
     /// <summary>
     /// Shards that share a partition put their ends of a batch next to each other. An opening that is cut off again and again keeps what it

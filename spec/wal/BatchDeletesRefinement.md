@@ -128,9 +128,11 @@ found by a stress run of the whole cluster, since the first version of the modul
   Production symbols: `BPlusLeafGrain.CancelWaitingChangesBelowValuesOf`.
 - **Batches over several shards.** Each shard logs an end, in a partition of its own, and a leaf reads them all. The model has one
   end for a batch. The leaf goes by its own shard's, which alone stands where the leaf heard of it (#7190). If that is not in the log
-  any more, the time of another shard's end tells whether a plain value came after it.
-  Pinned by `BPlusLeafGrainTests.A_batch_over_two_shards_keeps_its_place_among_the_others_when_the_leaf_opens` and
-  `BPlusLeafGrainTests.A_change_goes_by_the_time_of_its_end_if_only_another_shards_copy_of_that_is_left`.
+  any more, the time of another shard's end tells whether a plain value came after it. That is so only for a change that was prepared before the
+  value: one that was prepared later counts on top of it, whichever of the two ended first.
+  Pinned by `BPlusLeafGrainTests.A_batch_over_two_shards_keeps_its_place_among_the_others_when_the_leaf_opens`,
+  `BPlusLeafGrainTests.A_change_goes_by_the_time_of_its_end_if_only_another_shards_copy_of_that_is_left` and
+  `BPlusLeafGrainTests.A_change_prepared_after_a_plain_value_counts_although_another_shard_logs_its_end_first`.
   Production symbols: `BPlusLeafGrain.IsOtherShardsCopyOfEnd`, `BPlusLeafGrain.CancelChangesReplacedAfterEnd`,
   `SnapshotProjectionFolder.IsOtherShardsCopyOfEnd`, `SnapshotProjectionFolder.CancelChangesReplacedAfterEnd`.
 - **An opening that reads its log in two passes.** With a long log behind it a leaf first reads each partition as far as its cut asks, and
