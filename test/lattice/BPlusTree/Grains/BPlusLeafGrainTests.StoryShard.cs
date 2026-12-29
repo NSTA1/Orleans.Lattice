@@ -245,11 +245,7 @@ public partial class BPlusLeafGrainTests
                     return Failed(method.ReturnType);
                 if (leaf.IsGone || _openings[id].IsFaulted)
                     _openings[id] = leaf.ActivateAsync();
-                return Call(method, args, () =>
-                {
-                    leaf.Grain.MissingValueClock = Clock;
-                    return leaf.Grain;
-                }, _openings[id]);
+                return Call(method, args, () => leaf.Grain, _openings[id]);
             });
 
         private IBPlusInternalGrain NodeReference(GrainId id) => _nodeReferences.TryGetValue(id, out var known) ? known
@@ -322,6 +318,7 @@ public partial class BPlusLeafGrainTests
             {
                 Key = id.GetGuidKey(),
                 Wal = Wal,
+                Clock = Clock,
                 Unborn = true,
                 WritesLog = true,
                 DetectsTrim = true,

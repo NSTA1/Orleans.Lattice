@@ -185,6 +185,8 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Call once the batch's delete or value has been stored above the row.</summary>
     private void AddChangesAgain(string key, ChangesBeside beside, in LwwValue<byte[]> before)
     {
+        // Whatever was in the row and may have had no place there is gone, so the row is logged again.
+        _keysInDoubt?.Remove(key);
         foreach (var (delta, mode, expiresAtTicks) in beside.Changes)
         {
             Cache.TryPeekRow(key, out var row, out _);

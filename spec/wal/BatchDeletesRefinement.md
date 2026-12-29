@@ -137,10 +137,14 @@ found by a stress run of the whole cluster, since the first version of the modul
   above one, and the late end after that, so its place in the log no longer tells the order (#7199). The leaf puts the change on top of a
   value that may have replaced it, notes the batch and stores no snapshot. When it reads that end, it closes, and the next opening finds
   both ends in the log, in their order. If the append is given up, the change was the last and stays.
-  Not covered: a row that the leaf logs meanwhile for that key, as when a third batch ends there, or a division meanwhile, takes the change with it.
-  Pinned by `BPlusLeafGrainTests.An_end_that_lands_after_the_opening_gets_its_place_in_every_order_of_three_batches`.
+  The late end can be the value's own, with the change decided and not told: the registry then settles both, the value last, and the next
+  opening finds the change's end or settles it last. Until then the leaf logs no row of such a key.
+  Not covered: a division meanwhile takes the change with it.
+  Pinned by `BPlusLeafGrainTests.An_end_that_lands_after_the_opening_gets_its_place_in_every_order_of_three_batches`,
+  `BPlusLeafGrainTests.A_change_that_was_decided_before_the_leaf_opened_beside_an_open_append_counts` and
+  `BPlusLeafGrainTests.A_row_is_not_logged_while_a_change_in_it_may_have_no_place_there`.
   Production symbols: `BPlusLeafGrain.NoteSettledBesideGap`, `BPlusLeafGrain.NoteDoubtsBesideGap`, `BPlusLeafGrain.OpenAgainIfEndWasRead`,
-  `BPlusLeafGrain.SelfTerminaliseResolvedPreparesAsync`.
+  `BPlusLeafGrain.IsRowInDoubt`, `BPlusLeafGrain.NoteRowLeftByCommit`, `BPlusLeafGrain.SelfTerminaliseResolvedPreparesAsync`.
 - **Batches of other shards.** Their stamps say nothing about this leaf's own deletes.
   Production symbols: `BPlusLeafGrain.IsBeforeBatchDelete`.
 - **Batches of two clusters.** The stamps of the prepares decide for them too, but the clocks can differ. A change that names the

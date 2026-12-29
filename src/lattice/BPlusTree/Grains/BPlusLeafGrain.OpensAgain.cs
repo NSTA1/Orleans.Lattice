@@ -16,6 +16,9 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>The batches whose changes were settled from the registry beside a gap, on a key that a value or delete replaced which was prepared later.</summary>
     private HashSet<Guid>? _settledBesideGap;
 
+    /// <summary>The keys of those changes.</summary>
+    private HashSet<string>? _keysInDoubt;
+
     /// <summary>The changes that this opening settles from the registry beside a gap.</summary>
     private List<(Guid Batch, string Key, HybridLogicalClock Prepared)>? _changesBesideGap;
 
@@ -37,6 +40,9 @@ internal sealed partial class BPlusLeafGrain
         return _settledBesideGap is not null;
     }
 
+    /// <summary>Whether the row of <paramref name="key"/> may hold a change that does not belong there. Once it was logged so, no opening could tell.</summary>
+    private bool IsRowInDoubt(string key) => _keysInDoubt?.Contains(key) == true && IsInDoubt();
+
     /// <summary>Call before a batch is settled because the registry says that it is committed.</summary>
     private void NoteSettledBesideGap(Guid batch)
     {
@@ -52,23 +58,27 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Call once all of them are settled. The order of the ends counts only where the row stands on a value or delete that was prepared after the
-    /// change.
+    /// change, or is such a value. Then the registry has settled that one too, after the change, and the change may have ended last: the next
+    /// opening tells as soon as the gap is closed, also if it finds no end of the change.
     /// </summary>
     private void NoteDoubtsBesideGap()
     {
         foreach (var (batch, key, prepared) in _changesBesideGap ?? [])
         {
-            if (!(NotedDeleteUnder(key) > prepared))
+            var isGone = Cache.TryPeekRow(key, out var row, out _) && HasReplacedWhatIsOlder(key, row);
+            if (!isGone && !(NotedDeleteUnder(key) > prepared))
                 continue;
             if (_settledBesideGap is null)
-                (_settledBesideGap, _inDoubtSince) = ([], MissingValueClock.GetTimestamp());
+                (_settledBesideGap, _keysInDoubt, _inDoubtSince) = ([], [], MissingValueClock.GetTimestamp());
             _settledBesideGap.Add(batch);
+            _keysInDoubt!.Add(key);
+            _readEndOfSettled |= isGone;
         }
 
         _changesBesideGap = null;
     }
 
-    /// <summary>Call for each record that is read. Of a batch that is noted, only the end is left to read.</summary>
+    /// <summary>Call for each record that is read. A prepare of such a batch that is read once more counts as well, which costs one opening at most.</summary>
     private void NoteEndRead(in LatticeMutation end) =>
         _readEndOfSettled |= _settledBesideGap?.Contains(end.TransactionId) == true;
 

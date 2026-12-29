@@ -153,7 +153,7 @@ internal sealed partial class BPlusLeafGrain
     private void NoteRowLeftByCommit(Guid batch, string key, LatticeMergeMode kind, HybridLogicalClock? named)
     {
         if (!_replayBarrierSatisfied || NotedDeleteUnder(key) is not { } delete || named >= delete
-            || !Cache.TryGetRow(key, out var row) || row.IsTombstone)
+            || !Cache.TryGetRow(key, out var row) || row.IsTombstone || IsRowInDoubt(key))
             return;
 
         (_rowsToTell ??= []).Add(RowLeftByCommit(key, row, kind, delete) with { TransactionId = batch });

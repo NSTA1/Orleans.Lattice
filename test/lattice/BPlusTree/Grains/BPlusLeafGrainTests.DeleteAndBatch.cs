@@ -21,6 +21,12 @@ public partial class BPlusLeafGrainTests
             init => Leaf = value ? new() { WritesLog = true } : Leaf;
         }
 
+        /// <summary>How the leaf handles CRDT values, in a tree that declares no kind. Not with the settings that replace the leaf.</summary>
+        internal CrdtShapeRegistry Shapes
+        {
+            init => Leaf = new() { WritesLog = true, Shapes = value };
+        }
+
         /// <summary>The id of the leaf's cluster. Not with the settings that replace the leaf.</summary>
         internal string ClusterId
         {
