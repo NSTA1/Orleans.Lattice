@@ -831,6 +831,8 @@ internal sealed partial class BPlusLeafGrain
                     toStore = kvp.Value with { Value = folded, Timestamp = foldStamp };
                 }
                 StoreEntry(kvp.Key, toStore);
+                if (deltaBucket?.ContainsKey(kvp.Key) != true)
+                    NotePassedOnPlainValue(kvp.Key, toStore);
                 if (kvp.Value.IsTombstone)
                     DeleteWhatCameBefore(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true);
                 if (deltaBucket is not null && deltaBucket.TryGetValue(kvp.Key, out var dmMode))
@@ -1012,7 +1014,10 @@ internal sealed partial class BPlusLeafGrain
                 {
                     var beside = ChangesMadeBeside(transactionId, kvp.Key, kvp.Value);
                     if (!IsRowAtOrAboveOriginalStamp(kvp.Key, kvp.Value.Timestamp))
+                    {
                         StoreAtOriginalStamp(kvp.Key, kvp.Value);
+                        NotePassedOnPlainValue(kvp.Key, kvp.Value);
+                    }
                     else if (!kvp.Value.IsTombstone)
                         StoreAboveWhatCameBefore(transactionId, kvp.Key, kvp.Value, beside);
                     if (kvp.Value.IsTombstone)
@@ -3242,6 +3247,10 @@ internal sealed partial class BPlusLeafGrain
                     Cache.SetMergeMode(kvp.Key, backstopMode);
                     NoteRowBelowOpenDelete(kvp.Key, above);
                     NoteBroughtChangeSettled(transactionId, kvp.Key, backstopOffset);
+                }
+                else
+                {
+                    NotePassedOnPlainValue(kvp.Key, value);
                 }
 
                 // The backstop's append is applied (issue #5572).

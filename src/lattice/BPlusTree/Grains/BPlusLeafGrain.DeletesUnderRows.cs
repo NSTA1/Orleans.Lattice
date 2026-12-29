@@ -117,6 +117,16 @@ internal sealed partial class BPlusLeafGrain
             _stampsBeforeEarlyCommits[key] = row.Timestamp;
     }
 
+    /// <summary>
+    /// A batch has ended whose plain <paramref name="value"/> another shard, or the tree that is being copied, passed on. The row does not say that it
+    /// is a plain one, as of any copy, but the batch does: it replaced all that is older, so an older copy that follows is not added to it.
+    /// </summary>
+    private void NotePassedOnPlainValue(string key, in LwwValue<byte[]> value)
+    {
+        if (value is { IsTombstone: false, IsMigrated: true } && Cache.TryPeekRow(key, out var row, out _) && row.Timestamp == value.Timestamp)
+            NoteDeleteUnder(key, value.Timestamp);
+    }
+
     /// <summary>Whether the CRDT row of <paramref name="key"/> lives on a delete that is newer than <paramref name="stamp"/>.</summary>
     private bool IsBelowDeleteUnder(string key, HybridLogicalClock stamp) =>
         _deletesUnderRows?.TryGetValue(key, out var delete) == true && stamp < delete;
