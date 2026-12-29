@@ -97,7 +97,7 @@ public partial class BPlusLeafGrainTests
         internal bool WritesLog { get; init; }
         internal bool ReportsOffsets { get; init; } = true;
         internal DeferredWorkWriter? Writer { get; private set; }
-        internal LatticeMergeMode? MergeMode { get; init; }
+        internal LatticeMergeMode? MergeMode { get; set; }
 
         /// <summary>
         /// The id of the leaf's cluster, which the log writes into its own records. A tree declares its kind of value only for

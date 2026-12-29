@@ -273,6 +273,34 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// The cluster has an id, but the tree declares no kind, so nobody gets it. A batch's delete or plain value counts there as in a cluster without an id.
+    /// </summary>
+    [Test]
+    public async Task A_batch_counts_in_a_tree_that_is_not_replicated_although_the_cluster_has_an_id(
+        [Values("a delete", "a plain value")] string with, [Values("a batch prepared before", "a write", "both")] string beside, [Values] bool hasId,
+        [Values("open", "opens from the log", "opens from a snapshot", "online snapshot")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true, ClusterId = hasId ? "east" : string.Empty };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, OldAmount);
+        var earlier = Guid.NewGuid();
+        if (beside != "a write")
+            await StageOnAsync(it.Leaf.Grain, earlier, 2, it.Key);
+        var replaces = await ReplaceAsync(it, with);
+        if (beside != "a write")
+            await it.CommitAsync(earlier);
+        if (beside != "a batch prepared before")
+            await it.WriteAsync(it.Key, BesideAmount);
+        await it.CommitAsync(replaces);
+        await it.PadAsync();
+
+        var want = (with == "a delete" ? 0 : PlainAmount) + (beside == "a batch prepared before" ? 0 : BesideAmount);
+        Assert.That(await it.ReadAsync(it.Key) ?? 0, Is.EqualTo(want), "at once");
+        if (how != "open")
+            Assert.That(await ReadAfterAsync(it, how, it.Key) ?? 0, Is.EqualTo(want), how);
+    }
+
+    /// <summary>
     /// The two batches of <see cref="Two_batches_on_a_counter_count_in_the_order_of_their_ends"/> in a cluster that replicates, and as the
     /// other cluster gets them (1 the change is prepared, 2 the value, ( the change ends, ) the value ends). The change gets a newer stamp
     /// there, so the value stays below it. It does the same in its own cluster, or the two would differ for good.
@@ -299,7 +327,7 @@ public partial class BPlusLeafGrainTests
         var want = there == "12)(" ? 5 : hadAmount ? 9 : 1;
         Assert.That((await own.ReadAsync(own.Key), await other.ReadAsync(other.Key)), Is.EqualTo(((int?)want, (int?)want)));
 
-        DeletedBatchLeaf New(string cluster) => new(mode, false, 1, 0) { Undeclared = true, ClusterId = cluster };
+        DeletedBatchLeaf New(string cluster) => new(mode, false, 1, 0) { ReplicatedIn = cluster };
 
         async Task PlayAsync(DeletedBatchLeaf it, string steps, bool isTheirs)
         {

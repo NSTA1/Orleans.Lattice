@@ -887,7 +887,7 @@ public partial class BPlusLeafGrainTests
         [Values("a delete", "a range delete", "a plain write")] string by, [Values] bool changeIsTheirs, [Values("a batch had ended", "a batch is open", "both", "a batch had ended, and a change follows")] string story, [Values] bool isLate, [Values(0, 1)] int readLast,
         [Values("open", "opens from the log", "opens from a snapshot that claims less", "opens from a snapshot", "is rebuilt", "online snapshot", "is folded")] string how)
     {
-        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true, ClusterId = "west" };
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { ReplicatedIn = "west" };
         await it.OpenAsync();
         var (ended, open, later) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
         var stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
@@ -939,7 +939,7 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task What_another_cluster_removes_is_read_as_before_from_an_older_log([Values] bool isDelete)
     {
-        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true, ClusterId = "west" };
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { ReplicatedIn = "west" };
         await it.OpenAsync();
         var batch = Guid.NewGuid();
         await StageOnAsync(it.Leaf.Grain, batch, 1, it.Key);
@@ -1041,7 +1041,8 @@ public partial class BPlusLeafGrainTests
         [Values] bool replicates, [Values("before the delete", "after the change")] string olderEnds, [Values] bool logsEnds, [Values(0, 1)] int readLast,
         [Values("opens from the log", "opens from a snapshot", "is rebuilt", "is in a snapshot of the shard")] string how)
     {
-        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true, ClusterId = replicates ? "east" : string.Empty };
+        var it = replicates ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { ReplicatedIn = "east" }
+            : new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
         await it.OpenAsync();
         LeafBaselineFreeze? frozen = null;
         if (how.EndsWith("shard"))

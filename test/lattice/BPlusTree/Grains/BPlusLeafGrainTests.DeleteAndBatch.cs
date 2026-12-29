@@ -33,6 +33,12 @@ public partial class BPlusLeafGrainTests
             init => Leaf = new() { WritesLog = true, MergeMode = Leaf.MergeMode, ClusterId = value };
         }
 
+        /// <summary>The tree is replicated and holds plain values, as one must that a batch may put a counter's changes into. The value is the cluster's id.</summary>
+        internal string ReplicatedIn
+        {
+            init => Leaf = new() { WritesLog = true, MergeMode = LatticeMergeMode.LwwRegister, ClusterId = value };
+        }
+
         /// <summary>How many unfinished records the leaf may keep in its row. Set after <see cref="Undeclared"/>.</summary>
         internal int Cap
         {

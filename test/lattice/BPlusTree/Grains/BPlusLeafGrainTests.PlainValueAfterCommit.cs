@@ -16,7 +16,7 @@ public partial class BPlusLeafGrainTests
     private static async Task<(DeletedBatchLeaf It, Guid Adds)> CounterWithADecidedChangeAsync(int readLast = 0, bool replicates = false, bool isDecided = true)
     {
         var it = replicates
-            ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true, ClusterId = "here" }
+            ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { ReplicatedIn = "here" }
             : new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
         await it.OpenAsync();
         await it.WriteAsync(it.Key, HeldBefore);

@@ -25,11 +25,23 @@ internal sealed class SnapshotLeafGrain(
     IOptionsMonitor<LatticeOptions> optionsMonitor,
     ILogger<SnapshotLeafGrain> logger,
     LatticeOptionsResolver? optionsResolver = null,
-    ILatticeOriginClusterIdResolver? originClusterIdResolver = null) : Grain, ISnapshotLeafGrain
+    ILatticeOriginClusterIdResolver? originClusterIdResolver = null,
+    ILatticeMergeModeResolver? mergeModeResolver = null) : Grain, ISnapshotLeafGrain
 {
     /// <summary>Tree this snapshot leaf belongs to (set on first <see cref="OpenAsync"/>).</summary>
     private string _treeId = string.Empty;
     private string MetricTreeId => optionsResolver?.GetMetricTreeId(_treeId) ?? _treeId;
+
+    private SnapshotProjectionFolder NewFolder(string treeId)
+    {
+        var origin = originClusterIdResolver?.Resolve(MetricTreeId);
+        return new(treeId, ResolveCrdtShapeRegistry(), ResolveEnvelopeCodec(), MetricTreeId, origin)
+        {
+            Shard = _shardIndex,
+            // As the leaf decides it: only a tree that declares its kind is replicated.
+            ReplicatesToOthers = !string.IsNullOrEmpty(origin) && mergeModeResolver?.Resolve(MetricTreeId) is not null,
+        };
+    }
 
     /// <summary>Virtual shard index this snapshot leaf materialises.</summary>
     private int _shardIndex = -1;
@@ -214,7 +226,7 @@ internal sealed class SnapshotLeafGrain(
         _baselineToken = baselineToken;
         if (optionsResolver is not null)
             await optionsResolver.ResolveMetricTreeIdAsync(treeId);
-        _folder = new SnapshotProjectionFolder(treeId, ResolveCrdtShapeRegistry(), ResolveEnvelopeCodec(), MetricTreeId, originClusterIdResolver?.Resolve(MetricTreeId)) { Shard = _shardIndex };
+        _folder = NewFolder(treeId);
 
         if (baselineToken != Guid.Empty)
         {
@@ -288,7 +300,7 @@ internal sealed class SnapshotLeafGrain(
         _capturedOffsetsByPartition = capturedHead;
         _baselineToken = baselineToken;
         _seedBaseline = baseline;
-        _folder = new SnapshotProjectionFolder(treeId, ResolveCrdtShapeRegistry(), ResolveEnvelopeCodec(), MetricTreeId, originClusterIdResolver?.Resolve(MetricTreeId)) { Shard = _shardIndex };
+        _folder = NewFolder(treeId);
 
         // Seed the rows verbatim. Donor-orphan ownership filtering is applied by
         // the read path against the cursor-supplied owned-slot set (set on the

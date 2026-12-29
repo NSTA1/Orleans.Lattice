@@ -43,7 +43,7 @@ public sealed class SnapshotLeafGrainReplayAndLifecycleTests
         public required LatticeOptions Options { get; init; }
     }
 
-    private static Harness CreateHarness(ILogger<SnapshotLeafGrain>? logger = null)
+    private static Harness CreateHarness(ILogger<SnapshotLeafGrain>? logger = null, string? clusterId = null, LatticeMergeMode? declared = null)
     {
         var context = Substitute.For<IGrainContext>();
         context.GrainId.Returns(GrainId.Create("snapshot-leaf", $"{TreeId}/{ShardIndex}"));
@@ -63,11 +63,17 @@ public sealed class SnapshotLeafGrainReplayAndLifecycleTests
         optionsMonitor.CurrentValue.Returns(options);
         optionsMonitor.Get(Arg.Any<string>()).Returns(options);
 
+        var origin = Substitute.For<ILatticeOriginClusterIdResolver>();
+        origin.Resolve(TreeId).Returns(clusterId ?? string.Empty);
+        var modes = Substitute.For<ILatticeMergeModeResolver>();
+        modes.Resolve(TreeId).Returns(declared);
+
         return new Harness
         {
             Grain = AttachContext(
                 new SnapshotLeafGrain(
-                    context, grainFactory, optionsMonitor, logger ?? NullLogger<SnapshotLeafGrain>.Instance),
+                    context, grainFactory, optionsMonitor, logger ?? NullLogger<SnapshotLeafGrain>.Instance,
+                    originClusterIdResolver: origin, mergeModeResolver: modes),
                 context),
             GrainFactory = grainFactory,
             Storage = storage,
@@ -190,6 +196,44 @@ public sealed class SnapshotLeafGrainReplayAndLifecycleTests
 
         Assert.That(await harness.Grain.GetKeysAsync(), Is.EqualTo(new[] { "k" }),
             "The deferred terminal must run after the prepare, so the saga's write becomes visible.");
+    }
+
+    /// <summary>
+    /// A batch changes a counter and a later one writes it plain. The change ends first, and the leaf logs the row that it leaves under a new stamp, as it does
+    /// once the key has moved. In a replicated tree the value stays below that row, as on the leaf. A cluster's id alone does not make a tree replicated.
+    /// </summary>
+    [TestCase(null, null, 4)]
+    [TestCase("east", null, 4)]
+    [TestCase("east", LatticeMergeMode.LwwRegister, 1)]
+    public async Task A_legacy_replay_keeps_a_batchs_value_below_an_older_change_only_in_a_replicated_tree(string? clusterId, LatticeMergeMode? declared, int want)
+    {
+        var harness = CreateHarness(clusterId: clusterId, declared: declared);
+        var (change, value) = (Guid.NewGuid(), Guid.NewGuid());
+        var shape = CrdtShape.ForGCounter();
+        byte[] Delta(int by) => shape.SerializeDelta!(new GCounterDelta { Increments = new Dictionary<string, long> { [$"r{by}"] = by } });
+        byte[] State(int by)
+        {
+            var state = shape.CreateEmpty();
+            shape.MergeDelta(state, shape.DeserializeDelta(Delta(by)));
+            return shape.SerializeState(state);
+        }
+
+        LatticeMutation End(Guid batch) => new() { TreeId = TreeId, Kind = MutationKind.TxCommit, TransactionId = batch, ShardIndex = ShardIndex };
+        harness.Replay
+            .ReadSliceAsync(-1L, 4L, Arg.Any<int>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<IReadOnlyList<CommitLogSliceEntry>>(
+            [
+                Slice(0, Set("k", State(1), 10) with { TransactionId = change, IsPrepared = true, PrepareStampOriginal = true, Delta = Delta(1), StagedAs = LatticeMergeMode.GCounter, KnowsDeletes = true }),
+                Slice(1, Set("k", State(4), 20) with { TransactionId = value, IsPrepared = true, PrepareStampOriginal = true }),
+                Slice(2, Set("k", State(1), 30) with { TransactionId = change, IsBackstop = true, JoinedAs = LatticeMergeMode.GCounter, Mode = LatticeMergeMode.GCounter, KnowsDeletes = true }),
+                Slice(3, End(change)),
+                Slice(4, End(value)),
+            ]));
+
+        await harness.Grain.OpenAsync(TreeId, ShardIndex, Offsets, null, 0, Guid.Empty, CancellationToken.None);
+
+        var entries = await harness.Grain.GetEntriesAsync();
+        Assert.That(((GCounter)shape.DeserializeState(entries.Single().Value)).Value, Is.EqualTo(want));
     }
 
     [Test]

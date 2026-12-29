@@ -92,7 +92,7 @@ public partial class BPlusLeafGrainTests
 
     private static DeletedBatchLeaf LeafWith(string part) => part switch
     {
-        "the cluster has an id" => new(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true, ClusterId = "east" },
+        "the tree is replicated" => new(LatticeMergeMode.GCounter, false, 1, 0) { ReplicatedIn = "east" },
         "the tree declares its kind" => new(LatticeMergeMode.GCounter, false, 1, 0),
         _ => new(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true },
     };
@@ -104,7 +104,7 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task A_conditional_write_beside_decided_batches_builds_on_what_their_ends_leave(
         [Values("a delete", "a plain value")] string with, [Values] bool changeHasEnded,
-        [Values("one cluster", "the cluster has an id", "the tree declares its kind")] string part, [Values("nothing", "the delete's or value's", "both")] string endsBetween)
+        [Values("one cluster", "the tree is replicated", "the tree declares its kind")] string part, [Values("nothing", "the delete's or value's", "both")] string endsBetween)
     {
         var it = LeafWith(part);
         await it.OpenAsync();
@@ -139,7 +139,7 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>The same for a write that is made only if the key is absent.</summary>
     [Test]
-    public async Task A_write_if_absent_beside_a_decided_delete_finds_what_the_ends_leave([Values] bool isChanged, [Values("one cluster", "the cluster has an id", "the tree declares its kind")] string part)
+    public async Task A_write_if_absent_beside_a_decided_delete_finds_what_the_ends_leave([Values] bool isChanged, [Values("one cluster", "the tree is replicated", "the tree declares its kind")] string part)
     {
         var it = LeafWith(part);
         await it.OpenAsync();
@@ -308,7 +308,7 @@ public partial class BPlusLeafGrainTests
     {
         if (isReplicated && (with != "a delete" || beside != "a batch prepared before"))
             Assert.Ignore("Each cluster would decide this for itself (issue #7192).");
-        var it = isReplicated ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true, ClusterId = "east" }
+        var it = isReplicated ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { ReplicatedIn = "east" }
             : new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
         await it.OpenAsync();
         await it.WriteAsync(it.Key, OldAmount);
@@ -654,7 +654,7 @@ public partial class BPlusLeafGrainTests
     }
 
     private static readonly string[] PartsOfAnotherCluster =
-        ["the cluster has an id", "the tree declares its kind", "the older amount is theirs", "the batch is theirs", "the change is theirs", "the batch's change is theirs", "all is theirs"];
+        ["the tree is replicated", "the tree declares its kind", "the older amount is theirs", "the batch is theirs", "the change is theirs", "the batch's change is theirs", "all is theirs"];
 
     /// <summary>
     /// Another cluster may have a part in it. The row is left alone, as each cluster would decide for itself and they could differ for good.
@@ -667,7 +667,7 @@ public partial class BPlusLeafGrainTests
     {
         var it = part switch
         {
-            "the cluster has an id" => new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true, ClusterId = "east" },
+            "the tree is replicated" => new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { ReplicatedIn = "east" },
             "the tree declares its kind" => new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0),
             _ => new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true },
         };
@@ -700,7 +700,7 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
-    /// The cluster gets an id after the batch, or loses it, while the batch is open or after it has ended. An opening finds what the running
+    /// The tree is enrolled for replication after the batch, or taken out of it, while the batch is open or after it has ended. An opening finds what the running
     /// leaf had.
     /// </summary>
     [Test]
@@ -708,7 +708,7 @@ public partial class BPlusLeafGrainTests
         [Values("a delete", "a plain value")] string with, [Values] bool begins, [Values] bool isBatchOpen, [Values] bool changedAgain, [Values] bool fromSnapshot)
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
-        it.Leaf.ClusterId = begins ? string.Empty : "east";
+        (it.Leaf.ClusterId, it.Leaf.MergeMode) = begins ? (string.Empty, (LatticeMergeMode?)null) : ("east", LatticeMergeMode.LwwRegister);
         it.Leaf.Clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
         await it.OpenAsync();
         await it.WriteAsync(it.Key, OldAmount);
@@ -733,7 +733,7 @@ public partial class BPlusLeafGrainTests
             if (fromSnapshot)
                 await StoreSnapshotAfterItsWaitAsync(it);
             it.Leaf.Crash();
-            it.Leaf.ClusterId = begins ? "east" : string.Empty;
+            (it.Leaf.ClusterId, it.Leaf.MergeMode) = begins ? ("east", LatticeMergeMode.LwwRegister) : (string.Empty, (LatticeMergeMode?)null);
             await it.Leaf.ActivateAsync();
         }
     }
@@ -889,7 +889,7 @@ public partial class BPlusLeafGrainTests
         [Values] bool hasLanded, [Values] bool inOneCall, [Values] bool hadAmount, [Values("nothing", "a write", "is prepared again", "is prepared again beside the first")] string after,
         [Values] bool isReplicated, [Values("open", "opens from the log", "opens from a snapshot", "is rebuilt")] string how)
     {
-        var it = isReplicated ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true, ClusterId = "east" }
+        var it = isReplicated ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { ReplicatedIn = "east" }
             : new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
         await it.OpenAsync();
         if (hadAmount)

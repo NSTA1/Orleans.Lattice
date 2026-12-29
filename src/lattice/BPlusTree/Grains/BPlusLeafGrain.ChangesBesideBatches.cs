@@ -61,11 +61,8 @@ internal sealed partial class BPlusLeafGrain
 
     private Dictionary<(Guid Batch, string Key), ChangesBeside>? _changesBeside;
 
-    /// <summary>
-    /// Whether another cluster may have a part in this tree. Every tree of a silo that has a cluster id counts: that a tree declares
-    /// no kind can also mean that its clusters disagree about it, or that the silo has not read the settings yet.
-    /// </summary>
-    private bool MayBeReplicated => ReplicatesToOthers || DeclaredMergeMode() is not null;
+    /// <summary>Whether another cluster may have a part in this tree. Only one that declares its kind is replicated (<see cref="ReplicatesToOthers"/>).</summary>
+    private bool MayBeReplicated => DeclaredMergeMode() is not null;
 
     /// <summary>
     /// Call before a CRDT change stamped <paramref name="at"/>, a batch's with the stamp of its prepare, is added to the row, and

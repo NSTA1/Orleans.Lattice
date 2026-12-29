@@ -154,7 +154,8 @@ There are rare exceptions. What was there before the batch then stays, or the ba
 value is lost. Delete the key or write the value once more if you see that:
 
 - The key moves to another leaf meanwhile. The result is right again when that leaf opens
-  the next time, unless the key moves once more or the leaf stores a snapshot before that.
+  the next time, unless the key moves once more, the leaf stores a snapshot before that, or
+  what was there came from a batch that was open when this one was prepared.
 - More than 64 changes come in between.
 - The batch's prepare has to be repeated, and the change comes while the repeated one is
   being written.
@@ -166,8 +167,9 @@ value is lost. Delete the key or write the value once more if you see that:
   the first of them ends and after the second is prepared. If the leaf stops after one of
   the two has ended, and opens before the other does, that other one has no effect.
 
-**In a cluster that replicates this does not hold,** that is, in one with a
-`LatticeReplicationOptions.ClusterId`, in any of its trees. Each cluster would have to
+**In a replicated tree this does not hold,** that is, in one that is listed in
+`LatticeReplicationOptions.ReplicatedTrees` or enabled in the
+[runtime configuration](../lattice.replication/runtime-config.md). Each cluster would have to
 decide for itself, and the clusters could then hold different values for good. So if a
 counter, set or map is changed there while a batch deletes it or writes it as a plain value:
 
@@ -177,6 +179,11 @@ counter, set or map is changed there while a batch deletes it or writes it as a 
 - If the leaf hears of the commit twice, for example after a lost answer, it can add such a
   lost value after all. It does so only if the value had nothing to replace. Otherwise the
   value stays lost, because the old amount would count with it.
+
+A tree that is enabled in the runtime configuration only counts as not replicated from the
+start of a silo until the silo has read that configuration, and while its clusters disagree
+about its merge mode. A batch that ends in that time can leave the clusters with different
+values for good.
 
 In a tree that declares its merge mode, a plain value of a batch is also added to what the
 key held if the key moves to another leaf while the batch is open, even if nobody else

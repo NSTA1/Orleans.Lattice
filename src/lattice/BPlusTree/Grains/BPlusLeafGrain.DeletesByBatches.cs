@@ -103,8 +103,8 @@ internal sealed partial class BPlusLeafGrain
     private Dictionary<Guid, HashSet<string>>? _changesAheadOfTheirEnd;
 
     /// <summary>
-    /// Whether a prepare may replace such a change at all. Decided without an allocation: nearly none does. Never where the cluster
-    /// replicates (<see cref="ReplicatesToOthers"/>).
+    /// Whether a prepare may replace such a change at all. Decided without an allocation: nearly none does. Never where the tree
+    /// is replicated (<see cref="ReplicatesToOthers"/>).
     /// </summary>
     private bool MayReplaceDecidedChange => (_pendingTxDeltas is { Count: > 0 } || _changesAheadOfTheirEnd is { Count: > 0 }) && !ReplicatesToOthers;
 
@@ -325,11 +325,16 @@ internal sealed partial class BPlusLeafGrain
         HoldsOnlyWhatIsBelow(key, prepared.Timestamp) && (prepared.IsTombstone || (!ReplicatesToOthers && !IsBelowDeleteInRow(key, prepared.Timestamp)));
 
     /// <summary>
-    /// Whether the cluster replicates; its id says so for every tree. A batch's plain value does not go above a newer row then. The other clusters
+    /// Whether the tree is replicated: the cluster has an id, and the tree declares a kind. A tree that declares none is shipped to nobody, as the
+    /// sender asks the same resolver. A batch's plain value does not go above a newer row in a replicated tree. The other clusters
     /// get the batch's value and the older change with other stamps, in most orders the value stays below there, and the clusters would
     /// hold different values for good.
     /// </summary>
-    private bool ReplicatesToOthers => LocalOrigin is { Length: > 0 };
+    /// <remarks>
+    /// A tree that was enrolled at run time declares none until a silo that starts has read the settings, or while its clusters disagree about the
+    /// kind. What the leaf decides then can make the clusters differ, as in v10.6.0 whenever a leaf opened.
+    /// </remarks>
+    private bool ReplicatesToOthers => LocalOrigin is { Length: > 0 } && DeclaredMergeMode() is not null;
 
     /// <summary>Whether the row is a delete that is not older than <paramref name="stamp"/>, or stands on one.</summary>
     private bool IsBelowDeleteInRow(string key, HybridLogicalClock stamp) =>

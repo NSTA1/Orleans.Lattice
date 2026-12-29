@@ -287,8 +287,8 @@ internal sealed class SnapshotProjectionFolder(
         HoldsOnlyWhatIsBelow(key, prepared.Timestamp)
         && (prepared.IsTombstone || (!ReplicatesToOthers && _stampedHere.Contains((txId, key)) && !IsBelowDeleteInRow(key, prepared.Timestamp)));
 
-    /// <summary>As on the live leaf.</summary>
-    private bool ReplicatesToOthers => !string.IsNullOrEmpty(_localOrigin);
+    /// <summary>As on the live leaf, whether the tree is replicated. The caller says it, as only it can ask for the kind that the tree declares.</summary>
+    internal bool ReplicatesToOthers { get; init; }
 
     private bool IsBelowDeleteInRow(string key, HybridLogicalClock stamp) =>
         (_deletesUnderRows.TryGetValue(key, out var under) && under >= stamp)
