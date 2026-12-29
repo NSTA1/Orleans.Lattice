@@ -507,10 +507,6 @@ internal sealed partial class BPlusLeafGrain
             SetPrepareStampOriginal(transactionId, key, stampOriginal);
         }
 
-        // What another batch writes or deletes from now on replaces the values that are open.
-        if (delta is null)
-            NoteOlderMayBeUnderValues(key);
-
         // The leaf clock dominates every prepared stamp it holds (issue #4530):
         // a range delete stamps itself past the leaf clocks it covers, and must
         // sort above every prepare of a saga decided before it was issued. Every
@@ -753,7 +749,13 @@ internal sealed partial class BPlusLeafGrain
 
         var fromOtherShards = TakePreparesOfOtherShards(transactionId, bucket);
         foreach (var (key, prepared) in bucket)
-            NoteOlderMayBeUnderValues(key, prepared.Timestamp, prepared.OriginClusterId);
+        {
+            // What the batch wrote or deleted replaces the values of the batches that are open. An aborted one replaces nothing.
+            if (deltaBucket?.ContainsKey(key) == true)
+                NoteOlderMayBeUnderValues(key, prepared.Timestamp, prepared.OriginClusterId);
+            else
+                NoteOlderMayBeUnderValues(key);
+        }
 
         // Branch on the persisted OriginClusterId signal. See the
         // method's XML doc for the full rationale and the replay

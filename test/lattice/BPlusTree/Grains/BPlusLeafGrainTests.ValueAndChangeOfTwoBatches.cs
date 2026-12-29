@@ -164,6 +164,54 @@ public partial class BPlusLeafGrainTests
         Assert.That(wrong, Is.Empty, string.Join('\n', wrong));
     });
 
+    /// <summary>
+    /// A third batch prepares a plain value or a delete for the key while the value is open. If it is aborted it has replaced nothing, and a second end
+    /// adds the value that a change kept out, as in v10.6.0. If it is confirmed the value stays replaced, whichever of the two ends first.
+    /// </summary>
+    [Test]
+    public Task A_second_end_adds_a_kept_out_value_beside_a_later_batch_only_if_that_one_is_aborted(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool deletes, [Values] bool committed) => OneTurnAtATimeAsync(async () =>
+    {
+        List<string> wrong = [];
+        foreach (var opens in new[] { false, true })
+        foreach (var thirdEnds in new[] { "first", "between", "last" })
+        {
+            var (shard, x, change, value) = await StageBesideAsync(mode, "nothing");
+            var third = new StoryBatch(8);
+            third.Values[x] = deletes ? [] : await PlainAsync(mode, 8);
+            if (deletes)
+                third.Deletes.Add(x);
+            Assert.That(await shard.PrepareAsync(third), Is.True);
+            if (thirdEnds == "first")
+                await EndThirdAsync();
+            await EndAllAsync(shard, change);
+            // Newer than all three, so that the row keeps every value out.
+            await shard.Root.ApplyCrdtDeltaAsync(x, mode, ChangeBy(mode, 1));
+            if (thirdEnds == "between")
+                await EndThirdAsync();
+            await EndAllAsync(shard, value);
+            if (thirdEnds == "last")
+                await EndThirdAsync();
+            if (opens)
+                await OpenAllLeavesAsync(shard);
+            var before = await ReadAmountAsync(shard, x, mode);
+            await shard.EndAsync(value, logs: false);
+            var after = await ReadAmountAsync(shard, x, mode);
+            // While the third batch is open when the value ends, nobody can tell whether it will replace the value. The value stays lost then.
+            var right = committed || thirdEnds == "last" ? before : before + 4;
+            if (after != right || (!committed && before != 3))
+                wrong.Add($"third ends {thirdEnds}, opens {opens}: {before}, then {after} and not {right}");
+
+            async Task EndThirdAsync()
+            {
+                await shard.DecideAsync(third, committed);
+                await shard.EndAsync(third, logs: true);
+            }
+        }
+
+        Assert.That(wrong, Is.Empty, string.Join('\n', wrong));
+    });
+
     /// <summary>A change of 2 and a plain value 4 of two batches, open at once on a key that held <paramref name="before"/>.</summary>
     private static async Task<(StoryShard Shard, string Key, StoryBatch Change, StoryBatch Value)> StageBesideAsync(LatticeMergeMode mode, string before)
     {

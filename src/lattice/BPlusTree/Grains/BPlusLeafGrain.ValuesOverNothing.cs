@@ -122,12 +122,24 @@ internal sealed partial class BPlusLeafGrain
     private bool KeepOutWithoutNote(Guid batch, string key, in LwwValue<byte[]> value)
     {
         if (_valuesOverNothing?.ContainsKey((batch, key)) != true || value.IsTombstone || !Cache.TryPeekRow(key, out var row, out _)
-            || row.Timestamp <= value.Timestamp || HasReplacedSince(key, value.Timestamp))
+            || row.Timestamp <= value.Timestamp || HasReplacedSince(key, value.Timestamp) || MayBeReplacedByOpenBatch(key, value.Timestamp))
             return false;
         if (_valuesKeptOut is { Count: >= MaxValuesKeptOut } full)
             full.Clear();
         (_valuesKeptOut ??= [])[(batch, key)] = value.Timestamp;
         return true;
+    }
+
+    /// <summary>Whether a batch that is still open writes a plain value or a delete that is newer than <paramref name="stamp"/>. It would replace the value.</summary>
+    private bool MayBeReplacedByOpenBatch(string key, HybridLogicalClock stamp)
+    {
+        foreach (var batch in _batchesByKey.Of(key) ?? [])
+        {
+            if (!IsCrdtChange(batch, key) && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true && prepared.Timestamp > stamp)
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>Whether a delete or a plain value that is newer than <paramref name="stamp"/> has emptied the key, or lies under its row.</summary>
