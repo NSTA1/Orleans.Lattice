@@ -5630,6 +5630,8 @@ internal sealed partial class BPlusLeafGrain(
         var appliedAny = false;
         Dictionary<string, LwwValue<byte[]>>? stranded = null;
         Dictionary<string, LatticeMergeMode>? joinedModes = null;
+        // Copied deletes and plain values that find a batch's change open: its end waits for them, as for a delete of this leaf's own.
+        List<DeleteBeingLogged>? overOpenChanges = null;
         // What each accepted row was joined with, or found: the stamp the row had then.
         List<(HybridLogicalClock Found, HybridLogicalClock? Delete)>? joinedWith = null;
 
@@ -5796,6 +5798,9 @@ internal sealed partial class BPlusLeafGrain(
                 (joinedWith ??= new(entries.Count)).Add((Cache.TryPeekRow(key, out var found, out _) ? found.Timestamp : HybridLogicalClock.Zero, buildsOnDelete));
             }
 
+            if (joinCrdt && (toStore.IsTombstone || buildsOnDelete == toStore.Timestamp) && HasOpenChangeOf(key))
+                (overOpenChanges ??= []).Add(NoteDeleteBeingLogged(key, endExclusive: null));
+
             if (walEntries is not null && !isRangeDelete)
             {
                 walEntries[walCount++] = new WalRecord
@@ -5819,8 +5824,8 @@ internal sealed partial class BPlusLeafGrain(
                     BuildsOnDelete = buildsOnDelete,
                     KnowsDeletes = isTold,
                     // A batch's change is in the counter that a copied delete removes, or another cluster's delete or plain write. An opening
-                    // reads the batch's end after it.
-                    DeleteScope = (joinCrdt ? toStore.IsTombstone : !string.IsNullOrEmpty(toStore.OriginClusterId))
+                    // reads the batch's end after it. So it is with a copied plain value that names its own stamp: it replaced the counter.
+                    DeleteScope = (joinCrdt ? toStore.IsTombstone || (joinedAs is LatticeMergeMode.LwwRegister && buildsOnDelete == toStore.Timestamp) : !string.IsNullOrEmpty(toStore.OriginClusterId))
                         && under is { IsTombstone: false } && under.Timestamp != default && IsCrdtRow(key)
                         ? ScopeOfDelete(key, toStore.Timestamp) : null,
                 };
@@ -5887,6 +5892,9 @@ internal sealed partial class BPlusLeafGrain(
                 walEntries!.AsSpan(0, walCount).Clear();
                 ArrayPool<WalRecord>.Shared.Return(walEntries!);
             }
+
+            // The rows are stored below with no await between.
+            overOpenChanges?.ForEach(static copy => copy.Dispose());
         }
 
         // step 2 (apply) - per-key LWW merge into the projection. On
