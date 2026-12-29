@@ -2288,7 +2288,8 @@ internal sealed partial class BPlusLeafGrain
                 {
                     if (!moved.Contains(key))
                         continue;
-                    var stamp = IsMarkedLwwPrepare(txid, key, deltaBucket)
+                    // Also what is applied at its own stamp unmarked: if it loses to the row, no value of it ever comes, and only the stamp says so.
+                    var stamp = IsMarkedLwwPrepare(txid, key, deltaBucket) || IsPrepareAtItsOwnStamp(txid, key, prepared, deltaBucket)
                         ? prepared.Timestamp
                         : (HybridLogicalClock?)null;
                     AddSagaKeyMarker(ref bySaga, txid, key, stamp);
