@@ -133,6 +133,37 @@ public partial class LatticeGrainTests
         });
     }
 
+    /// <summary>
+    /// The leaf counts on it: in a tree that is declared to hold plain values only a batch can change a counter, so every such
+    /// change has the same stamp in all clusters.
+    /// </summary>
+    [Test]
+    public void A_change_outside_a_batch_is_refused_in_a_tree_of_plain_values_whichever_way_it_comes(
+        [Values("increment", "increment with a lifetime", "merge", "raw", "raw with a lifetime", "several at once")] string way,
+        [Values] bool hasIdempotencyKey)
+    {
+        var (grain, factory) = CreateGrain(mergeModeResolver: ResolverFor(LatticeMergeMode.LwwRegister));
+        var shardRoot = SetupShardRoot(factory);
+        shardRoot.GetAsync("k").Returns(Task.FromResult<byte[]?>(null));
+        ILattice tree = grain;
+        var counter = new GCounter();
+        counter.Increment("r", 2);
+        var change = CrdtShape.ForGCounter().SerializeDelta!(new GCounterDelta { Increments = new Dictionary<string, long> { ["r"] = 2 } });
+        using var key = hasIdempotencyKey ? LatticeIdempotencyContext.NewScope() : null;
+
+        Assert.ThrowsAsync<LatticeReplicationModeMismatchException>(() => way switch
+        {
+            "increment" => tree.GCounter("k").IncrementAsync("r", 2),
+            "increment with a lifetime" => tree.GCounter("k").IncrementAsync("r", 2, TimeSpan.FromHours(1)),
+            "merge" => tree.GCounter("k").MergeAsync(counter),
+            "raw" => tree.ApplyCrdtDeltaAsync("k", LatticeMergeMode.GCounter, change),
+            "raw with a lifetime" => tree.ApplyCrdtDeltaAsync("k", LatticeMergeMode.GCounter, change, TimeSpan.FromHours(1)),
+            _ => tree.ApplyCrdtDeltaManyAsync([new("k", change), new("l", change)], LatticeMergeMode.GCounter),
+        });
+
+        Assert.That(shardRoot.ReceivedCalls().Select(call => call.GetMethodInfo().Name), Has.None.Contains("Crdt").And.None.Contains("Set"));
+    }
+
     // --- Pass-through: matching or absent declaration is unaffected ---
 
     [Test]
