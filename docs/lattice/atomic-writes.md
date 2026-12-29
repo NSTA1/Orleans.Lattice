@@ -181,6 +181,14 @@ value that the batch wrote is missing, although the batch was confirmed. Repeat 
 call only after the batch has ended: that also puts a deleted key right. A missing plain
 value has to be written again.
 
+Two more limits concern a leaf that opens again. If a silo stops between the commit of a
+batch that adds to a counter and the record that follows that commit, a range delete of
+the counter made at the same time can remove the batch's change too, or bring the deleted
+amount back. That also needs more than 64 other batches on the leaf before the delete is
+in the log. And a leaf remembers at most 20,000 changes of ended batches that it could
+meet once more in its log. If it settles more than that while it cannot move its position
+in the log, a change that was deleted since can come back when the leaf opens.
+
 The other way round, if a batch changes a counter, set or map and the key moves to
 another leaf before the commit, and is written as a plain value there, reads and
 conditional writes show that value until the end of the batch arrives, normally a
