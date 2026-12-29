@@ -2605,6 +2605,13 @@ internal sealed partial class BPlusLeafGrain
 
 
     /// <summary>
+    /// Whether the leaf knows the batch as one that was open on <paramref name="key"/> when the key came here. If it does not, and has no prepare of it,
+    /// the batch was decided before what was deleted or written there since: that removed the change, and its end, which comes late, adds nothing.
+    /// </summary>
+    private bool IsToldOpen(Guid batch, string key) =>
+        _preparesOpenElsewhere?.ContainsKey((batch, key)) == true || (TryGetShadowedSagas(key, out var open) && open.Contains(batch));
+
+    /// <summary>
     /// Whether a terminal need not bring <paramref name="key"/>'s outcome to this leaf: its own
     /// prepare does, an earlier delivery did, or the row was written after the terminal landed.
     /// </summary>
@@ -3125,6 +3132,8 @@ internal sealed partial class BPlusLeafGrain
                     // The change is added to a plain value that a later batch wrote, and its record names the value as any other change does.
                     NotePlainValueUnder(kvp.Key, joinedWith);
                     buildsOnDelete = DeleteUnder(kvp.Key, joinedWith, keyStamp);
+                    if (preparedAt is { } staged && staged < buildsOnDelete && string.IsNullOrEmpty(origin) && !IsToldOpen(transactionId, kvp.Key))
+                        continue;
                     // Neither the change nor a join can overwrite a later write, so no original stamp
                     // applies; it is stored at the fresh stamp, which strictly
                     // dominates the row it already contains (StoreEntry is LWW).
