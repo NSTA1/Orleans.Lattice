@@ -38,6 +38,25 @@ public partial class BPlusLeafGrainTests
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected));
     }
 
+    /// <summary>A leaf that divided hands the end on for a batch that was open there. That counts, also if this leaf lacks the name, as after a division by v10.6.0.</summary>
+    [Test]
+    public async Task An_end_that_a_leaf_of_this_shard_hands_on_counts(
+        [Values] bool isDeleted, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var at = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        var batch = Guid.NewGuid();
+        var row = isDeleted ? LwwValue<byte[]>.Tombstone(Later(at, 1)) : LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 8), Later(at, 1));
+        await CopyFromOldShardAsync(it, row, isDeleted ? null : row.Timestamp);
+        await WalForwardChain.ForwardAsync(Guid.NewGuid(), Guid.NewGuid(), () => EndAsync(it, batch, (GCounterState(("b", 3)), GCounterDeltaBytes("b", 3)), stamp: at));
+
+        var expected = isDeleted ? 3 : 11;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        await it.PadAsync();
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected));
+    }
+
     /// <summary>
     /// A peer's batch changes a counter, a batch of this cluster replaces that by a plain value, and a plain write replaces the value. An opening reads the
     /// end of the first batch after the write, so the write says that the batch had ended, although the row was no counter any more.
