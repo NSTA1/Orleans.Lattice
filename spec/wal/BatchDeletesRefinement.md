@@ -131,6 +131,12 @@ found by a stress run of the whole cluster, since the first version of the modul
   Pinned by `BPlusLeafGrainTests.An_increase_stays_replaced_by_a_batchs_plain_value_although_its_end_has_to_wait` and
   `BPlusLeafGrainTests.A_plain_value_stays_over_an_older_change_whose_batch_has_another_key_with_later_changes`.
   Production symbols: `BPlusLeafGrain.CancelWaitingChangesBelowValuesOf`.
+- **Three batches on one key.** `End(b)` may put a value above a row that an older change has given a newer stamp. The value then has a newer stamp than
+  the prepare of a third batch that came after it and is still open. The leaf notes that the row lies below that prepare, with the stamp of the value's
+  own, when it stores the row and when it reads it from the log. A new leaf that has staged none of the three needs the note most: the one that
+  staged them keeps a list as well. The model has two batches.
+  Pinned by `BPlusLeafGrainTests.A_plain_value_that_moves_replaces_what_the_new_leaf_reads`.
+  Production symbols: `BPlusLeafGrain.LaterOpenAbove`, `BPlusLeafGrain.LaterOpenAboveLogged`, `SnapshotProjectionFolder.LaterOpenAbove`.
 - **Batches over several shards.** Each shard logs an end, in a partition of its own, and a leaf reads them all. The model has one
   end for a batch. The leaf goes by its own shard's, which alone stands where the leaf heard of it (#7190). If that is not in the log
   any more, the time of another shard's end tells whether a plain value came after it. That is so only for a change that was prepared before the

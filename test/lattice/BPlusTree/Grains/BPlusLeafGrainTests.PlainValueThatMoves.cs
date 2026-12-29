@@ -12,8 +12,8 @@ public partial class BPlusLeafGrainTests
 {
     /// <summary>
     /// The key is x, and y another one that moves with it. a adds to x. P and Q write a plain value to x, R deletes it, A adds to it, all in a batch
-    /// that ends at once. C is A over two shards, of which only the other one has logged the end. b and v open such a change and such a value of x, B and V end them.
-    /// O opens a batch on y that stays open. o opens every leaf, s after the first has stored a snapshot, D divides the last leaf. In the end the whole log is
+    /// that ends at once. C is A over two shards, of which only the other one has logged the end. b opens such a change of x, v, w and u such a value, and x such a delete; B, V, W, U and X end them.
+    /// O opens a batch on y that stays open. o opens every leaf, s after the first has stored a snapshot, D divides the last leaf, and E so that x moves again. In the end the whole log is
     /// read as a backup reads it, also if the moved rows name nothing and if all is as v10.6.0 logs it.
     /// </summary>
     [Test]
@@ -22,10 +22,12 @@ public partial class BPlusLeafGrainTests
     {
         List<string> wrong = [];
         foreach (var story in new[] { "APOoQoDo", "APOoQoaDo", "APOoQoDao", "APOoQoDDo", "APOoRoDo", "APOoAoDo", "APOoQsDo", "APoQoDo", "APOQoDo", "aPOoQoDo", "AQD", "aQD", "aAQD", "AQDa", "AQaD",
-            "bBvVD", "bvVBD", "AbvVBD", "bvVDB", "CQD", "ACQD", "CQbDB" })
+            "bBvVD", "bvVBD", "AbvVBD", "bvVDB", "CQD", "ACQD", "CQbDB",
+            "bvwBVW", "bvwDBVW", "bvxDBVX", "bDvwBVW", "bDvxBVX", "bvDwBVW", "bvDxBVX", "bvwBVDW", "bvxBVDX", "bvwDBVWo", "bvxDBVXo", "bvwDBVoWo", "bvxDBoVXo", "bvwDoBVWo",
+            "bvwDBVEWo", "bvxDBVEXo", "bvwDEBVWoo", "bvwDBEVWo", "AbvwDBVWo", "bvwuDBVWUo", "bvwDVBWo" })
         {
             // Where a tree declares its kind, the open leaf adds a change whose end only the other shard has logged on top until it opens again.
-            if (isDeclared && story.Contains('C'))
+            if (isDeclared && story.IndexOfAny(['C', 'd', 'w', 'x']) >= 0)
                 continue;
             if (await TellAsync(story) is { } fault)
                 wrong.Add(fault);
@@ -66,10 +68,12 @@ public partial class BPlusLeafGrainTests
                         await shard.EndAsync(batch, logs: true);
                         want = step switch { 'R' => null, 'A' => (want ?? 0) + amount, _ => amount };
                         break;
-                    case 'C' or 'b' or 'v':
+                    case 'C' or 'b' or 'v' or 'w' or 'x' or 'u':
                         var later = open[step] = new StoryBatch(amount);
-                        later.Values[x] = await PlainAsync(mode, amount);
-                        if (step != 'v')
+                        later.Values[x] = step == 'x' ? [] : await PlainAsync(mode, amount);
+                        if (step == 'x')
+                            later.Deletes.Add(x);
+                        if (step is 'C' or 'b')
                             later.Changes[x] = (Change(amount), mode);
                         Assert.That(await shard.PrepareAsync(later), Is.True);
                         if (step != 'C')
@@ -82,15 +86,19 @@ public partial class BPlusLeafGrainTests
                         });
                         want = (want ?? 0) + amount;
                         break;
-                    case 'B' or 'V':
+                    case 'B' or 'V' or 'W' or 'X' or 'U':
                         var ends = open[char.ToLowerInvariant(step)];
                         await shard.DecideAsync(ends, committed: true);
                         await shard.EndAsync(ends, logs: true);
-                        want = step == 'V' ? Decode(ends.Values[x]) : (want ?? 0) + Decode(ends.Values[x]);
+                        want = step switch { 'X' => null, 'B' => (want ?? 0) + Decode(ends.Values[x]), _ => Decode(ends.Values[x]) };
                         break;
-                    case 'D':
+                    case 'd':
+                        await shard.Root.DeleteAsync(x);
+                        want = null;
+                        break;
+                    case 'D' or 'E':
                         for (var leaves = shard.Leaves.Count; shard.Leaves.Count == leaves; filler++)
-                            await FillAsync($"{(leaves == 1 ? 'a' : 'r')}{filler:D2}");
+                            await FillAsync($"{(leaves == 1 ? 'a' : step == 'E' ? 'n' : 'r')}{filler:D2}");
                         break;
                     default:
                         if (step == 's')
@@ -116,6 +124,9 @@ public partial class BPlusLeafGrainTests
 
             if (Backup() is var stored && stored != want)
                 return $"{story}: expected {want}, was {stored} in a backup";
+            // v10.6.0 leaves the row of a counter that a new leaf logs above a later value, too.
+            if (story.IndexOfAny(['w', 'x']) >= 0)
+                return null;
             foreach (var log in shard.Wal)
                 log.Rewrite(static one => one is { IsMigrated: true, IsPrepared: false } ? one with { KnowsDeletes = false, BuildsOnDelete = null, DeleteScope = null, JoinedAs = null } : one);
             if (Backup() is var unnamed && unnamed != want)

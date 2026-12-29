@@ -203,8 +203,33 @@ internal sealed partial class BPlusLeafGrain
             (_rowsRaisedByOpening ??= new(StringComparer.Ordinal))[key] = (batch, raised.Timestamp, scope);
         if (beside is not null)
             AddChangesAgain(key, beside, row);
+        if (beside is not { Changes.Count: > 0 })
+            NoteRowBelowOpenDelete(key, LaterOpenAbove(key, value.Timestamp));
         FollowRow(later, key, raised.Timestamp);
     }
+
+    /// <summary>
+    /// The note for a row that is a batch's plain value under a newer stamp than its prepare had, <paramref name="preparedAt"/>: a batch that was prepared
+    /// after that and is still open replaces it.
+    /// </summary>
+    private RowBelowOpenDelete? LaterOpenAbove(string key, HybridLogicalClock preparedAt)
+    {
+        HybridLogicalClock? oldest = null;
+        foreach (var open in OpenDeletesOf(key).Select(static open => open.Delete.Timestamp).Concat(OpenValuesOf(key).Select(static value => value.Timestamp)))
+        {
+            if (open > preparedAt && !(oldest <= open))
+                oldest = open;
+        }
+
+        return oldest is { } above ? new(above, preparedAt) : null;
+    }
+
+    /// <summary>The same for such a row that is read from the log, if the batch's prepare was read too.</summary>
+    private RowBelowOpenDelete? LaterOpenAboveLogged(in LatticeMutation logged) =>
+        logged is { IsRowLeftByCommit: true, IsTombstone: false, JoinedAs: null } && !ReplicatesToOthers && !IsCrdtChange(logged.TransactionId, logged.Key)
+        && _pendingTx?.GetValueOrDefault(logged.TransactionId)?.TryGetValue(logged.Key, out var prepared) == true && !prepared.IsTombstone && prepared.Timestamp < logged.Timestamp
+        && !(Cache.TryPeekRow(logged.Key, out var row, out _) && row.Timestamp > logged.Timestamp)
+            ? LaterOpenAbove(logged.Key, prepared.Timestamp) : null;
 
     /// <summary>Whether a batch is open here, or on the leaf that some of the keys came from.</summary>
     private bool KnowsOpenBatches => _pendingTx is { Count: > 0 } || _preparesOpenElsewhere is { Count: > 0 } || _shadowMarkerStamps is { Count: > 0 };

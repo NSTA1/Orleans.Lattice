@@ -279,6 +279,29 @@ internal sealed class SnapshotProjectionFolder(
             ? OpenDeleteAbove(logged.Key, change, _preparesOfOtherShards.Contains((logged.TransactionId, logged.Key)), NamedBy(logged.TransactionId, logged.Key))
             : null;
 
+    /// <summary>As on the live leaf: for a batch's plain value that was logged under a new stamp.</summary>
+    private RowBelowOpenDelete? LaterOpenAboveLogged(in LatticeMutation logged)
+    {
+        var (batch, key) = (logged.TransactionId, logged.Key);
+        if (logged is not { IsRowLeftByCommit: true, IsTombstone: false, JoinedAs: null } || ReplicatesToOthers || _pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(key) == true
+            || _pendingTx.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) != true || prepared.IsTombstone || prepared.Timestamp >= logged.Timestamp
+            || _entries[key].Timestamp > logged.Timestamp)
+            return null;
+        return LaterOpenAbove(key, prepared.Timestamp);
+    }
+
+    private RowBelowOpenDelete? LaterOpenAbove(string key, HybridLogicalClock preparedAt)
+    {
+        HybridLogicalClock? oldest = null;
+        foreach (var (txId, others) in _pendingTx)
+        {
+            if (others.TryGetValue(key, out var open) && open.Timestamp > preparedAt && (open.IsTombstone || IsMarkedPlainValue(txId, key)) && !(oldest <= open.Timestamp))
+                oldest = open.Timestamp;
+        }
+
+        return oldest is { } above ? new(above, preparedAt) : null;
+    }
+
     private bool HoldsOnlyWhatIsBelow(string key, HybridLogicalClock delete) =>
         _rowsBelowOpenDeletes.TryGetValue(key, out var below) && below.Delete <= delete;
 
@@ -428,6 +451,8 @@ internal sealed class SnapshotProjectionFolder(
                     else if (mutation is { IsTombstone: false, BuildsOnDelete: not null })
                         DropWhatWasDeletedUnder(mutation);
                     StorePlainValue(mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone));
+                    if (LaterOpenAboveLogged(mutation) is { } later)
+                        _rowsBelowOpenDeletes[mutation.Key] = later;
                 }
 
                 // The row has the change of this batch. Its end can stand behind another batch's value that replaces it.
@@ -934,6 +959,8 @@ internal sealed class SnapshotProjectionFolder(
             {
                 var isBelow = GoesAboveRow(txId, key, value) && _entries.TryGetValue(key, out var newer) && newer.Timestamp >= value.Timestamp;
                 StorePlainValue(key, isBelow ? value with { Timestamp = TreeShardConsolidationGrain.JustAbove(_entries[key].Timestamp) } : value);
+                if (isBelow && !value.IsTombstone && LaterOpenAbove(key, value.Timestamp) is { } later)
+                    _rowsBelowOpenDeletes[key] = later;
                 if (value.IsTombstone)
                     CancelChangesBeforeBatchDelete(key, value, isOtherShards);
             }
