@@ -66,6 +66,7 @@ public partial class BPlusLeafGrainTests
         private readonly Dictionary<GrainId, Task> _openings = [];
         private readonly Dictionary<string, ILeafCacheGrain> _caches = [];
         private readonly int _maxLeafKeys;
+        private readonly LatticeMergeMode? _declared;
         private ShardRootState _rootRow = new();
         private readonly IShardRootGrain _rootReference;
         private int _callsUntilCut = -1;
@@ -117,12 +118,15 @@ public partial class BPlusLeafGrainTests
         /// <summary>When set, leaves can arm timers, and divide beside a write or not as this says.</summary>
         internal bool? AsyncSplits { get; init; }
 
-        internal StoryShard(int maxLeafKeys)
+        /// <param name="maxLeafKeys">How many keys a leaf holds before it divides.</param>
+        /// <param name="declared">The kind of value the tree is declared to hold, if it is.</param>
+        internal StoryShard(int maxLeafKeys, LatticeMergeMode? declared = null)
         {
             _maxLeafKeys = maxLeafKeys;
+            _declared = declared;
             _rootReference = StoryReference.To<IShardRootGrain>(GrainId.Create("shard", $"{MaterialiserTreeId}/0"), (method, args) =>
                 IsRootSilent ? Failed(method.ReturnType) : method.Invoke(Root, BindingFlags.DoNotWrapExceptions, null, args, null));
-            Terminals = new(Wal, reportsOffsets: true);
+            Terminals = new(Wal, reportsOffsets: true, declared ?? LatticeMergeMode.LwwRegister);
             (Registry, _otherRegistry) = (NewRegistry(), NewRegistry());
 
             TxRegistryGrain NewRegistry()
@@ -317,6 +321,7 @@ public partial class BPlusLeafGrainTests
                 WritesLog = true,
                 DetectsTrim = true,
                 MaxLeafKeys = _maxLeafKeys,
+                MergeMode = _declared,
                 Cap = Cap,
                 PersistInterval = RowInterval(),
                 Connect = Connect,

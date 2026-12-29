@@ -46,7 +46,7 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// What the donor says of the keys from <paramref name="splitKey"/> on, with the batches it names as <paramref name="open"/>. Nothing if it may
     /// not know one that is open: it was born by a build that did not tell it, or was rebuilt over a gap in the log, or has a name
-    /// from its own birth that is not among these. Nor if it was born itself and a batch is open that writes or deletes a key.
+    /// from its own birth that is not among these. If it was born itself, it says nothing of a log partition in which an open batch writes or deletes a key.
     /// </summary>
     private long[]? SettledBefore(long[]? readFrom, string splitKey, BatchOpenElsewhere[]? open)
     {
@@ -54,17 +54,23 @@ internal sealed partial class BPlusLeafGrain
         if (readFrom is null || !knowsItsBirth || state.State.BirthReadPositionsRebuilt)
             return null;
 
-        // A value or delete that is still open needs the prepares before it: they tell which rows are older. One of them may have ended here, after
-        // both had moved, and then no name says so. An old change that is taken in again goes under the value or delete.
-        if (!string.IsNullOrEmpty(state.State.LowKeyInclusive) && open?.Any(static batch => batch.ChangedAt is null) == true)
-            return null;
-
         var named = Named(open).ToHashSet();
         if (Named(StillOpenSinceBirth().ToArray()).Any(own => string.CompareOrdinal(own.Key, splitKey) >= 0 && !named.Contains(own) && !IsTerminalWitnessed(own.Batch, own.Key)))
             return null;
 
         // What was settled before this leaf's own birth was so before the new leaf's too, also where this leaf has not read on yet.
-        return [.. readFrom.Select((read, partition) => Math.Max(read, _settledAtBirth?[partition] ?? -1))];
+        long[] settled = [.. readFrom.Select((read, partition) => Math.Max(read, _settledAtBirth?[partition] ?? -1))];
+
+        // A value or delete that is still open needs the prepares before it: they tell which rows are older. One of them may have ended here, after
+        // both had moved, and then no name says so. An old change that is taken in again goes under the value or delete. They are in one partition,
+        // and what this leaf says of the others stays right.
+        if (!string.IsNullOrEmpty(state.State.LowKeyInclusive))
+        {
+            foreach (var waiting in (open ?? []).Where(static batch => batch.ChangedAt is null))
+                settled[PartitionOfKey(waiting.Key, settled.Length)] = -1;
+        }
+
+        return settled;
     }
 
     /// <summary>

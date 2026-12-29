@@ -536,4 +536,68 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(leaf.Grain.PendingTransactionCount, Is.EqualTo(isPassedOver ? 0 : 1));
     }
+
+    /// <summary>
+    /// A leaf that a division made divides again before it has read its log, and a batch that writes or deletes another key is open. The next leaf
+    /// needs the prepares before that one, but only in the log partition of its key. In any other it knows what was settled, and passes over a change
+    /// that a value has replaced (issue #7131).
+    /// </summary>
+    [Test]
+    public Task A_batch_open_on_one_key_takes_nothing_from_what_the_next_leaf_knows_of_another(
+        [Values] bool isDelete, [Values] bool snapshotFirst, [Values("commits", "aborts", "stays open")] string later, [Values] bool isDeclared) => OneTurnAtATimeAsync(async () =>
+    {
+        var shard = new StoryShard(maxLeafKeys: 6, isDeclared ? LatticeMergeMode.GCounter : null) { RowInterval = static () => TimeSpan.FromHours(1), EndsBringChanges = false };
+        await shard.OpenRootAsync();
+        var (replaced, waiting) = (KeyIn('p', 1 - EndsPartition), KeyIn('q', EndsPartition));
+        foreach (var other in new[] { "a10", "z20" })
+            await shard.Root.SetAsync(other, [1]);
+        await shard.Root.SetAsync(waiting, GCounterState(("old", 8)));
+        var open = new StoryBatch(9);
+        open.Values[waiting] = isDelete ? [] : GCounterState(("old", 12));
+        if (isDelete)
+            open.Deletes.Add(waiting);
+        Assert.That(await shard.PrepareAsync(open), Is.True);
+        var change = new StoryBatch(1);
+        change.Changes[replaced] = (GCounterDeltaBytes("change", 1), LatticeMergeMode.GCounter);
+        change.Values[replaced] = GCounterState(("change", 1));
+        await RunAsync(change);
+        var value = new StoryBatch(2);
+        value.Values[replaced] = GCounterState(("value", 2));
+        await RunAsync(value);
+
+        await DivideAsync("b0");
+        if (snapshotFirst)
+            await (await LeafAsync()).Grain.CaptureSnapshotAsync();
+        shard.Trim(EndsPartition);
+        await DivideAsync("o0");
+        for (var openings = 0; openings < 3; openings++)
+        {
+            var newest = await LeafAsync();
+            newest.Crash();
+            await shard.ReopenAsync(newest);
+            Assert.That(Held(await shard.Root.GetAsync(replaced), "known counter"), Is.EqualTo("2"), $"after opening {openings}");
+            if (openings > 0 || later == "stays open")
+                continue;
+            await shard.DecideAsync(open, committed: later == "commits");
+            await shard.EndAsync(open, logs: true);
+            Assert.That(Held(await shard.Root.GetAsync(waiting), "known counter"), Is.EqualTo(later == "aborts" ? "8" : isDelete ? null : "12"));
+        }
+
+        async Task RunAsync(StoryBatch batch)
+        {
+            Assert.That(await shard.PrepareAsync(batch), Is.True);
+            await shard.DecideAsync(batch, committed: true);
+            await shard.EndAsync(batch, logs: true);
+        }
+
+        async Task<DeferredWorkLeaf> LeafAsync() => shard.LeafOf((await shard.Root.GetLeafIdForKeyAsync(replaced))!.Value);
+
+        async Task DivideAsync(string below)
+        {
+            var from = await LeafAsync();
+            for (var i = 0; i < 9 && await LeafAsync() == from; i++)
+                await shard.Root.SetAsync($"{below}{i}", [1]);
+            Assert.That(await LeafAsync(), Is.Not.SameAs(from), "precondition: the key moved");
+        }
+    });
 }

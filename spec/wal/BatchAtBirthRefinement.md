@@ -113,11 +113,13 @@ are open when it is taken, as its rows have what the others did (`BPlusLeafGrain
   refuse. Nor does it learn what was settled, and it can take in an old change again (#7193).
   Production symbols: `BPlusLeafGrain.CompleteSplitAsync`.
 - **What the donor can vouch for.** It says up to where all but the named batches were settled only if it was told that at its own
-  birth, or is the first leaf of its shard, and was not rebuilt over a gap in the log. Nor does it say so if it was born by a
-  division itself and passes on a key that an open batch writes or deletes: a batch before that one may have ended here since, and the
-  next leaf needs its prepare to tell which rows are older. An old change can then be taken in again, and stays if the open
-  batch aborts. The model's birth always says it.
-  Pinned by `BPlusLeafGrainTests.A_leaf_that_a_second_division_makes_reads_what_an_open_batch_needs`.
+  birth, or is the first leaf of its shard, and was not rebuilt over a gap in the log. If it was born by a
+  division itself and passes on a key that an open batch writes or deletes, it says nothing of the log partition of that key: a batch
+  before that one may have ended here since, and the next leaf needs its prepare to tell which rows are older. An old change of a key in
+  that partition can then be taken in again, and stays if nothing else is written there. The other partitions keep their position. The
+  model's birth always says it, and it has one partition.
+  Pinned by `BPlusLeafGrainTests.A_leaf_that_a_second_division_makes_reads_what_an_open_batch_needs` and
+  `BPlusLeafGrainTests.A_batch_open_on_one_key_takes_nothing_from_what_the_next_leaf_knows_of_another`.
   Production symbols: `BPlusLeafGrain.SettledBefore`.
 - **A name that an activation once had.** It keeps every name until it ends, also after the batch has. In the model an open leaf never
   reads below its birth, so the names at its opening decide.
