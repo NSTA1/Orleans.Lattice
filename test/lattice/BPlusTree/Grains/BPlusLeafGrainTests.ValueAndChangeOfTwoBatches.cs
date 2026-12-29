@@ -27,6 +27,26 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// Both batches are open at the division, and the one with the change, which was prepared first, ends first. The value or delete of the other one
+    /// replaces it. The new leaf has staged neither. It lost the value, and for good once the key moved on with no batch open. So it happened if a
+    /// third batch was open on a key that stayed. In a cluster that replicates the value is still lost, so this is about the others.
+    /// </summary>
+    [Test]
+    public Task A_later_plain_value_replaces_a_change_that_ended_first_on_the_new_leaf(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool deletes, [Values(0, 1)] int partition) => OneTurnAtATimeAsync(async () =>
+    {
+        List<string> wrong = [];
+        foreach (var story in new[] { "aPpkDbQDcSqoo", "aPpkbDQDcSqoo", "aPpkbSQDcqDoo", "aPpkbQDcDSqoo", "aPpkbQDcSqDoo", "aPpkbQDcqDoo", "aPpkbQDcqSDoo", "aPpkbQDDcSqoo",
+            "aPpkbQDDScqoo", "aPpkbQDScqDoo", "aPpkbQSDcqDoo", "aPpkbQoDcqDoo", "aPpkboQDcqDoo", "aPpbQDcqoo" })
+        {
+            if (await TellOfPlainValuesAsync(deletes ? story.Replace('Q', 'R').Replace('q', 'r') : story, mode, isDeclared: false, partition, endsBringChanges: true) is { } fault)
+                wrong.Add(fault);
+        }
+
+        Assert.That(wrong, Is.Empty, string.Join('\n', wrong));
+    });
+
+    /// <summary>
     /// Of two batches the one that was prepared first comes first, so a delete takes the change with it that was open then. Not if a plain value is
     /// written while both are open: the change stays on it, as in the order delete, value, change. The documentation says so. It is no fault that has to
     /// stay, but whoever changes it should know.
@@ -68,7 +88,7 @@ public partial class BPlusLeafGrainTests
     /// <summary>
     /// The key is x. a adds to it. P, Q and R open batches, P and Q with a plain value and R with a delete, and p, q and r end them; 2 ends P for the
     /// first of two times. b opens a batch with a change, and c ends it. D divides the last leaf, o opens every leaf, S stores a snapshot of each, and
-    /// X aborts P.
+    /// X aborts P. k opens a batch on a key that stays on the first leaf.
     /// </summary>
     private static async Task<string?> TellOfPlainValuesAsync(string story, LatticeMergeMode mode, bool isDeclared, int partition, bool endsBringChanges)
     {
@@ -98,6 +118,11 @@ public partial class BPlusLeafGrainTests
                     change.Changes[x] = (Change(amount), mode);
                     Assert.That(await shard.PrepareAsync(change), Is.True);
                     open['C'] = (change, amount);
+                    break;
+                case 'k':
+                    var stays = new StoryBatch(amount);
+                    stays.Values[KeyIn('0', 1)] = [1];
+                    Assert.That(await shard.PrepareAsync(stays), Is.True);
                     break;
                 case 'P' or 'Q' or 'R':
                     var batch = new StoryBatch(amount);

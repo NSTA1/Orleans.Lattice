@@ -161,6 +161,13 @@ internal sealed partial class BPlusLeafGrain
                 && !IsBelowDeleteInRow(key, value.Timestamp))
                 yield return value;
         }
+
+        // Prepared on the leaf the key came from. That leaf gives the stamp of values and deletes only, and says which are deletes.
+        foreach (var (batch, at) in _shadowMarkerStamps?.GetValueOrDefault(key) ?? [])
+        {
+            if (_preparesOpenElsewhere?.ContainsKey((batch, key)) != true && _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true && !IsBelowDeleteInRow(key, at))
+                yield return new() { Timestamp = at };
+        }
     }
 
     /// <summary>
@@ -187,7 +194,7 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>Whether a batch is open here, or on the leaf that some of the keys came from.</summary>
-    private bool KnowsOpenBatches => _pendingTx is { Count: > 0 } || _preparesOpenElsewhere is { Count: > 0 };
+    private bool KnowsOpenBatches => _pendingTx is { Count: > 0 } || _preparesOpenElsewhere is { Count: > 0 } || _shadowMarkerStamps is { Count: > 0 };
 
     /// <summary>
     /// What the leaf a key came from had told of its open batches (<see cref="BatchOpenElsewhere"/>): the stamp of the prepare,
@@ -325,9 +332,23 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// The note that is still true once a copy or a logged change stamped <paramref name="stamp"/> has been joined into the
     /// row. Call before, and <see cref="NoteRowBelowOpenDelete"/> after, as a row that gets a new stamp loses its note.
+    /// A row that came by a division has none, only a stamp below the open delete. If the change <paramref name="addsNothing"/>, it is noted now.
     /// </summary>
-    private RowBelowOpenDelete? NoteThatOutlives(string key, HybridLogicalClock stamp, bool addsNothing = false) =>
-        _rowsBelowOpenDeletes?.TryGetValue(key, out var below) == true && (addsNothing || stamp < below.Delete) ? below : null;
+    private RowBelowOpenDelete? NoteThatOutlives(string key, HybridLogicalClock stamp, bool addsNothing = false)
+    {
+        if (_rowsBelowOpenDeletes?.TryGetValue(key, out var below) == true)
+            return addsNothing || stamp < below.Delete ? below : null;
+        if (!addsNothing || !KnowsOpenBatches || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone)
+            return null;
+        HybridLogicalClock? oldest = null;
+        foreach (var open in OpenDeletesOf(key).Select(static open => open.Delete.Timestamp).Concat(ReplicatesToOthers ? [] : OpenValuesOf(key).Select(static value => value.Timestamp)))
+        {
+            if (row.Timestamp < open && open < stamp && !(oldest <= open))
+                oldest = open;
+        }
+
+        return oldest is { } above ? new(above, row.Timestamp) : null;
+    }
 
     /// <summary>
     /// A row as another leaf gets it, by a division or in a copy. That leaf has the delete's prepare too, but not the note,

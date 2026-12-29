@@ -3123,7 +3123,13 @@ internal sealed partial class BPlusLeafGrain
                     // stored, and the tombstone wins the tie.
                     if (IsRowAtOrAboveOriginalStamp(kvp.Key, originalStamp)
                         && !(isDelete && Cache.TryGetRow(kvp.Key, out var tied) && !tied.IsTombstone && tied.Timestamp == originalStamp))
+                    {
+                        // All that the row holds may have come before the value all the same.
+                        if (!isDelete)
+                            StoreAboveWhatCameBefore(transactionId, kvp.Key, new() { Value = installed, Timestamp = originalStamp, OriginClusterId = origin, VectorClock = vc }, beside: null);
                         continue;
+                    }
+
                     keyStamp = originalStamp;
                     migrated = missingMigrated is not null && missingMigrated.Contains(kvp.Key);
                     state.State.Clock = Orleans.Lattice.HybridLogicalClock.Merge(state.State.Clock, originalStamp);
