@@ -181,9 +181,9 @@ counter, set or map is changed there while a batch deletes it or writes it as a 
 In a tree that declares its merge mode, a plain value of a batch is also added to what the
 key held if the key moves to another leaf while the batch is open, even if nobody else
 changes the key: 2 written over 1 can show 3 then. A cluster in which the key has not moved
-shows 2. If the end of such a batch comes twice, and another batch has deleted or replaced
-the key before the second time, a value that had been lost can come back. So do not write
-counters, sets or maps as plain values in a batch there (see
+shows 2. A value that had been lost can also come back after the key was deleted or
+replaced, if the key's leaf has divided or opened again since and then hears of the commit
+a second time. So do not write counters, sets or maps as plain values in a batch there (see
 [Replication modes](../lattice.replication/replication-modes.md#single-shape-per-tree)).
 
 Three batches on one key can also leave a change that should be gone. One adds to a
