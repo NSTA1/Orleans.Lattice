@@ -75,7 +75,7 @@ and its mutations as the record each module took its own from.
 | `WalBirthPosition` | 7 | 0 | 20 | 44 | 25 | 9,830,984 |
 | `WalDivisionPosition` | 3 | 2 | 10 | 19 | 13 | 1,097,664 |
 | `WalEmptyPin` | 4 | 0 | 11 | 15 | 13 | 18,599,402 |
-| `WalBatchAtBirth` | 5 | 0 | 16 | 23 | 19 | 19,998 |
+| `WalBatchAtBirth` | 5 | 0 | 17 | 26 | 20 | 19,509 |
 | `WalBatchDeletes` | 3 | 0 | 12 | 23 | 13 | 56,511 |
 | `WalPositionBeyondEnd` | 5 | 0 | 16 | 20 | 19 | 350,122 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
@@ -928,6 +928,8 @@ also meets the prepares of batches that had ended by then. The module checks tha
 | Issue | Defect | Mutations |
 |-------|--------|-----------|
 | #7044 | A new leaf took in again what a batch had changed that had ended before its birth, on top of the value that had replaced it (unreleased). **Fixed**: the birth says up to where all but the named batches were settled. | `BirthDoesNotSayWhatWasSettled` |
+| #7131 | A gap of the model: an open leaf could not read its log again from before its birth. So it did not show that the leaf has to know from its birth on what was settled. | `OpenLeafIsNotToldWhatWasSettled`, `LogReadAgainForgetsWhatWasSettled` |
+| #7131 | A new leaf lost a confirmed change (unreleased): its row forgot the name of a batch that was over and kept the position, so the next opening passed the prepare over. That took a second fault, a leaf that had read the prepare and confirmed the commit without logging the value. **Fixed**: both. | `NameLeavesAndThePositionStays` |
 | #7044 | Found by this module's rule before it was built: that position counts only with the names from the same place. Otherwise the prepare of a batch that is still open is passed over, and its value can be lost. | `NamesOfOpenBatchesAreIgnored`, `PositionWithoutItsNames` |
 | #7091 | A leaf born beside an undecided batch stored no birth position, and refused for good once the log was trimmed to its birth pin after a half-saved opening. **Fixed**: its row says that nothing up to its birth is its own. | `BirthLeavesNoMark` |
 | #7091 | Found by this module's rule before it was built: with that alone, a confirmed value could be in the prepare only, and be trimmed. **Fixed** before release: the leaf logs it again before it confirms. | `CommitFromTheLogIsNotLogged`, `CommitItReadCountsAsLogged` |

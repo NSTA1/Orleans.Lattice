@@ -6,7 +6,7 @@ SUMMARY: the row forgets the batch as soon as the value is in memory
 PERTURBS: StoreRow
 
 --- FIND
-!.names = row.names /\ ~ended]
+!.names = row.names /\ (row.knows \/ ~ended)]
 --- REPLACE
 !.names = row.names /\ ~holds.value]
 --- END

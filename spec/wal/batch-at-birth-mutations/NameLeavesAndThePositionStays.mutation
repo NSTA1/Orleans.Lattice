@@ -1,0 +1,20 @@
+# Pairs with ConfirmedValueStays.
+MODULE: NameLeavesAndThePositionStays
+TARGET: ConfirmedValueStays
+CLASS: Invariant
+SUMMARY: a leaf that has read the prepare confirms without logging, and its row forgets the name and still says what was settled
+
+--- FIND
+!.names = row.names /\ (row.knows \/ ~ended)]
+--- REPLACE
+!.names = row.names /\ ~ended]
+--- END
+--- FIND
+    /\ values' = values \cup {head}
+    /\ head' = head + 1
+    /\ rp' = head
+--- REPLACE
+    /\ IF ~holds.bucket
+       THEN values' = values \cup {head} /\ head' = head + 1 /\ rp' = head
+       ELSE UNCHANGED <<values, head, rp>>
+--- END
