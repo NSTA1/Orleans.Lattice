@@ -37,4 +37,32 @@ public partial class BPlusLeafGrainTests
         await it.PadAsync();
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected));
     }
+
+    /// <summary>
+    /// A peer's batch changes a counter, a batch of this cluster replaces that by a plain value, and a plain write replaces the value. An opening reads the
+    /// end of the first batch after the write, so the write says that the batch had ended, although the row was no counter any more.
+    /// </summary>
+    [Test]
+    public async Task A_write_over_a_batchs_value_says_that_what_the_value_had_replaced_is_over(
+        [Values] bool isWrittenTwice, [Values(0, 1)] int readLast, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 1, readLast) { Undeclared = true };
+        await it.OpenAsync();
+        var (peers, own) = (Guid.NewGuid(), Guid.NewGuid());
+        await PassOnChangeOfPeerAsync(it, peers, HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), 2, isRoutedHere: true);
+        await EndOfPeersBatchAsync(it, peers);
+        using (LatticeOriginalPrepareStampContext.WithoutPreparedRoute())
+        {
+            LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
+            await PrepareAsync(it.Leaf.Grain, own, await PlainAsync(LatticeMergeMode.GCounter, 8), it.Key);
+        }
+
+        await it.CommitAsync(own);
+        for (var write = 0; write < (isWrittenTwice ? 2 : 1); write++)
+            await it.Leaf.Grain.SetAsync(it.Key, await PlainAsync(LatticeMergeMode.GCounter, 16));
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(16), "the open leaf");
+        await it.PadAsync();
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(16));
+    }
 }
