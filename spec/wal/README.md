@@ -77,7 +77,7 @@ and its mutations as the record each module took its own from.
 | `WalDivisionPosition` | 3 | 2 | 10 | 19 | 13 | 1,097,664 |
 | `WalEmptyPin` | 4 | 0 | 11 | 15 | 13 | 18,599,402 |
 | `WalBatchAtBirth` | 5 | 0 | 17 | 26 | 20 | 19,509 |
-| `WalWaitingValue` | 3 | 0 | 8 | 12 | 9 | 18,213 |
+| `WalWaitingValue` | 3 | 0 | 9 | 14 | 10 | 106,383 |
 | `WalBatchDeletes` | 3 | 0 | 12 | 23 | 13 | 56,511 |
 | `WalPositionBeyondEnd` | 5 | 0 | 16 | 20 | 19 | 350,122 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
