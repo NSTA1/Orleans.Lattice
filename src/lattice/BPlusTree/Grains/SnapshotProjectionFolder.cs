@@ -873,7 +873,7 @@ internal sealed class SnapshotProjectionFolder(
 
             // A copy that names nothing, as all are that v10.6.0 has logged, has or has replaced what had ended before its stamp.
             var isMoved = _entries.TryGetValue(key, out var row) && !row.IsTombstone && _copiedRows.Contains(key) && GetMode(key) is null;
-            if (!(isCopy || isMoved) || endedAt <= value.Timestamp)
+            if (!(isCopy || isMoved || _preparesOfOtherShards.Contains((txId, key))) || endedAt <= value.Timestamp)
                 continue;
             HybridLogicalClock? replaced = (isMoved || HasReplacedWhatIsOlder(key, row)) && row.Timestamp != default && string.IsNullOrEmpty(row.OriginClusterId)
                 ? row.Timestamp : _deletesUnderRows.TryGetValue(key, out var under) ? under : null;

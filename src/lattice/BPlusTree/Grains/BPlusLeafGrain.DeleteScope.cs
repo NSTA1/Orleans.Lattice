@@ -649,7 +649,8 @@ internal sealed partial class BPlusLeafGrain
                 continue;
             }
 
-            if (!isCopy || endedAt <= value.Timestamp)
+            // So it is with a change that only the shard the key came from has logged: a batch's value that was passed on names nothing.
+            if (!(isCopy || IsPrepareOfOtherShards(batch, key)) || endedAt <= value.Timestamp)
                 continue;
             var replaced = Cache.TryPeekRow(key, out var row, out _) && HasReplacedWhatIsOlder(key, row) && string.IsNullOrEmpty(row.OriginClusterId)
                 ? row.Timestamp : NotedDeleteUnder(key);

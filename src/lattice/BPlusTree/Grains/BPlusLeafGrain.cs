@@ -5825,8 +5825,10 @@ internal sealed partial class BPlusLeafGrain(
                     KnowsDeletes = isTold,
                     // A batch's change is in the counter that a copied delete removes, or another cluster's delete or plain write. An opening
                     // reads the batch's end after it. So it is with a copied plain value that names its own stamp: it replaced the counter.
-                    DeleteScope = (joinCrdt ? toStore.IsTombstone || (joinedAs is LatticeMergeMode.LwwRegister && buildsOnDelete == toStore.Timestamp) : !string.IsNullOrEmpty(toStore.OriginClusterId))
-                        && under is { IsTombstone: false } && under.Timestamp != default && IsCrdtRow(key)
+                    // It does so whatever is here, for this leaf can hold that value already, or not have read the changes yet.
+                    DeleteScope = (joinCrdt && joinedAs is LatticeMergeMode.LwwRegister && buildsOnDelete == toStore.Timestamp)
+                        || ((joinCrdt ? toStore.IsTombstone : !string.IsNullOrEmpty(toStore.OriginClusterId))
+                            && under is { IsTombstone: false } && under.Timestamp != default && IsCrdtRow(key))
                         ? ScopeOfDelete(key, toStore.Timestamp) : null,
                 };
             }

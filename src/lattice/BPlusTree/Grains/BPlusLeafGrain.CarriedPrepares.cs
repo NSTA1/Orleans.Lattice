@@ -20,7 +20,7 @@ internal sealed partial class BPlusLeafGrain
     {
         if (offset < 0)
             return;
-        if (entry.IsMerge && (entry.IsTombstone || HoldsWhatItsOldLeafTookIn(entry.IsMerge, entry.JoinedAs)))
+        if (entry.IsMerge && (entry.IsTombstone || HasReplacedACounter(entry.JoinedAs, entry.BuildsOnDelete, entry.Timestamp) || HoldsWhatItsOldLeafTookIn(entry.IsMerge, entry.JoinedAs)))
             NoteCopyTakenIn(entry.Key, offset, entry.Timestamp);
         if (CarriedPrepareRecord.Is(entry))
             NoteCarriedPrepare(entry.TransactionId, entry.Key, new(entry.ShardIndex, OverrideHoldPartitionOf(entry, Math.Max(1, _options?.WalPartitions ?? 1)), offset));
@@ -32,15 +32,24 @@ internal sealed partial class BPlusLeafGrain
     /// Whether the record brought a CRDT value from another leaf. The changes of the batches
     /// settled there are in it, and their prepares lie below it in the same log partition.
     /// This leaf reads them too if it reads from before, and its deletes have to say that they came
-    /// later. A batch still open there is named by its marker. A plain value needs none of this:
-    /// the row itself keeps the older prepare out, and the deletes stay as small as they are.
+    /// later. A batch still open there is named by its marker. A plain value needs none of this
+    /// for the deletes, which stay as small as they are: it keeps an older plain value out by itself.
     /// </summary>
     private bool HoldsWhatItsOldLeafTookIn(bool isMerge, LatticeMergeMode? joinedAs) =>
         isMerge && (IsCrdtTree || joinedAs is { } kind && kind != LatticeMergeMode.LwwRegister);
 
+    /// <summary>
+    /// Whether a copied plain value says that it replaced a counter, set or map: it names its own stamp. As of a copied delete the leaf notes its
+    /// place, because it can still read the prepare of a change that was replaced on the other shard, and its end.
+    /// </summary>
+    private static bool HasReplacedACounter(LatticeMergeMode? joinedAs, HybridLogicalClock? buildsOnDelete, HybridLogicalClock stamp) =>
+        joinedAs is LatticeMergeMode.LwwRegister && buildsOnDelete == stamp;
+
     /// <summary>Notes a row that moved here and is read from the log.</summary>
     private void NoteMovedRowRead(in LatticeMutation row)
     {
+        if (row.IsMerge && !IsOtherShards(row) && LatticeApplyOffsetContext.Current is { } place && HasReplacedACounter(row.JoinedAs, row.BuildsOnDelete, row.Timestamp))
+            NoteCopyTakenIn(row.Key, place, row.Timestamp);
         if (LatticeApplyOffsetContext.Current is not { } offset || IsOtherShards(row) || !HoldsWhatItsOldLeafTookIn(row.IsMerge, row.JoinedAs))
             return;
         NoteCopyTakenIn(row.Key, offset, row.Timestamp);

@@ -96,8 +96,8 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>The batch ends while a copied row of the old shard is being logged. An opening finds what the open leaf had.</summary>
     [Test]
-    public async Task A_change_that_ends_while_a_copy_is_logged_is_the_same_after_an_opening(
-        [Values] bool isDelete, [Values] bool hasLanded, [Values(-10, 0, 10)] int aheadBy, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    public Task A_change_that_ends_while_a_copy_is_logged_is_the_same_after_an_opening(
+        [Values] bool isDelete, [Values] bool hasLanded, [Values(-10, 0, 10)] int aheadBy, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
     {
         var (it, at) = await LeafOfANewShardAsync(undeclared: true, aheadBy);
         var batch = Guid.NewGuid();
@@ -118,7 +118,7 @@ public partial class BPlusLeafGrainTests
         await it.PadAsync();
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(open));
         Assert.That(open, Is.EqualTo(isDelete ? 8 : 15));
-    }
+    });
 
     /// <summary>The old shard's last copies can arrive after the shard map has changed. What was written here since is not theirs to remove.</summary>
     [Test]
