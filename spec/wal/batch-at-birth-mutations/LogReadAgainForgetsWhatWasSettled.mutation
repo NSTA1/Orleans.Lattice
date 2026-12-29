@@ -1,0 +1,12 @@
+# Pairs with OldChangeStaysAway.
+MODULE: LogReadAgainForgetsWhatWasSettled
+TARGET: OldChangeStaysAway
+CLASS: Invariant
+SUMMARY: an open leaf that reads its log again takes in every prepare it meets
+PERTURBS: ReadAgain
+
+--- FIND
+    /\ back' = (back \/ TakesOldChange(snap.claim, head - 1, holds))
+--- REPLACE
+    /\ back' = (back \/ TakesOldChange(snap.claim, head - 1, [holds EXCEPT !.knows = FALSE]))
+--- END
