@@ -99,8 +99,17 @@ public partial class BPlusLeafGrainTests
         internal DeferredWorkWriter? Writer { get; private set; }
         internal LatticeMergeMode? MergeMode { get; init; }
 
-        /// <summary>The id of the leaf's cluster, which the log writes into its own records. Empty as in a single cluster.</summary>
-        internal string ClusterId { get; set; } = string.Empty;
+        /// <summary>
+        /// The id of the leaf's cluster, which the log writes into its own records. A tree declares its kind of value only for
+        /// replication, and a cluster that replicates has an id. Without a declared kind it is empty, as in a single cluster.
+        /// </summary>
+        internal string ClusterId
+        {
+            get => _clusterId ?? (MergeMode is null or LatticeMergeMode.LwwRegister ? string.Empty : "here");
+            set => _clusterId = value;
+        }
+
+        private string? _clusterId;
 
         /// <summary>When set, the shard all keys are routed to. Without a map a leaf reads only its own shard's records of a key.</summary>
         internal int? RoutedTo { get; set; }
