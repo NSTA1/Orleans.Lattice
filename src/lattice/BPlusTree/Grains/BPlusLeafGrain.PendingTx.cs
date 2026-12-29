@@ -2608,8 +2608,13 @@ internal sealed partial class BPlusLeafGrain
     /// Whether the leaf knows the batch as one that was open on <paramref name="key"/> when the key came here. If it does not, and has no prepare of it,
     /// the batch was decided before what was deleted or written there since: that removed the change, and its end, which comes late, adds nothing.
     /// </summary>
+    /// <remarks>
+    /// A shard names every open batch to the new one, with its prepare, also one on a silo of v10.6.0. There a change in a tree that declares no kind
+    /// is a plain value, and a newer row removes it on the old shard too. Within a shard a leaf that has divided hands the end on: the batch was
+    /// open there, whether or not this leaf has its name.
+    /// </remarks>
     private bool IsToldOpen(Guid batch, string key) =>
-        _preparesOpenElsewhere?.ContainsKey((batch, key)) == true || (TryGetShadowedSagas(key, out var open) && open.Contains(batch));
+        WalForwardChain.Current is not null || _preparesOpenElsewhere?.ContainsKey((batch, key)) == true || (TryGetShadowedSagas(key, out var open) && open.Contains(batch));
 
     /// <summary>
     /// Whether a terminal need not bring <paramref name="key"/>'s outcome to this leaf: its own
