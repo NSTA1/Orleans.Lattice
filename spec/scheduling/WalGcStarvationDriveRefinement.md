@@ -384,8 +384,13 @@ overdue rule checked here, which is the added premise.
   clock refines the reading. The core therefore admits every overdue
   schedule production can take and checks the share cap on each, but proves
   nothing about how long a timer drive waits. No property depends on timer
-  progress; the floor holder's progress comes from sweeps.
-  Production symbols: `BPlusLeafGrain.TryAdmitCoverageLagDrive`,
+  progress; the floor holder's progress comes from sweeps. A stall drive that
+  yields to shedding still stores what the leaf already holds, its row, its
+  snapshot and its pin. The model has no such step on a timer's turn: it takes
+  no permit and reads no log, and a pin that rises only lifts the floor.
+  Pinned by `BPlusLeafGrainTests.A_full_pass_whose_stall_drive_is_shed_stores_what_the_leaf_has_written`.
+  Production symbols: `BPlusLeafGrain.BankOnFullPassAsync`,
+  `BPlusLeafGrain.TryAdmitCoverageLagDrive`,
   `BPlusLeafGrain.ForgetCoverageLagDriveDeferralIfNotOwed`.
 - **Trickle tokens and paced resume are not modelled.** Production runs
   overdue work with one trickle token per target per silo, oldest first, and

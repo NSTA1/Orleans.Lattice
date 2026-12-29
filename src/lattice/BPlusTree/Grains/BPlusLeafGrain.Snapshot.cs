@@ -3533,6 +3533,7 @@ internal sealed partial class BPlusLeafGrain
                 return;
             }
 
+            _stalledPassLiveAdvanced = liveAdvanced;
             await DispatchTimerDriveAsync(starvationPartitionCount, StalledDriveArm, cutFirst: true);
             return;
         }
@@ -3577,25 +3578,7 @@ internal sealed partial class BPlusLeafGrain
         // pending would move nothing until the window closed - an hour, under a
         // long MaterialiserCheckpointInterval. It costs at most one persist per
         // tick, in place of the drive this advance replaces (issue #5572).
-        var flushPending = liveAdvanced || IsResidualPendingCheckpointPersistDue(resolved);
-        if (!liveAdvanced && IsActivationBankDeferred(resolved.LeafSnapshotMaxCoverageLagSeconds))
-        {
-            // #6166: see IsActivationBankDeferred.
-            if (AwaitDiagnostics.Enabled)
-                AwaitDiagnostics.Count("leaf.bank.activation-deferred");
-        }
-        else
-        {
-            _activationBankDeferredFrom = 0;
-            using (AwaitDiagnostics.Begin(
-                "leaf.timer.coverage-lag", context.GrainId, AwaitDiagnostics.Enabled ? "arm=bank-pin flush=" + flushPending : null))
-            {
-                await BankDurablePinCoreAsync(
-                    starvationPartitionCount,
-                    flushPendingCheckpoint: flushPending,
-                    cancellationToken);
-            }
-        }
+        await BankOnFullPassAsync(resolved, starvationPartitionCount, liveAdvanced, cancellationToken);
 
         // #5851 (a5e2e2ef's ruling 2). A pre-arm leaf whose claimless advance or split
         // hint was held only by a reported bound - a foreign or unstamped record above its

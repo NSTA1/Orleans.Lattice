@@ -3286,6 +3286,8 @@ internal sealed partial class BPlusLeafGrain
             {
                 YieldCoverageLagDriveToShedding(arm);
                 await LinkDivisionDespiteSheddingAsync();
+                if (string.Equals(arm, StalledDriveArm, StringComparison.Ordinal))
+                    await BankOnFullPassAsync(await GetOptionsAsync(), partitionCount, _stalledPassLiveAdvanced, CancellationToken.None);
                 if (armCensus is not null)
                 {
                     AwaitDiagnostics.Count(string.Concat(armCensus, ".shed-deferred"));

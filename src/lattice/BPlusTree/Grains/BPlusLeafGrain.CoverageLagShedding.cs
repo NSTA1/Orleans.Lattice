@@ -11,7 +11,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// only for replays queued on the gate (#5851, BH3). Each drive now also asks the estate
 /// load gate (<see cref="IEstateLoadGate"/>) whether the storage it would touch is
 /// shedding. A drive the gate defers is treated exactly as one that yields to queued
-/// replays: it takes no replay permit and makes no storage call, its owed catch-up stays
+/// replays: it takes no replay permit and reads nothing, its owed catch-up stays
 /// owed and its residency hold renews (<see cref="NoteOwedCatchUpDriveDenied"/>), the
 /// reported-bound catch-up is re-armed (N1), and the stall evidence is not spent, so the
 /// next stall check offers the drive again. Nothing new is persisted.
@@ -38,7 +38,11 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <para>
 /// <b>Never deferred.</b> Only the coverage-lag timer's drives consult the gate. The
 /// tick's own bank step, the deactivation checkpoint persist, coverage capture, pin
-/// publish and activation replays do not. Nor does the link of a division whose report was
+/// publish and activation replays do not. A full pass that finds the leaf stalled ends
+/// before its bank step, because the drive stores what it has read. So a stall drive the
+/// gate defers takes that step itself, from what the leaf already holds: put off as well,
+/// the snapshot fell behind by all that was logged meanwhile, and the next opening read it.
+/// Nor does the link of a division whose report was
 /// lost: the capture a drive ends in makes it, so a deferred drive makes it itself
 /// (issue #7072). Nor does the read a leaf owes above the head it opened at: until then it
 /// may answer without an acknowledged write (issue #6979).
@@ -213,6 +217,35 @@ internal sealed partial class BPlusLeafGrain
             if (_diagShedDeferralsThisActivation++ == 0)
                 AwaitDiagnostics.Event("leaf.drive.shed.first-deferral", context.GrainId, string.Concat("tree=", state.State.TreeId ?? "-", " ", arm));
             _diagLastShedArm = arm;
+        }
+    }
+
+    /// <summary>
+    /// Whether the full pass that found the leaf stalled had advanced its checkpoint over its own writes. The bank step persists such an advance
+    /// whatever the interval says, and here the deferred drive takes that step.
+    /// </summary>
+    private bool _stalledPassLiveAdvanced;
+
+    /// <summary>
+    /// The coverage-lag tick's bank step: persists what is due, stores a snapshot if coverage lags, and publishes the pin. Reads no log and takes no
+    /// permit. A tick whose stall drive the gate defers runs it from there.
+    /// </summary>
+    private async Task BankOnFullPassAsync(LatticeOptions options, int partitionCount, bool liveAdvanced, CancellationToken cancellationToken)
+    {
+        var flushPending = liveAdvanced || IsResidualPendingCheckpointPersistDue(options);
+        if (!liveAdvanced && IsActivationBankDeferred(options.LeafSnapshotMaxCoverageLagSeconds))
+        {
+            // #6166: see IsActivationBankDeferred.
+            if (AwaitDiagnostics.Enabled)
+                AwaitDiagnostics.Count("leaf.bank.activation-deferred");
+            return;
+        }
+
+        _activationBankDeferredFrom = 0;
+        using (AwaitDiagnostics.Begin(
+            "leaf.timer.coverage-lag", context.GrainId, AwaitDiagnostics.Enabled ? "arm=bank-pin flush=" + flushPending : null))
+        {
+            await BankDurablePinCoreAsync(partitionCount, flushPendingCheckpoint: flushPending, cancellationToken);
         }
     }
 
