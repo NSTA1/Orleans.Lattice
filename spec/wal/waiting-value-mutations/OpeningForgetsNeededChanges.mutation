@@ -1,0 +1,14 @@
+# Pairs with NothingIsLost.
+MODULE: OpeningForgetsNeededChanges
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: OpenFromSnapshot
+SUMMARY: a leaf that opens from a snapshot knows only the changes whose prepares it reads again
+
+--- FIND
+    /\ known' = {c \in known : prepared[c] > upTo \/ IsNeeded(c)}
+
+--- REPLACE
+    /\ known' = {c \in known : prepared[c] > upTo}
+
+--- END

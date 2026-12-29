@@ -1,0 +1,17 @@
+# Pairs with NoOldChangeComesBack.
+MODULE: PositionStandsBelowTheSnapshotsClaim
+TARGET: NoOldChangeComesBack
+CLASS: Invariant
+PERTURBS: Move
+SUMMARY: the birth gives a position that is below what the dividing leaf has not read again
+
+--- FIND
+    /\ claimed <= upTo
+    /\ upTo <= clock
+    /\ born' = TRUE
+
+--- REPLACE
+    /\ upTo <= clock
+    /\ born' = TRUE
+
+--- END

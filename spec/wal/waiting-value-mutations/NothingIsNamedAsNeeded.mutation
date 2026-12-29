@@ -6,7 +6,7 @@ PERTURBS: Move
 SUMMARY: the birth names only the batches that are open
 
 --- FIND
-needed' = {c \in Changes : IsNeeded(c) \/ Open(c)}
+needed' = {c \in known : IsNeeded(c)} \cup {c \in Changes : Open(c)}
 --- REPLACE
 needed' = {c \in Changes : Open(c)}
 --- END

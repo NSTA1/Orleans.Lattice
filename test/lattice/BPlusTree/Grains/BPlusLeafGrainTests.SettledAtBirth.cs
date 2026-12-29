@@ -635,7 +635,8 @@ public partial class BPlusLeafGrainTests
     /// that has opened from it divides, and the next one takes in what it reads of that partition. The batch's value counts (issue #7131).
     /// </summary>
     [Test]
-    public Task A_snapshot_that_cannot_name_all_that_an_open_batch_needs_says_so([Values] bool fits, [Values] bool isDelete, [Values] bool commits) => OneTurnAtATimeAsync(async () =>
+    public Task A_snapshot_that_cannot_name_all_that_an_open_batch_needs_says_so(
+        [Values] bool fits, [Values] bool isDelete, [Values] bool commits, [Values] bool movesOn) => OneTurnAtATimeAsync(async () =>
     {
         var refuses = false;
         var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1), OnSave = () => refuses ? LeafSnapshotSaveOutcome.Declined : LeafSnapshotSaveOutcome.Kept };
@@ -669,6 +670,9 @@ public partial class BPlusLeafGrainTests
         refuses = true;
         Assert.That(born.Stored!.SettledChangesInRows!.Count(named => named.Key == key), Is.EqualTo(fits ? count : 1));
         Assert.That(born.Stored.SettledChangesInRows!.Any(static named => named.Batch == Guid.Empty), Is.EqualTo(!fits));
+        // Then the leaf reads none of the prepares when it opens, and has the names alone.
+        if (movesOn)
+            await born.Grain.DriveStarvedCheckpointAsync();
         born.Crash();
         await shard.ReopenAsync(born);
         await DivideAsync("m0");

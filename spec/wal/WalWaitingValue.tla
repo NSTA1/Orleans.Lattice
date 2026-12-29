@@ -17,6 +17,9 @@ EXTENDS Integers
 \* If they are too many for the new leaf's row, or a silo of v10.6.0 writes the row and drops what the birth said, the leaf takes in all it
 \* finds. An old amount can come back then, as on v10.6.0. The waiting value is never lost.
 \*
+\* The leaf that divides can have opened from a snapshot. It reads no prepare again that the snapshot claims, so the snapshot names what is needed, and
+\* the leaf keeps that for as long as it is.
+\*
 \* One key, one value, one plain write, and the last of its divisions. A delete by a batch counts as a value. The leaf that divides was born by a
 \* division too; the first one has the row's own notes. WalBatchAtBirth has the leaf that is born beside a batch. See WaitingValueRefinement.md.
 CONSTANTS
@@ -35,6 +38,8 @@ VARIABLES
     heldAt,     \* how new the row was once it had the change
     writtenAt,  \* the stamp of the plain write, or 0
     row,        \* what the dividing leaf holds
+    known,      \* the changes that leaf knows to be over, with the stamp in heldAt
+    claimed,    \* the log up to where its last snapshot claims. It reads on from there
     right,      \* ghost: what the key has to hold
     born,       \* the key has moved to the new leaf
     atBirth,    \* what the row held then
@@ -44,7 +49,7 @@ VARIABLES
     needed,     \* the birth: what is over and to be taken in all the same
     forgot      \* the new leaf knows nothing of that: too many names, or a silo of v10.6.0 has written its row
 
-leaf == <<clock, prepared, outcome, heldAt, writtenAt, row>>
+leaf == <<clock, prepared, outcome, heldAt, writtenAt, row, known, claimed>>
 birth == <<born, atBirth, waits>>
 says == <<position, named, needed, forgot>>
 vars == <<leaf, right, birth, says>>
@@ -56,6 +61,8 @@ TypeOK ==
     /\ heldAt \in [Changes -> Stamps]
     /\ writtenAt \in Stamps
     /\ row \subseteq Batches \cup {Written}
+    /\ known \subseteq Changes
+    /\ claimed \in Stamps
     /\ right \subseteq Batches \cup {Written}
     /\ born \in BOOLEAN
     /\ atBirth \subseteq Batches \cup {Written}
@@ -94,6 +101,8 @@ Init ==
     /\ heldAt = [c \in Changes |-> 0]
     /\ writtenAt = 0
     /\ row = {}
+    /\ known = {}
+    /\ claimed = 0
     /\ right = {}
     /\ born = FALSE
     /\ atBirth = {}
@@ -110,7 +119,7 @@ Prepare(b) ==
     /\ prepared[b] = 0
     /\ clock' = clock + 1
     /\ prepared' = [prepared EXCEPT ![b] = clock + 1]
-    /\ UNCHANGED <<outcome, heldAt, writtenAt, row, right, birth, says>>
+    /\ UNCHANGED <<outcome, heldAt, writtenAt, row, known, claimed, right, birth, says>>
 
 \* A change is confirmed. It is added to what the row holds, which gets a new stamp.
 EndChange(c) ==
@@ -121,8 +130,9 @@ EndChange(c) ==
     /\ outcome' = [outcome EXCEPT ![c] = "committed"]
     /\ heldAt' = [heldAt EXCEPT ![c] = clock + 1]
     /\ row' = row \cup {c}
+    /\ known' = known \cup {c}
     /\ right' = right \cup {c}
-    /\ UNCHANGED <<prepared, writtenAt, birth, says>>
+    /\ UNCHANGED <<prepared, writtenAt, claimed, birth, says>>
 
 WritePlain ==
     /\ ~born
@@ -132,7 +142,7 @@ WritePlain ==
     /\ writtenAt' = clock + 1
     /\ row' = {Written}
     /\ right' = {Written}
-    /\ UNCHANGED <<prepared, outcome, heldAt, birth, says>>
+    /\ UNCHANGED <<prepared, outcome, heldAt, known, claimed, birth, says>>
 
 \* The value's batch ends, before the key moves or after.
 EndValue(commits) ==
@@ -141,20 +151,30 @@ EndValue(commits) ==
     /\ LET replaces == commits /\ writtenAt <= prepared[Value]
        IN /\ row' = IF replaces /\ ~born THEN Replaced(row) ELSE row
           /\ right' = IF replaces THEN Replaced(right) ELSE right
-    /\ UNCHANGED <<clock, prepared, heldAt, writtenAt, birth, says>>
+    /\ UNCHANGED <<clock, prepared, heldAt, writtenAt, known, claimed, birth, says>>
 
 IsNeeded(c) == Open(Value) /\ Over(c) /\ c \in row /\ heldAt[c] > prepared[Value]
+
+\* The dividing leaf stores a snapshot and opens from it. Of what is over it meets the prepares above the claim again.
+OpenFromSnapshot(upTo) ==
+    /\ ~born
+    /\ claimed <= upTo
+    /\ upTo <= clock
+    /\ claimed' = upTo
+    /\ known' = {c \in known : prepared[c] > upTo \/ IsNeeded(c)}
+    /\ UNCHANGED <<clock, prepared, outcome, heldAt, writtenAt, row, right, birth, says>>
 
 \* The key moves. The position can be anything that the dividing leaf has read: the batches that are open are named with it.
 Move(upTo) ==
     /\ ~born
+    /\ claimed <= upTo
     /\ upTo <= clock
     /\ born' = TRUE
     /\ atBirth' = row
     /\ waits' = Open(Value)
     /\ position' = upTo
-    /\ needed' = {c \in Changes : IsNeeded(c) \/ Open(c)}
-    /\ named' = {c \in Changes : Over(c) /\ prepared[c] > upTo /\ ~IsNeeded(c)}
+    /\ needed' = {c \in known : IsNeeded(c)} \cup {c \in Changes : Open(c)}
+    /\ named' = {c \in known : prepared[c] > upTo /\ ~IsNeeded(c)}
     /\ UNCHANGED <<leaf, right, forgot>>
 
 \* The same, with more needed changes than the new leaf's row has room for. The birth says nothing of the key's part of the log then.
@@ -188,6 +208,7 @@ Next ==
     \/ \E c \in Changes : EndChange(c)
     \/ WritePlain
     \/ \E commits \in BOOLEAN : EndValue(commits)
+    \/ \E upTo \in Stamps : OpenFromSnapshot(upTo)
     \/ \E upTo \in Stamps : Move(upTo)
     \/ \E upTo \in Stamps : MoveWithTooMany(upTo)
     \/ OlderSiloWritesRow

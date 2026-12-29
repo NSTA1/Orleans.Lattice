@@ -31,6 +31,8 @@ have served until then.
 | `heldAt` | How new the row was once it had the change. | The stamp in `BPlusLeafGrain.NoteChangeSettled`. |
 | `writtenAt` | A plain write that replaced everything. | The stamp of the row it left. |
 | `row`, `atBirth` | What the dividing leaf's row holds, now and when the key moved. | The row cache, and the row in `BPlusLeafGrain.MergeEntriesAsync`. |
+| `known` | The changes that leaf knows to be over, and how new the row was then. | `BPlusLeafGrain.KeepSettledChange`. |
+| `claimed` | The log up to where the snapshot claims that the leaf has opened from. | `LeafSnapshotBlob.SnapshotOffsetsByPartition`. |
 | `right` | What the key has to hold. | Not applicable: a ghost of the model. |
 | `born`, `waits` | The key has moved, and whether the value's batch was open then. | `LeafNodeState.LowKeyInclusive` of the new leaf, and its name in `LeafNodeState.BatchesOpenAtBirth`. |
 | `position` | Up to where every prepare is over but for those named. | `LeafNodeState.SettledAtBirth`. |
@@ -45,6 +47,7 @@ have served until then.
 | `Prepare(b)` | A batch prepares a change or a value. | `BPlusLeafGrain.SetAsync` within a batch. | Yes: `BPlusLeafGrainTests.A_leaf_that_a_second_division_makes_reads_what_an_open_batch_needs`. |
 | `EndChange(c)` | A change is confirmed and added to the row. | `BPlusLeafGrain.ApplyTxTerminalAsync`. | Yes: `BPlusLeafGrainTests.A_leaf_that_a_second_division_makes_reads_what_an_open_batch_needs`. |
 | `WritePlain` | A plain write replaces what the row holds. | `BPlusLeafGrain.SetAsync`. | Yes: `BPlusLeafGrainTests.A_replaced_change_does_not_come_back_for_a_batch_that_is_open`. |
+| `OpenFromSnapshot(upTo)` | The leaf stores a snapshot and opens from it. It reads no prepare again that the snapshot claims, so it takes what is needed from the names in there. | `BPlusLeafGrain.CaptureSettledChangesInRows` and, once it has opened, `BPlusLeafGrain.KeepHeldChangesStillNeeded`. | Yes: `BPlusLeafGrainTests.A_later_plain_value_replaces_a_change_that_ended_first_on_the_new_leaf`. |
 | `EndValue(commits)` | The waiting batch commits or aborts, before the key moves or after. | `BPlusLeafGrain.ApplyTxTerminalAsync`. | Yes: `BPlusLeafGrainTests.A_leaf_that_a_second_division_makes_reads_what_an_open_batch_needs`. |
 | `Move(upTo)` | The leaf divides, and its birth message says what is over and what is needed. | `BPlusLeafGrain.CompleteSplitAsync` with `BPlusLeafGrain.ChangesStillNeeded`. | Yes: `BPlusLeafGrainTests.A_batch_open_on_one_key_takes_nothing_from_what_the_next_leaf_knows_of_another`. |
 | `MoveWithTooMany(upTo)` | The needed changes do not fit into the new leaf's row. The birth names none and gives up the position in the key's log partition. | `BPlusLeafGrain.SettledBefore`, with the keys that have too many. | Yes: `BPlusLeafGrainTests.A_leaf_that_cannot_name_all_that_an_open_batch_needs_says_nothing_of_that_partition`. |
@@ -75,7 +78,7 @@ have served until then.
 - **A leaf that has opened from a snapshot.** It has to know the needed changes too when it divides. So a snapshot names them for as long
   as a batch needs them, up to `BPlusLeafGrain.MaxSettledChangesInSnapshot`, about 60 KB. If there are more, it names none and has one entry
   for the key that says so. The same entry stands in for them if the leaf itself has settled more than it keeps in memory. At its next
-  division such a leaf gives the partitions of these keys up, as `MoveWithTooMany` does. The model's dividing leaf knows them all.
+  division such a leaf gives the partitions of these keys up, as `MoveWithTooMany` does. The model's snapshot has room for all.
   Pinned by `BPlusLeafGrainTests.A_leaf_that_a_second_division_makes_reads_what_an_open_batch_needs` and
   `BPlusLeafGrainTests.A_snapshot_that_cannot_name_all_that_an_open_batch_needs_says_so`.
   Production symbols: `BPlusLeafGrain.CaptureSettledChangesInRows`, `BPlusLeafGrain.OldestWaiting`, `BPlusLeafGrain.NotAllNamed`, `BPlusLeafGrain.MaxSettledChangesInSnapshot`.

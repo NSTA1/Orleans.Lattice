@@ -52,7 +52,8 @@ public partial class BPlusLeafGrainTests
     /// <summary>
     /// Both batches are open at the division, and the one with the change, which was prepared first, ends first. The value or delete of the other one
     /// replaces it. The new leaf has staged neither. It lost the value, and for good once the key moved on with no batch open. So it happened if a
-    /// third batch was open on a key that stayed. In a cluster that replicates the value is still lost, so this is about the others.
+    /// third batch was open on a key that stayed. If the new leaf stores a snapshot between the two ends (T) and opens from it, it has to know the change
+    /// still when it divides itself. In a cluster that replicates the value is still lost, so this is about the others.
     /// </summary>
     [Test]
     public Task A_later_plain_value_replaces_a_change_that_ended_first_on_the_new_leaf(
@@ -60,7 +61,8 @@ public partial class BPlusLeafGrainTests
     {
         List<string> wrong = [];
         foreach (var story in new[] { "aPpkDbQDcSqoo", "aPpkbDQDcSqoo", "aPpkbSQDcqDoo", "aPpkbQDcDSqoo", "aPpkbQDcSqDoo", "aPpkbQDcqDoo", "aPpkbQDcqSDoo", "aPpkbQDDcSqoo",
-            "aPpkbQDDScqoo", "aPpkbQDScqDoo", "aPpkbQSDcqDoo", "aPpkbQoDcqDoo", "aPpkboQDcqDoo", "aPpbQDcqoo" })
+            "aPpkbQDDScqoo", "aPpkbQDScqDoo", "aPpkbQSDcqDoo", "aPpkbQoDcqDoo", "aPpkboQDcqDoo", "aPpbQDcqoo",
+            "bQDcToDqoo", "abQDcToDqoo", "bQDcTooDqoo", "bQDcToToDqoo", "bQDcToDoDqoo", "bQDcToDTqoo" })
         {
             if (await TellOfPlainValuesAsync(deletes ? story.Replace('Q', 'R').Replace('q', 'r') : story, mode, isDeclared: false, partition, endsBringChanges: true) is { } fault)
                 wrong.Add(fault);
@@ -160,8 +162,8 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>
     /// The key is x. a adds to it. P, Q and R open batches, P and Q with a plain value and R with a delete, and p, q and r end them; 2 ends P for the
-    /// first of two times. b opens a batch with a change, and c ends it. D divides the last leaf, o opens every leaf, S stores a snapshot of each, and
-    /// X aborts P. k opens a batch on a key that stays on the first leaf. 1 ends P with its append still open, and l lands that. d deletes x, and w writes it.
+    /// first of two times. b opens a batch with a change, and c ends it. D divides the last leaf, o opens every leaf, S stores a snapshot of each,
+    /// T does so too, and then each moves its position on, and X aborts P. k opens a batch on a key that stays on the first leaf. 1 ends P with its append still open, and l lands that. d deletes x, and w writes it.
     /// </summary>
     private static async Task<string?> TellOfPlainValuesAsync(string story, LatticeMergeMode mode, bool isDeclared, int partition, bool endsBringChanges)
     {
@@ -245,11 +247,14 @@ public partial class BPlusLeafGrainTests
                     for (var leaves = shard.Leaves.Count; shard.Leaves.Count == leaves; filler++)
                         await FillAsync($"{(leaves == 1 ? 'a' : 'o')}{filler:D2}");
                     break;
-                case 'S':
+                case 'S' or 'T':
                     foreach (var leaf in shard.Leaves.Values)
                     {
-                        await leaf.Grain.DriveStarvedCheckpointAsync();
+                        if (step == 'S')
+                            await leaf.Grain.DriveStarvedCheckpointAsync();
                         await leaf.Grain.CaptureSnapshotAsync();
+                        if (step == 'T')
+                            await leaf.Grain.DriveStarvedCheckpointAsync();
                     }
 
                     break;

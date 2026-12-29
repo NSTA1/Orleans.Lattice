@@ -43,7 +43,8 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Changes that are in the rows of the snapshot the leaf opens from, with the stamp of the row that held each when it was settled, until
-    /// the leaf reads their prepare. From then on they are among <see cref="_settledChanges"/>, as if this activation had settled them.
+    /// the leaf reads their prepare. From then on they are among <see cref="_settledChanges"/>, as if this activation had settled them. So are those that
+    /// an open batch needs, once the leaf has opened (<see cref="KeepHeldChangesStillNeeded"/>).
     /// </summary>
     private Dictionary<(Guid Batch, string Key), HybridLogicalClock>? _heldBySnapshot;
 
@@ -334,6 +335,23 @@ internal sealed partial class BPlusLeafGrain
     {
         if (_heldBySnapshot?.Remove((prepare.TransactionId, prepare.Key), out var heldAt) == true)
             KeepSettledChange(prepare.TransactionId, prepare.Key, LatticeApplyOffsetContext.Current ?? long.MaxValue, heldAt);
+    }
+
+    /// <summary>
+    /// Call once the leaf has opened. It never reads a prepare that the snapshot claims, so most of the names have served. But those that an open batch
+    /// needs have to go into the next snapshot, and to a new leaf if this one divides, also the entry that says that there were too many.
+    /// </summary>
+    private void KeepHeldChangesStillNeeded()
+    {
+        if (_heldBySnapshot is not { Count: > 0 } held)
+            return;
+        _heldBySnapshot = null;
+        var waiting = OldestWaiting(BatchesOpenFrom(string.Empty));
+        foreach (var ((batch, key), heldAt) in held)
+        {
+            if (IsNeeded(waiting, key, heldAt))
+                KeepSettledChange(batch, key, GetPersistedCheckpointForPartition(PartitionOfKey(key, _options?.WalPartitions ?? 1)), heldAt);
+        }
     }
 
     /// <summary>The new leaf does not know where the prepares stand, so it keeps these until it opens again.</summary>

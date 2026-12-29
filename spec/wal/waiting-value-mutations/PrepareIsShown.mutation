@@ -6,8 +6,8 @@ PERTURBS: Prepare
 SUMMARY: the row has a change as soon as it is prepared
 
 --- FIND
-UNCHANGED <<outcome, heldAt, writtenAt, row, right, birth, says>>
+UNCHANGED <<outcome, heldAt, writtenAt, row, known, claimed, right, birth, says>>
 --- REPLACE
 row' = row \cup {b}
-    /\ UNCHANGED <<outcome, heldAt, writtenAt, right, birth, says>>
+    /\ UNCHANGED <<outcome, heldAt, writtenAt, known, claimed, right, birth, says>>
 --- END

@@ -6,7 +6,7 @@ PERTURBS: Move
 SUMMARY: a change that the waiting value needs is named among those that are over
 
 --- FIND
-named' = {c \in Changes : Over(c) /\ prepared[c] > upTo /\ ~IsNeeded(c)}
+named' = {c \in known : prepared[c] > upTo /\ ~IsNeeded(c)}
 --- REPLACE
-named' = {c \in Changes : Over(c) /\ prepared[c] > upTo}
+named' = {c \in known : prepared[c] > upTo}
 --- END
