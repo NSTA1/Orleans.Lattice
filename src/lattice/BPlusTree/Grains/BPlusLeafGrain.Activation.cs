@@ -4470,6 +4470,8 @@ internal sealed partial class BPlusLeafGrain
         // Always empty in a silo; a directly constructed grain may have been filled already.
         _cacheAnchored = Cache.Count > 0;
 
+        OweDigestAfterRebuild();
+
         // Deliberately NOT passing the activation's own cancellation token down.
         // Orleans may dispose that token once the activation completes - which is
         // after provenance setup - whereas replay outlives this call and is bounded

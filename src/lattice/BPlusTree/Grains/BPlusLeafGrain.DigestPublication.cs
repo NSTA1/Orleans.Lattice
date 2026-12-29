@@ -80,8 +80,21 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private bool _birthParentAwaitsLink;
 
-    /// <summary>The parent this leaf publishes its digest to, or <see langword="null"/> for none.</summary>
-    private GrainId? DigestPublishParent => _birthParentAwaitsLink ? null : state.State.ParentId;
+    /// <summary>
+    /// The parent this leaf publishes its digest to, or <see langword="null"/> for none. An activation that a rebuild
+    /// has emptied publishes nothing: the leaf still owns its rows, and the next one reads them again (issue #7039).
+    /// </summary>
+    private GrainId? DigestPublishParent => _birthParentAwaitsLink || _projectionDiscarded ? null : state.State.ParentId;
+
+    /// <summary>
+    /// Call when an activation begins. A rebuild leaves a row that says nothing was read, and forgets whether a digest was
+    /// still owed. The opening may find every row in the snapshot and change none, so it has to know that one is due.
+    /// </summary>
+    private void OweDigestAfterRebuild()
+    {
+        if (state.State is { ParentId: not null, ProjectionHash: null, ProjectionCheckpointOffset: < 0, ProjectionCheckpointOffsetsByPartition: null })
+            MarkDigestDirty();
+    }
 
     /// <summary>
     /// Marks the running projection hash as dirty. Called from the
