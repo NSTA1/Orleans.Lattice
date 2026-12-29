@@ -94,6 +94,32 @@ public partial class BPlusLeafGrainTests
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(7));
     }
 
+    /// <summary>The same for a batch of this cluster, whose change the old shard passes on with the stamp it gave.</summary>
+    [Test]
+    public async Task What_the_old_shard_deletes_or_writes_replaces_a_change_of_its_own_that_has_ended(
+        [Values] bool isDelete, [Values] bool isAfterTheEnd, [Values(-10, 0, 10)] int aheadBy, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var (it, at) = await LeafOfANewShardAsync(undeclared: true, aheadBy);
+        var batch = Guid.NewGuid();
+        using (LatticeOriginalPrepareStampContext.WithoutPreparedRoute())
+        using (LatticeOriginalPrepareStampContext.With(new() { [it.Key] = at }))
+        using (LatticeDeltaContext.With(GCounterDeltaBytes("r8", 8)))
+        using (LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter))
+            await PrepareAsync(it.Leaf.Grain, batch, GCounterState(("r8", 8)), it.Key);
+        if (isAfterTheEnd)
+            await it.CommitAsync(batch);
+        var row = isDelete ? LwwValue<byte[]>.Tombstone(Later(at, 1)) : LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 7), Later(at, 1));
+        await CopyFromOldShardAsync(it, row, isDelete ? null : row.Timestamp);
+        if (!isAfterTheEnd)
+            await it.CommitAsync(batch);
+
+        var sum = (isDelete ? 0 : 7) + (isAfterTheEnd ? 0 : 8);
+        int? expected = sum == 0 ? null : sum;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        await it.PadAsync();
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected));
+    }
+
     /// <summary>The batch ends while a copied row of the old shard is being logged. An opening finds what the open leaf had.</summary>
     [Test]
     public Task A_change_that_ends_while_a_copy_is_logged_is_the_same_after_an_opening(
