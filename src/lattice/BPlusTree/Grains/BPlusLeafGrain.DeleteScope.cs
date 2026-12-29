@@ -154,6 +154,10 @@ internal sealed partial class BPlusLeafGrain
         return scope == DeleteScope.NoneOpen ? null : scope;
     }
 
+    /// <summary>The same for a plain value that is the row already and is logged once more. It has lost to nothing, only the open batches count.</summary>
+    private DeleteScope? ScopeOfPlainRow(string key) =>
+        HasOpenChangeOf(key) ? WithOpenBatches(new() { CarriedPreparesUpTo = CaptureCarriedPreparesUpTo() }, new HashSet<string> { key }, []) : null;
+
     /// <summary>Whether a batch that has not ended here changes <paramref name="key"/> as a CRDT, or may do so.</summary>
     private bool HasOpenChangeOf(string key)
     {

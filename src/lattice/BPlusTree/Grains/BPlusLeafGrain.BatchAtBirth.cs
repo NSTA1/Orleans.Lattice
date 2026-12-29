@@ -123,6 +123,7 @@ internal sealed partial class BPlusLeafGrain
             {
                 TransactionId = batch,
                 IsBackstop = true,
+                DeleteScope = row.IsTombstone || kind != LatticeMergeMode.LwwRegister ? null : ScopeOfPlainRow(key),
             });
         }
 

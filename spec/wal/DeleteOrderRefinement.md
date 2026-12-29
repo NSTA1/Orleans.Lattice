@@ -271,7 +271,9 @@ it to that value. It cannot tell then whether the end is gone from the log or no
   write does not name such a batch as open, and a snapshot taken meanwhile keeps the note that the change is settled. The prepare
   of a batch's plain value does not say what it replaces. So before it, the leaf applies the batches that are confirmed and whose end
   has not come, and logs the row with their changes under their names. An opening that reads this row takes their prepares out (#7094). Not
-  where the cluster replicates. Pinned by
+  where the cluster replicates. Every record of a plain value names the batches whose change of the key is still open, also the one by which a new
+  leaf logs a value that it had found prepared. Pinned by
+  `BPlusLeafGrainTests.A_change_that_is_open_stays_so_although_the_new_leaf_reads_the_row_of_a_later_value_again`,
   `BPlusLeafGrainTests.A_batchs_plain_value_replaces_a_change_whose_batch_was_decided_before_it_was_prepared`,
   `BPlusLeafGrainTests.A_batchs_plain_value_replaces_a_change_that_was_applied_ahead_of_its_end_before_the_leaf_opened`,
   `BPlusLeafGrainTests.An_old_change_is_not_added_to_what_lands_while_the_leaf_reads_its_log_again`,
@@ -281,7 +283,8 @@ it to that value. It cannot tell then whether the end is gone from the log or no
   `BPlusLeafGrainTests.Two_batches_on_a_counter_count_in_the_order_of_their_ends` and
   `BPlusLeafGrainTests.A_change_after_a_confirmed_plain_value_is_added_to_it_although_the_batchs_end_comes_later`.
   Production symbols: `BPlusLeafGrain.HasReplacedWhatIsOlder`, `BPlusLeafGrain.NotePlainValueUnder`,
-  `BPlusLeafGrain.TakeBatchValueItWasMadeOn`, `BPlusLeafGrain.ScopeOfPlainWrite`, `BPlusLeafGrain.CancelChangesReplacedBy`,
+  `BPlusLeafGrain.TakeBatchValueItWasMadeOn`, `BPlusLeafGrain.ScopeOfPlainWrite`, `BPlusLeafGrain.ScopeOfPlainRow`,
+  `BPlusLeafGrain.LogRowsOfOldPreparesAsync`, `BPlusLeafGrain.CancelChangesReplacedBy`,
   `BPlusLeafGrain.CancelChangesBelowLandedValues`, `BPlusLeafGrain.StoreAboveWhatCameBefore`, `BPlusLeafGrain.OpenValuesOf`,
   `BPlusLeafGrain.DropSettledChangesReplacedSince`, `BPlusLeafGrain.ApplyDecidedChangesBeforeStagingAsync`,
   `BPlusLeafGrain.ApplyAheadOfItsEndAsync`, `WalRecord.DeleteScope`.

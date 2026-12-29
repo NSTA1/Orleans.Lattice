@@ -1,4 +1,5 @@
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
@@ -19,6 +20,28 @@ public partial class BPlusLeafGrainTests
         foreach (var story in new[] { "bDaSoPpcoo", "bDaPpcoo", "baDPSopcoo", "bDPpcaoo", "bDP2pcaoo", "bDPpcoo", "abDPpcoo",
             "bPDpoco", "bPDpaoco", "bPDpoDco", "bPDpocDo", "DbPDpSoco", "bPDpco" })
         {
+            if (await TellOfPlainValuesAsync(story, mode, isDeclared, partition, endsBringChanges: true) is { } fault)
+                wrong.Add(fault);
+        }
+
+        Assert.That(wrong, Is.Empty, string.Join('\n', wrong));
+    });
+
+    /// <summary>
+    /// Three batches are open at the division: one with a change, and two that write plain values. The new leaf opens while the end of one value is being
+    /// logged. So it reads its log again before the delete or write that comes next, and meets its own record of the other value there. That record has
+    /// to say that the change is still open. Without that the change was cancelled, and was not there when its batch was committed.
+    /// </summary>
+    [Test]
+    public Task A_change_that_is_open_stays_so_although_the_new_leaf_reads_the_row_of_a_later_value_again(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool isDeclared, [Values(0, 1)] int partition) => OneTurnAtATimeAsync(async () =>
+    {
+        List<string> wrong = [];
+        foreach (var story in new[] { "bPQD1olqdcoo", "bPQD1oqldcoo", "bPQD1olqocdoo", "bPQD1olqocoo", "bPQD1olqwcoo" })
+        {
+            // In a tree that declares its kind the values add up on the new leaf, as documented. The delete ends that.
+            if (isDeclared && !story.Contains('d'))
+                continue;
             if (await TellOfPlainValuesAsync(story, mode, isDeclared, partition, endsBringChanges: true) is { } fault)
                 wrong.Add(fault);
         }
@@ -138,7 +161,7 @@ public partial class BPlusLeafGrainTests
     /// <summary>
     /// The key is x. a adds to it. P, Q and R open batches, P and Q with a plain value and R with a delete, and p, q and r end them; 2 ends P for the
     /// first of two times. b opens a batch with a change, and c ends it. D divides the last leaf, o opens every leaf, S stores a snapshot of each, and
-    /// X aborts P. k opens a batch on a key that stays on the first leaf.
+    /// X aborts P. k opens a batch on a key that stays on the first leaf. 1 ends P with its append still open, and l lands that. d deletes x, and w writes it.
     /// </summary>
     private static async Task<string?> TellOfPlainValuesAsync(string story, LatticeMergeMode mode, bool isDeclared, int partition, bool endsBringChanges)
     {
@@ -152,6 +175,8 @@ public partial class BPlusLeafGrainTests
         var (amount, filler) = (1, 0);
         int? want = null;
         Dictionary<char, (StoryBatch Batch, int? Value)> open = [];
+        (long Offset, LatticeMutation End) late = default;
+        var isDeleted = false;
         await FillAsync("a10");
         await FillAsync("z20");
         foreach (var step in story)
@@ -192,6 +217,26 @@ public partial class BPlusLeafGrainTests
 
                     await shard.EndAsync(ending, logs: step != '2');
                     break;
+                case '1':
+                    await shard.DecideAsync(open['P'].Batch, committed: true);
+                    want = open['P'].Value;
+                    var end = await shard.EndAsync(open['P'].Batch, logs: false);
+                    late = (Math.Max(1, shard.Wal[0].NewestOffset + 1), WalRecordConverter.FromWalRecord(end!.Value));
+                    shard.Wal[0].HoldOpen(late.Offset);
+                    shard.Wal[0].GrowTo(late.Offset);
+                    break;
+                case 'l':
+                    shard.Wal[0].Land(late.Offset, late.End);
+                    await shard.Registry.ForgetAsync(open['P'].Batch.Id);
+                    break;
+                case 'd':
+                    await shard.Root.DeleteAsync(x);
+                    (want, isDeleted) = (null, true);
+                    break;
+                case 'w':
+                    await shard.Root.SetAsync(x, await PlainAsync(mode, amount));
+                    want = amount;
+                    break;
                 case 'X':
                     await shard.DecideAsync(open['P'].Batch, committed: false);
                     await shard.EndAsync(open['P'].Batch, logs: true);
@@ -219,6 +264,8 @@ public partial class BPlusLeafGrainTests
             }
 
             amount *= 2;
+            if (isDeclared && open.ContainsKey('Q') && !isDeleted)
+                continue;
             var now = await shard.Root.GetAsync(x) is { } held ? CounterLeaf(mode, undeclared: false).Decode(held) : (int?)null;
             if (now != want)
                 return $"{story}: expected {want}, was {now} after {step}";
