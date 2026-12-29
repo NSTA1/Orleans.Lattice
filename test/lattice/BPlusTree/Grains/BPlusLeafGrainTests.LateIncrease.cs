@@ -30,25 +30,8 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>What a point-in-time snapshot shows that reads the log from its start.</summary>
-    private static async Task<int?> FoldFromStartAsync(DeletedBatchLeaf it, bool lastPartitionFirst = false)
-    {
-        var folder = new SnapshotProjectionFolder(MaterialiserTreeId, new()) { Shard = 0 };
-        List<LatticeMutation> deferred = [];
-        foreach (var partition in lastPartitionFirst ? new[] { 1, 0 } : [0, 1])
-        {
-            foreach (var record in await LogOfAsync(it, partition))
-            {
-                if (SnapshotProjectionFolder.IsDeferredKind(record.Kind))
-                    deferred.Add(record);
-                else
-                    folder.Apply(record);
-            }
-        }
-
-        foreach (var record in folder.InApplyOrder(deferred))
-            folder.Apply(record);
-        return folder.Entries.TryGetValue(it.Key, out var row) && row is { IsTombstone: false, Value: { } value } ? it.Decode(value) : null;
-    }
+    private static Task<int?> FoldFromStartAsync(DeletedBatchLeaf it, bool lastPartitionFirst = false) =>
+        Task.FromResult(FoldOf(it.Leaf.Wal, it.Key, it.Leaf.ClusterId, lastPartitionFirst ? [1, 0] : [0, 1]) is { } value ? it.Decode(value) : (int?)null);
 
     [Test]
     public async Task A_deleted_amount_stays_deleted_beside_a_late_increase_of_a_silo_whose_clock_was_ahead(

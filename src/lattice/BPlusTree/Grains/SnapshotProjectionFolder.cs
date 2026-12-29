@@ -424,6 +424,9 @@ internal sealed class SnapshotProjectionFolder(
                 {
                     if (BPlusLeafGrain.IsPlainWrite(mutation))
                         CancelChangesReplacedBy(mutation);
+                    // A plain value that a division has moved names what it had replaced. The ends of those batches are applied after it.
+                    else if (mutation is { IsTombstone: false, BuildsOnDelete: not null })
+                        DropWhatWasDeletedUnder(mutation);
                     StorePlainValue(mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone));
                 }
 
@@ -851,9 +854,11 @@ internal sealed class SnapshotProjectionFolder(
                 continue;
             }
 
-            if (!isCopy || endedAt <= value.Timestamp)
+            // A copy that names nothing, as all are that v10.6.0 has logged, has or has replaced what had ended before its stamp.
+            var isMoved = _entries.TryGetValue(key, out var row) && !row.IsTombstone && _copiedRows.Contains(key) && GetMode(key) is null;
+            if (!(isCopy || isMoved) || endedAt <= value.Timestamp)
                 continue;
-            HybridLogicalClock? replaced = _entries.TryGetValue(key, out var row) && HasReplacedWhatIsOlder(key, row) && string.IsNullOrEmpty(row.OriginClusterId)
+            HybridLogicalClock? replaced = (isMoved || HasReplacedWhatIsOlder(key, row)) && row.Timestamp != default && string.IsNullOrEmpty(row.OriginClusterId)
                 ? row.Timestamp : _deletesUnderRows.TryGetValue(key, out var under) ? under : null;
             if (replaced is { } at && !(NamedBy(txId, key) >= at)
                 && (endedAt < at || (_endsOfPlainValues.TryGetValue(key, out var plain) && endedAt < plain.EndedAt && value.Timestamp < plain.PreparedAt)))

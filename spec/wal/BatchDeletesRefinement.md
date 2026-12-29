@@ -110,6 +110,11 @@ found by a stress run of the whole cluster, since the first version of the modul
   look at the ends they have read instead of asking.
   Pinned by `BPlusLeafGrainTests.A_batchs_delete_removes_an_older_change_although_a_write_hides_it`.
   Production symbols: `SnapshotProjectionFolder.CancelChangesBeforeDeletesOf`, `SnapshotProjectionFolder.OpenDeleteAbove`.
+- **A plain value that a division has moved, in a fold of the whole log.** All rows are folded before the first end, so the end of a batch that the
+  value had replaced comes after the copy of it. The copy names its own stamp, and nothing older counts then. One that v10.6.0 has logged names
+  nothing: there a batch that ended before the copy's stamp is in it, or was replaced by it. The model has no divisions.
+  Pinned by `BPlusLeafGrainTests.A_plain_value_that_moves_replaces_what_the_new_leaf_reads`.
+  Production symbols: `SnapshotProjectionFolder.DropWhatWasDeletedUnder`, `SnapshotProjectionFolder.CancelChangesReplacedAfterEnd`.
 - **What overlaps while it is being logged.** Every call here is logged and applied in one step. Overlaps and range deletes
   are in [`WalDeleteOrder`](DeleteOrderRefinement.md), whose batch deletes nothing. A change that gets into the row after a batch's
   delete has its stamp, and before the leaf holds its prepare, is therefore in neither model. The leaf counts a prepare that is being

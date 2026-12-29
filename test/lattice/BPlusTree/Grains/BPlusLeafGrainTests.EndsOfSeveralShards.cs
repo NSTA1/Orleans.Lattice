@@ -218,16 +218,7 @@ public partial class BPlusLeafGrainTests
 
         byte[] Change(int by) => mode == LatticeMergeMode.GCounter ? GCounterDeltaBytes($"r{by}", by) : SingleAddOrSetDelta($"{by}");
 
-        int? Folded()
-        {
-            var folder = new SnapshotProjectionFolder(MaterialiserTreeId, new()) { Shard = 0 };
-            var records = shard.Wal.SelectMany(static log => log.Records).ToArray();
-            foreach (var record in records.Where(static record => !SnapshotProjectionFolder.IsDeferredKind(record.Kind)))
-                folder.Apply(record);
-            foreach (var record in folder.InApplyOrder([.. records.Where(static record => SnapshotProjectionFolder.IsDeferredKind(record.Kind))]))
-                folder.Apply(record);
-            return CounterLeaf(mode, undeclared: false).Decode(folder.Entries[x].Value!);
-        }
+        int? Folded() => CounterLeaf(mode, undeclared: false).Decode(FoldOf(shard.Wal, x, clusterId: null)!);
 
         byte[] Merged(byte[]? held)
         {

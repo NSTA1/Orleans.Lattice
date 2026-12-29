@@ -12,15 +12,21 @@ public partial class BPlusLeafGrainTests
 {
     /// <summary>
     /// The key is x, and y another one that moves with it. a adds to x. P and Q write a plain value to x, R deletes it, A adds to it, all in a batch
-    /// that ends at once. O opens a batch on y that stays open. o opens every leaf, s after the first has stored a snapshot, D divides the last leaf.
+    /// that ends at once. C is A over two shards, of which only the other one has logged the end. b and v open such a change and such a value of x, B and V end them.
+    /// O opens a batch on y that stays open. o opens every leaf, s after the first has stored a snapshot, D divides the last leaf. In the end the whole log is
+    /// read as a backup reads it, also if the moved rows name nothing and if all is as v10.6.0 logs it.
     /// </summary>
     [Test]
     public Task A_plain_value_that_moves_replaces_what_the_new_leaf_reads(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool isDeclared, [Values(0, 1)] int partition, [Values(0, 1)] int openIn) => OneTurnAtATimeAsync(async () =>
     {
         List<string> wrong = [];
-        foreach (var story in new[] { "APOoQoDo", "APOoQoaDo", "APOoQoDao", "APOoQoDDo", "APOoRoDo", "APOoAoDo", "APOoQsDo", "APoQoDo", "APOQoDo", "aPOoQoDo" })
+        foreach (var story in new[] { "APOoQoDo", "APOoQoaDo", "APOoQoDao", "APOoQoDDo", "APOoRoDo", "APOoAoDo", "APOoQsDo", "APoQoDo", "APOQoDo", "aPOoQoDo", "AQD", "aQD", "aAQD", "AQDa", "AQaD",
+            "bBvVD", "bvVBD", "AbvVBD", "bvVDB", "CQD", "ACQD", "CQbDB" })
         {
+            // Where a tree declares its kind, the open leaf adds a change whose end only the other shard has logged on top until it opens again.
+            if (isDeclared && story.Contains('C'))
+                continue;
             if (await TellAsync(story) is { } fault)
                 wrong.Add(fault);
         }
@@ -34,6 +40,7 @@ public partial class BPlusLeafGrainTests
             var (x, y) = (KeyIn('q', partition), KeyIn('m', openIn));
             var (amount, filler) = (1, 0);
             int? want = null;
+            Dictionary<char, StoryBatch> open = [];
             await FillAsync("a10");
             await FillAsync("z20");
             foreach (var step in story)
@@ -58,6 +65,28 @@ public partial class BPlusLeafGrainTests
                         await shard.DecideAsync(batch, committed: true);
                         await shard.EndAsync(batch, logs: true);
                         want = step switch { 'R' => null, 'A' => (want ?? 0) + amount, _ => amount };
+                        break;
+                    case 'C' or 'b' or 'v':
+                        var later = open[step] = new StoryBatch(amount);
+                        later.Values[x] = await PlainAsync(mode, amount);
+                        if (step != 'v')
+                            later.Changes[x] = (Change(amount), mode);
+                        Assert.That(await shard.PrepareAsync(later), Is.True);
+                        if (step != 'C')
+                            break;
+                        await shard.DecideAsync(later, committed: true);
+                        await shard.Terminals.AppendAsync(new WalRecord
+                        {
+                            TreeId = MaterialiserTreeId, Op = MutationKind.TxCommit, Key = "1", ShardIndex = 1, TransactionId = later.Id, AtomicShardCount = 2,
+                            Timestamp = HybridLogicalClock.Tick(await shard.LeafOf((await shard.Root.GetLeafIdForKeyAsync(x))!.Value).Grain.GetClockAsync()),
+                        });
+                        want = (want ?? 0) + amount;
+                        break;
+                    case 'B' or 'V':
+                        var ends = open[char.ToLowerInvariant(step)];
+                        await shard.DecideAsync(ends, committed: true);
+                        await shard.EndAsync(ends, logs: true);
+                        want = step == 'V' ? Decode(ends.Values[x]) : (want ?? 0) + Decode(ends.Values[x]);
                         break;
                     case 'D':
                         for (var leaves = shard.Leaves.Count; shard.Leaves.Count == leaves; filler++)
@@ -85,7 +114,23 @@ public partial class BPlusLeafGrainTests
                     return $"{story}: expected {want}, was {now} after {step}";
             }
 
+            if (Backup() is var stored && stored != want)
+                return $"{story}: expected {want}, was {stored} in a backup";
+            foreach (var log in shard.Wal)
+                log.Rewrite(static one => one is { IsMigrated: true, IsPrepared: false } ? one with { KnowsDeletes = false, BuildsOnDelete = null, DeleteScope = null, JoinedAs = null } : one);
+            if (Backup() is var unnamed && unnamed != want)
+                return $"{story}: expected {want}, was {unnamed} in a backup, of a row that names nothing";
+
+            // v10.6.0 logs no row when a batch ends beside another. And a row has the stamp of the increase that made it, so the bytes decide which of the two stays.
+            if (story.Contains('b') || story.LastIndexOf('a', story.LastIndexOf('D')) > story.LastIndexOf('Q'))
+                return null;
+            foreach (var log in shard.Wal)
+                log.Rewrite(static one => one with { KnowsDeletes = false, BuildsOnDelete = null, DeleteScope = null, MatchedKeys = null, StagedAs = null });
+            if (Backup() is var old && old != want)
+                return $"{story}: expected {want}, was {old} in a backup, of a log as v10.6.0 writes it";
             return null;
+
+            int? Backup() => FoldOf(shard.Wal, x, isDeclared ? "here" : null) is { } value ? Decode(value) : null;
 
             // A tree that declares its kind takes no plain writes from callers.
             Task FillAsync(string other) => isDeclared ? shard.Root.ApplyCrdtDeltaAsync(other, mode, Change(1)) : shard.Root.SetAsync(other, [1]);
@@ -127,4 +172,26 @@ public partial class BPlusLeafGrainTests
 
         byte[] ChangeBy(int by) => mode == LatticeMergeMode.GCounter ? GCounterDeltaBytes($"r{by}", by) : SingleAddOrSetDelta($"{by}");
     });
+
+    /// <summary>What a backup shows of <paramref name="key"/> that reads the log from its start, as <see cref="SnapshotLeafGrain"/> does it.</summary>
+    private static byte[]? FoldOf(IReadOnlyList<GrowingWal> logs, string key, string? clusterId, IEnumerable<int>? order = null)
+    {
+        var folder = new SnapshotProjectionFolder(MaterialiserTreeId, new(), localOriginClusterId: clusterId) { Shard = 0 };
+        List<LatticeMutation> deferred = [];
+        foreach (var partition in order ?? Enumerable.Range(0, logs.Count))
+        {
+            foreach (var entry in logs[partition].Entries)
+            {
+                if (SnapshotProjectionFolder.IsDeferredKind(entry.Mutation.Kind))
+                    deferred.Add(entry.Mutation);
+                else
+                    folder.Apply(entry.Mutation, partition, entry.Offset);
+            }
+        }
+
+        folder.CancelChangesBeforeDeletesOf(deferred);
+        foreach (var record in folder.InApplyOrder(deferred))
+            folder.Apply(record);
+        return folder.Entries.TryGetValue(key, out var row) && row is { IsTombstone: false, Value: { } value } ? value : null;
+    }
 }
