@@ -1289,10 +1289,14 @@ instead ([#7091](https://github.com/NSTA1/Orleans.Lattice/issues/7091)).
 **A log that does not answer** when a snapshot is stored, as at a shutdown, is
 waited for up to 2 seconds. The snapshot then names no position in such a
 partition, and the next opening reads it from the start. A position that an
-earlier snapshot has named stays. If a read of the log was cut off before, the
-row and the snapshot name nothing of what was read in such a partition since, and
-the next opening reads that again. What was read in the partitions that do answer
-is stored.
+earlier snapshot has named stays. After each read of the log the leaf asks whether
+it was trimmed meanwhile. If that question fails or has no answer in a partition,
+or the read was cut off before it, the leaf works on, but the row and the snapshot
+name nothing of what was read there since, until the log has answered. The next
+opening reads that again. What was read in the partitions that do answer is stored.
+An opening asks the same question before it reads a partition: while it fails
+there, the leaf refuses every call with a `LatticeSaturatedException` that names
+the partition, and opens once the log answers.
 
 **A leaf that holds nothing in a partition** lets the log be trimmed there until
 its first snapshot is stored, also past the position its row names. The row

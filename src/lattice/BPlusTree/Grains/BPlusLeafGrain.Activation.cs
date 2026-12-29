@@ -6281,13 +6281,22 @@ internal sealed partial class BPlusLeafGrain
                     && ((windowEmpty && activationCut != ActivationCut.None) || headAtCheckpoint)))
             {
                 var classifyStarted = census is null ? 0 : System.Diagnostics.Stopwatch.GetTimestamp();
-                var decision = await detector.ClassifyAsync(
-                    treeId,
-                    partition,
-                    checkpoint,
-                    TimeSpan.Zero,
-                    resolvedOptions,
-                    cancellationToken);
+                FallOffLogDecision decision;
+                try
+                {
+                    decision = await detector.ClassifyAsync(
+                        treeId,
+                        partition,
+                        checkpoint,
+                        TimeSpan.Zero,
+                        resolvedOptions,
+                        cancellationToken);
+                }
+                catch (Exception fault) when (!isDrive && fault is not LatticeSaturatedException && !IsTransientReplayDependencyFault(fault))
+                {
+                    throw CreateOldestRecordUnknownRefusal(treeId, partition, fault);
+                }
+
                 census?.AddStep(ActivationReplayCensus.Step.Classify, classifyStarted);
 
                 switch (decision)

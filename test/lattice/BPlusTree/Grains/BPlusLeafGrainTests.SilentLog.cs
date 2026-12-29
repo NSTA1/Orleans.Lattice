@@ -158,4 +158,162 @@ public partial class BPlusLeafGrainTests
         Assert.That(claims[0], Is.InRange(1, 7), "precondition: the first snapshot claims what was read by then");
         Assert.That(leaf.Stored!.SnapshotOffsetsByPartition![0], Is.EqualTo(claims[0]), "no later one hides the gap");
     }
+
+    /// <summary>The partition that <see cref="LeafThatReadOnWhileItsLogFailsAsync"/> trims, and whose question fails.</summary>
+    private const int FailingPartition = 3;
+
+    /// <summary>
+    /// A leaf with a snapshot that covers one row in each partition, and three more rows in each that a drive reads. From then on the question for the oldest
+    /// record of one partition ends in an error, or in none until the call times out. If <paramref name="isTrimmed"/>, that log is trimmed between two reads, and
+    /// the leaf never sees the row <c>KeyIn(FailingPartition, 2)</c>.
+    /// </summary>
+    private static async Task<(DeferredWorkLeaf Leaf, Action LogAnswersAgain, Func<int> Questions)> LeafThatReadOnWhileItsLogFailsAsync(
+        bool isTrimmed, bool answersWithAnError, bool isCutOff, int maxLeafKeys = 128)
+    {
+        var leaf = new DeferredWorkLeaf { WritesLog = true, DetectsTrim = true, MaxLeafKeys = maxLeafKeys, AsyncSplits = false, PersistInterval = TimeSpan.FromHours(1), Wal = [.. Enumerable.Range(0, SilentLogPartitions).Select(static _ => new GrowingWal())] };
+        var (fails, questions) = (false, 0);
+        for (var p = 0; p < SilentLogPartitions; p++)
+        {
+            var partition = p;
+            leaf.Wal[p].GrowTo(1, _ => BuildCommittedSet(KeyIn(partition), DeferredWorkValue("old"), hlcPhysical: 100));
+            leaf.Wal[p].Coordinator.GetTailOffsetAsync(Arg.Any<CancellationToken>()).Returns(async _ =>
+            {
+                questions++;
+                if (fails && partition == FailingPartition)
+                {
+                    if (!answersWithAnError)
+                        await Task.Delay(TimeSpan.FromSeconds(3));
+                    throw answersWithAnError ? new IOException("the storage answers with an error") : new TimeoutException("the call got no answer");
+                }
+
+                return leaf.Wal[partition].TrimWatermark + 1 ?? 0;
+            });
+        }
+
+        await leaf.ActivateAsync();
+        await leaf.Grain.CaptureSnapshotAsync();
+        AppendInEachPartition(leaf, through: 4);
+        leaf.Wal[FailingPartition].MaxRecordsPerSlice = 1;
+        leaf.Wal[FailingPartition].OnRead = () =>
+        {
+            fails = true;
+            if (isTrimmed)
+                leaf.Wal[FailingPartition].TrimThrough(3);
+            return Task.CompletedTask;
+        };
+        if (isCutOff)
+            leaf.Wal[^1].OnRead = static () => throw new IOException("the storage account does not answer");
+        await DriveAsync(leaf);
+        leaf.Wal[^1].OnRead = leaf.Wal[FailingPartition].OnRead = null;
+        return (leaf, () => fails = false, () => questions);
+    }
+
+    private static void AppendInEachPartition(DeferredWorkLeaf leaf, long through)
+    {
+        for (var p = 0; p < SilentLogPartitions; p++)
+        {
+            var partition = p;
+            leaf.Wal[p].GrowTo(through, o => BuildCommittedSet(KeyIn(partition, (int)o - 1), DeferredWorkValue("new"), hlcPhysical: 200 + o));
+        }
+    }
+
+    private static async Task DriveAsync(DeferredWorkLeaf leaf)
+    {
+        try
+        {
+            await leaf.Grain.DriveStarvedCheckpointAsync();
+        }
+        catch (Exception fault) when (fault is IOException or TimeoutException or LeafProjectionStaleException)
+        {
+        }
+    }
+
+    /// <summary>
+    /// A record is gone that the leaf has not read, and the log cannot say so when it is asked. The leaf claims nothing there, and its next opening refuses
+    /// instead of answering that the key is absent. That holds too if the leaf reads on once the log answers again: this read begins above the gap, and
+    /// nothing is missing from it.
+    /// </summary>
+    [Test]
+    public async Task A_leaf_does_not_hide_a_trim_that_the_log_could_not_tell_it_of(
+        [Values] bool answersWithAnError, [Values] bool isCutOff, [Values] bool readsOnOnceItAnswers)
+    {
+        var (leaf, logAnswersAgain, _) = await LeafThatReadOnWhileItsLogFailsAsync(isTrimmed: true, answersWithAnError, isCutOff);
+        if (readsOnOnceItAnswers)
+        {
+            logAnswersAgain();
+            AppendInEachPartition(leaf, through: 5);
+            await DriveAsync(leaf);
+        }
+
+        await leaf.Grain.CaptureSnapshotAsync();
+        await CloseAsync(leaf);
+        logAnswersAgain();
+
+        Assert.That(leaf.Stored!.SnapshotOffsetsByPartition![FailingPartition], Is.EqualTo(1), "nothing above the gap is claimed");
+        if (!readsOnOnceItAnswers)
+            Assert.That(leaf.Stored!.SnapshotOffsetsByPartition![FailingPartition + 1], Is.EqualTo(4), "the others are stored");
+        await AssertRefusesToOpenAsync(leaf, "a record is gone that the leaf never read");
+    }
+
+    /// <summary>
+    /// Nothing is missing, but the question for one partition fails. The leaf answers all the same, stores the other partitions and closes. Once the log
+    /// answers, be it before or after a restart, it stores that partition too, and asks no more.
+    /// </summary>
+    [Test]
+    public async Task A_leaf_whose_log_fails_in_one_partition_goes_on_without_it([Values] bool restartsFirst)
+    {
+        var (leaf, logAnswersAgain, questions) = await LeafThatReadOnWhileItsLogFailsAsync(isTrimmed: false, answersWithAnError: true, isCutOff: false);
+        await AssertHasAllAsync("while the question fails");
+        await leaf.Grain.CaptureSnapshotAsync();
+        Assert.That(leaf.Stored!.SnapshotOffsetsByPartition, Is.EqualTo(Enumerable.Range(0, SilentLogPartitions).Select(static p => p == FailingPartition ? 1L : 4L)));
+        if (restartsFirst)
+        {
+            await CloseAsync(leaf);
+            leaf.Crash();
+            await Assert.ThatAsync(
+                async () =>
+                {
+                    await leaf.ActivateAsync();
+                    await leaf.Grain.GetAsync(KeyIn(0));
+                },
+                Throws.InstanceOf<LatticeSaturatedException>().With.Message.Contains($"partition {FailingPartition} of its log"),
+                "it has to read that partition again, and says which one it is");
+            logAnswersAgain();
+            leaf.Crash();
+            await leaf.ActivateAsync();
+            await AssertHasAllAsync("after the restart");
+        }
+
+        logAnswersAgain();
+        await leaf.Grain.CaptureSnapshotAsync();
+        Assert.That(leaf.Stored!.SnapshotOffsetsByPartition, Has.All.EqualTo(4L), "the log has confirmed what was read");
+        var asked = questions();
+        await leaf.Grain.SetAsync(KeyIn(FailingPartition, 9), DeferredWorkValue("own"));
+        await leaf.Grain.CaptureSnapshotAsync();
+        Assert.That(questions(), Is.EqualTo(asked), "it does not ask again for its own writes");
+
+        async Task AssertHasAllAsync(string when)
+        {
+            for (var p = 0; p < SilentLogPartitions; p++)
+            {
+                for (var n = 0; n < 4; n++)
+                    Assert.That(await leaf.Grain.GetAsync(KeyIn(p, n)), Is.EqualTo(DeferredWorkValue(n == 0 ? "old" : "new")), $"{when}, partition {p}, row {n}");
+            }
+        }
+    }
+
+    /// <summary>A new leaf reads the log from where its old leaf says that it had read it. That does not go above a gap either.</summary>
+    [Test]
+    public async Task A_new_leaf_is_not_told_of_reads_that_the_log_has_not_confirmed([Values] bool isCutOff)
+    {
+        var (leaf, _, _) = await LeafThatReadOnWhileItsLogFailsAsync(isTrimmed: true, answersWithAnError: true, isCutOff, maxLeafKeys: 32);
+        List<SiblingInitialization> births = [];
+        leaf.Sibling.InitializeSiblingAsync(Arg.Do<SiblingInitialization>(births.Add)).Returns(Task.CompletedTask);
+        for (var n = 7; n < 16; n++)
+            await leaf.Grain.SetAsync(KeyIn(0, n), DeferredWorkValue("own"));
+
+        Assert.That(births, Is.Not.Empty, "precondition: the leaf has divided");
+        Assert.That(births[0].ReadPositionsAtBirth![FailingPartition], Is.LessThanOrEqualTo(1), "the gap lies above");
+        Assert.That(births[0].ReadPositionsAtBirth![FailingPartition + 1], Is.EqualTo(isCutOff ? 1 : 4), "a read that was cut off has confirmed nothing yet");
+    }
 }

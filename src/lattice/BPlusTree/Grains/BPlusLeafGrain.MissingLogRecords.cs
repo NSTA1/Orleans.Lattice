@@ -21,10 +21,13 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Per partition the replay in progress reads, where it started and what the row said then.
-    /// <see langword="null"/> once a replay has read everything; one that failed leaves it, so that
-    /// what it had not checked is not stored when the activation ends.
+    /// <see langword="null"/> once a replay has read everything and the log has confirmed it; one that failed leaves it, so that
+    /// what it had not checked is not stored when the activation ends. So does a question that failed, for its partition.
     /// </summary>
     private (long From, long Persisted)?[]? _replayStarts;
+
+    /// <summary>Whether a replay is still reading. After that the first confirmation ends the watch over a partition.</summary>
+    private bool _isReadingLog;
 
     /// <summary>
     /// Per partition of <see cref="_replayStarts"/>, up to which offset the log has confirmed since that nothing was missing
@@ -165,8 +168,10 @@ internal sealed partial class BPlusLeafGrain
         if (_replayStarts is null || _confirmedUpTo is null || _replayStarts.Length != partitionCount)
             (_replayStarts, _confirmedUpTo) = (new (long, long)?[partitionCount], new long[partitionCount]);
 
-        _replayStarts[partition] = (start, GetPersistedCheckpointForPartition(partition));
-        _confirmedUpTo[partition] = -1;
+        _isReadingLog = true;
+        // An earlier read that is not confirmed stays so if this one begins above it.
+        if (start <= KnownWholeUpTo(partition))
+            (_replayStarts[partition], _confirmedUpTo[partition]) = ((start, GetPersistedCheckpointForPartition(partition)), -1);
         if (start < 0 && !WasEverCovered(partition) && !NeedsWholeLog(partition))
         {
             if (_readFromLogStart is null || _readFromLogStart.Length != partitionCount)
@@ -182,19 +187,28 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// Ends the watch over a replay that has read every partition, and refuses when the log was
     /// trimmed past what the replay had stored. It asks after the reads: if the log still begins at
-    /// or below the stored position, every one of them was complete.
+    /// or below the stored position, every one of them was complete. A partition whose question fails
+    /// does not keep the leaf closed. It stays under watch instead: nothing of what was read there is
+    /// claimed until the log has answered.
     /// </summary>
     private async Task FinishReplayReadsAsync(CancellationToken cancellationToken)
     {
         await ThrowIfTrimmedDuringReplayAsync(cancellationToken);
-        _replayStarts = null;
+        _isReadingLog = false;
+        EndWatchOnceConfirmed();
+    }
+
+    private void EndWatchOnceConfirmed()
+    {
+        if (!_isReadingLog && _replayStarts?.All(static start => start is null) == true)
+            _replayStarts = null;
     }
 
     /// <summary>
     /// Whether what a running replay has read so far may be stored. When records are missing the
     /// caller stores nothing, and the replay refuses once it has read everything. Also finds the
     /// partitions whose position is too low to be stored (<see cref="NoteBelowOldestRecordAsync"/>). A
-    /// question without an answer within <see cref="OldestRecordWait"/> counts against storing what was
+    /// question that fails, or has no answer within <see cref="OldestRecordWait"/>, counts against storing what was
     /// read in that partition (<see cref="KnownWholeUpTo"/>); the others are stored.
     /// </summary>
     /// <param name="forSnapshot">Whether a snapshot is about to be saved.</param>
@@ -225,6 +239,7 @@ internal sealed partial class BPlusLeafGrain
                 .Select(partition => ConfirmReadsAsync(treeId, partition, starts, confirmed, limit)));
             if (answers.Contains(false))
                 return false;
+            EndWatchOnceConfirmed();
         }
 
         if (forSnapshot && state.State.HeldNothingAtPosition is { } heldNothing)
@@ -317,8 +332,8 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Up to which offset the reads of <paramref name="partition"/> are known to be whole. While a replay is under way, or after
-    /// one was cut off, the log may have been trimmed under the reads. Above this offset neither the row nor a snapshot may name
-    /// a position until the log has answered. There is no limit once a replay has read everything.
+    /// one was cut off, the log may have been trimmed under the reads. Above this offset neither the row nor a snapshot nor the
+    /// birth of a new leaf may name a position until the log has answered. There is no limit once it has confirmed all that was read.
     /// </summary>
     private long KnownWholeUpTo(int partition) =>
         partition < _replayStarts?.Length && _replayStarts[partition] is { } start
@@ -337,7 +352,7 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Asks the log whether what was read in <paramref name="partition"/> was still all there, and notes it. Returns
-    /// <see langword="false"/> only when records are missing. Without an answer in time nothing is noted.
+    /// <see langword="false"/> only when records are missing. If the question fails or has no answer in time, nothing is noted.
     /// </summary>
     private async Task<bool> ConfirmReadsAsync(string treeId, int partition, (long From, long Persisted)?[] starts, long[] confirmed, CancellationToken limit)
     {
@@ -365,20 +380,36 @@ internal sealed partial class BPlusLeafGrain
         catch (Exception fault)
         {
             LogReadsNotChecked(fault, treeId, partition);
+            return true;
         }
 
         // Another replay may have started meanwhile, with a start of its own.
-        if (starts[partition] == start)
-            confirmed[partition] = Math.Max(confirmed[partition], read);
+        if (starts[partition] != start)
+            return true;
+        confirmed[partition] = Math.Max(confirmed[partition], read);
+        if (!_isReadingLog)
+            starts[partition] = null;
         return true;
     }
 
-    /// <summary>A question that got an error for an answer says nothing against the leaf.</summary>
+    /// <summary>A question that got an error for an answer says nothing against the leaf, and confirms nothing.</summary>
     private void LogReadsNotChecked(Exception fault, string treeId, int partition) =>
         ResolveLogger()?.LogWarning(
             fault,
             "Leaf {Leaf} of tree '{TreeId}' could not check whether partition {Partition} of the log was trimmed while it was reading it.",
             context.GrainId, treeId, partition);
+
+    /// <summary>
+    /// The retryable refusal of a leaf that cannot open because one partition of its log fails to say what its oldest record is. The leaf has
+    /// records left to read there, and cannot tell whether one of them is gone.
+    /// </summary>
+    private LatticeSaturatedException CreateOldestRecordUnknownRefusal(string treeId, int partition, Exception fault) =>
+        new(
+            $"Leaf {context.GrainId} of tree '{treeId}' cannot open yet: partition {partition} of its log did not say which record is its oldest "
+            + $"({fault.GetType().Name}: {fault.Message}), so the leaf cannot tell whether one that it needs is gone. Nothing was applied. Retry with backoff.",
+            treeId,
+            LatticeSaturationSource.ReplayPermitAdmission,
+            fault);
 
     private async Task ThrowIfTrimmedDuringReplayAsync(CancellationToken cancellationToken)
     {
@@ -393,6 +424,8 @@ internal sealed partial class BPlusLeafGrain
             try
             {
                 await ThrowIfRecordsAreMissingAsync(treeId, partition, StoredSince(partition, start), cancellationToken);
+                if (starts[partition] == start)
+                    starts[partition] = null;
             }
             catch (Exception fault) when (fault is not LeafProjectionStaleException && !cancellationToken.IsCancellationRequested)
             {

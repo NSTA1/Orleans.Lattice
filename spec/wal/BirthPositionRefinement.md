@@ -128,16 +128,22 @@ that were tried or shipped before are mutations that fail:
   snapshot and only reads on, so it never offers one that claims less, and no mutation removes that rule. In production
   an activation that was replaced can still store its own.
   Production symbols: `LeafSnapshotStorageGrain.MergeMonotone`.
-- **A question that gets no answer.** While a leaf opens, production then logs a warning and goes on, so that a
+- **A question that fails or gets no answer.** While a leaf opens, production then logs a warning and goes on, so that a
   storage fault does not close a leaf. The model's question is always answered there. Before a snapshot the model has both
   cases (`Save`), but it stores a snapshot only if nothing is missing from what was read. Production cannot know that without
-  an answer after a read that was cut off. It stores the snapshot all the same, and neither that nor the row names a position
-  above what the log has confirmed or what is stored. A record that is missing above it makes the next opening refuse. The
-  model has one partition. Production asks all of them side by side, and one without an answer keeps back nothing of the
-  others. Pinned by `BPlusLeafGrainTests.A_leaf_stores_what_it_has_read_in_the_partitions_that_answer` and
-  `BPlusLeafGrainTests.A_leaf_does_not_hide_a_trim_in_a_partition_that_does_not_answer`.
+  an answer, be it after a read that was cut off or after one that has read everything. It stores the snapshot all the same,
+  and neither that nor the row nor the birth of a new leaf names a position above what the log has confirmed or what is
+  stored. That holds until the log has answered, also when a later read begins above it. A record that is missing above it
+  makes the next opening refuse. The model has one partition. Production asks all of them side by side, and one without an
+  answer keeps back nothing of the others. Pinned by
+  `BPlusLeafGrainTests.A_leaf_stores_what_it_has_read_in_the_partitions_that_answer`,
+  `BPlusLeafGrainTests.A_leaf_does_not_hide_a_trim_in_a_partition_that_does_not_answer`,
+  `BPlusLeafGrainTests.A_leaf_does_not_hide_a_trim_that_the_log_could_not_tell_it_of`,
+  `BPlusLeafGrainTests.A_leaf_whose_log_fails_in_one_partition_goes_on_without_it` and
+  `BPlusLeafGrainTests.A_new_leaf_is_not_told_of_reads_that_the_log_has_not_confirmed`.
   Production symbols: `BPlusLeafGrain.ThrowIfTrimmedDuringReplayAsync`, `BPlusLeafGrain.ConfirmReadsAsync`,
-  `BPlusLeafGrain.KnownWholeUpTo`, `BPlusLeafGrain.WithdrawUnprovenClaims`, `BPlusLeafGrain.HoldBackUncoveredHints`.
+  `BPlusLeafGrain.FinishReplayReadsAsync`, `BPlusLeafGrain.NoteReplayStart`, `BPlusLeafGrain.KnownWholeUpTo`,
+  `BPlusLeafGrain.WithdrawUnprovenClaims`, `BPlusLeafGrain.HoldBackUncoveredHints`, `BPlusLeafGrain.ProvenReadPositions`.
 - **The mark is true.** The model gives the leaf a mark at or below where the log ended at its own
   birth. Production reads it after the first leaf's pin is stored, and leaves it unknown when the
   birth is repeated or the read fails. A batch's commit on the shard that a new shard was split from can lie

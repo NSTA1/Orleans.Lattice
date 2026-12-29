@@ -24,13 +24,14 @@ internal sealed partial class BPlusLeafGrain
     /// <paramref name="heads"/>, in checkpoint space, and its read frontier. A partition it has
     /// never read has no frontier and gets <c>-1</c>: a record another author appended below the
     /// head would be missed (issue #5752). A born leaf that has not read it since has its birth
-    /// position there: the donor handed over every row from below that.
+    /// position there: the donor handed over every row from below that. Reads that the log has not confirmed
+    /// may lack a record and do not count (<see cref="KnownWholeUpTo"/>).
     /// </summary>
     private long[] ProvenReadPositions(long[] heads)
     {
         for (var p = 0; p < heads.Length; p++)
         {
-            var frontier = GetCurrentCheckpointForPartition(p);
+            var frontier = Math.Min(GetCurrentCheckpointForPartition(p), KnownWholeUpTo(p));
             heads[p] = Math.Min(heads[p], frontier < 0 ? BirthReadPosition(p, heads.Length) ?? -1 : frontier);
         }
 

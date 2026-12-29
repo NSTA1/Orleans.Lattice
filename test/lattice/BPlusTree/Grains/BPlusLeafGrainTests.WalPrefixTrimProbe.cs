@@ -122,7 +122,9 @@ public partial class BPlusLeafGrainTests
         // Head 13 is exclusive; the newest record is 12, the inclusive bound (#3489).
         await p0.Received().ReadSliceAsync(4L, 12L, Arg.Any<int>(), Arg.Any<CancellationToken>());
         await p0.DidNotReceive().ReadSliceAsync(-1L, Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
-        Assert.That(state.State.ProjectionCheckpointOffset, Is.EqualTo(12L));
+        // Partition 0 has never said that nothing was trimmed under these reads, and an error confirms
+        // nothing (#7009): the leaf serves what it read, but stores no higher position for it.
+        Assert.That(state.State.ProjectionCheckpointOffset, Is.EqualTo(4L));
         for (var i = 1; i <= 12; i++)
         {
             Assert.That(await grain.GetAsync($"k{i:D2}"), Is.Not.Null,
@@ -181,7 +183,9 @@ public partial class BPlusLeafGrainTests
             await p2.Received().GetTailOffsetAsync(Arg.Any<CancellationToken>());
         });
 
-        Assert.That(state.State.ProjectionCheckpointOffset, Is.EqualTo(12L));
+        // As above: what partition 0 has not confirmed is read, but no higher position is stored for it.
+        Assert.That(state.State.ProjectionCheckpointOffset, Is.EqualTo(4L));
+        await p0.Received().ReadSliceAsync(4L, 12L, Arg.Any<int>(), Arg.Any<CancellationToken>());
         await p0.DidNotReceive().ReadSliceAsync(-1L, Arg.Any<long>(), Arg.Any<int>(), Arg.Any<CancellationToken>());
         Assert.That(await grain.GetAsync("k01"), Is.Not.Null,
             "the trimmed prefix must be rehydrated from the snapshot even though two earlier "
