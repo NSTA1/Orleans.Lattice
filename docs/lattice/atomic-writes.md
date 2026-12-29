@@ -152,28 +152,42 @@ commit, that change counts on top of the batch's result (issue #7182).
 
 This does not hold in a cluster that replicates, that is, one with a
 `LatticeReplicationOptions.ClusterId`, in any of its trees. There the key keeps what
-it had before, with the other change, and a plain value of the batch is lost,
-although the batch is confirmed. A plain value is also lost there if the other change
-comes from a batch that had prepared it first. Each cluster would have to decide for
-itself, and the clusters could then hold different values for good. Elsewhere there are rare
-exceptions with the same result: the key's leaf stops at that moment and opens
-from a snapshot taken in between, the key moves to another leaf meanwhile, more
-than 64 changes come in between, or the batch's prepare has to be repeated and the
-change comes while the repeated one is being written. The last exception needs two
-batches that both delete or overwrite the key and are open at the same time, with a
-change beside both: if the leaf stops after one of them has ended, and opens before
-the other does, that other one has no effect on the key. Delete the key, or write the
-value, once more if you see that.
+it had before, with the other change, and a plain value of the batch is lost, although
+the batch is confirmed. A plain value is also lost there if the other change comes
+from a batch that had prepared it first. Each cluster would have to decide for itself,
+and the clusters could then hold different values for good. Elsewhere there are rare
+exceptions with the same result: the key's leaf stops at that moment and opens from a
+snapshot taken in between, the key moves to another leaf meanwhile (until that leaf
+opens again, but for good if the key moves once more or the leaf stores a snapshot
+before that), more than 64 changes come in between, or the batch's prepare has to be
+repeated and the change comes while the repeated one is being written. The last
+exception needs two batches that both delete or overwrite the key, with the change of
+a third batch beside both. The two need not be open at the same time: it is enough
+that the third batch is open before the first of them ends and after the second is
+prepared. If the leaf stops after one of the two has ended, and opens before the other
+does, that other one has no effect on the key. Delete the key, or write the value,
+once more if you see that.
+
+Three batches on one key can also leave a change that should be gone. One adds to a
+counter, a second one, prepared after it, deletes the counter, and a third writes a
+plain value. If the third ends first, then the one that adds, and the delete last, the
+counter holds the plain value with the change on top: with 2 added and 8 written it
+shows 10, not 8. Write the value once more.
 
 A call that changes the key beside the batch can fail without an answer, for example with
 a timeout, and be stored all the same. If the leaf opens before it has read that record,
-the batch's delete or value has no effect either. Repeat such a call only after the batch
-has ended: that also puts a deleted key right.
+the batch's delete or value has no effect either: what was deleted is back, or the plain
+value that the batch wrote is missing, although the batch was confirmed. Repeat such a
+call only after the batch has ended: that also puts a deleted key right. A missing plain
+value has to be written again.
 
 The other way round, if a batch changes a counter, set or map and the key moves to
 another leaf before the commit, and is written as a plain value there, reads and
 conditional writes show that value until the end of the batch arrives, normally a
-moment later. The batch's change then counts on top of it.
+moment later. The batch's change then counts on top of it, but only until the new leaf
+opens again: after that the change is gone and the plain value stands alone. With 1
+added and 4 written, the counter shows 5 and later 4. Make the change once more if you
+see that.
 
 With counters there is one case more, and it is not rare. An increment is stored
 as the new total of its `replicaId`. If the same `replicaId` had added to the
