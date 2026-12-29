@@ -45,6 +45,7 @@ public sealed class FullStateCopyReceiveFenceIntegrationTests
     private const string PnClosedTree = PnPrefix + "closed";
     private const string PnFloorTree = PnPrefix + "floor";
     private const string PnHoldTree = PnPrefix + "hold";
+    private const string PnHoldChangeTree = PnPrefix + "hold-then-change";
     private const string OrMapClosedTree = OrMapPrefix + "closed";
     private const string OrMapFloorTree = OrMapPrefix + "floor";
     private const string OrMapHoldTree = OrMapPrefix + "hold";
@@ -124,6 +125,25 @@ public sealed class FullStateCopyReceiveFenceIntegrationTests
         });
     }
 
+    /// <summary>
+    /// The replayed row is written as a whole value, and a change that is added to it names it. The held copy must not take that for a delete of what
+    /// it was imported with: the original tree never had it.
+    /// </summary>
+    [Test]
+    public async Task A_change_after_a_replayed_full_state_row_under_a_bootstrap_hold_keeps_what_the_held_copy_was_imported_with()
+    {
+        var merged = await ReplayUnderHoldAsync(
+            PnHoldChangeTree,
+            imported: PnRow(PnHoldChangeTree, "site-a", 5, ticks: 1_000) with { OriginClusterId = ImportOrigin },
+            replayed: PnRow(PnHoldChangeTree, "site-b", 3, ticks: 2_000),
+            thenChange: tree => tree.PnCounter(Key).IncrementAsync("site-c", 7));
+
+        var counter = JsonLatticeSerializer<PnCounter>.Default.Deserialize(merged);
+        Assert.That(
+            (counter.Increments.GetValueOrDefault("site-a"), counter.Increments.GetValueOrDefault("site-b"), counter.Increments.GetValueOrDefault("site-c")),
+            Is.EqualTo((5L, 3L, 7L)));
+    }
+
     private async Task AssertClosedCopyDefersAsync(string tree, WalRecord row)
     {
         const string saga = "fsf-closed-saga";
@@ -181,7 +201,7 @@ public sealed class FullStateCopyReceiveFenceIntegrationTests
     /// tree, whose mirror carries it to the held copy (#5694). Returns the cut-over
     /// tree's stored row, which must fold the replay with the import.
     /// </summary>
-    private async Task<byte[]> ReplayUnderHoldAsync(string tree, WalRecord imported, WalRecord replayed)
+    private async Task<byte[]> ReplayUnderHoldAsync(string tree, WalRecord imported, WalRecord replayed, Func<ILattice, Task>? thenChange = null)
     {
         // No committed row is seeded before the hold: the hold's copy pass would
         // migrate it onto the held copy, which is outside this defect.
@@ -211,6 +231,9 @@ public sealed class FullStateCopyReceiveFenceIntegrationTests
         Assert.That(replay!.Value.Applied, Is.True, "the replayed row applies");
         Assert.That(await lattice.GetAsync(Key), Is.Not.Null,
             "during a bootstrap hold a committed replicated write lands on the original tree, which mirrors it to the held copy, so an aborted copy cannot lose it (#5694)");
+
+        if (thenChange is not null)
+            await thenChange(lattice);
 
         await resize.CompleteBootstrapCopyAsync(operationId);
         await resize.RunResizePassAsync();

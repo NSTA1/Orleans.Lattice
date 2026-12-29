@@ -119,7 +119,7 @@ internal sealed partial class BPlusLeafGrain
             var kind = row.IsTombstone || plain?.Contains(key) == true
                 ? LatticeMergeMode.LwwRegister
                 : Cache.GetMergeMode(key) ?? ResolveMergeMode();
-            (_rowsToTell ??= []).Add(RowLeftByCommit(key, row, kind, row.IsTombstone ? null : DeleteToName(key, row)) with
+            (_rowsToTell ??= []).Add(RowLeftByCommit(key, row, kind, row.IsTombstone ? null : DeleteToNameHere(key, row)) with
             {
                 TransactionId = batch,
                 IsBackstop = true,

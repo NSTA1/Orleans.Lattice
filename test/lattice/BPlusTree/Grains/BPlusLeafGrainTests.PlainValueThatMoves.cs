@@ -1,4 +1,5 @@
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
@@ -93,5 +94,37 @@ public partial class BPlusLeafGrainTests
         byte[] Change(int by) => mode == LatticeMergeMode.GCounter ? GCounterDeltaBytes($"r{by}", by) : SingleAddOrSetDelta($"{by}");
 
         int Decode(byte[] value) => CounterLeaf(mode, undeclared: false).Decode(value);
+    });
+
+    /// <summary>
+    /// A row that goes to another copy of the tree, as a resize, a bootstrap or a shard split fills one, does not say that it replaced all that is older:
+    /// that copy can hold amounts which the sender never had. It joins them.
+    /// </summary>
+    [Test]
+    public Task A_copy_of_a_plain_value_is_joined_with_what_only_the_other_copy_holds(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode) => OneTurnAtATimeAsync(async () =>
+    {
+        var (sender, other) = (await OpenAsync(), await OpenAsync());
+        await other.Root.ApplyCrdtDeltaAsync("m1", mode, ChangeBy(4));
+        var batch = new StoryBatch(2);
+        batch.Values["m1"] = await PlainAsync(mode, 2);
+        Assert.That(await sender.PrepareAsync(batch), Is.True);
+        await sender.DecideAsync(batch, committed: true);
+        await sender.EndAsync(batch, logs: true);
+
+        var row = (await sender.Leaves.Values.Single().Grain.GetRawEntryAsync("m1"))!.Value;
+        using (LatticeCrdtJoinMergeContext.BeginScope())
+            await CopyBatch.SendAsync(row, rows => other.Leaves.Values.Single().Grain.MergeManyAsync(rows));
+
+        Assert.That(CounterLeaf(mode, undeclared: false).Decode((await other.Root.GetAsync("m1"))!), Is.EqualTo(6));
+
+        async Task<StoryShard> OpenAsync()
+        {
+            var shard = new StoryShard(maxLeafKeys: 6, mode) { RowInterval = static () => TimeSpan.FromHours(1) };
+            await shard.OpenRootAsync();
+            return shard;
+        }
+
+        byte[] ChangeBy(int by) => mode == LatticeMergeMode.GCounter ? GCounterDeltaBytes($"r{by}", by) : SingleAddOrSetDelta($"{by}");
     });
 }

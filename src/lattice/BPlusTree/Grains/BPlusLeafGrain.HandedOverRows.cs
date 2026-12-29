@@ -33,7 +33,7 @@ internal sealed partial class BPlusLeafGrain
         rows = InItsPlace(rows);
         var plain = PlainValuesOfACrdtTree(rows);
         foreach (var slice in CutWithNotes(rows, plain, budgetBytes))
-            await SplitTransferScope.RunAsync(() => newLeaf.MergeEntriesAsync(slice), NotesFor(slice, plain));
+            await SplitTransferScope.RunAsync(() => newLeaf.MergeEntriesAsync(slice), NotesFor(slice, plain, isDivision: true));
     }
 
     /// <summary>
@@ -148,7 +148,7 @@ internal sealed partial class BPlusLeafGrain
         }
     }
 
-    private SplitTransferScope.Notes NotesFor(Dictionary<string, LwwValue<byte[]>> rows, HashSet<string>? plain)
+    private SplitTransferScope.Notes NotesFor(Dictionary<string, LwwValue<byte[]>> rows, HashSet<string>? plain, bool isDivision = false)
     {
         Dictionary<string, HybridLogicalClock>? deletes = null;
         Dictionary<string, LatticeMergeMode>? kinds = null;
@@ -156,7 +156,7 @@ internal sealed partial class BPlusLeafGrain
         Dictionary<string, HybridLogicalClock>? standOnlyOn = null;
         foreach (var (key, row) in rows)
         {
-            if (DeleteToName(key, row) is { } delete)
+            if ((isDivision ? DeleteToNameHere(key, row) : DeleteToName(key, row)) is { } delete)
                 (deletes ??= new(StringComparer.Ordinal))[key] = delete;
             if (row.IsTombstone)
                 continue;
@@ -178,14 +178,21 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// The delete the new leaf has to know under a row. A plain value that replaced a counter, as a batch's does that is
     /// stored over a deleted one, replaced all that is older, and the new leaf may read the counter's old changes. So it
-    /// names its own stamp. So does every plain value over an older one in a tree that declares its kind: there the new leaf joins the row with
-    /// what it reads. Other plain values have no such changes. A delete that removed a counter does the same, for the plain value
+    /// names its own stamp. Other plain values have no such changes. A delete that removed a counter does the same, for the plain value
     /// that the new leaf may get over it (issue #7169).
     /// </summary>
     private HybridLogicalClock? DeleteToName(string key, in LwwValue<byte[]> row) =>
-        Cache.HasReplacedCrdtRow(key) || HoldsOnDeletedCounter(key, row) || (IsCrdtTree && HasReplacedWhatIsOlder(key, row)) ? row.Timestamp
+        Cache.HasReplacedCrdtRow(key) || HoldsOnDeletedCounter(key, row) ? row.Timestamp
         : row.IsTombstone ? null
         : _deletesUnderRows?.TryGetValue(key, out var delete) == true ? delete : null;
+
+    /// <summary>
+    /// The same for a leaf of the same copy of the tree: one that a division makes, or this one when it opens. In a tree that declares its kind every
+    /// plain value over an older one names its own stamp then, because such a leaf joins the row with what it reads. Not for another copy, as a resize, a
+    /// bootstrap or a shard split fills one. That can hold amounts which this leaf never had, and they are not older ones that the value replaced.
+    /// </summary>
+    private HybridLogicalClock? DeleteToNameHere(string key, in LwwValue<byte[]> row) =>
+        IsCrdtTree && HasReplacedWhatIsOlder(key, row) ? row.Timestamp : DeleteToName(key, row);
 
     /// <summary>The kind of a row, unless it is the whole tree's: also that of a plain value in a tree declared for a CRDT.</summary>
     private LatticeMergeMode? KindOfItsOwn(string key, HashSet<string>? plain) =>
@@ -231,7 +238,7 @@ internal sealed partial class BPlusLeafGrain
 
     private long NoteBytes(string key, in LwwValue<byte[]> row, HashSet<string>? plain)
     {
-        var named = DeleteToName(key, row) is not null;
+        var named = DeleteToNameHere(key, row) is not null;
         var kind = !row.IsTombstone && KindOfItsOwn(key, plain) is not null;
         var copy = !row.IsTombstone && CopyToName(key) is not null;
         var older = !row.IsTombstone && StandsOnlyOn(key) is not null;
