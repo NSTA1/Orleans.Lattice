@@ -990,7 +990,8 @@ internal sealed partial class BPlusLeafGrain
                 {
                     DropWhatThePrepareWasMadeOn(kvp.Key, DeleteNamed(deletesNamed, kvp.Key));
                     var above = OpenDeleteAbove(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true, DeleteNamed(deletesNamed, kvp.Key));
-                    var foldStamp = StampOf(kvp.Key, kvp.Value.Timestamp);
+                    // A change that another shard passed on: that shard's rows follow, and this leaf's clock can be ahead of its.
+                    var foldStamp = kvp.Value.IsMigrated ? AboveRowAndPrepare(kvp.Key, kvp.Value.Timestamp) : StampOf(kvp.Key, kvp.Value.Timestamp);
                     var over = OpenBatchesOver(kvp.Key, kvp.Value.Timestamp, kvp.Value.OriginClusterId);
                     var foldedFg = FoldPreparedCrdtDelta(kvp.Key, dmFg.Delta, dmFg.Mode, foldStamp);
                     StoreEntry(kvp.Key, kvp.Value with { Value = foldedFg, Timestamp = foldStamp });
@@ -1116,8 +1117,10 @@ internal sealed partial class BPlusLeafGrain
                 AdvanceProjectionClock(terminalStamp);
 
             HybridLogicalClock StampOf(string key, HybridLogicalClock prepared) =>
-                !replayStamping ? terminalStamp
-                : TreeShardConsolidationGrain.JustAbove(Cache.TryPeekRow(key, out var own, out _) && own.Timestamp > prepared ? own.Timestamp : prepared);
+                !replayStamping ? terminalStamp : AboveRowAndPrepare(key, prepared);
+
+            HybridLogicalClock AboveRowAndPrepare(string key, HybridLogicalClock prepared) =>
+                TreeShardConsolidationGrain.JustAbove(Cache.TryPeekRow(key, out var own, out _) && own.Timestamp > prepared ? own.Timestamp : prepared);
         }
 
         if (fromOtherShards is { Length: > 0 })
