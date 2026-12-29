@@ -142,8 +142,9 @@ internal sealed partial class BPlusLeafGrain
         _rowsToTell?.RemoveAll(row => row.IsBackstop && told.Contains((row.TransactionId, row.Key)));
         foreach (var (batch, key) in told)
         {
-            // A row that has been replaced since says itself that the change is gone.
-            if (DeclaresKey(key) && Cache.TryGetRow(key, out var row) && !row.IsTombstone && !HasReplacedWhatIsOlder(key, row))
+            // A row that has been replaced since says itself that the change is gone. One in doubt may hold it in the wrong place; the leaf opens again
+            // once it has read the end, and that tells.
+            if (DeclaresKey(key) && Cache.TryGetRow(key, out var row) && !row.IsTombstone && !HasReplacedWhatIsOlder(key, row) && !IsRowInDoubt(key))
                 (_rowsToTell ??= []).Add(RowLeftByCommit(key, row, Cache.GetMergeMode(key) ?? ResolveMergeMode(), DeleteToName(key, row)) with { TransactionId = batch, IsBackstop = true });
         }
 

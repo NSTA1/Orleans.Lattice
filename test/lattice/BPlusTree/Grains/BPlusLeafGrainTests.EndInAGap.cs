@@ -59,12 +59,12 @@ public partial class BPlusLeafGrainTests
     /// <summary>
     /// Two appends are open, one of them the end (X) of a batch on another key. That one lands first ('1'), and the leaf reads its log ('?') before the
     /// other lands. Whatever ends or is read meanwhile, no row is logged that still has the change on top of the value. A row that a second value (w)
-    /// has replaced is logged with what was changed beside that one.
+    /// has replaced is logged with what was changed beside that one. That value's prepare does not log it either.
     /// </summary>
     [Test]
     public async Task A_row_is_not_logged_while_a_change_in_it_may_have_no_place_there(
         [Values("xXavA|V|1?!?", "xXavA|V|?1?!?", "xXav|A|V|1?!?", "xXavA|Vs|1?!?", "xXavbA|V|1?B!?", "xXavbA|V|1?|B!?", "xXavbA|VB|1?!?", "avbA|V|?B?!?",
-            "aAvV|wbBW!?", "aAvV|wbBW?!?")] string story,
+            "aAvV|wbBW!?", "aAvV|wbBW?!?", "aAvV|w!?", "aAvV|w!?W", "aAvV|wW!?", "aAvV|w?!?")] string story,
         [Values(0, 1)] int endsIn, [Values] bool isDelete) =>
         Assert.That(await TellAsync(story, "XA", isDelete, "lands", delivered: true, decidedFirst: false, endsIn, opensTwice: false), Is.Null);
 

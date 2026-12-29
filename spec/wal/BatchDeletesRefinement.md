@@ -151,7 +151,8 @@ found by a stress run of the whole cluster, since the first version of the modul
   `BPlusLeafGrainTests.A_change_that_was_decided_before_the_leaf_opened_beside_an_open_append_counts` and
   `BPlusLeafGrainTests.A_row_is_not_logged_while_a_change_in_it_may_have_no_place_there`.
   Production symbols: `BPlusLeafGrain.NoteSettledBesideGap`, `BPlusLeafGrain.NoteDoubtsBesideGap`, `BPlusLeafGrain.OpenAgainIfEndWasRead`,
-  `BPlusLeafGrain.IsRowInDoubt`, `BPlusLeafGrain.NoteRowLeftByCommit`, `BPlusLeafGrain.SelfTerminaliseResolvedPreparesAsync`.
+  `BPlusLeafGrain.IsRowInDoubt`, `BPlusLeafGrain.NoteRowLeftByCommit`, `BPlusLeafGrain.ApplyDecidedChangesBeforeStagingAsync`,
+  `BPlusLeafGrain.SelfTerminaliseResolvedPreparesAsync`.
 - **A batch that an opening settles.** `End(b)` puts a value or delete above the row and logs what it leaves. The leaf does the same when it opens
   and the registry says that the batch is committed, but logs nothing then and notes the row. Its stamp is in no record, and a later change
   names it, so the row is logged before the first change of the key. The model's opening finds every end in the log.
