@@ -1996,7 +1996,7 @@ internal sealed partial class BPlusLeafGrain
             // turn for the same reason (issue #6964).
             HoldClaimBelowUnstoredReplayWork(perPartitionOffsets);
             var unappliedRecords = CollectUnappliedReplayRecords(perPartitionOffsets);
-            var deletesUnderRows = CaptureDeletesUnderRows();
+            var deletesUnderRows = CaptureDeletesForSnapshot();
             var rowsOfOtherShards = CaptureRowsOfOtherShards();
             var copiesUnderRows = CaptureCopiesUnderRows();
             var unplacedChanges = CaptureUnplacedChanges();

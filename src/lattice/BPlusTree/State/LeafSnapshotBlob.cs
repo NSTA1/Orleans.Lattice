@@ -364,8 +364,8 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
 
     /// <summary>
     /// The newest delete under each CRDT row that is live again (issue #7021), by key, or
-    /// <see langword="null"/> for none. A store on a silo that predates the member drops it, and
-    /// <see cref="DeletesUnknownUpTo"/> with it.
+    /// <see langword="null"/> for none. A row that is deleted has an entry without a stamp if the delete removed a CRDT value
+    /// (issue #7169). A store on a silo that predates the member drops it, and <see cref="DeletesUnknownUpTo"/> with it.
     /// </summary>
     [Id(12)] public Dictionary<string, HybridLogicalClock>? DeletesUnderRows { get; set; }
 

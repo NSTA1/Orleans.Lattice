@@ -156,10 +156,10 @@ internal sealed partial class BPlusLeafGrain
         Dictionary<string, HybridLogicalClock>? standOnlyOn = null;
         foreach (var (key, row) in rows)
         {
-            if (row.IsTombstone)
-                continue;
             if (DeleteToName(key, row) is { } delete)
                 (deletes ??= new(StringComparer.Ordinal))[key] = delete;
+            if (row.IsTombstone)
+                continue;
             if (KindOfItsOwn(key, plain) is { } kind)
                 (kinds ??= new(StringComparer.Ordinal))[key] = kind;
             if (CopyToName(key) is { } copy)
@@ -179,10 +179,12 @@ internal sealed partial class BPlusLeafGrain
     /// The delete the new leaf has to know under a row. A plain value that replaced a counter, as a batch's does that is
     /// stored over a deleted one, replaced all that is older, and the new leaf may read the counter's old changes. So it
     /// names its own stamp. So does every plain value over an older one in a tree that declares its kind: there the new leaf joins the row with
-    /// what it reads. Other plain values have no such changes.
+    /// what it reads. Other plain values have no such changes. A delete that removed a counter does the same, for the plain value
+    /// that the new leaf may get over it (issue #7169).
     /// </summary>
     private HybridLogicalClock? DeleteToName(string key, in LwwValue<byte[]> row) =>
-        Cache.HasReplacedCrdtRow(key) || (IsCrdtTree && HasReplacedWhatIsOlder(key, row)) ? row.Timestamp
+        Cache.HasReplacedCrdtRow(key) || HoldsOnDeletedCounter(key, row) || (IsCrdtTree && HasReplacedWhatIsOlder(key, row)) ? row.Timestamp
+        : row.IsTombstone ? null
         : _deletesUnderRows?.TryGetValue(key, out var delete) == true ? delete : null;
 
     /// <summary>The kind of a row, unless it is the whole tree's: also that of a plain value in a tree declared for a CRDT.</summary>
@@ -229,12 +231,10 @@ internal sealed partial class BPlusLeafGrain
 
     private long NoteBytes(string key, in LwwValue<byte[]> row, HashSet<string>? plain)
     {
-        if (row.IsTombstone)
-            return 0;
         var named = DeleteToName(key, row) is not null;
-        var kind = KindOfItsOwn(key, plain) is not null;
-        var copy = CopyToName(key) is not null;
-        var older = StandsOnlyOn(key) is not null;
+        var kind = !row.IsTombstone && KindOfItsOwn(key, plain) is not null;
+        var copy = !row.IsTombstone && CopyToName(key) is not null;
+        var older = !row.IsTombstone && StandsOnlyOn(key) is not null;
         if (!named && !kind && !copy && !older)
             return 0;
         var keyBytes = LeafEntryCache.EntryBytes(key, null);
@@ -250,6 +250,8 @@ internal sealed partial class BPlusLeafGrain
         if (row.IsTombstone || (kind is null && delete is null))
         {
             StoreEntry(key, row);
+            if (row.IsTombstone && delete is not null)
+                (_deletedCounters ??= []).Add(key);
             return;
         }
 

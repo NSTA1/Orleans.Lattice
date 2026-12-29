@@ -1745,6 +1745,9 @@ internal sealed partial class BPlusLeafGrain
         };
         if (mutation.DeleteScope?.Covers(mutation, mutation.Key) != false)
             StoreReplayedDelete(mutation, mutation.Key, tombstone);
+        // The leaf that handed the row over had deleted a counter (issue #7169).
+        if (mutation is { IsMerge: true, BuildsOnDelete: not null })
+            (_deletedCounters ??= []).Add(mutation.Key);
         CancelPreparesSettledBefore(mutation, tombstone);
         AdvanceProjectionClock(mutation.Timestamp);
         // As for a replayed set: the terminal settled this key here (issue #6990).

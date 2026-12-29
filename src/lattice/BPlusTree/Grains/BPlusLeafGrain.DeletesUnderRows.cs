@@ -30,6 +30,13 @@ internal sealed partial class BPlusLeafGrain
     private HashSet<string>? _unnamedDeletes;
 
     /// <summary>
+    /// Keys whose delete removed a counter, set or map, as a snapshot or the leaf that handed the row over says it: the cache knows that
+    /// only of rows it held itself. A plain value that is written over such a delete replaced a counter too (issue #7169). Not used to judge
+    /// the changes of the log: until all of it is read, a late change can still be new to the row.
+    /// </summary>
+    private HashSet<string>? _deletedCounters;
+
+    /// <summary>
     /// Rows stamped up to here may stand on a delete that <see cref="_deletesUnderRows"/> lacks: they
     /// come from another leaf, or from a snapshot of a build that did not record it.
     /// </summary>
@@ -204,10 +211,30 @@ internal sealed partial class BPlusLeafGrain
         return captured;
     }
 
+    /// <summary>
+    /// For a snapshot: <see cref="CaptureDeletesUnderRows"/>, and without a stamp the deleted rows that had been a counter, set or map. Their own stamp says when.
+    /// </summary>
+    private Dictionary<string, HybridLogicalClock>? CaptureDeletesForSnapshot()
+    {
+        var captured = CaptureDeletesUnderRows();
+        _deletedCounters?.RemoveWhere(key => !DeclaresKey(key) || !Cache.TryPeekRow(key, out var row, out _) || !HoldsOnDeletedCounter(key, row));
+        foreach (var key in Cache.ReplacedCrdtRows.Concat(_deletedCounters ?? []))
+        {
+            if (DeclaresKey(key) && Cache.TryPeekRow(key, out var row, out _))
+                (captured ??= [])[key] = row.IsTombstone ? default : row.Timestamp;
+        }
+
+        return captured;
+    }
+
+    private bool HoldsOnDeletedCounter(string key, in LwwValue<byte[]> row) =>
+        _deletedCounters?.Contains(key) == true && (row.IsTombstone || Cache.GetMergeMode(key) is null);
+
     private void AdoptDeletesUnderRows(LeafSnapshotBlob blob)
     {
-        _deletesUnderRows = blob.DeletesUnderRows is { Count: > 0 } under ? new(under) : null;
+        _deletesUnderRows = blob.DeletesUnderRows?.Where(static under => under.Value != default).ToDictionary() is { Count: > 0 } known ? known : null;
         _unnamedDeletes = _deletesUnderRows is null ? null : [.. _deletesUnderRows.Keys];
+        _deletedCounters = blob.DeletesUnderRows?.Where(static under => under.Value == default).Select(static under => under.Key).ToHashSet();
         var captured = new HybridLogicalClock { WallClockTicks = blob.CapturedAtTicks };
         _deletesUnknownUpTo = blob.DeletesUnknownUpTo ?? HybridLogicalClock.Merge(state.State.Clock, captured);
     }
