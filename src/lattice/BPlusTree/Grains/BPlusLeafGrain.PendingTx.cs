@@ -804,14 +804,15 @@ internal sealed partial class BPlusLeafGrain
                     // HLC strictly past the max of the prepared source stamp,
                     // the existing entry's stamp, and the leaf clock so the
                     // join always lands. A replay leaves the clock out: it has
-                    // gone past later deletes by then (issue #7162).
+                    // gone past later deletes by then (issue #7162). So does a change that another
+                    // shard passed on: that shard's rows follow, and this leaf's clock can be ahead of its.
                     var dominateBase = kvp.Value.Timestamp;
                     if (Cache.TryGetRow(kvp.Key, out var existingCrdt)
                         && existingCrdt.Timestamp.CompareTo(dominateBase) > 0)
                     {
                         dominateBase = existingCrdt.Timestamp;
                     }
-                    if (!replayStamping && state.State.Clock.CompareTo(dominateBase) > 0)
+                    if (!replayStamping && !kvp.Value.IsMigrated && state.State.Clock.CompareTo(dominateBase) > 0)
                     {
                         dominateBase = state.State.Clock;
                     }

@@ -404,6 +404,8 @@ internal sealed class SnapshotProjectionFolder(
                 }
                 else if ((mutation.JoinedAs is LatticeMergeMode.LwwRegister ? GetMode(mutation.Key) : mutation.JoinedAs) is { } joinedAs)
                 {
+                    if (BPlusLeafGrain.IsPlainWrite(mutation))
+                        CancelChangesReplacedBy(mutation);
                     DropWhatWasDeletedUnder(mutation);
                     var below = OpenDeleteAboveLogged(mutation);
                     var isJoined = TryBuildJoined(mutation, joinedAs, out var copied);
@@ -425,7 +427,7 @@ internal sealed class SnapshotProjectionFolder(
                     if (BPlusLeafGrain.IsPlainWrite(mutation))
                         CancelChangesReplacedBy(mutation);
                     // A plain value that a division has moved names what it had replaced. The ends of those batches are applied after it.
-                    else if (mutation is { IsTombstone: false, BuildsOnDelete: not null })
+                    if (mutation is { IsTombstone: false, BuildsOnDelete: not null })
                         DropWhatWasDeletedUnder(mutation);
                     StorePlainValue(mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone));
                 }

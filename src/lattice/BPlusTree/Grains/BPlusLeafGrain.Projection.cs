@@ -1680,7 +1680,8 @@ internal sealed partial class BPlusLeafGrain
     /// is, and says which batches were open. Without that the leaf does not know what a copy stands for.
     /// </summary>
     internal static bool IsPlainWrite(in LatticeMutation mutation) =>
-        mutation is { IsTombstone: false, JoinedAs: null } && (!mutation.IsMerge || mutation.DeleteScope is not null);
+        mutation is { IsTombstone: false, JoinedAs: null } && (!mutation.IsMerge || mutation.DeleteScope is not null)
+        || mutation is { IsTombstone: false, IsMerge: true, JoinedAs: LatticeMergeMode.LwwRegister, DeleteScope: not null };
 
     private void NoteBackstopRead(in LatticeMutation mutation)
     {
