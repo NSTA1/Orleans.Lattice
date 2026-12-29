@@ -3105,6 +3105,8 @@ internal sealed partial class BPlusLeafGrain
                     if (preparedAt is { } at)
                         above = OpenDeleteAbove(kvp.Key, new() { Timestamp = at, OriginClusterId = origin }, isOtherShards: false, HybridLogicalClock.Zero);
                     Cache.TryGetRow(kvp.Key, out joinedWith);
+                    // The change is added to a plain value that a later batch wrote, and its record names the value as any other change does.
+                    NotePlainValueUnder(kvp.Key, joinedWith);
                     buildsOnDelete = DeleteUnder(kvp.Key, joinedWith, keyStamp);
                     // Neither the change nor a join can overwrite a later write, so no original stamp
                     // applies; it is stored at the fresh stamp, which strictly
@@ -3157,6 +3159,8 @@ internal sealed partial class BPlusLeafGrain
                         BuildsOnDelete = buildsOnDelete,
                         ShardIndex = shardIndex,
                         IsMigrated = migrated,
+                        // A plain value replaces the changes before it, but not those of batches that are still open.
+                        DeleteScope = joins || isDelete ? null : ScopeOfPlainWrite(kvp.Key, keyStamp, isNewest: false),
                         // A joined state carries no delta, so the encoder keeps its
                         // Value and replay installs the joined state at this stamp.
                         Mode = joins ? backstopMode : LatticeMergeMode.LwwRegister,
