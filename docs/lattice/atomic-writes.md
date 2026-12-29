@@ -174,8 +174,9 @@ counter, set or map is changed there while a batch deletes it or writes it as a 
 - The key keeps what it had before, with the other change, and a plain value of the batch is
   lost, although the batch is confirmed. The same happens to a plain value if another batch
   had prepared its change first and ends first.
-- If the leaf hears of the commit twice, for example after a lost answer, it adds such a
-  lost value after all, also to an amount that the value should have replaced.
+- If the leaf hears of the commit twice, for example after a lost answer, it can add such a
+  lost value after all. It does so only if the value had nothing to replace. Otherwise the
+  value stays lost, because the old amount would count with it.
 
 In a tree that declares its merge mode, a plain value of a batch is also added to what the
 key held if the key moves to another leaf while the batch is open, even if nobody else

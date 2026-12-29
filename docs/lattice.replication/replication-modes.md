@@ -176,6 +176,9 @@ stops just then, it lasts until the batch is taken up again, which is tried ever
 Write the value again in a batch, or delete the key in one, in either cluster: both hold the
 same afterwards. A further increment does not help. Never bootstrap the other cluster again
 for this: a bootstrap adds the old amount once more instead of replacing it.
+[Drift detection](automatic-drift-remediation.md), which is off by default, can find such a
+difference. A mismatch alone does not prove one. The automatic repair does not correct it, so
+write the value again all the same.
 
 The same goes for a tree that is declared as `LwwRegister` and gets CRDT changes
 through the `Stage*` methods. The other clusters add such changes to what they hold
