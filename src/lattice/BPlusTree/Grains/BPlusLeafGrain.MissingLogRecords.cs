@@ -26,8 +26,11 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private (long From, long Persisted)?[]? _replayStarts;
 
-    /// <summary>Whether a replay is still reading. After that the first confirmation ends the watch over a partition.</summary>
-    private bool _isReadingLog;
+    /// <summary>
+    /// The end of the last replay's reads, or <see langword="null"/> while one is reading. The first confirmation of a partition ends the watch over it, if
+    /// the log was asked after that end: a late answer says nothing about what has been read since the question.
+    /// </summary>
+    private object? _readsEnded;
 
     /// <summary>
     /// Per partition of <see cref="_replayStarts"/>, up to which offset the log has confirmed since that nothing was missing
@@ -168,7 +171,7 @@ internal sealed partial class BPlusLeafGrain
         if (_replayStarts is null || _confirmedUpTo is null || _replayStarts.Length != partitionCount)
             (_replayStarts, _confirmedUpTo) = (new (long, long)?[partitionCount], new long[partitionCount]);
 
-        _isReadingLog = true;
+        _readsEnded = null;
         // An earlier read that is not confirmed stays so if this one begins above it.
         if (start <= KnownWholeUpTo(partition))
             (_replayStarts[partition], _confirmedUpTo[partition]) = ((start, GetPersistedCheckpointForPartition(partition)), -1);
@@ -194,13 +197,13 @@ internal sealed partial class BPlusLeafGrain
     private async Task FinishReplayReadsAsync(CancellationToken cancellationToken)
     {
         await ThrowIfTrimmedDuringReplayAsync(cancellationToken);
-        _isReadingLog = false;
+        _readsEnded = new();
         EndWatchOnceConfirmed();
     }
 
     private void EndWatchOnceConfirmed()
     {
-        if (!_isReadingLog && _replayStarts?.All(static start => start is null) == true)
+        if (_readsEnded is not null && _replayStarts?.All(static start => start is null) == true)
             _replayStarts = null;
     }
 
@@ -365,6 +368,7 @@ internal sealed partial class BPlusLeafGrain
 
         // A cold read may still be below the stored position. Only what it has read is confirmed.
         var read = _cacheUnanchored ? UnanchoredCoverageFor(partition) : GetCurrentCheckpointForPartition(partition);
+        var ended = _readsEnded;
         try
         {
             await ThrowIfRecordsAreMissingAsync(treeId, partition, whole, limit);
@@ -387,7 +391,7 @@ internal sealed partial class BPlusLeafGrain
         if (starts[partition] != start)
             return true;
         confirmed[partition] = Math.Max(confirmed[partition], read);
-        if (!_isReadingLog)
+        if (ended is not null && ended == _readsEnded)
             starts[partition] = null;
         return true;
     }

@@ -133,12 +133,14 @@ that were tried or shipped before are mutations that fail:
   cases (`Save`), but it stores a snapshot only if nothing is missing from what was read. Production cannot know that without
   an answer, be it after a read that was cut off or after one that has read everything. It stores the snapshot all the same,
   and neither that nor the row nor the birth of a new leaf names a position above what the log has confirmed or what is
-  stored. That holds until the log has answered, also when a later read begins above it. A record that is missing above it
+  stored. That holds until the log has answered, also when a later read begins above it. An answer that comes late confirms only
+  what had been read when the log was asked. A record that is missing above it
   makes the next opening refuse. The model has one partition. Production asks all of them side by side, and one without an
   answer keeps back nothing of the others. Pinned by
   `BPlusLeafGrainTests.A_leaf_stores_what_it_has_read_in_the_partitions_that_answer`,
   `BPlusLeafGrainTests.A_leaf_does_not_hide_a_trim_in_a_partition_that_does_not_answer`,
   `BPlusLeafGrainTests.A_leaf_does_not_hide_a_trim_that_the_log_could_not_tell_it_of`,
+  `BPlusLeafGrainTests.A_late_answer_of_the_log_does_not_confirm_what_was_read_after_the_question`,
   `BPlusLeafGrainTests.A_leaf_whose_log_fails_in_one_partition_goes_on_without_it` and
   `BPlusLeafGrainTests.A_new_leaf_is_not_told_of_reads_that_the_log_has_not_confirmed`.
   Production symbols: `BPlusLeafGrain.ThrowIfTrimmedDuringReplayAsync`, `BPlusLeafGrain.ConfirmReadsAsync`,

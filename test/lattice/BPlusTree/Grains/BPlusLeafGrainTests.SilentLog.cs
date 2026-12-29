@@ -256,6 +256,73 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// A snapshot asks the log, and the answer is slow. Meanwhile the leaf reads on, the log is trimmed under that, and the question at the end of the read
+    /// fails. Then the slow answer comes. It confirms what had been read when it was asked, and nothing that was read since.
+    /// </summary>
+    [Test]
+    public async Task A_late_answer_of_the_log_does_not_confirm_what_was_read_after_the_question([Values] bool asksDuringTheRead)
+    {
+        var leaf = new DeferredWorkLeaf { WritesLog = true, DetectsTrim = true, PersistInterval = TimeSpan.FromHours(1) };
+        var wal = leaf.Wal[0];
+        var (fails, isAsked, answer) = (false, new TaskCompletionSource(), (TaskCompletionSource<long>?)null);
+        wal.Coordinator.GetTailOffsetAsync(Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            if (answer is { } late && isAsked.TrySetResult())
+                return late.Task;
+            return fails ? Task.FromException<long>(new IOException("the storage answers with an error")) : Task.FromResult(wal.TrimWatermark + 1 ?? 0);
+        });
+        Append(through: 1);
+        await leaf.ActivateAsync();
+        await leaf.Grain.CaptureSnapshotAsync();
+        wal.MaxRecordsPerSlice = 1;
+        var question = Task.CompletedTask;
+        async Task AskAsync()
+        {
+            answer = new();
+            question = leaf.Grain.CaptureSnapshotAsync();
+            await isAsked.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        }
+
+        Append(through: 5);
+        var reads = 0;
+        wal.OnRead = async () =>
+        {
+            fails = true;
+            if (++reads != 2 || !asksDuringTheRead)
+                return;
+            await AskAsync();
+            wal.TrimThrough(4);
+        };
+        await DriveAsync(leaf);
+        if (!asksDuringTheRead)
+        {
+            await AskAsync();
+            Append(through: 8);
+            fails = false;
+            wal.OnRead = () =>
+            {
+                fails = true;
+                wal.TrimThrough(7);
+                return Task.CompletedTask;
+            };
+            await DriveAsync(leaf);
+        }
+
+        wal.OnRead = null;
+        answer!.SetResult(0);
+        await question.WaitAsync(TimeSpan.FromSeconds(10));
+        fails = false;
+        await leaf.Grain.CaptureSnapshotAsync();
+        await CloseAsync(leaf);
+
+        Assert.That(leaf.Stored!.SnapshotOffsetsByPartition![0], Is.EqualTo(asksDuringTheRead ? 2 : 5), "what had been read when the log was asked");
+        await AssertRefusesToOpenAsync(leaf, "a record is gone that the leaf never read");
+
+        void Append(long through) =>
+            wal.GrowTo(through, o => BuildCommittedSet(DeferredWorkKey(0, (int)o), DeferredWorkValue("own"), hlcPhysical: 100 + o));
+    }
+
+    /// <summary>
     /// Nothing is missing, but the question for one partition fails. The leaf answers all the same, stores the other partitions and closes. Once the log
     /// answers, be it before or after a restart, it stores that partition too, and asks no more.
     /// </summary>
