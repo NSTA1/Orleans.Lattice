@@ -14,6 +14,10 @@ namespace Orleans.Lattice.BPlusTree.State;
 /// The stamp of its prepare if it changes the key as a counter, set or map, for a batch of this cluster. Not in
 /// <paramref name="PreparedAt"/>: such a change is added to a newer row, so the row's stamp does not say that it is there.
 /// </param>
+/// <param name="HasEnded">
+/// The batch is over and its change is in the row, so nothing waits for it. It is named because a batch that is open, and writes or
+/// deletes the key, still needs its prepare (issue #7131). Only at a new leaf's birth.
+/// </param>
 [GenerateSerializer]
 [Alias(TypeAliases.BatchOpenElsewhere)]
 [Immutable]
@@ -22,4 +26,5 @@ internal readonly record struct BatchOpenElsewhere(
     [property: Id(1)] Guid Batch,
     [property: Id(2)] HybridLogicalClock? PreparedAt,
     [property: Id(3)] HybridLogicalClock? DeletedAt = null,
-    [property: Id(4)] HybridLogicalClock? ChangedAt = null);
+    [property: Id(4)] HybridLogicalClock? ChangedAt = null,
+    [property: Id(5)] bool HasEnded = false);

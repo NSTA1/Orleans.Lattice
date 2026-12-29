@@ -2274,6 +2274,7 @@ internal sealed partial class BPlusLeafGrain
             LetWitnessesBeStored(witnessesHeldBack);
             _handOnsStored = Math.Max(_handOnsStored, handOnsHeld);
             _snapshotKeptRevision++;
+            state.State.SettledChangesAtBirth = null;
             _snapshotOwed = false;
             captureSucceeded = true;
             if (_storeKeepsUnappliedReplayRecords != true

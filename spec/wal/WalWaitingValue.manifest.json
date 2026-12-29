@@ -1,0 +1,15 @@
+{
+  "mutations": "waiting-value-mutations",
+  "refinement": "WaitingValueRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 3,
+    "properties": 0,
+    "actions": 8,
+    "mutations": 12,
+    "behaviourRows": 9,
+    "distinctStates": 18213
+  }
+}

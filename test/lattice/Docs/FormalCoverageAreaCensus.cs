@@ -76,7 +76,7 @@ internal static class FormalCoverageAreaCensus
         new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
         {
             ["Single-cluster atomic commit"] = ["AtomicCommit"],
-            ["WAL durability lifecycle"] = ["WalDurability", "WalMove", "WalPinRetirement", "WalAppendEpoch", "WalHandOffFence", "WalRangeDeleteWindow", "WalRoutingFloor", "WalBulkSwitch", "WalLiveAdvanceCore", "WalLiveAdvanceComposite", "DeferredReplayWork", "WalDeleteOrder", "WalCarriedPrepares", "WalBatchAtBirth", "WalBatchDeletes", "WalBirthPosition", "WalDivisionPosition", "WalEmptyPin", "WalPositionBeyondEnd", "WalReopenPastGap", "WalSnapshotStore", "WalTwoPhaseCommit"],
+            ["WAL durability lifecycle"] = ["WalDurability", "WalMove", "WalPinRetirement", "WalAppendEpoch", "WalHandOffFence", "WalRangeDeleteWindow", "WalRoutingFloor", "WalBulkSwitch", "WalLiveAdvanceCore", "WalLiveAdvanceComposite", "DeferredReplayWork", "WalDeleteOrder", "WalCarriedPrepares", "WalBatchAtBirth", "WalWaitingValue", "WalBatchDeletes", "WalBirthPosition", "WalDivisionPosition", "WalEmptyPin", "WalPositionBeyondEnd", "WalReopenPastGap", "WalSnapshotStore", "WalTwoPhaseCommit"],
             ["Shard ownership"] =
             [
                 "CounterRangeDelete", "FoldComparison", "OfflineSnapshot", "ShardOwnership", "ShardOwnershipAdmission", "ShardOwnershipCounter", "ShardOwnershipCounterBase", "ShardOwnershipCrdt", "ShardOwnershipCutover",

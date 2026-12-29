@@ -3810,7 +3810,7 @@ internal sealed partial class BPlusLeafGrain(
             // #5837, P1: this call performs the birth only if it seeds the unseeded range.
             bornHere = state.State.LowKeyInclusive is null && init.LowKeyInclusive is not null;
             AdoptBatchesOpenElsewhere(init.BatchesOpenElsewhere, init.BatchesOpenAtBirth);
-            AdoptSettledChangesAtBirth(init.SettledChangesOfDeletedKeys);
+            AdoptSettledChangesAtBirth(init);
             var changed = false;
 
             // Tree id: write-once.
@@ -3871,6 +3871,12 @@ internal sealed partial class BPlusLeafGrain(
             if (bornHere && init.BatchesOpenAtBirth is { } openBatches)
             {
                 state.State.BatchesOpenAtBirth = [.. openBatches];
+                changed = true;
+            }
+
+            if (bornHere && NamesForRow(init) is { } named)
+            {
+                state.State.SettledChangesAtBirth = named;
                 changed = true;
             }
 

@@ -491,7 +491,7 @@ gaps, states its full scope.
     starts to read (`WalBirthPosition`); from where the halves of a divided leaf read on when
     leaves divide faster than they read (`WalDivisionPosition`); what a trim may take where a leaf holds
     nothing yet (`WalEmptyPin`); a leaf that a division bears beside an undecided batch
-    (`WalBatchAtBirth`); atomic batches that delete what other batches change (`WalBatchDeletes`);
+    (`WalBatchAtBirth`); a batch's value that is open while its key moves on (`WalWaitingValue`); atomic batches that delete what other batches change (`WalBatchDeletes`);
     a leaf whose stored position lies beyond the end of its log
     (`WalPositionBeyondEnd`); the grain that stores a leaf's snapshot, whose writes can
     fail and which can be replaced in the middle of a save (`WalSnapshotStore`,

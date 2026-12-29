@@ -580,7 +580,7 @@ internal sealed class LeafNodeState : ILatticeBinaryPersistedState
 
     /// <summary>
     /// For a leaf born by a division (#7010): the batches that were undecided on the donor on keys that moved
-    /// here. Only an opening without a snapshot uses it, since a snapshot names those that are left. The log need
+    /// here, and those that are over and marked so (<see cref="BatchOpenElsewhere.HasEnded"/>), because an open one needs their prepares. Only an opening without a snapshot uses it, since a snapshot names those that are left. The log need
     /// not tell: it may be trimmed past a prepare that the donor keeps in its own row. None is added after the birth, and a batch that is over
     /// stays for as long as <see cref="SettledAtBirth"/> is there.
     /// <see langword="null"/> for none, and after a write by a build that does not know it.
@@ -622,4 +622,12 @@ internal sealed class LeafNodeState : ILatticeBinaryPersistedState
     /// a build that does not store it: every prepare is taken in then.
     /// </summary>
     [Id(41)] public long[]? SettledAtBirth { get; set; }
+
+    /// <summary>
+    /// For a leaf born by a division, until its first snapshot has them: the changes of ended atomic batches on its keys whose prepares it may read
+    /// above <see cref="SettledAtBirth"/> (issue #7193). A row holds each, or has replaced it since. One that was replaced or deleted before the
+    /// birth has no stamp. At most <see cref="Grains.BPlusLeafGrain.MaxSettledChangeBytesAtBirth"/>. One that is missing is taken in again,
+    /// as on v10.6.0. <see langword="null"/> for none, and after a write by a build that does not store it.
+    /// </summary>
+    [Id(42)] public SettledChangeInRow[]? SettledChangesAtBirth { get; set; }
 }

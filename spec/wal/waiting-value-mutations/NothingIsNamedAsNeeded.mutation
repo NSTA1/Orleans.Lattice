@@ -1,0 +1,12 @@
+# Pairs with NothingIsLost.
+MODULE: NothingIsNamedAsNeeded
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: Move
+SUMMARY: the birth names only the batches that are open
+
+--- FIND
+needed' = {c \in Changes : IsNeeded(c) \/ Open(c)}
+--- REPLACE
+needed' = {c \in Changes : Open(c)}
+--- END

@@ -46,9 +46,9 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// What the donor says of the keys from <paramref name="splitKey"/> on, with the batches it names as <paramref name="open"/>. Nothing if it may
     /// not know one that is open: it was born by a build that did not tell it, or was rebuilt over a gap in the log, or has a name
-    /// from its own birth that is not among these. If it was born itself, it says nothing of a log partition in which an open batch writes or deletes a key.
+    /// from its own birth that is not among these. Nor anything of the log partitions of the keys in <paramref name="unnamed"/>.
     /// </summary>
-    private long[]? SettledBefore(long[]? readFrom, string splitKey, BatchOpenElsewhere[]? open)
+    private long[]? SettledBefore(long[]? readFrom, string splitKey, BatchOpenElsewhere[]? open, IEnumerable<string> unnamed)
     {
         var knowsItsBirth = _settledAtBirth is not null || state.State.BirthReadPositions is not null || string.IsNullOrEmpty(state.State.LowKeyInclusive);
         if (readFrom is null || !knowsItsBirth || state.State.BirthReadPositionsRebuilt)
@@ -60,17 +60,63 @@ internal sealed partial class BPlusLeafGrain
 
         // What was settled before this leaf's own birth was so before the new leaf's too, also where this leaf has not read on yet.
         long[] settled = [.. readFrom.Select((read, partition) => Math.Max(read, _settledAtBirth?[partition] ?? -1))];
+        foreach (var key in unnamed)
+            settled[PartitionOfKey(key, settled.Length)] = -1;
+        return settled;
+    }
 
-        // A value or delete that is still open needs the prepares before it: they tell which rows are older. One of them may have ended here, after
-        // both had moved, and then no name says so. An old change that is taken in again goes under the value or delete. They are in one partition,
-        // and what this leaf says of the others stays right.
-        if (!string.IsNullOrEmpty(state.State.LowKeyInclusive))
+    /// <summary>
+    /// By key, the oldest prepare of a batch that writes or deletes it and is open, or was so when the key came here. When such a batch ends, it
+    /// replaces a row with a newer stamp only if it knows that all in there was prepared before it. So it needs the prepare of every change that the
+    /// row still has and that made it newer than itself (issue #7131). One without a stamp needs them all.
+    /// </summary>
+    private Dictionary<string, HybridLogicalClock> OldestWaiting(BatchOpenElsewhere[]? open)
+    {
+        Dictionary<string, HybridLogicalClock> oldest = new(StringComparer.Ordinal);
+        foreach (var named in (open ?? []).Concat(state.State.BatchesOpenAtBirth ?? []))
         {
-            foreach (var waiting in (open ?? []).Where(static batch => batch.ChangedAt is null))
-                settled[PartitionOfKey(waiting.Key, settled.Length)] = -1;
+            if (named.HasEnded || named.ChangedAt is not null)
+                continue;
+            var preparedAt = named.DeletedAt ?? named.PreparedAt ?? default;
+            if (!oldest.TryGetValue(named.Key, out var known) || preparedAt < known)
+                oldest[named.Key] = preparedAt;
         }
 
-        return settled;
+        return oldest;
+    }
+
+    private bool IsNeeded(Dictionary<string, HybridLogicalClock> waiting, string key, HybridLogicalClock heldAt) =>
+        waiting.TryGetValue(key, out var preparedAt) && heldAt > preparedAt && !WasRemovedSince(key, heldAt);
+
+    /// <summary>
+    /// The changes that are over and that a batch in <paramref name="waiting"/> needs all the same, for the new leaf to take their prepares in again. Only a
+    /// leaf that was born itself has any: on the first one the row's own notes are enough. <see langword="null"/> if they do not all fit.
+    /// </summary>
+    private BatchOpenElsewhere[]? ChangesStillNeeded(string splitKey, BatchOpenElsewhere[]? open, Dictionary<string, HybridLogicalClock> waiting)
+    {
+        if (waiting.Count == 0 || string.IsNullOrEmpty(state.State.LowKeyInclusive))
+            return [];
+
+        HashSet<(Guid Batch, string Key)> needed = [];
+        foreach (var (change, (_, heldAt, _)) in _settledChanges ?? [])
+        {
+            if (IsNeeded(waiting, change.Key, heldAt))
+                needed.Add(change);
+        }
+
+        foreach (var (change, heldAt) in _heldBySnapshot ?? [])
+        {
+            if (IsNeeded(waiting, change.Key, heldAt))
+                needed.Add(change);
+        }
+
+        // Of one that was open when its key came here and is known no more, nothing says how new the row was.
+        needed.UnionWith((_openAtBirth ?? []).Where(own => waiting.ContainsKey(own.Key) && _settledChanges?.ContainsKey(own) != true && _heldBySnapshot?.ContainsKey(own) != true));
+        needed.ExceptWith(Named(open));
+        needed.RemoveWhere(change => string.CompareOrdinal(change.Key, splitKey) < 0);
+        return needed.Any(static change => change.Batch == NotAllNamed) || needed.Sum(static change => BytesOfName(change.Key)) > MaxSettledChangeBytesAtBirth
+            ? null
+            : [.. needed.Select(static change => new BatchOpenElsewhere(change.Key, change.Batch, null, HasEnded: true))];
     }
 
     /// <summary>

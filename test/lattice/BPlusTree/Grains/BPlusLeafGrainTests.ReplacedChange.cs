@@ -318,7 +318,7 @@ public partial class BPlusLeafGrainTests
         leaf.OnSave = static _ => LeafSnapshotSaveOutcome.Kept;
         await leaf.Grain.CaptureSnapshotAsync();
         var after = leaf.Stored!.SettledChangesInRows ?? [];
-        Assert.That(after, Has.Length.EqualTo(isReplaced ? 0 : 1), "named once");
+        Assert.That(after, Has.Length.EqualTo(1), "named once");
         Assert.That(after, Has.All.Matches<SettledChangeInRow>(change => change.HeldAt >= named.HeldAt), "never with an older stamp");
 
         async Task RunAsync(int amount, bool isChange)

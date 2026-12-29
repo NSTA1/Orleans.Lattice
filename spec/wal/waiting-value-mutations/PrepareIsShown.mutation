@@ -1,0 +1,13 @@
+# Pairs with NoOldChangeComesBack.
+MODULE: PrepareIsShown
+TARGET: NoOldChangeComesBack
+CLASS: Invariant
+PERTURBS: Prepare
+SUMMARY: the row has a change as soon as it is prepared
+
+--- FIND
+UNCHANGED <<outcome, heldAt, writtenAt, row, right, birth, says>>
+--- REPLACE
+row' = row \cup {b}
+    /\ UNCHANGED <<outcome, heldAt, writtenAt, right, birth, says>>
+--- END

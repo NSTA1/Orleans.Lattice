@@ -1,0 +1,11 @@
+# Pairs with NothingIsLost.
+MODULE: PositionPassesNeededChangesOver
+TARGET: NothingIsLost
+CLASS: Invariant
+SUMMARY: the new leaf passes over all below the position, also what the waiting value needs
+
+--- FIND
+PassesOver(c) == (prepared[c] <= position /\ c \notin needed) \/ c \in named
+--- REPLACE
+PassesOver(c) == prepared[c] <= position \/ c \in named
+--- END

@@ -1,0 +1,12 @@
+# Pairs with NothingIsLost.
+MODULE: NeededChangesAreNamedAsOver
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: Move
+SUMMARY: a change that the waiting value needs is named among those that are over
+
+--- FIND
+named' = {c \in Changes : Over(c) /\ prepared[c] > upTo /\ ~IsNeeded(c)}
+--- REPLACE
+named' = {c \in Changes : Over(c) /\ prepared[c] > upTo}
+--- END

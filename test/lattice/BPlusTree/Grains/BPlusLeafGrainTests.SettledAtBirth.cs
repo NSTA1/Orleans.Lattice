@@ -483,6 +483,228 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// As before, but a plain write has replaced the change before the key moves again. Then the batch that is still open has no use for the
+    /// prepare, and the change must not come back when that batch aborts (issue #7131).
+    /// </summary>
+    [Test]
+    public Task A_replaced_change_does_not_come_back_for_a_batch_that_is_open(
+        [Values] bool isDelete, [Values] bool commits, [Values] bool snapshotFirst, [Values] bool inBatch, [Values] bool trims) => OneTurnAtATimeAsync(async () =>
+    {
+        var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1) };
+        await shard.OpenRootAsync();
+        var key = KeyIn('m', 1 - EndsPartition);
+        foreach (var other in new[] { "b10", "z20", "z21" })
+            await shard.Root.SetAsync(other, [1]);
+        var change = new StoryBatch(2);
+        change.Changes[key] = (GCounterDeltaBytes("change", 2), LatticeMergeMode.GCounter);
+        change.Values[key] = GCounterState(("change", 2));
+        Assert.That(await shard.PrepareAsync(change), Is.True);
+        var waits = new StoryBatch(4);
+        waits.Values[key] = isDelete ? [] : GCounterState(("waits", 4));
+        if (isDelete)
+            waits.Deletes.Add(key);
+        Assert.That(await shard.PrepareAsync(waits), Is.True);
+        await DivideAsync("a0");
+        await EndAsync(change, committed: true);
+        if (inBatch)
+        {
+            var value = new StoryBatch(8);
+            value.Values[key] = GCounterState(("written", 8));
+            Assert.That(await shard.PrepareAsync(value), Is.True);
+            await EndAsync(value, committed: true);
+        }
+        else
+        {
+            await shard.Root.SetAsync(key, GCounterState(("written", 8)));
+        }
+
+        if (snapshotFirst)
+            await shard.LeafOf((await shard.Root.GetLeafIdForKeyAsync(key))!.Value).Grain.CaptureSnapshotAsync();
+        await DivideAsync("m0");
+        var newest = shard.LeafOf((await shard.Root.GetLeafIdForKeyAsync(key))!.Value);
+        Assert.That((newest.Row.BatchesOpenAtBirth ?? []).Where(static named => named.HasEnded), Is.Empty);
+        if (trims)
+            shard.Trim(EndsPartition);
+        for (var openings = 0; openings < 4; openings++)
+        {
+            Assert.That(Held(await shard.Root.GetAsync(key), "known counter"), Is.EqualTo("8"), $"after {openings} openings");
+            if (openings == 1)
+                await EndAsync(waits, commits);
+            foreach (var leaf in shard.Leaves.Values)
+            {
+                leaf.Crash();
+                await shard.ReopenAsync(leaf);
+            }
+        }
+
+        async Task EndAsync(StoryBatch batch, bool committed)
+        {
+            await shard.DecideAsync(batch, committed);
+            await shard.EndAsync(batch, logs: true);
+        }
+
+        async Task DivideAsync(string below)
+        {
+            var from = await shard.Root.GetLeafIdForKeyAsync(key);
+            for (var i = 0; i < 9 && await shard.Root.GetLeafIdForKeyAsync(key) == from; i++)
+                await shard.Root.SetAsync($"{below}{i}", [1]);
+            Assert.That(await shard.Root.GetLeafIdForKeyAsync(key), Is.Not.EqualTo(from), "precondition: the key moved");
+        }
+    });
+
+    /// <summary>
+    /// Changes that were prepared before a batch that is still open are confirmed first, more of them than the new leaf's row has room for. With one too many the birth names none
+    /// of them, and says nothing of that partition of the log. A silo of v10.6.0 that writes the new leaf's row drops all of it. The batch's value counts
+    /// in each case (issue #7131).
+    /// </summary>
+    [Test]
+    public Task A_leaf_that_cannot_name_all_that_an_open_batch_needs_says_nothing_of_that_partition(
+        [Values("they fit", "one too many", "they fit, and an older silo writes the row")] string names, [Values] bool isDelete, [Values] bool commits) => OneTurnAtATimeAsync(async () =>
+    {
+        var fits = names != "one too many";
+        var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1) };
+        await shard.OpenRootAsync();
+        var key = Enumerable.Range(100, 100).Select(static i => $"m{i}{new string('x', 1_000)}")
+            .First(static key => WalPartitionHash.Compute(key, 2) == 1 - EndsPartition);
+        foreach (var other in new[] { "b10", "z20", "z21" })
+            await shard.Root.SetAsync(other, [1]);
+        await RunAsync(await PrepareAsync("first", 1), commits: true);
+        var room = BPlusLeafGrain.MaxSettledChangeBytesAtBirth / (36 + (sizeof(char) * key.Length));
+        List<StoryBatch> older = [];
+        for (var i = 0; i < (fits ? room : room + 1); i++)
+            older.Add(await PrepareAsync($"r{i}", 1));
+        var waits = new StoryBatch(99);
+        waits.Values[key] = isDelete ? [] : GCounterState(("waits", 1_000));
+        if (isDelete)
+            waits.Deletes.Add(key);
+        Assert.That(await shard.PrepareAsync(waits), Is.True);
+        await DivideAsync("a0");
+        foreach (var change in older)
+            await RunAsync(change, commits: true);
+        await DivideAsync("m0");
+
+        var newest = shard.LeafOf((await shard.Root.GetLeafIdForKeyAsync(key))!.Value);
+        Assert.That(newest.Row.BatchesOpenAtBirth!.Count(static named => named.HasEnded), Is.EqualTo(fits ? room : 0));
+        Assert.That(newest.Row.SettledAtBirth![1 - EndsPartition], fits ? Is.GreaterThanOrEqualTo(0) : Is.EqualTo(-1));
+        shard.Trim(EndsPartition);
+        if (names.EndsWith("writes the row"))
+            (newest.Row.BatchesOpenAtBirth, newest.Row.SettledAtBirth, newest.Row.SettledChangesAtBirth) = (null, null, null);
+        await OpenAsync();
+        await RunAsync(waits, commits);
+        for (var openings = 0; openings < 3; openings++)
+        {
+            await OpenAsync();
+            Assert.That(Held(await shard.Root.GetAsync(key), "known counter"), Is.EqualTo(!commits ? $"{older.Count + 1}" : isDelete ? null : "1000"), $"after {openings + 1} openings");
+        }
+
+        async Task<StoryBatch> PrepareAsync(string name, int amount)
+        {
+            var change = new StoryBatch(amount);
+            change.Changes[key] = (GCounterDeltaBytes(name, amount), LatticeMergeMode.GCounter);
+            change.Values[key] = GCounterState((name, amount));
+            Assert.That(await shard.PrepareAsync(change), Is.True);
+            return change;
+        }
+
+        async Task RunAsync(StoryBatch batch, bool commits)
+        {
+            await shard.DecideAsync(batch, commits);
+            await shard.EndAsync(batch, logs: true);
+        }
+
+        async Task OpenAsync()
+        {
+            foreach (var leaf in shard.Leaves.Values)
+            {
+                leaf.Crash();
+                await shard.ReopenAsync(leaf);
+            }
+        }
+
+        async Task DivideAsync(string below)
+        {
+            var from = await shard.Root.GetLeafIdForKeyAsync(key);
+            for (var i = 0; i < 9 && await shard.Root.GetLeafIdForKeyAsync(key) == from; i++)
+                await shard.Root.SetAsync($"{below}{i}", [1]);
+            Assert.That(await shard.Root.GetLeafIdForKeyAsync(key), Is.Not.EqualTo(from), "precondition: the key moved");
+        }
+    });
+
+    /// <summary>
+    /// The same for a snapshot: it names as many changes that an open batch needs as its limit says, or none of them and that there are more. A leaf
+    /// that has opened from it divides, and the next one takes in what it reads of that partition. The batch's value counts (issue #7131).
+    /// </summary>
+    [Test]
+    public Task A_snapshot_that_cannot_name_all_that_an_open_batch_needs_says_so([Values] bool fits, [Values] bool isDelete, [Values] bool commits) => OneTurnAtATimeAsync(async () =>
+    {
+        var refuses = false;
+        var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1), OnSave = () => refuses ? LeafSnapshotSaveOutcome.Declined : LeafSnapshotSaveOutcome.Kept };
+        await shard.OpenRootAsync();
+        var key = KeyIn('m', 1 - EndsPartition);
+        foreach (var other in new[] { "b10", "z20", "z21" })
+            await shard.Root.SetAsync(other, [1]);
+        await shard.Root.SetAsync(key, GCounterState(("first", 1)));
+        await DivideAsync("a0");
+        var count = BPlusLeafGrain.MaxSettledChangesInSnapshot + (fits ? 0 : 1);
+        List<StoryBatch> older = [];
+        for (var i = 1; i <= count; i++)
+        {
+            var change = new StoryBatch(i);
+            change.Changes[key] = (GCounterDeltaBytes("older", i), LatticeMergeMode.GCounter);
+            change.Values[key] = GCounterState(("older", i));
+            Assert.That(await shard.PrepareAsync(change), Is.True);
+            older.Add(change);
+        }
+
+        var waits = new StoryBatch(9_999);
+        waits.Values[key] = isDelete ? [] : GCounterState(("waits", 5_000));
+        if (isDelete)
+            waits.Deletes.Add(key);
+        Assert.That(await shard.PrepareAsync(waits), Is.True);
+        foreach (var change in older)
+            await EndAsync(change, committed: true);
+
+        var born = await LeafAsync();
+        await born.Grain.CaptureSnapshotAsync();
+        refuses = true;
+        Assert.That(born.Stored!.SettledChangesInRows!.Count(named => named.Key == key), Is.EqualTo(fits ? count : 1));
+        Assert.That(born.Stored.SettledChangesInRows!.Any(static named => named.Batch == Guid.Empty), Is.EqualTo(!fits));
+        born.Crash();
+        await shard.ReopenAsync(born);
+        await DivideAsync("m0");
+        // Not even as many as the snapshot can name fit into a birth.
+        var newest = await LeafAsync();
+        Assert.That(newest.Row.BatchesOpenAtBirth!.Count(static named => named.HasEnded), Is.Zero);
+        Assert.That(newest.Row.SettledAtBirth?[1 - EndsPartition] ?? -1, Is.EqualTo(-1));
+        shard.Trim(EndsPartition);
+        newest.Crash();
+        await shard.ReopenAsync(newest);
+        await EndAsync(waits, commits);
+        for (var openings = 0; openings < 2; openings++)
+        {
+            newest.Crash();
+            await shard.ReopenAsync(newest);
+            Assert.That(Held(await shard.Root.GetAsync(key), "known counter"), Is.EqualTo(!commits ? $"{count + 1}" : isDelete ? null : "5000"), $"after {openings + 1} openings");
+        }
+
+        async Task<DeferredWorkLeaf> LeafAsync() => shard.LeafOf((await shard.Root.GetLeafIdForKeyAsync(key))!.Value);
+
+        async Task EndAsync(StoryBatch batch, bool committed)
+        {
+            await shard.DecideAsync(batch, committed);
+            await shard.EndAsync(batch, logs: true);
+        }
+
+        async Task DivideAsync(string below)
+        {
+            var from = await LeafAsync();
+            for (var i = 0; i < 9 && await LeafAsync() == from; i++)
+                await shard.Root.SetAsync($"{below}{i}", [1]);
+            Assert.That(await LeafAsync(), Is.Not.SameAs(from), "precondition: the key moved");
+        }
+    });
+
+    /// <summary>
     /// Which prepares a leaf passes over that knows up to where all batches but the named ones were settled at its birth: only a
     /// change its own shard has logged, no higher than that, by a batch that is not named for the key.
     /// </summary>
@@ -544,11 +766,11 @@ public partial class BPlusLeafGrainTests
     /// </summary>
     [Test]
     public Task A_batch_open_on_one_key_takes_nothing_from_what_the_next_leaf_knows_of_another(
-        [Values] bool isDelete, [Values] bool snapshotFirst, [Values("commits", "aborts", "stays open")] string later, [Values] bool isDeclared) => OneTurnAtATimeAsync(async () =>
+        [Values] bool isDelete, [Values] bool snapshotFirst, [Values("commits", "aborts", "stays open")] string later, [Values] bool isDeclared, [Values] bool same) => OneTurnAtATimeAsync(async () =>
     {
         var shard = new StoryShard(maxLeafKeys: 6, isDeclared ? LatticeMergeMode.GCounter : null) { RowInterval = static () => TimeSpan.FromHours(1), EndsBringChanges = false };
         await shard.OpenRootAsync();
-        var (replaced, waiting) = (KeyIn('p', 1 - EndsPartition), KeyIn('q', EndsPartition));
+        var (replaced, waiting) = (KeyIn('p', 1 - EndsPartition), KeyIn('q', same ? 1 - EndsPartition : EndsPartition));
         foreach (var other in new[] { "a10", "z20" })
             await shard.Root.SetAsync(other, [1]);
         await shard.Root.SetAsync(waiting, GCounterState(("old", 8)));

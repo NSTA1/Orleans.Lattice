@@ -25,6 +25,7 @@ cores in the product assembly, and a Coyote model that executes those cores.
 | [`WalDivisionPosition.tla`](WalDivisionPosition.tla) | From where in the log the two halves of a divided leaf read on: a leaf names the end of the log only with a proof that it holds everything, also of its own failed writes (#7042, #7075, #5752). See [below](#waldivisionposition). |
 | [`WalEmptyPin.tla`](WalEmptyPin.tla) | What the trim may take where a leaf holds nothing durable (#7051): the clock in the leaf's empty pin, writes with a new or an old stamp that are under way when it reports, snapshot saves that fail, hard stops, and the clock the leaf opens with after one (#7059, #7060). See [below](#walemptypin). |
 | [`WalBatchAtBirth.tla`](WalBatchAtBirth.tla) | A leaf that a division bears while an atomic batch on one of its keys is undecided (#7091): the batch's prepare below its birth, which no pin of the leaf keeps, trims, half-saved openings, the end of the batch, and a silo of v10.6.0. See [below](#walbatchatbirth). |
+| [`WalWaitingValue.tla`](WalWaitingValue.tla) | A batch's plain value or delete that is open while its key moves on from leaf to leaf (#7131): which of the changes that are over the new leaf passes over in the log, and which it takes in again because the value needs them. See [below](#walwaitingvalue). |
 | [`WalBatchDeletes.tla`](WalBatchDeletes.tla) | Atomic batches that delete a counter, set or map which other batches change (#7162): their ends in any order, writes and ordinary deletes between them, snapshots, openings, a leaf that reads its log again, and a key that moves to another leaf. See [below](#walbatchdeletes). |
 | [`WalPositionBeyondEnd.tla`](WalPositionBeyondEnd.tla) | A leaf whose stored position lies beyond the end of its log (#7037), as an online resize of v10.6.0 could leave it (#7034): how it finds out, the correction of its pin, snapshot and row in three steps, stops between them, trims, and values that only the snapshot has. See [below](#walpositionbeyondend). |
 | [`WalRoutingFloor.tla`](WalRoutingFloor.tla) | The routing floor of the fenced live checkpoint advance (epic #5605): a tree's purge and re-creation keeping every write the purged incarnation admitted below the close the re-created incarnation's first initialisation records, and every live shard root's routing generation above its own floor - the per-initiator floors in the row and at the WAL, the claim where a floor is checked, the seam retry that never re-stamps (#5705), and the re-seed catch-up after a purge that finished on 10.2.0 (#5716). The third module promoted from the design draft. See [below](#walroutingfloor). |
@@ -76,6 +77,7 @@ and its mutations as the record each module took its own from.
 | `WalDivisionPosition` | 3 | 2 | 10 | 19 | 13 | 1,097,664 |
 | `WalEmptyPin` | 4 | 0 | 11 | 15 | 13 | 18,599,402 |
 | `WalBatchAtBirth` | 5 | 0 | 17 | 26 | 20 | 19,509 |
+| `WalWaitingValue` | 3 | 0 | 8 | 12 | 9 | 18,213 |
 | `WalBatchDeletes` | 3 | 0 | 12 | 23 | 13 | 56,511 |
 | `WalPositionBeyondEnd` | 5 | 0 | 16 | 20 | 19 | 350,122 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
@@ -234,6 +236,9 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | `WalBatchAtBirth.tla` / `.cfg` / `.manifest.json` | The module of a leaf born beside an undecided batch, its TLC model and its manifest. |
 | [`batch-at-birth-mutations/`](batch-at-birth-mutations/) | One or more deliberate defects per property and per action of `WalBatchAtBirth`. |
 | [`BatchAtBirthRefinement.md`](BatchAtBirthRefinement.md) | `WalBatchAtBirth` mapped to production. |
+| `WalWaitingValue.tla` / `.cfg` / `.manifest.json` | The module of a value that waits while its key moves, its TLC model and its manifest. |
+| [`waiting-value-mutations/`](waiting-value-mutations/) | One or more deliberate defects per property and per action of `WalWaitingValue`. |
+| [`WaitingValueRefinement.md`](WaitingValueRefinement.md) | `WalWaitingValue` mapped to production. |
 | `WalBatchDeletes.tla` / `.cfg` / `.manifest.json` | The module of atomic batches that delete, its TLC model with six variant configurations, and its manifest. |
 | [`batch-deletes-mutations/`](batch-deletes-mutations/) | One or more deliberate defects per property and per action of `WalBatchDeletes`. |
 | [`BatchDeletesRefinement.md`](BatchDeletesRefinement.md) | `WalBatchDeletes` mapped to production. |
@@ -928,7 +933,7 @@ also meets the prepares of batches that had ended by then. The module checks tha
 | Issue | Defect | Mutations |
 |-------|--------|-----------|
 | #7044 | A new leaf took in again what a batch had changed that had ended before its birth, on top of the value that had replaced it (unreleased). **Fixed**: the birth says up to where all but the named batches were settled. | `BirthDoesNotSayWhatWasSettled` |
-| #7131 | A gap of the model: an open leaf could not read its log again from before its birth. So it did not show that the leaf has to know from its birth on what was settled. | `OpenLeafIsNotToldWhatWasSettled`, `LogReadAgainForgetsWhatWasSettled` |
+| #7193 | The same, if the batch had ended above the position that the birth says: an older open batch holds that back, and so does a donor that was only just born (unreleased). **Fixed**: the birth also names those changes. A projection rebuild can still take one in. | `OpenLeafIsNotToldWhatWasSettled`, `LogReadAgainForgetsWhatWasSettled` |
 | #7131 | A new leaf lost a confirmed change (unreleased): its row forgot the name of a batch that was over and kept the position, so the next opening passed the prepare over. That took a second fault, a leaf that had read the prepare and confirmed the commit without logging the value. **Fixed**: both. | `NameLeavesAndThePositionStays` |
 | #7044 | Found by this module's rule before it was built: that position counts only with the names from the same place. Otherwise the prepare of a batch that is still open is passed over, and its value can be lost. | `NamesOfOpenBatchesAreIgnored`, `PositionWithoutItsNames` |
 | #7091 | A leaf born beside an undecided batch stored no birth position, and refused for good once the log was trimmed to its birth pin after a half-saved opening. **Fixed**: its row says that nothing up to its birth is its own. | `BirthLeavesNoMark` |
@@ -943,6 +948,34 @@ can still be lost once the prepare is trimmed, as on that release. The module se
 
 ```powershell
 java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalBatchAtBirth.cfg WalBatchAtBirth.tla
+```
+
+## WalWaitingValue
+
+A leaf that divides tells its new leaf which changes of atomic batches are over, so that it does not take their old prepares in again. A
+plain value or delete whose batch is still open needs some of these: when it ends, it replaces a row with a newer stamp only if the leaf knows
+that all in there was prepared before it. `WalWaitingValue` checks that the new leaf passes over all but those.
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `NothingIsLost` | Invariant | The new leaf shows every confirmed value and change that still counts, whenever it opens. |
+| `NoOldChangeComesBack` | Invariant | It shows nothing that was replaced, unless too many names or a silo of v10.6.0 have taken from it what the birth said. |
+
+### Defects on this path
+
+| Issue | Defect | Mutations |
+|-------|--------|-----------|
+| #7131 | A leaf that was born by a division divided again beside an open value or delete, and passed one of the changes over that this needs. The confirmed value was lost for good (unreleased). The first repair said nothing at all of what was over then, or nothing of that partition of the log, and an old amount came back where v10.6.0 is right. **Fixed**: the birth names the needed changes. | `PositionPassesNeededChangesOver`, `NeededChangesAreNamedAsOver`, `NothingIsNamedAsNeeded` |
+| #7131 | Found by this module before a test did: a change that a plain write has replaced must not count as needed, or it comes back if the open batch aborts. | `ReplacedChangeIsNeeded` |
+
+### What it covers, and what it does not
+
+It covers one key, two batches that change it, one that writes it, a plain write, and the last of the key's divisions. It does NOT cover changes that
+are confirmed after the key has moved, ends that are still in the log, or how the changes made beside an open value are kept (#7182).
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalWaitingValue.cfg WalWaitingValue.tla
 ```
 
 ## WalBatchDeletes

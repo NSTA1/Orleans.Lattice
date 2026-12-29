@@ -1,0 +1,14 @@
+# Pairs with NothingIsLost.
+MODULE: OlderSiloKeepsThePositionAlone
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: OlderSiloWritesRow
+SUMMARY: a silo of v10.6.0 drops the names from the row and leaves the position
+
+--- FIND
+    /\ ~forgot
+    /\ position' = 0
+--- REPLACE
+    /\ ~forgot
+    /\ UNCHANGED position
+--- END

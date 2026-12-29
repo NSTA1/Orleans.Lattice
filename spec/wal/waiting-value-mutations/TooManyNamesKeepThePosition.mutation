@@ -1,0 +1,20 @@
+# Pairs with NothingIsLost.
+MODULE: TooManyNamesKeepThePosition
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: MoveWithTooMany
+SUMMARY: the names do not fit and are left out, and the position stays
+
+--- FIND
+    /\ position' = 0
+    /\ needed' = {}
+    /\ named' = {}
+    /\ forgot' = TRUE
+    /\ UNCHANGED <<leaf, right>>
+--- REPLACE
+    /\ position' = upTo
+    /\ needed' = {}
+    /\ named' = {}
+    /\ forgot' = TRUE
+    /\ UNCHANGED <<leaf, right>>
+--- END

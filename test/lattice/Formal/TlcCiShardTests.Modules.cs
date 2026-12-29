@@ -104,6 +104,7 @@ public sealed partial class TlcCiShardTests
         ["SecondDivision"] = TlcCiShard.LeafDivision,
         ["WalBirthPosition"] = TlcCiShard.WalLeafPosition,
         ["WalDivisionPosition"] = TlcCiShard.WalLeafPosition,
+        ["WalWaitingValue"] = TlcCiShard.WalLeafPosition,
         ["WalEmptyPin"] = TlcCiShard.WalLeafPosition,
         ["WalBatchAtBirth"] = TlcCiShard.WalLeafPosition,
         ["WalPositionBeyondEnd"] = TlcCiShard.WalLeafPosition,

@@ -79,6 +79,9 @@ public partial class BPlusLeafGrainTests
         internal Dictionary<GrainId, long[]> Pins { get; } = [];
         internal ShardRootGrain Root { get; private set; } = null!;
 
+        /// <summary>The stopped leaves that no call opens.</summary>
+        internal HashSet<DeferredWorkLeaf> Down { get; } = [];
+
         /// <summary>Whether the shard root leaves the calls of leaves unanswered.</summary>
         internal bool IsRootSilent { get; set; }
 
@@ -238,6 +241,8 @@ public partial class BPlusLeafGrainTests
             : _leafReferences[id] = StoryReference.To<IBPlusLeafGrain>(id, (method, args) =>
             {
                 var leaf = LeafOf(id);
+                if (Down.Contains(leaf))
+                    return Failed(method.ReturnType);
                 if (leaf.IsGone || _openings[id].IsFaulted)
                     _openings[id] = leaf.ActivateAsync();
                 return Call(method, args, () =>

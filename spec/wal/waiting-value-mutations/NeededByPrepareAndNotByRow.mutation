@@ -1,0 +1,11 @@
+# Pairs with NothingIsLost.
+MODULE: NeededByPrepareAndNotByRow
+TARGET: NothingIsLost
+CLASS: Invariant
+SUMMARY: a change counts as needed if it was prepared after the value, and not if it made the row newer
+
+--- FIND
+c \in row /\ heldAt[c] > prepared[Value]
+--- REPLACE
+c \in row /\ prepared[c] > prepared[Value]
+--- END
