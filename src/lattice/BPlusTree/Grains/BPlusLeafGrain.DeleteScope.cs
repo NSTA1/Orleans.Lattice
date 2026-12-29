@@ -144,9 +144,10 @@ internal sealed partial class BPlusLeafGrain
     /// <param name="isNewest">Whether the stamp is above every row, as one the leaf has just given is. One that the caller brought need not be.</param>
     private DeleteScope? ScopeOfPlainWrite(string key, HybridLogicalClock stamp, bool isNewest)
     {
-        // Decided without an allocation: nearly every plain write meets neither.
+        // Decided without an allocation: nearly every plain write meets neither. A plain row that has replaced a counter counts as one: an opening
+        // reads the ends of the replaced changes after this write.
         if (!HasOpenChangeOf(key)
-            && ((isNewest && _carriedPreparesUpTo is null) || !IsCrdtRow(key)
+            && ((isNewest && _carriedPreparesUpTo is null) || !(IsCrdtRow(key) || Cache.HasReplacedCrdtRow(key))
                 || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || (row.Timestamp < stamp && _carriedPreparesUpTo is null)))
             return null;
 
