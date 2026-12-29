@@ -123,7 +123,7 @@ public partial class BPlusLeafGrainTests
     /// <summary>
     /// The new leaf has the committed value from the prepare in the log, and stops before it has logged it. The commit is
     /// not confirmed then. Once the prepare is trimmed only the leaf's row can say that a value is missing, so what it stored must
-    /// not say that the batch has ended here. A read waits, and the end that is sent again brings the value.
+    /// not say that the value is here. A read waits, and the end that is sent again brings the value.
     /// </summary>
     [Test]
     public async Task New_leaf_waits_for_a_committed_value_that_it_has_not_logged(
@@ -149,7 +149,8 @@ public partial class BPlusLeafGrainTests
             await EndAsync();
 
         await pair.Born.Grain.SetPrevSiblingAsync(GrainId.Create("leaf", Guid.NewGuid().ToString("N")));
-        Assert.That(pair.Born.Row.BatchesOpenAtBirth, story.EndsWith("sent again") ? Is.Null : Is.Not.Null, "what the row stores");
+        Assert.That(pair.Born.Grain.KeysStillOpenSinceBirthForTest, story.EndsWith("sent again") ? Is.Empty : Is.Not.Empty, "what the leaf still waits for");
+        Assert.That(pair.Born.Row.BatchesOpenAtBirth, Is.Not.Null, "the row names it for as long as it says what was settled");
         pair.TrimTo(pair.BirthPins);
         await pair.ReopenBornAsync();
         if (!story.EndsWith("sent again"))
@@ -167,7 +168,7 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>
     /// While the new leaf logs the value of one key, the old leaf hands on another key of the same batch. That one is not in the
-    /// record under way, so the leaf still has to log it when the end comes again, and its row names the batch until then.
+    /// record under way, so the leaf still has to log it when the end comes again, and waits for the batch until then.
     /// </summary>
     [Test]
     public Task New_leaf_still_logs_a_key_of_the_batch_that_came_while_it_logged_another() => OneTurnAtATimeAsync(async () =>
@@ -192,11 +193,11 @@ public partial class BPlusLeafGrainTests
         held.SetResult();
         await ending;
 
-        Assert.That(pair.Born.State.State.BatchesOpenAtBirth?.Select(static open => open.Key), Is.EquivalentTo(others), "those that were not in the append");
+        Assert.That(pair.Born.Grain.KeysStillOpenSinceBirthForTest, Is.EquivalentTo(others), "those that were not in the append");
         writer.Appended.Clear();
         await pair.Born.Grain.ApplyTxTerminalAsync(batch, committed: true);
         Assert.That(writer.Appended.Where(static record => record.IsBackstop).Select(static record => record.Key), Is.EquivalentTo(others));
-        Assert.That(pair.Born.State.State.BatchesOpenAtBirth, Is.Null);
+        Assert.That(pair.Born.Grain.KeysStillOpenSinceBirthForTest, Is.Empty);
     });
 
     /// <summary>

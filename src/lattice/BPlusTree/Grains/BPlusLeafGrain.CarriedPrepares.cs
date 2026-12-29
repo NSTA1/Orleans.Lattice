@@ -241,6 +241,8 @@ internal sealed partial class BPlusLeafGrain
     private IEnumerable<BatchOpenElsewhere> StillOpenSinceBirth() =>
         (state.State.BatchesOpenAtBirth ?? []).Where(named => _endedSinceBirth?.Contains((named.Batch, named.Key)) != true);
 
+    internal IEnumerable<string> KeysStillOpenSinceBirthForTest => StillOpenSinceBirth().Select(static open => open.Key);
+
     /// <summary>
     /// Drops the batches that are no longer open for a key from those that the leaf was born beside. One stays for longer: a change that has ended
     /// while a delete that was prepared after it is open. The logged value does not say when the change was prepared.
