@@ -1,0 +1,11 @@
+# Pairs with OldChangeStaysAway.
+MODULE: OpenLeafIsNotToldWhatWasSettled
+TARGET: OldChangeStaysAway
+CLASS: Invariant
+SUMMARY: the birth puts what was settled in the row alone, and the open leaf reads its log again
+
+--- FIND
+!.names = TRUE, !.knows = TRUE]
+--- REPLACE
+!.names = TRUE]
+--- END

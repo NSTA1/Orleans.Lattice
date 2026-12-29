@@ -3,8 +3,13 @@ MODULE: FailedAppendEndsTheBatch
 TARGET: OldValueIsNotShown
 CLASS: Invariant
 SUMMARY: the row forgets the batch although the append of its value has failed
-PERTURBS: DeliverFails
+PERTURBS: DeliverFails, StoreRow
 
+--- FIND
+!.names = row.names /\ (row.knows \/ ~ended)]
+--- REPLACE
+!.names = row.names /\ ~ended]
+--- END
 --- FIND
     /\ UNCHANGED <<log, stored, up, rp, ended, safe, ghosts>>
 --- REPLACE
