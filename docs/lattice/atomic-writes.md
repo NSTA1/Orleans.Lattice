@@ -155,7 +155,12 @@ This does not hold in a cluster that replicates, that is, one with a
 it had before, with the other change, and a plain value of the batch is lost, although
 the batch is confirmed. A plain value is also lost there if the other change comes
 from a batch that had prepared it first. Each cluster would have to decide for itself,
-and the clusters could then hold different values for good. Elsewhere there are rare
+and the clusters could then hold different values for good. If the leaf hears of the
+commit twice, for example after a lost answer, it adds such a lost value after all, and
+also to an amount that the value should have replaced. In a tree that declares its merge
+mode, that happens to any plain value of a batch if the key moves to another leaf while
+the batch is open: 2 written over 1 then shows 3, and 2 in a cluster where the key has
+not moved. Elsewhere there are rare
 exceptions with the same result: the key's leaf stops at that moment and opens from a
 snapshot taken in between, the key moves to another leaf meanwhile (until that leaf
 opens again, but for good if the key moves once more or the leaf stores a snapshot

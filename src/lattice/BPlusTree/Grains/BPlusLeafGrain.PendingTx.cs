@@ -1120,10 +1120,12 @@ internal sealed partial class BPlusLeafGrain
         // that declares them were removed from the bucket above.
         // In a tree that declares its kind an end does not say that a value is a plain one.
         // Only the witness tells there that this one has been settled, when its end comes again.
+        // A value that a newer change kept out gets none, so that a second end still adds it.
         RecordTerminalWitness(
             transactionId,
             bucket.Keys,
-            key => preserveTimestamps || IsCrdtTree || !IsMarkedLwwPrepare(transactionId, key, deltaBucket));
+            key => preserveTimestamps || !IsMarkedLwwPrepare(transactionId, key, deltaBucket)
+                || (IsCrdtTree && !IsKeptOutByNewerChange(key, bucket[key])));
         foreach (var key in bucket.Keys)
         {
             NoteBatchSettledKey(transactionId, key);

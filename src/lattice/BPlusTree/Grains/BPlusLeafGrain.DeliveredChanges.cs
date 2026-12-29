@@ -73,6 +73,14 @@ internal sealed partial class BPlusLeafGrain
                 ? change.Kind : LatticeMergeMode.LwwRegister;
     }
 
+    /// <summary>
+    /// Whether the plain <paramref name="value"/> of a batch is not in the row because a change is newer. A later value or delete that has replaced
+    /// it is another matter: then the row stands on that.
+    /// </summary>
+    private bool IsKeptOutByNewerChange(string key, in LwwValue<byte[]> value) =>
+        !value.IsTombstone && Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && row.Timestamp > value.Timestamp
+        && !HasReplacedWhatIsOlder(key, row) && !(NotedDeleteUnder(key) >= value.Timestamp);
+
     /// <summary>What the key holds now with the change, or joined with the whole <paramref name="value"/> of a batch that brings no change.</summary>
     private byte[] WithDelivered(string key, LatticeMergeMode kind, byte[] value, DeliveredChanges changes)
     {

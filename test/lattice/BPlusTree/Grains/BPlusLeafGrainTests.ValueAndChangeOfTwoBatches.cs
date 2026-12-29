@@ -47,6 +47,56 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// In a cluster that replicates, a batch's plain value is lost if another batch's change ends first. The leaf must not take it for settled then:
+    /// a second end, as after a lost answer or on the way to a new leaf, still adds it, as in v10.6.0. It is added to an older amount too, which it
+    /// should have replaced. That is no result that has to stay, but the confirmed value is there.
+    /// </summary>
+    [Test]
+    public Task A_batchs_value_that_a_change_kept_out_is_added_by_a_second_end(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool changeIsPreparedFirst, [Values] bool divides,
+        [Values(0, 1)] int before) => OneTurnAtATimeAsync(async () =>
+    {
+        var shard = new StoryShard(maxLeafKeys: 6, mode) { RowInterval = static () => TimeSpan.FromHours(1) };
+        await shard.OpenRootAsync();
+        var x = KeyIn('p', 1);
+        if (before > 0)
+            await shard.Root.ApplyCrdtDeltaAsync(x, mode, Change(before));
+        var (change, value) = (new StoryBatch(2), new StoryBatch(4));
+        change.Values[x] = await PlainAsync(mode, 2);
+        change.Changes[x] = (Change(2), mode);
+        value.Values[x] = await PlainAsync(mode, 4);
+        foreach (var batch in changeIsPreparedFirst ? new[] { change, value } : [value, change])
+            Assert.That(await shard.PrepareAsync(batch), Is.True);
+        foreach (var batch in new[] { change, value })
+        {
+            await shard.DecideAsync(batch, committed: true);
+            await shard.EndAsync(batch, logs: true);
+        }
+
+        Assert.That(await ReadAsync(), Is.EqualTo(before + 2), "precondition: the value is lost");
+        for (var filler = 0; divides && shard.Leaves.Count == 1; filler++)
+            await shard.Root.ApplyCrdtDeltaAsync($"a{filler:D2}", mode, Change(1));
+
+        for (var again = 0; again < 2; again++)
+        {
+            await shard.EndAsync(value, logs: false);
+            Assert.That(await ReadAsync(), Is.EqualTo(before + 2 + 4));
+        }
+
+        foreach (var leaf in shard.Leaves.Values.ToArray())
+        {
+            leaf.Crash();
+            await shard.ReopenAsync(leaf);
+        }
+
+        Assert.That(await ReadAsync(), Is.EqualTo(before + 2 + 4), "opened again");
+
+        async Task<int?> ReadAsync() => await shard.Root.GetAsync(x) is { } held ? CounterLeaf(mode, undeclared: false).Decode(held) : null;
+
+        byte[] Change(int by) => mode == LatticeMergeMode.GCounter ? GCounterDeltaBytes($"r{by}", by) : SingleAddOrSetDelta($"{by}");
+    });
+
+    /// <summary>
     /// Of two batches the one that was prepared first comes first, so a delete takes the change with it that was open then. Not if a plain value is
     /// written while both are open: the change stays on it, as in the order delete, value, change. The documentation says so. It is no fault that has to
     /// stay, but whoever changes it should know.
