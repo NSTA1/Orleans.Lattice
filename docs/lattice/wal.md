@@ -864,7 +864,9 @@ the end of the plain value instead, a read can miss a change that ended after it
 read the append, normally within seconds, it opens once more and the value is right
 ([#7199](https://github.com/NSTA1/Orleans.Lattice/issues/7199)). One limit stays: if the key moves
 to another leaf before that, or the append's outcome is unknown for more than two minutes, the value
-stays as it was read. Write it once more if you see that.
+stays as it was read. The same can happen if the leaf stops and opens a second time while the append
+is still open: the plain value, or a change that was committed beside it, can then be missing for
+good. Write it once more if you see that.
 
 **Some snapshots wait for a moment.** While a leaf may have to open once more for that reason, it
 stores no snapshot. Nor does it while a batch is open that deletes a counter, set or map or writes it

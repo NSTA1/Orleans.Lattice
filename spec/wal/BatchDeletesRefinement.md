@@ -146,7 +146,9 @@ found by a stress run of the whole cluster, since the first version of the modul
   both ends in the log, in their order. If the append is given up, the change was the last and stays.
   The late end can be the value's own, with the change decided and not told: the registry then settles both, the value last, and the next
   opening finds the change's end or settles it last. Until then the leaf logs no row of such a key.
-  Not covered: a division meanwhile takes the change with it.
+  Not covered: a division meanwhile takes the change with it. Nor is a leaf that stops and opens a second time while the append is open: only
+  changes are noted, not a value that the registry settles beside the open append, so the order of the two is lost. To note the value as well
+  repairs those stories and loses a confirmed value in others, since a row in doubt is not logged and a later change names its stamp.
   Pinned by `BPlusLeafGrainTests.An_end_that_lands_after_the_opening_gets_its_place_in_every_order_of_three_batches`,
   `BPlusLeafGrainTests.A_change_that_was_decided_before_the_leaf_opened_beside_an_open_append_counts` and
   `BPlusLeafGrainTests.A_row_is_not_logged_while_a_change_in_it_may_have_no_place_there`.
