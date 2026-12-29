@@ -2,6 +2,7 @@ using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.Runtime;
 
@@ -77,8 +78,9 @@ public class ShardRootGrainLifecycleTests
         Assert.That((marked.IsCompleted, state.State.IsDeleted), Is.EqualTo((false, true)));
 
         grain.EndBatchWrite(second);
-        await Task.Delay(50);
-        Assert.That(marked.IsCompleted, Is.False, "the other batch write is still on its way");
+        Assert.That(
+            await TestPoll.TryUntilAsync(() => marked.IsCompleted, TimeSpan.FromMilliseconds(100)), Is.False,
+            "the other batch write is still on its way");
         grain.EndBatchWrite(first);
         await Task.WhenAll(marked, earlierDrain).WaitAsync(TimeSpan.FromSeconds(10));
     }

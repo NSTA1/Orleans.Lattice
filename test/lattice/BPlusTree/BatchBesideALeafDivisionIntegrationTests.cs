@@ -232,17 +232,20 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         end.LetGo();
         await batch.WaitAsync(Limit);
 
+        // A scan or count waits by asking again each time it is refused.
+        var before = HeldCall.Refused;
         var clock = Stopwatch.StartNew();
         var first = await AskAsync(tree, Ask.CountAll).WaitAsync(Limit);
         var firstTook = clock.Elapsed;
-        clock.Restart();
+        var refusedFirst = HeldCall.Refused - before;
         var later = new[] { await AskAsync(tree, Ask.CountAll), await AskAsync(tree, Ask.KeyScan), await AskAsync(tree, Ask.EntryScanFromKey) };
-        var laterTook = clock.Elapsed;
+        var refusedLater = HeldCall.Refused - before - refusedFirst;
 
-        TestContext.Out.WriteLine($"first: {first} after {firstTook}; later: {string.Join("; ", later)} after {laterTook}");
+        TestContext.Out.WriteLine($"first: {first} after {firstTook}, refused {refusedFirst} times; later: {string.Join("; ", later)}, refused {refusedLater} times");
         Assert.That((first, string.Join("; ", later)), Is.EqualTo(("9", $"9; {Key}; old")));
         Assert.That(firstTook, Is.GreaterThan(TimeSpan.FromSeconds(5)), "precondition: the marker stayed");
-        Assert.That(laterTook, Is.LessThan(TimeSpan.FromSeconds(5)));
+        Assert.That(refusedFirst, Is.GreaterThan(1), "precondition: the first one waited");
+        Assert.That(refusedLater, Is.Zero, "the later ones do not wait");
     }
 
     /// <summary>
@@ -315,13 +318,14 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         using var origin = LatticeAccessGateContext.EnterSystemOrigin();
         var (tree, _, batch, end) = await CommitOnADividedLeafAsync(existed: false, deletes: true);
 
-        var asked = AskAsync(tree, ask);
-        var atOnce = await Task.WhenAny(asked, Task.Delay(TimeSpan.FromSeconds(5))) == asked;
+        // Whoever waits for the value asks again each time it is refused.
+        var before = HeldCall.Refused;
+        var answer = await AskAsync(tree, ask).WaitAsync(Limit);
+        var refused = HeldCall.Refused - before;
         end.LetGo();
         await batch.WaitAsync(Limit);
-        var answer = await asked.WaitAsync(Limit);
 
-        Assert.That((atOnce, answer), Is.EqualTo((true, ask switch
+        Assert.That((refused, answer), Is.EqualTo((0, ask switch
         {
             Ask.ReadBoth => "new, absent",
             Ask.Exists => "False",
@@ -344,6 +348,7 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         // A batch's end waits for the page that is being counted, so it comes between two pages.
         var next = HeldCall.Of(typeof(IShardRootGrain), nameof(IShardRootGrain.CountBoundedAsync), call => call.Request.GetArgument(0) is not null);
         var asked = tree.CountAsync();
+        // It asks for no next page if it has to wait for the value first, and nothing tells that it does.
         await Task.WhenAny(next.Reached, Task.Delay(TimeSpan.FromSeconds(2)));
         end.LetGo();
         await batch.WaitAsync(Limit);
@@ -364,6 +369,7 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         var (tree, _, batch, end) = await CommitOnADividedLeafAsync(existed: false);
 
         var asked = tree.CountAsync();
+        // Gives a wrong answer its time. The right one may wait for the value.
         await Task.WhenAny(asked, Task.Delay(TimeSpan.FromSeconds(2)));
         end.LetGo();
         await batch.WaitAsync(Limit);
@@ -404,7 +410,7 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         var division = tree.SetManyAsync(Rows("ijklm"));
         await moved.Reached.WaitAsync(Limit);
         moved.LetGo();
-        await Task.Delay(TimeSpan.FromMilliseconds(500));
+        await GivesUpAsync(leaf, Moving);
         status.LetGo();
 
         // Refused, because the value that the leaf still holds for the key belongs to the next leaf now.
@@ -444,6 +450,7 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         secondCommit.LetGo();
         await end.Reached.WaitAsync(Limit);
         var asked = AskAsync(tree, Ask.Read);
+        // Gives a wrong answer its time. The right one may wait for the value.
         await Task.WhenAny(asked, Task.Delay(TimeSpan.FromSeconds(2)));
         end.LetGo();
         await second.WaitAsync(Limit);
@@ -456,15 +463,17 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         using var origin = LatticeAccessGateContext.EnterSystemOrigin();
         var (tree, _, batch, end) = await CommitOnADividedLeafAsync(existed);
 
-        // An answer may take until the value has come.
+        // A wrong answer would come before the value. The right one may wait for it, so this only gives a wrong one its time.
+        var before = HeldCall.Refused;
         var asked = AskAsync(tree, ask);
         await Task.WhenAny(asked, Task.Delay(TimeSpan.FromSeconds(2)));
+        var refused = HeldCall.Refused - before;
         end.LetGo();
         await batch.WaitAsync(Limit);
         var answer = await asked.WaitAsync(Limit);
         var stored = Text(await tree.GetAsync(Key));
 
-        TestContext.Out.WriteLine($"{ask}: answered {answer}, value at the end {stored}");
+        TestContext.Out.WriteLine($"{ask}: answered {answer}, refused {refused} times before the value came, value at the end {stored}");
         Assert.That((answer, stored), Is.EqualTo((AnswerAfterCommit(ask), "new")));
     }
 
@@ -567,7 +576,7 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         var division = tree.SetManyAsync(Rows("cdefgh"));
         await moved.Reached.WaitAsync(Limit);
         moved.LetGo();
-        await Task.Delay(TimeSpan.FromMilliseconds(500));
+        await GivesUpAsync(oldLeaf, Key);
         status.LetGo();
 
         var answer = await asked.WaitAsync(Limit);
@@ -577,6 +586,13 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         await batch.WaitAsync(Limit);
         Assert.That((answer, stored), Is.EqualTo((ask == Ask.GetOrSet ? "old" : "False", "old")));
     }
+
+    /// <summary>Waits until a leaf that divides has given up the range of the key. This call is let in beside the turn that is held.</summary>
+    private Task GivesUpAsync(GrainId leaf, string key) => TestPoll.UntilAsync(
+        async () => (await _cluster.GrainFactory.GetGrain<IBPlusLeafGrain>(leaf).GetKeyRangeAndPrevSiblingAsync()).KeyRange.HighKeyExclusive is { } high
+            && string.CompareOrdinal(key, high) >= 0,
+        "the leaf to give up the range of the key",
+        timeout: Limit);
 
     // The scans go through the extensions, which start again if the wait let another worker take the call.
     private static async Task<string> AskAsync(ILattice tree, Ask ask)
@@ -704,10 +720,26 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
             }
 
             if (Dropping.Keys.Any(dropped => dropped.Matches(call)))
+            {
                 call.Response = Response.Completed;
-            else
+                return;
+            }
+
+            try
+            {
                 await call.Invoke();
+            }
+            catch (StaleShardRoutingException)
+            {
+                Interlocked.Increment(ref s_refused);
+                throw;
+            }
         }
+
+        private static int s_refused;
+
+        /// <summary>How many calls of this silo have been answered with "ask again".</summary>
+        internal static int Refused => Volatile.Read(ref s_refused);
 
         private bool Matches(IOutgoingGrainCallContext call) =>
             call.InterfaceMethod is { } called && called.DeclaringType == grain && called.Name == method && only?.Invoke(call) != false;

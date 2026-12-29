@@ -3,6 +3,7 @@ using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.Runtime;
 using Orleans.TestingHost;
 
@@ -103,31 +104,36 @@ public sealed class SnapshotCursorBesideABatchCommitIntegrationTests
         var cursor = keysOnly ? await tree.OpenSnapshotKeyCursorAsync() : await tree.OpenSnapshotEntryCursorAsync();
         for (var hasMore = true; hasMore;)
         {
-            List<(string, string)> page;
-            if (keysOnly)
-            {
-                var next = await tree.NextKeysAsync(cursor, 2);
-                (page, hasMore) = ([.. next.Keys.Select(static key => (key, "there"))], next.HasMore);
-            }
-            else
-            {
-                var next = await tree.NextEntriesAsync(cursor, 2);
-                (page, hasMore) = ([.. next.Entries.Select(static row => (row.Key, Encoding.UTF8.GetString(row.Value)))], next.HasMore);
-            }
-
+            // The cursor answers with empty pages until it has prepared its snapshot.
+            List<(string, string)> page = [];
+            await TestPoll.UntilAsync(
+                async () =>
+                {
+                    (page, hasMore) = await NextAsync();
+                    return page.Count > 0 || !hasMore;
+                },
+                "the cursor to answer with rows",
+                timeout: Limit,
+                cadence: TimeSpan.FromMilliseconds(50));
             foreach (var row in page)
             {
                 yield return row;
             }
-
-            // The cursor answers with empty pages until it has prepared its snapshot.
-            if (page.Count == 0)
-            {
-                await Task.Delay(50);
-            }
         }
 
         await tree.CloseCursorAsync(cursor);
+
+        async Task<(List<(string, string)> Page, bool HasMore)> NextAsync()
+        {
+            if (keysOnly)
+            {
+                var keys = await tree.NextKeysAsync(cursor, 2);
+                return ([.. keys.Keys.Select(static key => (key, "there"))], keys.HasMore);
+            }
+
+            var entries = await tree.NextEntriesAsync(cursor, 2);
+            return ([.. entries.Entries.Select(static row => (row.Key, Encoding.UTF8.GetString(row.Value)))], entries.HasMore);
+        }
     }
 
     private sealed class SiloConfigurator : ISiloConfigurator

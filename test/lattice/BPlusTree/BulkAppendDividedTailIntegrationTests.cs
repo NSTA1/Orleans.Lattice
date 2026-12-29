@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.Storage;
 using Orleans.TestingHost;
@@ -184,20 +185,28 @@ public sealed class BulkAppendDividedTailIntegrationTests
         Assert.That(async () => await shard.SetAsync("k5", "x"u8.ToArray()), Throws.Exception, "precondition: the append is still stored");
 
         s_divisionsCannotEnd = false;
-        var again = DateTime.UtcNow.AddSeconds(30);
-        async Task UntilItSucceedsAsync(Func<Task> call)
-        {
-            while (true)
+        static Task UntilItSucceedsAsync(string what, Func<Task> call) => TestPoll.UntilAsync(
+            async () =>
             {
-                try { await call(); return; }
-                catch when (DateTime.UtcNow < again) { await Task.Delay(100); }
-            }
-        }
+                try
+                {
+                    await call();
+                    return true;
+                }
+                catch (Exception refused)
+                {
+                    TestContext.Out.WriteLine($"{what}: {refused.GetType().Name} {refused.Message}");
+                    return false;
+                }
+            },
+            $"{what} to succeed once the division can end",
+            timeout: TimeSpan.FromSeconds(30),
+            cadence: TimeSpan.FromMilliseconds(100));
 
         await Task.WhenAll(
-            UntilItSucceedsAsync(() => shard.SetAsync("k5", "x"u8.ToArray())),
-            UntilItSucceedsAsync(() => shard.BulkAppendAsync("append", entries)),
-            UntilItSucceedsAsync(() => shard.SetManyAsync(s_written.ConvertAll(static k => new KeyValuePair<string, byte[]>(k, "x"u8.ToArray())))));
+            UntilItSucceedsAsync("the write", () => shard.SetAsync("k5", "x"u8.ToArray())),
+            UntilItSucceedsAsync("the append", () => shard.BulkAppendAsync("append", entries)),
+            UntilItSucceedsAsync("the batch write", () => shard.SetManyAsync(s_written.ConvertAll(static k => new KeyValuePair<string, byte[]>(k, "x"u8.ToArray())))));
         await AssertHoldsAsync(tree, [.. before, "k5", "zz0", .. s_written, .. appended]);
     }
 

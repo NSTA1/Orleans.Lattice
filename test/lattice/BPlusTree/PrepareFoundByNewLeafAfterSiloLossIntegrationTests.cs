@@ -60,8 +60,9 @@ public sealed class PrepareFoundByNewLeafAfterSiloLossIntegrationTests
             if (retentionOver)
             {
                 await decisions.ForgetAsync(batch);
-                await Task.Delay(Retention + TimeSpan.FromMilliseconds(500));
-                Assert.That(await decisions.GetStatusAsync(batch), Is.EqualTo(TxStatus.Indeterminate), "precondition");
+                await TestPoll.UntilAsync(
+                    async () => await decisions.GetStatusAsync(batch) == TxStatus.Indeterminate,
+                    "PRECONDITION: the registry to report the decision no longer", timeout: Retention + TimeSpan.FromSeconds(20));
             }
 
             var found = await AskEveryWayAsync(tree, shard);

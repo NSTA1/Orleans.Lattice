@@ -33,8 +33,7 @@ public partial class ShardConsolidationIntegrationTests
 
         await EndOnAsync(newShard);
         await registry.ForgetAsync(batch);
-        for (var i = 0; i < 64 && !await fold.IsIdleAsync(); i++)
-            await fold.RunConsolidationPassAsync();
+        await fold.RunToEndAsync();
 
         Assert.That((await GetMapAsync(treeId)).Resolve(victim), Is.EqualTo(Source), "precondition: the merge finished");
         Assert.That(await tree.GetAsync(victim), Is.EqualTo(NewValue));

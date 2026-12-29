@@ -4,6 +4,7 @@ using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.Runtime;
 using Orleans.TestingHost;
@@ -111,10 +112,11 @@ public sealed class RepeatedSwapIntegrationTests
         await UntilIdleAsync(fold.RunConsolidationPassAsync, fold.IsIdleAsync);
     }
 
-    private static async Task UntilIdleAsync(Func<Task> pass, Func<Task<bool>> isIdle)
-    {
-        for (var i = 0; i < 50 && !await isIdle(); i++)
+    private static Task UntilIdleAsync(Func<Task> pass, Func<Task<bool>> isIdle) => TestPoll.UntilAsync(
+        async () =>
         {
+            if (await isIdle())
+                return true;
             try
             {
                 await pass();
@@ -122,10 +124,11 @@ public sealed class RepeatedSwapIntegrationTests
             catch (IOException) when (MapChange.Lost)
             {
             }
-        }
 
-        Assert.That(await isIdle(), Is.True, "the migration completed");
-    }
+            return false;
+        },
+        "the migration to end",
+        timeout: TimeSpan.FromMinutes(2));
 
     /// <summary>Runs an action before and after a tree's next map change, and then loses the answer to it.</summary>
     private sealed class MapChange : IOutgoingGrainCallFilter

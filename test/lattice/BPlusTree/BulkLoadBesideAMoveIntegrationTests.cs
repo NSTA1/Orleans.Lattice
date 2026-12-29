@@ -62,20 +62,20 @@ public sealed class BulkLoadBesideAMoveIntegrationTests
             case Move.Split:
                 var split = _cluster.Client.GetGrain<ITreeShardSplitGrain>($"{id}/0");
                 await split.SplitAsync(0);
-                while (!await split.IsIdleAsync()) await split.RunSplitPassAsync();
+                await split.RunToEndAsync();
                 break;
             case Move.Merge:
                 var fold = _cluster.Client.GetGrain<ITreeShardConsolidationGrain>($"{id}/0");
                 await fold.StartAsync(1);
-                while (!await fold.IsIdleAsync()) await fold.RunConsolidationPassAsync();
+                await fold.RunToEndAsync();
                 break;
             case Move.Grow or Move.Shrink:
                 await tree.ReshardAsync(move == Move.Grow ? 4 : 2);
-                while (!await tree.IsReshardCompleteAsync()) await Task.Delay(50);
+                await TestPoll.UntilAsync(() => tree.IsReshardCompleteAsync(), "the reshard to end", timeout: TimeSpan.FromMinutes(2));
                 break;
             case Move.Resize:
                 await tree.ResizeAsync(2 * Leaf, 16);
-                while (!await tree.IsResizeCompleteAsync()) await Task.Delay(50);
+                await TestPoll.UntilAsync(() => tree.IsResizeCompleteAsync(), "the resize to end", timeout: TimeSpan.FromMinutes(2));
                 break;
         }
     }

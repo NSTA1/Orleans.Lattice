@@ -59,8 +59,7 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
         Assert.That(onSurvivor is null ? null : Encoding.UTF8.GetString(onSurvivor), Is.Not.EqualTo("saga"), "on the shard that receives the key");
         Assert.That((scan.GetValueOrDefault(replaced), scan.GetValueOrDefault(kept)), Is.EqualTo((deletes ? null : "later", "saga")), "in a scan");
 
-        for (var pass = 0; pass < 300 && !await fold.IsIdleAsync(); pass++)
-            await fold.RunConsolidationPassAsync();
+        await fold.RunToEndAsync();
         Assert.That((await router.GetRoutingAsync(forceRefresh: true)).Map.Resolve(replaced), Is.EqualTo(Survivor), "PRECONDITION: the merge finished");
         Assert.That((await ReadAsync(router, replaced), await ReadAsync(router, kept)), Is.EqualTo((deletes ? null : "later", "saga")), "after the merge");
     }

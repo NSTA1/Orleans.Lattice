@@ -79,7 +79,7 @@ public sealed class MarkerOfAbortedBatchIntegrationTests
         var target = await AbortBeforeTheMarkerAsync(treeId, batch, decisions);
         await start;
         await Shard(treeId, 0).AppendTxTerminalAsync(batch, committed: false);
-        await FinishAsync(split);
+        await split.RunToEndAsync();
 
         Assert.That(await ReadAsync(target, key, ReadOf.OneKey), Is.EqualTo("old"), "while the abort is reported");
         await EndRetentionAsync(batch, decisions);
@@ -106,7 +106,7 @@ public sealed class MarkerOfAbortedBatchIntegrationTests
         var target = await AbortBeforeTheMarkerAsync(treeId, batch, decisions);
         await prepare;
         await source.AppendTxTerminalAsync(batch, committed: false);
-        await FinishAsync(split);
+        await split.RunToEndAsync();
         await EndRetentionAsync(batch, decisions);
 
         Assert.That(await ReadAsync(target, key, ReadOf.OneKey), Is.EqualTo("old"));
@@ -196,15 +196,6 @@ public sealed class MarkerOfAbortedBatchIntegrationTests
         return target;
     }
 
-    private static async Task FinishAsync(ITreeShardSplitGrain split)
-    {
-        using var budget = new CancellationTokenSource(TimeSpan.FromSeconds(60));
-        while (!await split.IsIdleAsync())
-        {
-            await split.RunSplitPassAsync();
-            await Task.Delay(20, budget.Token);
-        }
-    }
 
     /// <summary>Prepares a key in a batch, then lets its leaf divide so that the key goes to the new leaf.</summary>
     private async Task<(IShardRootGrain Shard, string Key, Guid Batch, ITxRegistryGrain Decisions)> PrepareAndDivideAsync()
@@ -228,9 +219,9 @@ public sealed class MarkerOfAbortedBatchIntegrationTests
     private static async Task EndRetentionAsync(Guid batch, ITxRegistryGrain decisions)
     {
         await decisions.ForgetAsync(batch);
-        await Task.Delay(Retention + TimeSpan.FromMilliseconds(500));
-        Assert.That(await decisions.GetStatusAsync(batch), Is.EqualTo(TxStatus.Indeterminate),
-            "precondition: the registry no longer reports the decision");
+        await TestPoll.UntilAsync(
+            async () => await decisions.GetStatusAsync(batch) == TxStatus.Indeterminate,
+            "the registry to report the decision no longer", timeout: Retention + TimeSpan.FromSeconds(20));
     }
 
     private static async Task<string> ReadAsync(IShardRootGrain shard, string key, ReadOf read)

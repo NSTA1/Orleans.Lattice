@@ -3,6 +3,7 @@ using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.Runtime;
 using Orleans.TestingHost;
 
@@ -65,7 +66,10 @@ public sealed class BulkAppendLinkedTwiceIntegrationTests
                 // A batch write is let in beside the append, as a single write is not, and completes the append too.
                 // Existing keys, so that it divides no leaf.
                 var write = tree.SetManyAsync([KeyValuePair.Create("a", "a"u8.ToArray()), KeyValuePair.Create(keys[0], Encoding.UTF8.GetBytes(keys[0]))]);
-                await Task.Delay(TimeSpan.FromSeconds(1));
+                await LastLink.AttachedBeside.WaitAsync(Limit);
+
+                // The write waits for the append to link. If it did not, the second link would come now.
+                await TestPoll.TryUntilAsync(() => LastLink.LinkedBeside.IsCompleted, TimeSpan.FromSeconds(1));
                 LastLink.Disarm();
                 await Task.WhenAll(append, write).WaitAsync(Limit);
             }
@@ -98,7 +102,8 @@ public sealed class BulkAppendLinkedTwiceIntegrationTests
         Assert.That(async () => await tree.SetAsync(keys[13] + "x", "x"u8.ToArray()).WaitAsync(Limit), Throws.Exception, "precondition: the write broke off");
         Assert.That(parentDivided.IsCompletedSuccessfully, Is.True, "precondition: the parent has divided");
         await shard.ForceDeactivateAsync();
-        await Task.Delay(TimeSpan.FromSeconds(1));
+        var management = _cluster.GrainFactory.GetGrain<IManagementGrain>(0);
+        await TestPoll.UntilAsync(async () => await management.GetActivationAddress(shard) is null, "the shard root to have stopped", timeout: Limit);
         LastLink.Disarm();
 
         await tree.SetAsync(keys[13] + "x", Encoding.UTF8.GetBytes(keys[13] + "x")).WaitAsync(Limit);
@@ -375,6 +380,18 @@ public sealed class BulkAppendLinkedTwiceIntegrationTests
         private static readonly Lock Sync = new();
         private static (string Separator, bool Fail, TaskCompletionSource Reached, TaskCompletionSource Released)? _armed;
         private static TaskCompletionSource? _held;
+
+        private static string? _heldSeparator;
+
+        private static TaskCompletionSource _attachedBeside = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        private static TaskCompletionSource _linkedBeside = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>Completes once another call begins to complete the append whose link is held: it attaches the new leaves first.</summary>
+        public static Task AttachedBeside => _attachedBeside.Task;
+
+        /// <summary>Completes once another call has made the link that is held.</summary>
+        public static Task LinkedBeside => _linkedBeside.Task;
         private static TaskCompletionSource? _parentLink;
         private static TaskCompletionSource? _parentDivision;
         private static readonly Dictionary<string, (TaskCompletionSource Reached, TaskCompletionSource Released, bool Afterwards, bool Used)> Holds = [];
@@ -384,6 +401,8 @@ public sealed class BulkAppendLinkedTwiceIntegrationTests
             lock (Sync)
             {
                 var reached = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _attachedBeside = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                _linkedBeside = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
                 _armed = (separator, fail, reached, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
                 return reached.Task;
             }
@@ -490,6 +509,7 @@ public sealed class BulkAppendLinkedTwiceIntegrationTests
                     }
 
                     _held = released = armed.Released;
+                    _heldSeparator = armed.Separator;
                 }
             }
 
@@ -505,6 +525,18 @@ public sealed class BulkAppendLinkedTwiceIntegrationTests
             }
 
             await context.Invoke();
+            if (released is null && _held is not null && context.SourceContext?.GrainInstance is ShardRootGrain)
+            {
+                if (context.MethodName == nameof(IBPlusLeafGrain.SetPrevSiblingAsync))
+                {
+                    _attachedBeside.TrySetResult();
+                }
+                else if (context.MethodName == nameof(IBPlusInternalGrain.AcceptSplitAsync) && context.Request.GetArgument(0) as string == _heldSeparator)
+                {
+                    _linkedBeside.TrySetResult();
+                }
+            }
+
             if (division is not null && context.MethodName == nameof(IBPlusInternalGrain.AcceptSplitAsync) && context.Result is SplitResult)
             {
                 division.TrySetResult();

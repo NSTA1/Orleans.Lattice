@@ -107,8 +107,7 @@ public class ScanAcrossShardMergeIntegrationTests
         {
             var merge = _cluster.GrainFactory.GetGrain<ITreeShardConsolidationGrain>($"{treeId}/{donor}");
             await merge.StartAsync(survivor);
-            for (var i = 0; i < 64 && !await merge.IsIdleAsync(); i++) await merge.RunConsolidationPassAsync();
-            Assert.That(await merge.IsIdleAsync(), Is.True);
+            await merge.RunToEndAsync();
             Assert.That(await _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{treeId}/{donor}").IsRetiredAsync(), Is.True);
         });
     }

@@ -2,6 +2,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Testing;
 
 namespace Orleans.Lattice.Replication.Tests;
 
@@ -204,9 +205,9 @@ public partial class BootstrapAtomicVisibilityTests
     private static async Task AgeOutAsync(ITxRegistryGrain registry, Guid txid)
     {
         await registry.ForgetAsync(txid);
-        await Task.Delay(TimeSpan.FromMilliseconds(700));
-        Assert.That((await registry.SnapshotAsync()).GetValueOrDefault(txid), Is.EqualTo(TxStatus.Indeterminate),
-            "precondition: the decision has aged out while its row is stored");
+        await TestPoll.UntilAsync(
+            async () => (await registry.SnapshotAsync()).GetValueOrDefault(txid) == TxStatus.Indeterminate,
+            "the decision to age out while its row is stored", timeout: TimeSpan.FromSeconds(20));
     }
 
     private async Task<List<(bool IsPrepared, byte Value, HybridLogicalClock Timestamp)>> ExportedRowsAsync(string key)

@@ -94,9 +94,7 @@ public sealed class CounterMovesThereAndBackIntegrationTests
     {
         var merge = _cluster.Client.GetGrain<ITreeShardConsolidationGrain>($"{id}/{donor}");
         await merge.StartAsync(survivor);
-        for (var pass = 0; pass < 50 && !await merge.IsIdleAsync(); pass++)
-            await merge.RunConsolidationPassAsync();
-        Assert.That(await merge.IsIdleAsync(), Is.True, "the merge completed");
+        await merge.RunToEndAsync();
     }
 
     private sealed class SiloConfigurator : ISiloConfigurator

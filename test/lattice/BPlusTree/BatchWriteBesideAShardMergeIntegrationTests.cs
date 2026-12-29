@@ -3,6 +3,7 @@ using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Testing;
 using Orleans.Runtime;
 using Orleans.TestingHost;
 
@@ -60,14 +61,15 @@ public sealed class BatchWriteBesideAShardMergeIntegrationTests
         using var origin = LatticeAccessGateContext.EnterSystemOrigin();
         var (tree, keys, batch) = await MergeBesideABatchAsync(kind);
 
-        await Task.WhenAny(_clear!.Reached, Task.Delay(TimeSpan.FromSeconds(2)));
-        await Task.Delay(TimeSpan.FromMilliseconds(500));
+        Assert.That(
+            await TestPoll.TryUntilAsync(() => _clear!.Reached.IsCompleted, TimeSpan.FromSeconds(2)), Is.False,
+            "the old shard is cleared while a batch write it has let in is on its way");
         _readBack!.LetGo();
         await batch.WaitAsync(Limit);
 
         var values = await tree.GetManyAsync(keys);
         Assert.That(keys.Select(key => Encoding.UTF8.GetString(values.GetValueOrDefault(key) ?? [])), Is.All.EqualTo(New));
-        await _clear.Reached.WaitAsync(Limit);
+        await _clear!.Reached.WaitAsync(Limit);
     }
 
     /// <summary>The old shard waits for the write to end, however it ends.</summary>
@@ -106,10 +108,7 @@ public sealed class BatchWriteBesideAShardMergeIntegrationTests
             : tree.SetManyWherePredicateAsync(Rows(keys, New), AnyScore);
         await _readBack.Reached.WaitAsync(Limit);
 
-        var deadline = DateTime.UtcNow + Limit;
-        while (!await merge.IsIdleAsync() && DateTime.UtcNow < deadline)
-            await merge.RunConsolidationPassAsync();
-        Assert.That(await merge.IsIdleAsync(), Is.True, "precondition: the merge has ended");
+        await merge.RunToEndAsync();
         Assert.That(batch.IsCompleted, Is.False, "precondition: the batch write has not");
         return (tree, keys, batch);
     }

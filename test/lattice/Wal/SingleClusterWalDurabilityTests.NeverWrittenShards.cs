@@ -160,7 +160,8 @@ public sealed partial class SingleClusterWalDurabilityTests
         time.Advance(TimeSpan.FromMinutes(1));
         await TestPoll.TryUntilAsync(() => gc.Passes != passes, TimeSpan.FromSeconds(2));
 
-        // The pass counts once it has trimmed; it wakes leaves after that, which nothing reports.
+        // The pass counts once it has trimmed; it wakes leaves after that, which nothing reports. So this proves nothing: it only gives
+        // them time, and the caller lets minutes pass until the log says that they are done.
         await Task.Delay(300);
     }
 

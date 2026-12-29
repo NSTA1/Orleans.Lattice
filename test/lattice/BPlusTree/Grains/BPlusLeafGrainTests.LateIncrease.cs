@@ -1,6 +1,7 @@
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Testing;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -127,10 +128,10 @@ public partial class BPlusLeafGrainTests
         {
             // Another key was deleted after the increase and cleaned up too, so the newest stamp says nothing about this key.
             var deleted = await it.Leaf.Grain.GetClockAsync();
-            await Task.Delay(TimeSpan.FromMilliseconds(5));
+            await ClockPassesAsync(deleted);
             other = await LateIncreaseAsync(mode, TimeSpan.Zero);
             Assert.That(other.Timestamp, Is.GreaterThan(deleted), "precondition: the increase is newer than the delete");
-            await Task.Delay(TimeSpan.FromMilliseconds(5));
+            await ClockPassesAsync(other.Timestamp);
             await it.WriteAsync(DeferredWorkKey(1, 50), 1);
             await it.Leaf.Grain.DeleteAsync(DeferredWorkKey(1, 50));
             await it.Leaf.Grain.CompactTombstonesAsync(TimeSpan.Zero);
@@ -157,6 +158,10 @@ public partial class BPlusLeafGrainTests
         await it.Leaf.ActivateAsync();
         Assert.That(await it.ReadAsync(it.Key) & both, Is.EqualTo(both), "after a rebuild");
     }
+
+    /// <summary>Waits until a stamp that is taken from the clock is newer than this one.</summary>
+    private static Task ClockPassesAsync(HybridLogicalClock stamp) =>
+        TestPoll.UntilAsync(() => DateTimeOffset.UtcNow.Ticks > stamp.WallClockTicks, "the clock to pass a stamp");
 
     /// <summary>A delete that another shard logged knows nothing of what this one acknowledged, so a newer row is no sign of a late increase.</summary>
     [Test]

@@ -1,5 +1,6 @@
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.TestingHost;
 
@@ -93,21 +94,23 @@ public sealed class BulkAppendDuringShardMoveIntegrationTests
     }
 
     /// <summary>Repeats an append that is refused because a divided leaf is not linked yet, as its message asks.</summary>
-    private static async Task AppendAsync(ILattice tree, string operationId, List<KeyValuePair<string, byte[]>> entries)
-    {
-        for (var attempt = 1; ; attempt++)
+    private static Task AppendAsync(ILattice tree, string operationId, List<KeyValuePair<string, byte[]>> entries) => TestPoll.UntilAsync(
+        async () =>
         {
             try
             {
                 await tree.BulkAppendChunkAsync(operationId, entries);
-                return;
+                return true;
             }
-            catch (InvalidOperationException) when (attempt < 10)
+            catch (InvalidOperationException refused)
             {
-                await Task.Delay(200);
+                TestContext.Out.WriteLine($"{operationId}: {refused.Message}");
+                return false;
             }
-        }
-    }
+        },
+        $"the append {operationId} to be accepted",
+        timeout: TimeSpan.FromSeconds(30),
+        cadence: TimeSpan.FromMilliseconds(200));
 
     private sealed class ByteLimit : ISiloConfigurator
     {

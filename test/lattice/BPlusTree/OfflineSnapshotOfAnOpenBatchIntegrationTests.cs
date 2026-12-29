@@ -128,6 +128,7 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
         var committed = Hold.Arm(nameof(IShardRootGrain.AppendTxTerminalAsync), typeof(AtomicWriteGrain));
 
         var snapshot = SnapshotAsync(tree, $"{id}-copy");
+        // A snapshot that does not wait for the batch would have copied the first shard by then. One that does tells nobody.
         await Task.WhenAny(firstCopied, snapshot, Task.Delay(TimeSpan.FromSeconds(2)));
         Hold.Release(nameof(IBPlusLeafGrain.SetManyPreparedAsync));
         await (await Task.WhenAny(committed, batch)).WaitAsync(Limit);

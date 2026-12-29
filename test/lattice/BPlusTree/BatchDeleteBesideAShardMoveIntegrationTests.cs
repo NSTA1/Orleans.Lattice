@@ -90,8 +90,7 @@ public sealed class BatchDeleteBesideAShardMoveIntegrationTests
         else
         {
             var fold = _cluster.GrainFactory.GetGrain<ITreeShardConsolidationGrain>($"{treeId}/{from}");
-            for (var i = 0; i < 256 && !await fold.IsIdleAsync(); i++)
-                await fold.RunConsolidationPassAsync();
+            await fold.RunToEndAsync();
         }
 
         var after = await tree.GetAsync(deleted);

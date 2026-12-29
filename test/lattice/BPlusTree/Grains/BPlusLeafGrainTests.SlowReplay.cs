@@ -286,8 +286,15 @@ public partial class BPlusLeafGrainTests
             });
             var opening = leaf.ReplayBarrierForTest!;
 
-            while (ReferenceEquals(leaf.ReplayBarrierForTest, opening))
-                await CallAsync(leaf);
+            await TestPoll.UntilAsync(
+                async () =>
+                {
+                    await CallAsync(leaf);
+                    return !ReferenceEquals(leaf.ReplayBarrierForTest, opening);
+                },
+                "another opening to begin",
+                timeout: TimeSpan.FromMinutes(1),
+                cadence: AfterARefusal);
 
             Assert.That(async () => await opening.WaitAsync(TimeSpan.FromSeconds(10)), Throws.InstanceOf<OperationCanceledException>());
             Assert.That(other!.IsCompleted, Is.True, "precondition: another replay got the permit");
@@ -370,6 +377,9 @@ public partial class BPlusLeafGrainTests
         return grain;
     }
 
+    /// <summary>A refused read comes back after a pause, as its retry layers do.</summary>
+    private static readonly TimeSpan AfterARefusal = TimeSpan.FromMilliseconds(50);
+
     private static async Task<bool> CallAsync(BPlusLeafGrain leaf)
     {
         try
@@ -379,8 +389,6 @@ public partial class BPlusLeafGrainTests
         }
         catch (LatticeSaturatedException)
         {
-            // A refused read comes back after a pause, as its retry layers do.
-            await Task.Delay(50);
             return false;
         }
     }
@@ -400,7 +408,8 @@ public partial class BPlusLeafGrainTests
                 return opened;
             },
             "the leaf to open",
-            timeout: TimeSpan.FromMinutes(2));
+            timeout: TimeSpan.FromMinutes(2),
+            cadence: AfterARefusal);
         return attempts.Count;
 
         void Note()

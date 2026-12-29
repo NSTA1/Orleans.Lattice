@@ -1,6 +1,7 @@
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.Testing;
 using Orleans.Serialization;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
@@ -233,9 +234,7 @@ public partial class BPlusLeafGrainTests
         Assert.That(leaf.Logs.Warnings[^1], Does.Contain("has also used the room past the limit"));
 
         reads = int.MinValue;
-        while (await ReadAsync() is null)
-        {
-        }
+        await TestPoll.UntilAsync(async () => await ReadAsync() is not null, "the leaf to open", timeout: TimeSpan.FromMinutes(1));
 
         Assert.That(await leaf.Grain.GetAsync(first), Is.Null, "every delete was applied");
 

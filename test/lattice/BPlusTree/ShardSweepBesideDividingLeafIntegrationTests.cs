@@ -229,7 +229,7 @@ public sealed class ShardSweepBesideDividingLeafIntegrationTests
 
             if (_stallAt == context.TargetId)
             {
-                // The page has given up by then, and this answer reaches nobody.
+                // A stall on purpose, so there is nothing to wait for. The page has given up by then, and this answer reaches nobody.
                 _stallAt = null;
                 await Task.Delay(PageLimit * 3);
                 await context.Invoke();

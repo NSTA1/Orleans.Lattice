@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Replication.Grains;
+using Orleans.Lattice.Testing;
 
 namespace Orleans.Lattice.Replication.Tests;
 
@@ -33,22 +34,16 @@ public partial class ReapedSourceDeleteReconcileIntegrationTests
         var coordinator = _siteB.Client.GetGrain<ILatticeBootstrapCoordinatorGrain>(tree);
         var outcomes = new ConcurrentBag<string>();
         var exports = 0;
-        _onDrainStarted = () =>
-        {
-            Interlocked.Increment(ref exports);
-            return Task.CompletedTask;
-        };
+        _onDrainStarted = CountAsync;
         using (ListenForOutcomes(tree, outcomes))
         {
             await coordinator.BootstrapAsync(SiteAClusterId, CancellationToken.None);
-            for (var tries = 0; tries < 240 && outcomes.IsEmpty && Volatile.Read(ref exports) < 2; tries++)
-            {
-                await Task.Delay(250);
-            }
+            // The export gives up on a row it cannot read, and the receiver asks for a fresh one.
+            await TestPoll.UntilAsync(
+                () => !outcomes.IsEmpty || Volatile.Read(ref exports) >= 2, "the receiver to compare its rows, or to ask for a fresh export", timeout: TimeSpan.FromSeconds(60));
         }
 
         _onDrainStarted = null;
-        Assert.That(exports, Is.Positive, "precondition: the source was read");
         await leaf.UnmarkSlotsMovedAwayAsync(slots, LatticeConstants.DefaultVirtualShardCount);
         Assert.That((await siteA.GetWithVersionAsync(key)).Value, Is.EqualTo(new byte[] { 2 }), "the source has the row");
         if (await coordinator.GetStateAsync(CancellationToken.None) == LatticeBootstrapState.Failed)
@@ -61,6 +56,15 @@ public partial class ReapedSourceDeleteReconcileIntegrationTests
         }
 
         Assert.That(await siteB.GetAsync(key), Is.EqualTo(new byte[] { 2 }), "the receiver deleted a row that the source has");
+        Assert.That(exports, Is.GreaterThan(1), "an export was given up because of the row");
+
+        // Each export takes the hook, so it puts itself back.
+        Task CountAsync()
+        {
+            Interlocked.Increment(ref exports);
+            _onDrainStarted = CountAsync;
+            return Task.CompletedTask;
+        }
     }
 
     [Test]
@@ -87,7 +91,7 @@ public partial class ReapedSourceDeleteReconcileIntegrationTests
             if (expires)
             {
                 await siteA.SetAsync(key, [3], TimeSpan.FromMilliseconds(1));
-                await Task.Delay(50);
+                await TestPoll.UntilAsync(async () => await siteA.GetAsync(key) is null, "the row to expire");
             }
             else
             {

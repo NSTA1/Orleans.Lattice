@@ -36,6 +36,9 @@ public sealed class CrdtBackstopJoinIntegrationTests
 
     private TestCluster _cluster = null!;
 
+    /// <summary>The keys of which a shard has handed a batch's prepare on to another one, and that shard.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, string> s_handedOn = new();
+
     [OneTimeSetUp]
     public async Task OneTimeSetUp()
     {
@@ -153,6 +156,7 @@ public sealed class CrdtBackstopJoinIntegrationTests
             if (hasOwnRow)
                 await WriteRowThatStaysAsync(treeId, () => IncrementOfBAsync(tree));
             increment = tree.GCounter(Key).IncrementAsync("A", 1);
+            // It may have to wait until the terminal is let go, so this only gives it time to come first.
             await Task.WhenAny(increment, Task.Delay(TimeSpan.FromSeconds(2)));
         });
         await increment;
@@ -199,6 +203,7 @@ public sealed class CrdtBackstopJoinIntegrationTests
             if (hasOwnRow)
                 await WriteRowThatStaysAsync(treeId, () => AddYOfR2Async(tree));
             remove = tree.OrSet(Key).RemoveAsync(Encoding.UTF8.GetBytes("x"));
+            // It may have to wait until the terminal is let go, so this only gives it time to come first.
             await Task.WhenAny(remove, Task.Delay(TimeSpan.FromSeconds(2)));
         });
         await remove;
@@ -250,7 +255,7 @@ public sealed class CrdtBackstopJoinIntegrationTests
 
         await CommitWithHeldTerminalAsync(
             treeId, await tree.GCounter(key).StageIncrementAsync("A", 1), () => fold.StartAsync(0));
-        for (var i = 0; i < 64 && !await fold.IsIdleAsync(); i++) await fold.RunConsolidationPassAsync();
+        await fold.RunToEndAsync();
 
         Assert.That((await tree.GetRoutingAsync(forceRefresh: true)).Map.Resolve(key), Is.Zero, "precondition: the merge finished");
         Assert.That(await tree.GCounter(key).ValueAsync(), Is.EqualTo(2));
@@ -266,26 +271,32 @@ public sealed class CrdtBackstopJoinIntegrationTests
     {
         var treeId = $"{GCounterPrefix}{Guid.NewGuid():N}";
         await _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
-            .RegisterAsync(treeId, new TreeRegistryEntry { ShardCount = 2 });
+            .RegisterAsync(treeId, new TreeRegistryEntry { ShardCount = 2, MaxLeafKeys = 4 });
         var tree = _cluster.GrainFactory.GetGrain<ILattice>(treeId);
         var map = (await tree.GetRoutingAsync(forceRefresh: true)).Map;
-        var key = Enumerable.Range(0, 100).Select(i => $"c-{i}").First(k => map.Resolve(k) == 1);
+        var keys = Enumerable.Range(0, 1000).Select(i => $"c-{i:d3}").Where(k => map.Resolve(k) == 1).Take(60).ToArray();
+        var key = keys[^1];
+        foreach (var other in keys[..^1])
+            await tree.GCounter(other).IncrementAsync("B", 1);
         var fold = _cluster.GrainFactory.GetGrain<ITreeShardConsolidationGrain>($"{treeId}/1");
         var staged = await tree.GCounter(key).StageIncrementAsync("A", 1);
 
         if (!later)
             await IncrementOfBAsync(tree, key);
         await fold.StartAsync(0);
+        // The merge waits for every batch that is open at its first pass. That pass copies one leaf of many, so this batch comes after it and before the end.
+        await fold.RunConsolidationPassAsync();
         await CommitWithHeldTerminalAsync(treeId, staged, async () =>
         {
-            for (var i = 0; i < 64 && (await tree.GetRoutingAsync(forceRefresh: true)).Map.Resolve(key) != 0; i++)
-                await fold.RunConsolidationPassAsync();
-            Assert.That((await tree.GetRoutingAsync(forceRefresh: true)).Map.Resolve(key), Is.Zero,
-                "precondition: the other shard owns the key before the batch's end comes");
+            Assert.That((await tree.GetRoutingAsync(forceRefresh: true)).Map.Resolve(key), Is.EqualTo(1), "precondition: the batch was prepared before the key changed its shard");
+            Assert.That(s_handedOn.GetValueOrDefault(key), Is.EqualTo($"{treeId}/0"), "precondition: the old shard handed the prepare on");
+            await fold.RunUntilAsync(
+                async () => (await tree.GetRoutingAsync(forceRefresh: true)).Map.Resolve(key) == 0,
+                "the other shard to own the key before the batch's end comes");
             if (later)
                 await IncrementOfBAsync(tree, key);
         });
-        for (var i = 0; i < 64 && !await fold.IsIdleAsync(); i++) await fold.RunConsolidationPassAsync();
+        await fold.RunToEndAsync();
 
         Assert.That(await tree.GCounter(key).ValueAsync(), Is.EqualTo(2));
     }
@@ -336,6 +347,10 @@ public sealed class CrdtBackstopJoinIntegrationTests
     {
         public async Task Invoke(IOutgoingGrainCallContext context)
         {
+            if (context.Grain is IShardRootGrain && context.InterfaceMethod?.Name == nameof(IShardRootGrain.SetAsync) && LatticePreparedContext.Current
+                && context.SourceId?.Type == context.TargetId.Type && context.Request.GetArgument(0) is string key)
+                s_handedOn[key] = context.TargetId.Key.ToString()!;
+
             if (context.InterfaceMethod?.Name == nameof(IShardRootGrain.AppendTxTerminalAsync)
                 && context.SourceId is { } sourceId
                 && sourceId.Type.ToString()?.Contains("atomicwrite", StringComparison.OrdinalIgnoreCase) == true)
@@ -353,6 +368,7 @@ public sealed class CrdtBackstopJoinIntegrationTests
         {
             siloBuilder.Services.AddSingleton<ILatticeMergeModeResolver, PrefixMergeModeResolver>();
             siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
+            siloBuilder.ConfigureLattice(options => options.ConsolidationDrainLeavesPerPass = 1);
             siloBuilder.UseInMemoryReminderService();
             siloBuilder.AddOutgoingGrainCallFilter<SagaTerminalHoldFilter>();
         }
