@@ -1118,10 +1118,12 @@ internal sealed partial class BPlusLeafGrain
         // read gate's self-check; every other key needs the witness. Recorded
         // before the classification is forgotten. Keys re-routed to the leaf
         // that declares them were removed from the bucket above.
+        // In a tree that declares its kind an end does not say that a value is a plain one.
+        // Only the witness tells there that this one has been settled, when its end comes again.
         RecordTerminalWitness(
             transactionId,
             bucket.Keys,
-            key => preserveTimestamps || !IsMarkedLwwPrepare(transactionId, key, deltaBucket));
+            key => preserveTimestamps || IsCrdtTree || !IsMarkedLwwPrepare(transactionId, key, deltaBucket));
         foreach (var key in bucket.Keys)
         {
             NoteBatchSettledKey(transactionId, key);
