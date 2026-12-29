@@ -14,7 +14,8 @@ EXTENDS Integers
 \*   position is its own, so a log that begins no later than just above it is no reason to refuse.
 \* - The end of the batch brings the value. The leaf logs it, also if it has found the prepare and has
 \*   the value from there. Only then is the commit confirmed.
-\* - Its row forgets the batch only when that is done. The witness, which says that the batch has settled the key
+\* - Its row forgets the batch only when that is done, and not at all while it says what was settled (below). The witness, which
+\*   says that the batch has settled the key
 \*   here, is stored no sooner either: once the value is logged, or together with it in a snapshot. A read
 \*   passes a witnessed key, and an end that is sent again brings it nothing.
 \* - If the append fails, both stay as they are. The commit is not confirmed, so its end comes again.
@@ -24,8 +25,10 @@ EXTENDS Integers
 \*
 \* The leaf also meets the prepares of batches that had ended before its birth, and not always their ends. What such a batch
 \* had changed is in the row the leaf was given, or has been replaced since. So the birth says that all but the named
-\* batches were settled up to there. That counts only with the names it came with: the row has both, and so has a
-\* snapshot. A silo of v10.6.0 stores neither, and every prepare is taken in again then.
+\* batches were settled up to there. That counts only with the names it came with: the row has both, for as long as either, and so has a
+\* snapshot. A silo of v10.6.0 stores neither, and every prepare is taken in again then. A batch that had ended above that
+\* position is named as settled (#7193), and that name goes the same way, so the model has one flag for both. An open leaf can read its
+\* log again from before its birth, so it has to know this from the start, not only once it opens.
 \*
 \* One leaf, one key, one batch that commits, one that has ended before, one partition. WalBirthPosition has the rest of what decides
 \* when a leaf may open. See BatchAtBirthRefinement.md.
@@ -139,7 +142,7 @@ AfterReading(start, to, was) ==
        THEN Valued(was)
        ELSE [was EXCEPT !.bucket = bucket]
 
-\* Whether it takes in the old batch's change on the way. An open leaf reads on above its birth and never does.
+\* Whether it takes in the old batch's change on the way.
 TakesOldChange(start, to, was) == Old > start /\ Old <= to /\ Old >= tail /\ ~was.knows
 
 \* Whether it reads the logged value on the way.
@@ -195,7 +198,7 @@ StoreRow ==
     /\ up = "open"
     /\ row' = [row EXCEPT !.cp = Max(row.cp, rp),
                           !.settled = row.settled \/ (holds.value /\ safe),
-                          !.names = row.names /\ ~ended]
+                          !.names = row.names /\ (row.knows \/ ~ended)]
     /\ UNCHANGED <<log, snap, memory, ghosts>>
 
 Save ==
@@ -217,6 +220,15 @@ ReadOn ==
     /\ rp' = head - 1
     /\ safe' = (safe \/ ReadsValue(rp, head - 1))
     /\ UNCHANGED <<log, stored, up, ended, ghosts>>
+
+\* An open leaf whose stored position is behind reads the log from there once more.
+ReadAgain ==
+    /\ up = "open"
+    /\ holds' = AfterReading(snap.claim, head - 1, holds)
+    /\ rp' = head - 1
+    /\ safe' = (safe \/ ReadsValue(snap.claim, head - 1))
+    /\ back' = (back \/ TakesOldChange(snap.claim, head - 1, holds))
+    /\ UNCHANGED <<log, stored, up, ended, told, older, odd, older1060>>
 
 Stop ==
     /\ up # "down"
@@ -308,6 +320,7 @@ Next ==
     \/ Save
     \/ PublishPin
     \/ ReadOn
+    \/ ReadAgain
     \/ Stop
     \/ Open
     \/ \E to \in Offs, saves \in BOOLEAN : OpeningStopsHalfWay(to, saves)
