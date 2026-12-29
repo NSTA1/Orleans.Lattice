@@ -1475,6 +1475,7 @@ internal sealed partial class BPlusLeafGrain
     private void ApplySet(in LatticeMutation mutation)
     {
         NoteMovedRowRead(mutation);
+        NoteRecordUnderValues(mutation);
         // Non-prepared CRDT-mode Set records are delta-only on the WAL:
         // the producer never materialises the post-merge state into
         // WalRecord.Value and the canonical encoder strips the slot on
@@ -1729,6 +1730,7 @@ internal sealed partial class BPlusLeafGrain
             stampOriginal: mutation.PrepareStampOriginal,
             replayedFromShard: mutation.ShardIndex,
             deleteUnder: mutation.BuildsOnDelete);
+        NoteWhatReplayedValueReplaces(mutation, incoming);
         NoteCarriedPrepareRead(mutation);
         AdvanceProjectionClock(mutation.Timestamp);
     }

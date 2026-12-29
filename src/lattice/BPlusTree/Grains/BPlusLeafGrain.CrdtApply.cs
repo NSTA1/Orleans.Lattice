@@ -1106,6 +1106,7 @@ internal sealed partial class BPlusLeafGrain
     {
         ForgetLateChange(key, isDeleted: false);
         _rowsBelowOpenDeletes?.Remove(key);
+        NoteOlderMayBeUnderValues(key, metadataRow.Timestamp, metadataRow.OriginClusterId);
         Cache.StoreDeferredRow(
             key,
             in metadataRow,

@@ -254,6 +254,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void StoreHandedOver(string key, in LwwValue<byte[]> row, LatticeMergeMode? kind, HybridLogicalClock? delete, bool knowsDeletes)
     {
+        NoteOlderMayBeUnderValues(key);
         if (row.IsTombstone || (kind is null && delete is null))
         {
             StoreEntry(key, row);

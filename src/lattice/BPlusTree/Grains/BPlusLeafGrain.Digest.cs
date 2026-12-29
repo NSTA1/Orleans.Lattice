@@ -115,6 +115,7 @@ internal sealed partial class BPlusLeafGrain
             NoteWhoseRow(key);
         if (_rowsBelowOpenDeletes is not null && !(Cache.TryPeekRow(key, out var held, out _) && held.Timestamp >= incoming.Timestamp))
             _rowsBelowOpenDeletes.Remove(key);
+        NoteOlderMayBeUnderValues(key, incoming.Timestamp, incoming.OriginClusterId);
         if (!_maintainProjectionDigest)
         {
             // Maintenance disabled - take the minimum-cost path: LWW merge

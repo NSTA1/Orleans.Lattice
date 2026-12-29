@@ -389,7 +389,7 @@ internal sealed class SnapshotProjectionFolder(
                 if (mutation.IsPrepared)
                 {
                     AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone), mutation.Delta, mutation.ChangeKind, mutation.PrepareStampOriginal && !mutation.IsMigrated);
-                    if (mutation.BuildsOnDelete is { } named)
+                    if (mutation is { BuildsOnDelete: { } named, Delta: not null })
                         _valuesUnderPrepares[(mutation.TransactionId, mutation.Key)] = named;
                 }
                 else if ((mutation.Delta is not null && mutation.Mode != LatticeMergeMode.LwwRegister

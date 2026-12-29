@@ -67,6 +67,8 @@ internal sealed partial class BPlusLeafGrain
         _changesRemovedByBatches = null;
         _commitsRead = null;
         _changesBeside = null;
+        _valuesOverNothing = null;
+        _valuesKeptOut = null;
         _endsOfPlainValues = null;
         _rowsToTell = null;
         _pendingTxBatches = null;

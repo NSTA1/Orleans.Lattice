@@ -1434,6 +1434,7 @@ internal sealed partial class BPlusLeafGrain(
             ? BeginLoggingPrepare(key, replaces: stampOriginal && LatticeAtomicBatchContext.ChangeOf(key) is null ? new() { Timestamp = stamp, OriginClusterId = LatticeOriginContext.Current } : null)
             : null;
         HybridLogicalClock? deleteUnder = isPrepared && LatticeAtomicBatchContext.ChangeOf(key) is not null ? DeleteUnderPrepare(key) ?? HybridLogicalClock.Zero : null;
+        var named = isPrepared && deleteUnder is null ? NamedByPlainPrepare(key, stampCarried) : deleteUnder;
         if (!isPrepared)
             PublishVersionAdvance(stamp);
 
@@ -1483,7 +1484,7 @@ internal sealed partial class BPlusLeafGrain(
             {
                 PrepareStampOriginal = stampOriginal,
                 StagedAs = isPrepared && LatticeAtomicBatchContext.ChangeOf(key) is not null ? StagedAs(key) : null,
-                BuildsOnDelete = deleteUnder,
+                BuildsOnDelete = named,
                 DeleteScope = isPrepared ? null : ScopeOfPlainWrite(key, stamp, isNewest: stamp == state.State.Clock),
             };
             appendedOffset = await AppendRoutedAsync(writer, entry, routing);
@@ -1524,6 +1525,8 @@ internal sealed partial class BPlusLeafGrain(
                     batch: LatticeAtomicBatchContext.EntryOf(key) ?? default,
                     stampOriginal: stampOriginal,
                     deleteUnder: deleteUnder);
+                if (preparedDelta is null)
+                    NoteWhatValueReplaces(LatticeTransactionContext.Current, key, newEntry);
             }
             beingLogged!.Dispose();
         }
@@ -2094,7 +2097,9 @@ internal sealed partial class BPlusLeafGrain(
                 IsMigrated = lww.IsMigrated,
                 Principal = principal,
                 StagedAs = isPrepared && atomicBatchDeltaMap?.ContainsKey(key) == true ? StagedAs(key) : null,
-                BuildsOnDelete = isPrepared && atomicBatchDeltaMap?.ContainsKey(key) == true ? DeleteUnderPrepare(key) ?? HybridLogicalClock.Zero : null,
+                BuildsOnDelete = !isPrepared ? null
+                    : atomicBatchDeltaMap?.ContainsKey(key) == true ? DeleteUnderPrepare(key) ?? HybridLogicalClock.Zero
+                    : lww.IsTombstone ? null : NamedByPlainPrepare(key, stampCarried),
                 DeleteScope = isPrepared || lww.IsTombstone ? null : ScopeOfPlainWrite(key, stamp, isNewest: stamp == state.State.Clock),
             };
         }
@@ -2194,6 +2199,8 @@ internal sealed partial class BPlusLeafGrain(
                     batch: membership,
                     stampOriginal: walEntries[i].PrepareStampOriginal,
                     deleteUnder: walEntries[i].BuildsOnDelete);
+                if (perEntryDelta is null)
+                    NoteWhatValueReplaces(transactionId, key, values[i]);
             }
 
             beingLogged!.Dispose();
@@ -5707,6 +5714,7 @@ internal sealed partial class BPlusLeafGrain(
             // One that is older than the delete it finds is refused below, and names nothing.
             Cache.TryPeekRow(key, out var under, out _);
             // A copy that names the deletes under it needs none of the rules that guess at them.
+            NoteOlderMayBeUnderValues(key);
             var isTold = joinedAs is not null && notes.KnowsDeletesUnder(key, incoming.Timestamp);
             var told = isTold ? notes.KindOf(key) : null;
             if (joinedAs is not null && !isTold && IsOlderThanCopyUnder(key, incoming.Timestamp))

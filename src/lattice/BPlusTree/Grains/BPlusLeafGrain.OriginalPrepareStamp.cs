@@ -102,6 +102,7 @@ internal sealed partial class BPlusLeafGrain
     {
         _unmarkedPrepares?.Remove(transactionId);
         _unmarkedSupersededByMarkedDrain?.Remove(transactionId);
+        ForgetWhatValuesReplace(transactionId);
     }
 
     /// <summary>

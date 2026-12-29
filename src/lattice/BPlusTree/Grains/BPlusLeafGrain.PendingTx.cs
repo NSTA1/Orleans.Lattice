@@ -507,6 +507,10 @@ internal sealed partial class BPlusLeafGrain
             SetPrepareStampOriginal(transactionId, key, stampOriginal);
         }
 
+        // What another batch writes or deletes from now on replaces the values that are open.
+        if (delta is null)
+            NoteOlderMayBeUnderValues(key);
+
         // The leaf clock dominates every prepared stamp it holds (issue #4530):
         // a range delete stamps itself past the leaf clocks it covers, and must
         // sort above every prepare of a saga decided before it was issued. Every
@@ -748,6 +752,8 @@ internal sealed partial class BPlusLeafGrain
         }
 
         var fromOtherShards = TakePreparesOfOtherShards(transactionId, bucket);
+        foreach (var (key, prepared) in bucket)
+            NoteOlderMayBeUnderValues(key, prepared.Timestamp, prepared.OriginClusterId);
 
         // Branch on the persisted OriginClusterId signal. See the
         // method's XML doc for the full rationale and the replay
@@ -1120,12 +1126,12 @@ internal sealed partial class BPlusLeafGrain
         // that declares them were removed from the bucket above.
         // In a tree that declares its kind an end does not say that a value is a plain one.
         // Only the witness tells there that this one has been settled, when its end comes again.
-        // A value that a newer change kept out gets none, so that a second end still adds it.
+        // A value that a newer change kept out gets none if nothing older is there, so that a second end still adds it.
         RecordTerminalWitness(
             transactionId,
             bucket.Keys,
             key => preserveTimestamps || !IsMarkedLwwPrepare(transactionId, key, deltaBucket)
-                || (IsCrdtTree && !IsKeptOutByNewerChange(key, bucket[key])));
+                || (IsCrdtTree && !KeepOutWithoutNote(transactionId, key, bucket[key])));
         foreach (var key in bucket.Keys)
         {
             NoteBatchSettledKey(transactionId, key);
@@ -3106,6 +3112,7 @@ internal sealed partial class BPlusLeafGrain
                         : _preparesOpenElsewhere?.TryGetValue((transactionId, kvp.Key), out var told) == true ? told.At : null;
                     if (preparedAt is { } at)
                         above = OpenDeleteAbove(kvp.Key, new() { Timestamp = at, OriginClusterId = origin }, isOtherShards: false, HybridLogicalClock.Zero);
+                    NoteOlderMayBeUnderValues(kvp.Key, preparedAt ?? default, origin);
                     Cache.TryGetRow(kvp.Key, out joinedWith);
                     // The change is added to a plain value that a later batch wrote, and its record names the value as any other change does.
                     NotePlainValueUnder(kvp.Key, joinedWith);

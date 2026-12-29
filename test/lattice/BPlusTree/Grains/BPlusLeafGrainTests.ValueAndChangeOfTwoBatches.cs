@@ -72,54 +72,141 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
-    /// In a cluster that replicates, a batch's plain value is lost if another batch's change ends first. The leaf must not take it for settled then:
-    /// a second end, as after a lost answer or on the way to a new leaf, still adds it, as in v10.6.0. It is added to an older amount too, which it
-    /// should have replaced. That is no result that has to stay, but the confirmed value is there.
+    /// In a cluster that replicates, a batch's plain value is lost if another batch's change ends first. A second end, as after a lost answer or on the
+    /// way to a new leaf, still adds it, as in v10.6.0, if the value had nothing to replace. If it had, the old amount would be back with it. So the leaf
+    /// passes the second end over then. A row that has expired counts as an old amount too.
     /// </summary>
     [Test]
-    public Task A_batchs_value_that_a_change_kept_out_is_added_by_a_second_end(
-        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool changeIsPreparedFirst, [Values] bool divides,
-        [Values(0, 1)] int before) => OneTurnAtATimeAsync(async () =>
+    public Task A_second_end_adds_a_batchs_value_that_a_change_kept_out_unless_it_replaced_something(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool divides, [Values] bool opens) => OneTurnAtATimeAsync(async () =>
+    {
+        List<string> wrong = [];
+        foreach (var before in new[] { "nothing", "deleted", "deleted in a range", "an amount", "an expired amount", "the change's prepare", "a change that stays open" })
+        {
+            var (shard, x, change, value) = await StageBesideAsync(mode, before);
+            if (before.Contains("stays"))
+            {
+                await shard.Root.ApplyCrdtDeltaAsync(x, mode, ChangeBy(mode, 1));
+                await EndAllAsync(shard, value);
+            }
+            else
+            {
+                await EndAllAsync(shard, change, value);
+            }
+
+            var lost = await ReadAsync();
+            Assert.That(lost, Is.EqualTo(before.Contains("amount") ? 3 : before.Contains("stays") ? 1 : 2), $"precondition: the value is lost ({before})");
+            for (var filler = 0; divides && shard.Leaves.Count == 1; filler++)
+                await shard.Root.ApplyCrdtDeltaAsync($"a{filler:D2}", mode, ChangeBy(mode, 1));
+            if (opens)
+                await OpenAllLeavesAsync(shard);
+            List<int?> read = [];
+            for (var again = 0; again < 2; again++)
+            {
+                await shard.EndAsync(value, logs: false);
+                read.Add(await ReadAsync());
+            }
+
+            await OpenAllLeavesAsync(shard);
+            read.Add(await ReadAsync());
+            // An opening can put the value where it belongs, above a change that was prepared before it.
+            var right = before.Contains("amount") || before.Contains("prepare") ? lost : lost + 4;
+            if (read.Exists(held => held != right && !(held == 4 && before.Contains("prepare"))))
+                wrong.Add($"{before}: {string.Join(", ", read)} and not {right}");
+
+            async Task<int?> ReadAsync() => await ReadAmountAsync(shard, x, mode);
+        }
+
+        Assert.That(wrong, Is.Empty, string.Join('\n', wrong));
+    });
+
+    /// <summary>The key has been deleted, or written as a plain value, since the value was kept out. The second end does not bring it back.</summary>
+    [Test]
+    public Task A_second_end_does_not_bring_back_a_batchs_value_that_was_kept_out_and_then_deleted(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool opens) => OneTurnAtATimeAsync(async () =>
+    {
+        List<string> wrong = [];
+        foreach (var then in new[] { "a delete", "a range delete", "a batch's delete", "a batch's value" })
+        {
+            var (shard, x, change, value) = await StageBesideAsync(mode, "nothing");
+            await EndAllAsync(shard, change, value);
+            if (then == "a delete")
+            {
+                await shard.Root.DeleteAsync(x);
+            }
+            else if (then == "a range delete")
+            {
+                await shard.DeleteRangeAsync("p", "q");
+            }
+            else
+            {
+                var third = new StoryBatch(8);
+                third.Values[x] = then.EndsWith("value", StringComparison.Ordinal) ? await PlainAsync(mode, 8) : [];
+                if (third.Values[x].Length == 0)
+                    third.Deletes.Add(x);
+                Assert.That(await shard.PrepareAsync(third), Is.True);
+                await shard.DecideAsync(third, committed: true);
+                await shard.EndAsync(third, logs: true);
+            }
+
+            if (opens)
+                await OpenAllLeavesAsync(shard);
+            int? right = then == "a batch's value" ? 8 : null;
+            List<int?> read = [await ReadAmountAsync(shard, x, mode)];
+            await shard.EndAsync(value, logs: false);
+            read.Add(await ReadAmountAsync(shard, x, mode));
+            await OpenAllLeavesAsync(shard);
+            read.Add(await ReadAmountAsync(shard, x, mode));
+            if (read.Exists(held => held != right))
+                wrong.Add($"{then}: {string.Join(", ", read.Select(static held => held?.ToString() ?? "gone"))}");
+        }
+
+        Assert.That(wrong, Is.Empty, string.Join('\n', wrong));
+    });
+
+    /// <summary>A change of 2 and a plain value 4 of two batches, open at once on a key that held <paramref name="before"/>.</summary>
+    private static async Task<(StoryShard Shard, string Key, StoryBatch Change, StoryBatch Value)> StageBesideAsync(LatticeMergeMode mode, string before)
     {
         var shard = new StoryShard(maxLeafKeys: 6, mode) { RowInterval = static () => TimeSpan.FromHours(1) };
         await shard.OpenRootAsync();
         var x = KeyIn('p', 1);
-        if (before > 0)
-            await shard.Root.ApplyCrdtDeltaAsync(x, mode, Change(before));
+        if (before.Contains("amount") || before.Contains("deleted"))
+            await shard.Root.ApplyCrdtDeltaAsync(x, mode, ChangeBy(mode, 1), before.Contains("expired") ? DateTimeOffset.UtcNow.AddSeconds(-5).UtcTicks : 0);
+        if (before == "deleted")
+            await shard.Root.DeleteAsync(x);
+        if (before == "deleted in a range")
+            await shard.DeleteRangeAsync("p", "q");
         var (change, value) = (new StoryBatch(2), new StoryBatch(4));
         change.Values[x] = await PlainAsync(mode, 2);
-        change.Changes[x] = (Change(2), mode);
+        change.Changes[x] = (ChangeBy(mode, 2), mode);
         value.Values[x] = await PlainAsync(mode, 4);
-        foreach (var batch in changeIsPreparedFirst ? new[] { change, value } : [value, change])
+        foreach (var batch in before.Contains("change") ? new[] { change, value } : [value, change])
             Assert.That(await shard.PrepareAsync(batch), Is.True);
-        foreach (var batch in new[] { change, value })
+        return (shard, x, change, value);
+    }
+
+    private static async Task EndAllAsync(StoryShard shard, params StoryBatch[] batches)
+    {
+        foreach (var batch in batches)
         {
             await shard.DecideAsync(batch, committed: true);
             await shard.EndAsync(batch, logs: true);
         }
+    }
 
-        Assert.That(await ReadAsync(), Is.EqualTo(before + 2), "precondition: the value is lost");
-        for (var filler = 0; divides && shard.Leaves.Count == 1; filler++)
-            await shard.Root.ApplyCrdtDeltaAsync($"a{filler:D2}", mode, Change(1));
-
-        for (var again = 0; again < 2; again++)
-        {
-            await shard.EndAsync(value, logs: false);
-            Assert.That(await ReadAsync(), Is.EqualTo(before + 2 + 4));
-        }
-
+    private static async Task OpenAllLeavesAsync(StoryShard shard)
+    {
         foreach (var leaf in shard.Leaves.Values.ToArray())
         {
             leaf.Crash();
             await shard.ReopenAsync(leaf);
         }
+    }
 
-        Assert.That(await ReadAsync(), Is.EqualTo(before + 2 + 4), "opened again");
+    private static async Task<int?> ReadAmountAsync(StoryShard shard, string key, LatticeMergeMode mode) =>
+        await shard.Root.GetAsync(key) is { } held ? CounterLeaf(mode, undeclared: false).Decode(held) : null;
 
-        async Task<int?> ReadAsync() => await shard.Root.GetAsync(x) is { } held ? CounterLeaf(mode, undeclared: false).Decode(held) : null;
-
-        byte[] Change(int by) => mode == LatticeMergeMode.GCounter ? GCounterDeltaBytes($"r{by}", by) : SingleAddOrSetDelta($"{by}");
-    });
+    private static byte[] ChangeBy(LatticeMergeMode mode, int by) => mode == LatticeMergeMode.GCounter ? GCounterDeltaBytes($"r{by}", by) : SingleAddOrSetDelta($"{by}");
 
     /// <summary>
     /// Of two batches the one that was prepared first comes first, so a delete takes the change with it that was open then. Not if a plain value is
