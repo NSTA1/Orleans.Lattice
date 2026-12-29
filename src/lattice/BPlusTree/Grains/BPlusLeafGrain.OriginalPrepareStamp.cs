@@ -203,7 +203,7 @@ internal sealed partial class BPlusLeafGrain
 
         var original = LatticeHlcOverrideContext.Current is null
             && IsPreparedRouteToThisShard();
-        return (AdvanceClockOrOverride(), original, IsReplicatedPreparePassedOn(key));
+        return (AdvanceClockOrOverride(), original, IsReplicatedPreparePassedOn());
     }
 
     /// <summary>
@@ -211,14 +211,13 @@ internal sealed partial class BPlusLeafGrain
     /// another shard, during a split or merge, rather than routed here. It is never marked, but
     /// its commit stores the value at the source's stamp on both shards, so the two copies are
     /// ordered as on the other shard, and what that shard deletes or writes later has to win here
-    /// too. As the row of a post-split write it would refuse those copies (issue #7065). A CRDT
-    /// change is left out: its commit adds it with a stamp of this leaf.
+    /// too. As the row of a post-split write it would refuse those copies (issue #7065). So it is
+    /// with a CRDT change, which its commit adds just above what is here.
     /// </summary>
-    private bool IsReplicatedPreparePassedOn(string key) =>
+    private bool IsReplicatedPreparePassedOn() =>
         LatticeHlcOverrideContext.Current is not null
         && string.IsNullOrEmpty(LatticeOriginalPrepareStampContext.PreparedRoute)
-        && !string.IsNullOrEmpty(LatticeOriginContext.Current)
-        && (LatticeAtomicBatchContext.ChangeOf(key) is null || KindOfStagedChange(key) == LatticeMergeMode.LwwRegister);
+        && !string.IsNullOrEmpty(LatticeOriginContext.Current);
 
     /// <summary>
     /// Whether the routing tier stamped this leaf's own shard as the target of

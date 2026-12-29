@@ -62,6 +62,11 @@ internal sealed partial class BPlusLeafGrain
         if (endExclusive is null && !IsCrdtRow(start) && !(Cache.TryPeekRow(start, out var row, out _) && !row.IsTombstone))
             return null;
 
+        return NoteDeleteBeingLogged(start, endExclusive);
+    }
+
+    private DeleteBeingLogged NoteDeleteBeingLogged(string start, string? endExclusive)
+    {
         var delete = new DeleteBeingLogged(this, start, endExclusive);
         (_deletesBeingLogged ??= []).Add(delete);
         return delete;
