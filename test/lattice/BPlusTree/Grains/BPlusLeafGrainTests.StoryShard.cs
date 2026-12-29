@@ -119,7 +119,7 @@ public partial class BPlusLeafGrainTests
         internal bool? AsyncSplits { get; init; }
 
         /// <param name="maxLeafKeys">How many keys a leaf holds before it divides.</param>
-        /// <param name="declared">The kind of value the tree is declared to hold, if it is.</param>
+        /// <param name="declared">The kind of value the tree is declared to hold, if it is. Only a cluster that replicates declares one, so it has a name then.</param>
         internal StoryShard(int maxLeafKeys, LatticeMergeMode? declared = null)
         {
             _maxLeafKeys = maxLeafKeys;
@@ -328,6 +328,7 @@ public partial class BPlusLeafGrainTests
                 HasNoRow = true,
                 Timers = AsyncSplits is null ? null : [],
                 AsyncSplits = AsyncSplits ?? true,
+                ClusterId = _declared is null ? string.Empty : "here",
             };
             Leaves[id] = leaf;
             leaf.OnSave = _ =>

@@ -178,10 +178,11 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// The delete the new leaf has to know under a row. A plain value that replaced a counter, as a batch's does that is
     /// stored over a deleted one, replaced all that is older, and the new leaf may read the counter's old changes. So it
-    /// names its own stamp. Other plain values have no such changes.
+    /// names its own stamp. So does every plain value over an older one in a tree that declares its kind: there the new leaf joins the row with
+    /// what it reads. Other plain values have no such changes.
     /// </summary>
     private HybridLogicalClock? DeleteToName(string key, in LwwValue<byte[]> row) =>
-        Cache.HasReplacedCrdtRow(key) ? row.Timestamp
+        Cache.HasReplacedCrdtRow(key) || (IsCrdtTree && HasReplacedWhatIsOlder(key, row)) ? row.Timestamp
         : _deletesUnderRows?.TryGetValue(key, out var delete) == true ? delete : null;
 
     /// <summary>The kind of a row, unless it is the whole tree's: also that of a plain value in a tree declared for a CRDT.</summary>
