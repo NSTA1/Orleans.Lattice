@@ -150,30 +150,40 @@ If a batch deletes a counter, set or map, or writes it as a plain value, and
 another change of the same key is confirmed between the batch's prepare and its
 commit, that change counts on top of the batch's result (issue #7182).
 
-This does not hold in a cluster that replicates, that is, one with a
-`LatticeReplicationOptions.ClusterId`, in any of its trees. There the key keeps what
-it had before, with the other change, and a plain value of the batch is lost, although
-the batch is confirmed. A plain value is also lost there if the other change comes
-from a batch that had prepared it first. Each cluster would have to decide for itself,
-and the clusters could then hold different values for good. If the leaf hears of the
-commit twice, for example after a lost answer, it adds such a lost value after all, and
-also to an amount that the value should have replaced. In a tree that declares its merge
-mode, that happens to any plain value of a batch if the key moves to another leaf while
-the batch is open: 2 written over 1 then shows 3, and 2 in a cluster where the key has
-not moved. Elsewhere there are rare
-exceptions with the same result: the key moves to another leaf meanwhile (until that leaf
-opens again, but for good if the key moves once more or the leaf stores a snapshot
-before that), more than 64 changes come in between, or the batch's prepare has to be
-repeated and the change comes while the repeated one is being written. It is also for good
-if the key's leaf stops in between and the batch has been open, with the change beside it,
-for more than two minutes: for that long the leaf waits with its next snapshot
-([Write-ahead log](wal.md)), unless it has to divide. The last
-exception needs two batches that both delete or overwrite the key, with the change of
-a third batch beside both. The two need not be open at the same time: it is enough
-that the third batch is open before the first of them ends and after the second is
-prepared. If the leaf stops after one of the two has ended, and opens before the other
-does, that other one has no effect on the key. Delete the key, or write the value,
-once more if you see that.
+There are rare exceptions. What was there before the batch then stays, or the batch's plain
+value is lost. Delete the key or write the value once more if you see that:
+
+- The key moves to another leaf meanwhile. The result is right again when that leaf opens
+  the next time, unless the key moves once more or the leaf stores a snapshot before that.
+- More than 64 changes come in between.
+- The batch's prepare has to be repeated, and the change comes while the repeated one is
+  being written.
+- The key's leaf stops in between, and the batch has been open, with the change beside it,
+  for more than two minutes. For that long the leaf waits with its next snapshot
+  ([Write-ahead log](wal.md)), unless it has to divide.
+- Two batches both delete or overwrite the key, and a third one changes it beside both. The
+  two need not be open at the same time: it is enough that the third batch is open before
+  the first of them ends and after the second is prepared. If the leaf stops after one of
+  the two has ended, and opens before the other does, that other one has no effect.
+
+**In a cluster that replicates this does not hold,** that is, in one with a
+`LatticeReplicationOptions.ClusterId`, in any of its trees. Each cluster would have to
+decide for itself, and the clusters could then hold different values for good. So if a
+counter, set or map is changed there while a batch deletes it or writes it as a plain value:
+
+- The key keeps what it had before, with the other change, and a plain value of the batch is
+  lost, although the batch is confirmed. The same happens to a plain value if another batch
+  had prepared its change first and ends first.
+- If the leaf hears of the commit twice, for example after a lost answer, it adds such a
+  lost value after all, also to an amount that the value should have replaced.
+
+In a tree that declares its merge mode, a plain value of a batch is also added to what the
+key held if the key moves to another leaf while the batch is open, even if nobody else
+changes the key: 2 written over 1 can show 3 then. A cluster in which the key has not moved
+shows 2. If the end of such a batch comes twice, and another batch has deleted or replaced
+the key before the second time, a value that had been lost can come back. So do not write
+counters, sets or maps as plain values in a batch there (see
+[Replication modes](../lattice.replication/replication-modes.md#single-shape-per-tree)).
 
 Three batches on one key can also leave a change that should be gone. One adds to a
 counter, a second one, prepared after it, deletes the counter, and a third writes a

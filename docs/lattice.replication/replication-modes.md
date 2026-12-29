@@ -168,6 +168,15 @@ last change of the key has arrived in the other cluster, or if both clusters cha
 the key at the same time. If you have done it, wait until all changes have arrived
 everywhere, and delete the key once more if one of the clusters still shows it.
 
+The clusters can also differ if the key is changed in the moment between the batch's commit
+and the message of it to the leaf. The writing cluster then holds the batch's value and the
+change, and the other one the old amount and the change. If the key moves to another leaf in
+that moment, which of them shows more can change. The moment lasts milliseconds. If the silo
+stops just then, it lasts until the batch is taken up again, which is tried every minute.
+Write the value again in a batch, or delete the key in one, in either cluster: both hold the
+same afterwards. A further increment does not help. Never bootstrap the other cluster again
+for this: a bootstrap adds the old amount once more instead of replacing it.
+
 The same goes for a tree that is declared as `LwwRegister` and gets CRDT changes
 through the `Stage*` methods. The other clusters add such changes to what they hold
 ([#7094](https://github.com/NSTA1/Orleans.Lattice/issues/7094)). Up to v10.6.0 they
