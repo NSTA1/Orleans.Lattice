@@ -1747,7 +1747,10 @@ without one takes the change by the kind the token carries (`Mode`).
 If one batch changes such a key and another batch deletes it, the one that was
 prepared first comes first, whichever of the two is confirmed first. So a change
 that was prepared before the delete is deleted with the key. A change that starts
-after the deleting batch was confirmed counts.
+after the deleting batch was confirmed counts. If somebody else deletes the key or
+writes a plain value to it while both batches are open, the first batch's change can
+stay. The key then holds what another order of the three would have left: the delete,
+that write, the first batch's change.
 
 ```csharp verify
 // Stage a PnCounter increment from the tree's accessor. Staging

@@ -27,6 +27,45 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// Of two batches the one that was prepared first comes first, so a delete takes the change with it that was open then. Not if a plain value is
+    /// written while both are open: the change stays on it, as in the order delete, value, change. The documentation says so. It is no fault that has to
+    /// stay, but whoever changes it should know.
+    /// </summary>
+    [Test]
+    public Task A_change_stays_on_a_plain_value_that_came_while_a_later_batch_was_deleting_the_key(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool isWrittenBetween, [Values] bool opens) => OneTurnAtATimeAsync(async () =>
+    {
+        var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1) };
+        await shard.OpenRootAsync();
+        await shard.Root.ApplyCrdtDeltaAsync("p", mode, Change(1));
+        var (changes, deletes) = (new StoryBatch(1), new StoryBatch(2));
+        changes.Values["p"] = await PlainAsync(mode, 2);
+        changes.Changes["p"] = (Change(2), mode);
+        deletes.Values["p"] = [];
+        deletes.Deletes.Add("p");
+        Assert.That(await shard.PrepareAsync(changes) && await shard.PrepareAsync(deletes), Is.True);
+        if (isWrittenBetween)
+            await shard.Root.SetAsync("p", await PlainAsync(mode, 4));
+        foreach (var batch in new[] { changes, deletes })
+        {
+            await shard.DecideAsync(batch, committed: true);
+            await shard.EndAsync(batch, logs: true);
+        }
+
+        if (opens)
+        {
+            var leaf = shard.Leaves.Values.Single();
+            leaf.Crash();
+            await shard.ReopenAsync(leaf);
+        }
+
+        var held = await shard.Root.GetAsync("p");
+        Assert.That(held is null ? (int?)null : CounterLeaf(mode, undeclared: false).Decode(held), Is.EqualTo(isWrittenBetween ? 4 + 2 : null));
+
+        byte[] Change(int by) => mode == LatticeMergeMode.GCounter ? GCounterDeltaBytes($"r{by}", by) : SingleAddOrSetDelta($"{by}");
+    });
+
+    /// <summary>
     /// The key is x. a adds to it. P, Q and R open batches, P and Q with a plain value and R with a delete, and p, q and r end them; 2 ends P for the
     /// first of two times. b opens a batch with a change, and c ends it. D divides the last leaf, o opens every leaf, S stores a snapshot of each, and
     /// X aborts P.
