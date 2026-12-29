@@ -1995,7 +1995,7 @@ internal sealed partial class BPlusLeafGrain
                 ?? (_cacheUnanchored
                     ? BuildUnanchoredCoverage(partitionCount)
                     : BuildCheckpointCoverage(partitionCount, checkpoint));
-            if (!WithdrawClaimsBelowOldestRecord(perPartitionOffsets))
+            if (!WithdrawUnprovenClaims(perPartitionOffsets))
             {
                 ObserveSnapshotCaptureDecline(LatticeMetrics.SnapshotDeclineNoCoverageClaim);
                 return;
