@@ -44,6 +44,7 @@ public sealed partial class SingleClusterWalDurabilityTests
         else
         {
             Assert.That(await BlockedLeavesAsync(id), Has.Count.GreaterThanOrEqualTo(Shards - 2), "precondition: every unwritten leaf blocks");
+            Assert.That(await HasLogBeenTrimmedAsync(id), Is.False, "precondition: nothing is trimmed meanwhile");
         }
 
         var services = RequireSiloServices();
@@ -59,7 +60,7 @@ public sealed partial class SingleClusterWalDurabilityTests
         var minutes = 0;
         try
         {
-            for (; minutes < 25 && (gc.Trimmed == 0 || (await BlockedLeavesAsync(id)).Count > 0); minutes++)
+            for (; minutes < 25 && (!await HasLogBeenTrimmedAsync(id) || (await BlockedLeavesAsync(id)).Count > 0); minutes++)
             {
                 await PassAMinuteAsync(time, gc);
             }
@@ -72,7 +73,7 @@ public sealed partial class SingleClusterWalDurabilityTests
         Assert.Multiple(async () =>
         {
             Assert.That(await BlockedLeavesAsync(id), Is.Empty, $"leaves that still hold the log back after {minutes} minutes");
-            Assert.That(gc.Trimmed, Is.GreaterThan(0));
+            Assert.That(await HasLogBeenTrimmedAsync(id), Is.True, $"the log is trimmed after {minutes} minutes");
         });
     }
 
@@ -163,6 +164,27 @@ public sealed partial class SingleClusterWalDurabilityTests
         await Task.Delay(300);
     }
 
+    /// <summary>
+    /// Whether a collector has trimmed the tree's log. The silo runs one of its own on the real clock, and what that one trims
+    /// first is not there for the one a test drives. So the log is asked, not a collector.
+    /// </summary>
+    private async Task<bool> HasLogBeenTrimmedAsync(string treeId)
+    {
+        var services = RequireSiloServices();
+        var provider = services.GetRequiredService<IWalStorageProvider>();
+        var partitions = (await services.GetRequiredService<LatticeOptionsResolver>().ResolveAsync(treeId)).WalPartitions;
+        for (var partition = 0; partition < partitions; partition++)
+        {
+            var lowest = await provider.GetLowestOffsetAsync(treeId, partition, CancellationToken.None);
+            if (lowest > 0 || (lowest < 0 && await provider.GetHighestOffsetAsync(treeId, partition, CancellationToken.None) >= 0))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /// <summary>The leaves with a pin that names no offset.</summary>
     private async Task<HashSet<string>> BlockedLeavesAsync(string treeId)
     {
@@ -187,18 +209,14 @@ public sealed partial class SingleClusterWalDurabilityTests
     private sealed class CountingGc(ILatticeWalGc inner, string treeId) : ILatticeWalGc
     {
         private int _passes;
-        private long _trimmed;
 
         public int Passes => Volatile.Read(ref _passes);
-
-        public long Trimmed => Interlocked.Read(ref _trimmed);
 
         public async Task<LatticeWalGcReport> RunOnceAsync(string treeName, CancellationToken cancellationToken = default)
         {
             var report = await inner.RunOnceAsync(treeName, cancellationToken);
             if (treeName == treeId)
             {
-                Interlocked.Add(ref _trimmed, report.EntriesTrimmed);
                 Interlocked.Increment(ref _passes);
             }
 
