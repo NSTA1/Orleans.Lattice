@@ -78,7 +78,7 @@ have served until then.
   division such a leaf gives the partitions of these keys up, as `MoveWithTooMany` does. The model's dividing leaf knows them all.
   Pinned by `BPlusLeafGrainTests.A_leaf_that_a_second_division_makes_reads_what_an_open_batch_needs` and
   `BPlusLeafGrainTests.A_snapshot_that_cannot_name_all_that_an_open_batch_needs_says_so`.
-  Production symbols: `BPlusLeafGrain.CaptureSettledChangesInRows`, `BPlusLeafGrain.OldestWaiting`, `BPlusLeafGrain.NotAllNamed`.
+  Production symbols: `BPlusLeafGrain.CaptureSettledChangesInRows`, `BPlusLeafGrain.OldestWaiting`, `BPlusLeafGrain.NotAllNamed`, `BPlusLeafGrain.MaxSettledChangesInSnapshot`.
 - **A waiting batch that ends between two divisions.** Production treats it as still waiting while the leaf's row names it, because
   the next leaf reads its prepare again too. In the model it has ended and needs nothing.
   Pinned by `BPlusLeafGrainTests.A_leaf_that_a_second_division_makes_reads_what_an_open_batch_needs`.
