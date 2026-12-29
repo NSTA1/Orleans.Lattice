@@ -49,9 +49,12 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// How many changes in its rows a snapshot names at most, about 60 KB. One that it does not name can be added once more to a plain
-    /// value that a batch has written since, as before.
+    /// value that a batch has written since, as before. Those that an open batch needs come on top.
     /// </summary>
     internal const int MaxSettledChangesInSnapshot = 1_000;
+
+    /// <summary>How much of such names a new leaf's row holds at most: the store refuses a row that is too large.</summary>
+    internal const int MaxSettledChangeBytesAtBirth = 16 * 1024;
 
     /// <summary>By log partition, the highest offset of a prepare this activation has taken in.</summary>
     private Dictionary<int, long>? _highestPrepares;
@@ -76,7 +79,10 @@ internal sealed partial class BPlusLeafGrain
             !removed && Cache.TryPeekRow(key, out var row, out _) ? row.Timestamp : default,
             _replayBarrierSatisfied ? GetCurrentCheckpointForPartition(CommitPartition(_options?.WalPartitions ?? 1)) : -1);
 
-    /// <summary>Drops those the leaf's position has passed when many have come together. If the limit is reached all the same it begins anew: what it forgets can come back once deleted, as before.</summary>
+    /// <summary>
+    /// Drops those the leaf's position has passed when many have come together. If the limit is reached all the same it begins anew: what it forgets can come
+    /// back once deleted, as before. It never drops one that an open batch needs (<see cref="OldestWaiting"/>): that batch would lose its value.
+    /// </summary>
     private void KeepSettledChange(Guid batch, string key, long offset, HybridLogicalClock heldAt = default, long endsRead = -1) =>
         Keep(_settledChanges ??= [], (batch, key), static ((Guid, string Key) change) => change.Key, offset, heldAt, endsRead, ref _sweepSettledChangesAt);
 
@@ -92,16 +98,22 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
-        foreach (var (claimed, (at, _, _)) in settled)
-        {
-            if (at <= GetPersistedCheckpointForPartition(PartitionOfKey(keyOf(claimed), _options?.WalPartitions ?? 1)))
-                settled.Remove(claimed);
-        }
-
+        var waiting = OldestWaiting(BatchesOpenFrom(string.Empty));
+        Drop(static (at, passed) => at <= passed);
         if (settled.Count >= MaxSettledChanges)
-            settled.Clear();
-        sweepAt = Math.Clamp(settled.Count * 2, FirstSweepOfSettledChanges, MaxSettledChanges);
+            Drop(static (_, _) => true);
+        sweepAt = Math.Max(FirstSweepOfSettledChanges, settled.Count < MaxSettledChanges ? Math.Min(settled.Count * 2, MaxSettledChanges) : settled.Count * 2);
         settled[entry] = (offset, heldAt, endsRead);
+
+        void Drop(Func<long, long, bool> isOver)
+        {
+            foreach (var (claimed, (at, held, _)) in settled)
+            {
+                var key = keyOf(claimed);
+                if (!IsNeeded(waiting, key, held) && isOver(at, GetPersistedCheckpointForPartition(PartitionOfKey(key, _options?.WalPartitions ?? 1))))
+                    settled.Remove(claimed);
+            }
+        }
     }
 
     /// <summary>Whether a delete has removed what this prepare's batch did to its key, so that it is not taken in again.</summary>
@@ -113,7 +125,8 @@ internal sealed partial class BPlusLeafGrain
             return true;
         var change = (prepare.TransactionId, prepare.Key);
         (long Offset, HybridLogicalClock HeldAt, long EndsRead)? removed =
-            _settledChanges?.TryGetValue(change, out var settled) == true && WasRemovedSince(prepare.Key, settled.HeldAt) ? settled : null;
+            _settledChanges?.TryGetValue(change, out var settled) == true && WasRemovedSince(prepare.Key, settled.HeldAt)
+                && (settled.HeldAt == default || prepare.Timestamp <= settled.HeldAt) ? settled : null;
         if (removed is not null || _settledBySnapshot?.Contains(change) == true)
             return !WasPreparedAfterDelete(prepare, isBehindFirst: removed is { } first && first.HeldAt == default && offset > first.Offset);
         return offset is { } at && WasInRemovedCopy(prepare, at);
@@ -218,11 +231,12 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>The settled changes that a delete has removed, for a snapshot that claims the log up to <paramref name="claims"/>. Call in the turn that copies the rows.</summary>
     private Dictionary<string, Guid[]>? CaptureSettledChanges(long[] claims)
     {
-        foreach (var ((batch, key), (offset, _, _)) in _settledChanges ?? [])
+        var waiting = OldestWaiting(_settledChanges is { Count: > 0 } ? BatchesOpenFrom(string.Empty) : null);
+        foreach (var ((batch, key), (offset, heldAt, _)) in _settledChanges ?? [])
         {
             // One that a pass over the log holds as open again is not over, although the snapshot claims it.
             var partition = PartitionOfKey(key, claims.Length);
-            if (offset <= Math.Min(claims[partition], GetPersistedCheckpointForPartition(partition)) && !IsCrdtChange(batch, key))
+            if (offset <= Math.Min(claims[partition], GetPersistedCheckpointForPartition(partition)) && !IsCrdtChange(batch, key) && !IsNeeded(waiting, key, heldAt))
                 _settledChanges!.Remove((batch, key));
         }
 
@@ -253,27 +267,30 @@ internal sealed partial class BPlusLeafGrain
     /// The settled changes that are in the rows still, for a snapshot whose claims pass their batch's end and not their prepare. The leaf that
     /// opens from it reads such a prepare and never the end, takes the batch for open, and asks how it ended once it has read everything. If
     /// a batch has written a plain value by then, the change would be added to that. There are none unless the leaf has read one
-    /// partition of the log further than another. Call in the turn that copies the rows.
+    /// partition of the log further than another. With them those that were replaced, although they are named without a stamp too: a new leaf that
+    /// has no row yet needs the stamp. Call in the turn that copies the rows.
     /// </summary>
     private SettledChangeInRow[]? CaptureSettledChangesInRows(long[] claims)
     {
         Dictionary<(Guid Batch, string Key), HybridLogicalClock>? named = null;
         var ends = CommitPartition(claims.Length);
+        var waiting = OldestWaiting(_settledChanges is { Count: > 0 } ? BatchesOpenFrom(string.Empty) : null);
         foreach (var ((batch, key), (offset, heldAt, endsRead)) in _settledChanges ?? [])
         {
             var partition = PartitionOfKey(key, claims.Length);
-            if (partition != ends && offset > claims[partition] && claims[ends] > endsRead)
-                Name(batch, key, heldAt);
+            var isNeeded = IsNeeded(waiting, key, heldAt);
+            if (heldAt != default && (isNeeded || (offset > claims[partition] && (WasRemovedSince(key, heldAt) || (partition != ends && claims[ends] > endsRead)))))
+                Name(batch, key, heldAt, isNeeded);
         }
 
         // One can be among both: its batch's end has brought the change while the leaf opens, before the prepare is read.
         foreach (var ((batch, key), heldAt) in _heldBySnapshot ?? [])
-            Name(batch, key, heldAt);
+            Name(batch, key, heldAt, IsNeeded(waiting, key, heldAt));
         return named?.Select(static change => new SettledChangeInRow(change.Key.Key, change.Key.Batch, change.Value)).ToArray();
 
-        void Name(Guid batch, string key, HybridLogicalClock heldAt)
+        void Name(Guid batch, string key, HybridLogicalClock heldAt, bool isNeeded)
         {
-            if ((named is null || named.Count < MaxSettledChangesInSnapshot || named.ContainsKey((batch, key))) && DeclaresKey(key) && !WasRemovedSince(key, heldAt))
+            if ((isNeeded || named is null || named.Count < MaxSettledChangesInSnapshot || named.ContainsKey((batch, key))) && DeclaresKey(key))
                 KeepNewer(named ??= [], (batch, key), heldAt);
         }
     }
@@ -292,14 +309,48 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>The new leaf does not know where the prepares stand, so it keeps these until it opens again.</summary>
-    private void AdoptSettledChangesAtBirth(Dictionary<string, Guid[]>? named)
+    private void AdoptSettledChangesAtBirth(SiblingInitialization birth)
     {
-        foreach (var (key, batches) in named ?? [])
+        foreach (var (key, batches) in birth.SettledChangesOfDeletedKeys ?? [])
         {
             foreach (var batch in batches)
                 KeepSettledChange(batch, key, long.MaxValue);
         }
+
+        foreach (var (key, batch, heldAt) in ButOpen(birth.SettledChangesInRows ?? [], birth))
+            KeepSettledChange(batch, key, long.MaxValue, heldAt);
     }
+
+    /// <summary>
+    /// The names a new leaf may go by, each once. One that the birth has with the open batches is not to be passed over: that would lose the change.
+    /// </summary>
+    private static IEnumerable<SettledChangeInRow> ButOpen(IEnumerable<SettledChangeInRow> settled, SiblingInitialization birth) =>
+        settled.ExceptBy(Named(birth.BatchesOpenAtBirth), static change => (change.Batch, change.Key));
+
+    /// <summary>
+    /// The settled changes that the rows from <paramref name="splitKey"/> on hold or have replaced, for the new leaf, as far as <paramref name="settledAtBirth"/> does
+    /// not say it: the newest ones that fit. This leaf forgets one only after its position has passed the prepare, so the two leave none out. None that a
+    /// batch in <paramref name="waiting"/> needs.
+    /// </summary>
+    private SettledChangeInRow[]? SettledChangesInRowsFrom(string splitKey, long[]? settledAtBirth, Dictionary<string, HybridLogicalClock> waiting) =>
+        ThatFit((_settledChanges ?? []).Reverse()
+            .Where(change => string.CompareOrdinal(change.Key.Key, splitKey) >= 0 && DeclaresKey(change.Key.Key) && change.Value.HeldAt != default
+                && (settledAtBirth is null || change.Value.Offset > settledAtBirth[PartitionOfKey(change.Key.Key, settledAtBirth.Length)])
+                && !IsNeeded(waiting, change.Key.Key, change.Value.HeldAt))
+            .Select(static change => new SettledChangeInRow(change.Key.Key, change.Key.Batch, change.Value.HeldAt)));
+
+    private static int BytesOfName(string key) => 36 + (sizeof(char) * key.Length);
+
+    private static SettledChangeInRow[]? ThatFit(IEnumerable<SettledChangeInRow> named)
+    {
+        var left = MaxSettledChangeBytesAtBirth;
+        return named.TakeWhile(change => (left -= BytesOfName(change.Key)) >= 0).ToArray() is { Length: > 0 } fit ? fit : null;
+    }
+
+    /// <summary>What a new leaf stores of the names for an opening before its first snapshot. One without a stamp was removed before the birth.</summary>
+    private static SettledChangeInRow[]? NamesForRow(SiblingInitialization birth) =>
+        ThatFit(ButOpen((birth.SettledChangesInRows ?? []).Concat((birth.SettledChangesOfDeletedKeys ?? [])
+            .SelectMany(static removed => removed.Value.Select(batch => new SettledChangeInRow(removed.Key, batch, default)))), birth));
 
     private void AdoptSettledChanges(Dictionary<string, Guid[]>? named, SettledChangeInRow[]? held)
     {

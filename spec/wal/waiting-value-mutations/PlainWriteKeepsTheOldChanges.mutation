@@ -1,0 +1,14 @@
+# Pairs with NoOldChangeComesBack.
+MODULE: PlainWriteKeepsTheOldChanges
+TARGET: NoOldChangeComesBack
+CLASS: Invariant
+PERTURBS: WritePlain
+SUMMARY: a plain write is added to what the row holds
+
+--- FIND
+    /\ row' = {Written}
+
+--- REPLACE
+    /\ row' = row \cup {Written}
+
+--- END

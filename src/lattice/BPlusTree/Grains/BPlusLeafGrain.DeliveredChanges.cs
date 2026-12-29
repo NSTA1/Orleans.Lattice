@@ -100,8 +100,8 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Whether the batch's change of <paramref name="key"/> has been added here before: by an earlier end, from the log, or
-    /// ahead of a delete. That it is not in the row any more means it was deleted since.
+    /// ahead of a delete, or by the leaf that divided. That it is not in the row any more means it was deleted since.
     /// </summary>
     private bool IsChangeSettledHere(Guid batch, string key, DeliveredChanges changes) =>
-        KindDelivered(key, changes) != LatticeMergeMode.LwwRegister && IsTerminalWitnessed(batch, key);
+        KindDelivered(key, changes) != LatticeMergeMode.LwwRegister && (IsTerminalWitnessed(batch, key) || IsSettledChangeReadAgain(batch, key, out _));
 }

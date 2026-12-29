@@ -205,7 +205,8 @@ internal readonly record struct SiblingInitialization
 
     /// <summary>
     /// Every batch that is undecided on the donor on a moved key (issue #7010), or <see langword="null"/> for
-    /// none. The new leaf stores it with its birth, for an opening before its first snapshot. An older silo
+    /// none. Also those that are over and that one of these still needs (<see cref="State.BatchOpenElsewhere.HasEnded"/>).
+    /// The new leaf stores it with its birth, for an opening before its first snapshot. An older silo
     /// skips the member.
     /// </summary>
     [Id(19)] public BatchOpenElsewhere[]? BatchesOpenAtBirth { get; init; }
@@ -229,4 +230,11 @@ internal readonly record struct SiblingInitialization
     /// when the donor cannot vouch for that. An older silo skips the member.
     /// </summary>
     [Id(22)] public long[]? SettledAtBirth { get; init; }
+
+    /// <summary>
+    /// The changes of ended atomic batches that the moved rows hold, as far as the donor cannot say by <see cref="SettledAtBirth"/> that they
+    /// were settled: that stands still while an older batch is open, and until the donor has read on in the log (issue #7193). The newest
+    /// ones, up to a limit. <see langword="null"/> for none. An older silo skips the member.
+    /// </summary>
+    [Id(23)] public State.SettledChangeInRow[]? SettledChangesInRows { get; init; }
 }

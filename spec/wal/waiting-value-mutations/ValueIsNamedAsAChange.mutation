@@ -1,0 +1,12 @@
+# Pairs with TypeOK.
+MODULE: ValueIsNamedAsAChange
+TARGET: TypeOK
+CLASS: Invariant
+PERTURBS: Move
+SUMMARY: the birth names a plain value among the changes that are over
+
+--- FIND
+named' = {c \in Changes : Over(c) /\ prepared[c] > upTo /\ ~IsNeeded(c)}
+--- REPLACE
+named' = {c \in Batches : Over(c) /\ prepared[c] > upTo /\ ~IsNeeded(c)}
+--- END

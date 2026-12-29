@@ -1,0 +1,12 @@
+# Pairs with NothingIsLost.
+MODULE: ValueTakesWhatCameAfterIt
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: EndValue
+SUMMARY: the value replaces a change that was prepared after it
+
+--- FIND
+IF replaces /\ ~born THEN Replaced(row) ELSE row
+--- REPLACE
+IF replaces /\ ~born THEN {Value} ELSE row
+--- END

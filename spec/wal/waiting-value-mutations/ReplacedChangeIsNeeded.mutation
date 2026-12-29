@@ -1,0 +1,11 @@
+# Pairs with NoOldChangeComesBack.
+MODULE: ReplacedChangeIsNeeded
+TARGET: NoOldChangeComesBack
+CLASS: Invariant
+SUMMARY: a change counts as needed although a plain write has replaced it
+
+--- FIND
+IsNeeded(c) == Open(Value) /\ Over(c) /\ c \in row /\ heldAt[c]
+--- REPLACE
+IsNeeded(c) == Open(Value) /\ Over(c) /\ heldAt[c]
+--- END

@@ -1623,6 +1623,11 @@ internal sealed partial class BPlusLeafGrain
         var spanRouting = SpanRoutingForSibling();
         var besideABatch = HoldsUndecidedWorkFrom(splitKey);
         var openAtBirth = BatchesOpenFrom(splitKey);
+        var waiting = OldestWaiting(openAtBirth);
+        var stillNeeded = ChangesStillNeeded(splitKey, openAtBirth, waiting);
+        if (stillNeeded is { Length: > 0 })
+            openAtBirth = [.. openAtBirth ?? [], .. stillNeeded];
+        var settledAtBirth = SettledBefore(readFrom, splitKey, openAtBirth, unnamed: stillNeeded is null ? waiting.Keys : []);
         var siblingInit = new SiblingInitialization
         {
             SplitBirth = true,
@@ -1669,7 +1674,8 @@ internal sealed partial class BPlusLeafGrain
             TerminalWitnesses = CollectTerminalWitnessesForSibling(splitKey),
             BatchesOpenElsewhere = BatchesOpenElsewhereFrom(splitKey),
             BatchesOpenAtBirth = openAtBirth,
-            SettledAtBirth = SettledBefore(readFrom, splitKey, openAtBirth),
+            SettledAtBirth = settledAtBirth,
+            SettledChangesInRows = SettledChangesInRowsFrom(splitKey, settledAtBirth, waiting),
             SettledChangesOfDeletedKeys = SettledChangesFrom(splitKey),
             DividesOnAfterMerge = state.State.DividesOnAfterMerge,
         };
@@ -2287,6 +2293,10 @@ internal sealed partial class BPlusLeafGrain
                 foreach (var (key, prepared) in bucket)
                 {
                     if (!moved.Contains(key))
+                        continue;
+
+                    // It has only read the prepare again: the row has the change, and the new leaf is told so.
+                    if (deltaBucket?.ContainsKey(key) == true && IsSettledChangeReadAgain(txid, key, out var heldAt) && prepared.Timestamp <= heldAt)
                         continue;
                     var stamp = IsMarkedLwwPrepare(txid, key, deltaBucket)
                         ? prepared.Timestamp

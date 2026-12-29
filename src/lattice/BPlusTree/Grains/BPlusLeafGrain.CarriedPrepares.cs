@@ -190,8 +190,10 @@ internal sealed partial class BPlusLeafGrain
                 AddOpenElsewhere(key, batch);
         }
 
-        foreach (var (key, batch, preparedAt, deletedAt, changedAt) in stamps ?? [])
+        foreach (var (key, batch, preparedAt, deletedAt, changedAt, hasEnded) in stamps ?? [])
         {
+            if (hasEnded)
+                continue;
             if ((deletedAt ?? changedAt) is { } at)
                 (_preparesOpenElsewhere ??= [])[(batch, key)] = (at, deletedAt is not null);
             if (preparedAt is { } stamp && _openElsewhere?.TryGetValue(key, out var open) == true && open.Contains(batch))
@@ -204,8 +206,14 @@ internal sealed partial class BPlusLeafGrain
     {
         var atBirth = state.State.BatchesOpenAtBirth;
         AdoptSettledAtBirth(state.State.SettledAtBirth, Named(atBirth));
-        foreach (var (key, batch, _, _, _) in atBirth ?? [])
-            AddOpenElsewhere(key, batch);
+        foreach (var (key, batch, heldAt) in state.State.SettledChangesAtBirth ?? [])
+            KeepNewer(_heldBySnapshot ??= [], (batch, key), heldAt);
+        foreach (var open in atBirth ?? [])
+        {
+            if (!open.HasEnded)
+                AddOpenElsewhere(open.Key, open.Batch);
+        }
+
         AdoptBatchesOpenElsewhere(null, atBirth);
     }
 
@@ -239,7 +247,7 @@ internal sealed partial class BPlusLeafGrain
     private HashSet<(Guid Batch, string Key)>? _endedSinceBirth;
 
     private IEnumerable<BatchOpenElsewhere> StillOpenSinceBirth() =>
-        (state.State.BatchesOpenAtBirth ?? []).Where(named => _endedSinceBirth?.Contains((named.Batch, named.Key)) != true);
+        (state.State.BatchesOpenAtBirth ?? []).Where(named => !named.HasEnded && _endedSinceBirth?.Contains((named.Batch, named.Key)) != true);
 
     internal IEnumerable<string> KeysStillOpenSinceBirthForTest => StillOpenSinceBirth().Select(static open => open.Key);
 

@@ -1,0 +1,14 @@
+# Pairs with NothingIsLost.
+MODULE: EndAddsNothing
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: EndChange
+SUMMARY: a change is confirmed and not added to the row
+
+--- FIND
+    /\ row' = row \cup {c}
+
+--- REPLACE
+    /\ UNCHANGED row
+
+--- END

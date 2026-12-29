@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
@@ -116,6 +117,39 @@ public sealed class CarriedPrepareRecordTests
             Assert.That((fromOlderBlob!.SnapshotOffset, fromOlderBlob.CarriedPreparesUpTo), Is.EqualTo(((long?)5, (long[]?)null)));
             Assert.That(fromOlderBlob.BatchesOpenElsewhere, Is.Null);
         });
+    }
+
+    /// <summary>A name that a batch is over survives the new leaf's birth and row. One from a build without the mark is of an open batch, as it was (issue #7131).</summary>
+    [Test]
+    public void The_mark_of_a_batch_that_is_over_survives_and_is_missing_from_an_older_build()
+    {
+        using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
+        var stamp = new HybridLogicalClock { WallClockTicks = 20 };
+        BatchOpenElsewhere over = new("k", Guid.NewGuid(), null, HasEnded: true), open = new("k", Guid.NewGuid(), stamp, null, stamp);
+        var births = services.GetRequiredService<Serializer<SiblingInitialization>>();
+        var rows = services.GetRequiredService<Serializer<LeafNodeState>>();
+        var names = services.GetRequiredService<Serializer<BatchOpenElsewhere>>();
+        var unmarked = services.GetRequiredService<Serializer<NameWithoutMark>>();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(births.Deserialize(births.SerializeToArray(new() { BatchesOpenAtBirth = [over, open] }))!.BatchesOpenAtBirth, Is.EqualTo(new[] { over, open }));
+            Assert.That(rows.Deserialize(rows.SerializeToArray(new() { BatchesOpenAtBirth = [over, open] }))!.BatchesOpenAtBirth, Is.EqualTo(new[] { over, open }));
+            Assert.That(services.GetRequiredService<DeepCopier>().Copy(over), Is.EqualTo(over));
+            Assert.That(names.Deserialize(unmarked.SerializeToArray(new() { Key = "k", Batch = open.Batch, PreparedAt = stamp, ChangedAt = stamp })), Is.EqualTo(open));
+            Assert.That(unmarked.Deserialize(names.SerializeToArray(over)), Is.EqualTo(new NameWithoutMark { Key = "k", Batch = over.Batch }));
+        });
+    }
+
+    /// <summary><see cref="BatchOpenElsewhere"/> before it had its last member.</summary>
+    [GenerateSerializer]
+    public readonly record struct NameWithoutMark
+    {
+        [Id(0)] public string Key { get; init; }
+        [Id(1)] public Guid Batch { get; init; }
+        [Id(2)] public HybridLogicalClock? PreparedAt { get; init; }
+        [Id(3)] public HybridLogicalClock? DeletedAt { get; init; }
+        [Id(4)] public HybridLogicalClock? ChangedAt { get; init; }
     }
 
     /// <summary>The members of v10.6.0's log record that say what a delete does.</summary>
