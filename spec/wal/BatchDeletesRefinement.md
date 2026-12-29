@@ -152,6 +152,13 @@ found by a stress run of the whole cluster, since the first version of the modul
   `BPlusLeafGrainTests.A_row_is_not_logged_while_a_change_in_it_may_have_no_place_there`.
   Production symbols: `BPlusLeafGrain.NoteSettledBesideGap`, `BPlusLeafGrain.NoteDoubtsBesideGap`, `BPlusLeafGrain.OpenAgainIfEndWasRead`,
   `BPlusLeafGrain.IsRowInDoubt`, `BPlusLeafGrain.NoteRowLeftByCommit`, `BPlusLeafGrain.SelfTerminaliseResolvedPreparesAsync`.
+- **A batch that an opening settles.** `End(b)` puts a value or delete above the row and logs what it leaves. The leaf does the same when it opens
+  and the registry says that the batch is committed, but logs nothing then and notes the row. Its stamp is in no record, and a later change
+  names it, so the row is logged before the first change of the key. The model's opening finds every end in the log.
+  Pinned by `BPlusLeafGrainTests.What_is_written_on_a_row_that_an_opening_has_raised_is_still_there_after_the_next`,
+  `BPlusLeafGrainTests.A_raised_row_whose_append_fails_loses_nothing` and `BPlusLeafGrainTests.A_raised_row_is_logged_once_and_only_before_a_change`.
+  Production symbols: `BPlusLeafGrain.LogRaisedRowAsync`, `BPlusLeafGrain.ApplyDecidedDeletesBeforeAsync`, `BPlusLeafGrain.StoreAboveWhatCameBefore`,
+  `BPlusLeafGrain.DeleteWhatCameBefore`.
 - **Batches of other shards.** Their stamps say nothing about this leaf's own deletes.
   Production symbols: `BPlusLeafGrain.IsBeforeBatchDelete`.
 - **Batches of two clusters.** The stamps of the prepares decide for them too, but the clocks can differ. A change that names the

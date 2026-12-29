@@ -1607,7 +1607,7 @@ internal sealed partial class BPlusLeafGrain(
         await AwaitReplayBarrierAsync();
 
         EnsureInternalOrigin(LatticeOperation.Write);
-        if (LatticePreparedContext.Current && KnowsOpenBatches)
+        if (LatticePreparedContext.Current && MayHaveToActBeforeChange)
         {
             foreach (var (key, _) in entries ?? [])
                 await ApplyDecidedDeletesBeforeStagingAsync(key);

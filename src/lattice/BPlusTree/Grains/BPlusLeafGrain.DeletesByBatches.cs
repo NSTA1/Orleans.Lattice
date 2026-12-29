@@ -30,7 +30,17 @@ internal sealed partial class BPlusLeafGrain
     /// the batch has deleted. Asks only if such a batch is open here.
     /// </summary>
     private ValueTask ApplyDecidedDeletesBeforeAsync(string key) =>
-        IsReplacedByOpenBatch(key) ? new(ApplyDecidedDeletesAsync(key)) : ValueTask.CompletedTask;
+        IsReplacedByOpenBatch(key) || _rowsRaisedByOpening?.ContainsKey(key) == true ? new(ActBeforeChangeAsync(key)) : ValueTask.CompletedTask;
+
+    /// <summary>Whether <see cref="ApplyDecidedDeletesBeforeAsync"/> can have anything to do for any key: ask this once before a list of changes.</summary>
+    private bool MayHaveToActBeforeChange => KnowsOpenBatches || _rowsRaisedByOpening is { Count: > 0 };
+
+    private async Task ActBeforeChangeAsync(string key)
+    {
+        if (IsReplacedByOpenBatch(key))
+            await ApplyDecidedDeletesAsync(key);
+        await LogRaisedRowAsync(key);
+    }
 
     private async Task ApplyDecidedDeletesAsync(string key)
     {
@@ -188,6 +198,8 @@ internal sealed partial class BPlusLeafGrain
         PublishVersionAdvance(raised.Timestamp);
         if (_replayBarrierSatisfied)
             (_rowsToTell ??= []).Add(RowLeftByCommit(key, raised, LatticeMergeMode.LwwRegister, delete: null) with { TransactionId = batch, DeleteScope = scope });
+        else
+            (_rowsRaisedByOpening ??= new(StringComparer.Ordinal))[key] = (batch, raised.Timestamp, scope);
         if (beside is not null)
             AddChangesAgain(key, beside, row);
         FollowRow(later, key, raised.Timestamp);
@@ -399,6 +411,8 @@ internal sealed partial class BPlusLeafGrain
         // The prepare has the older stamp. An opening that reads a later change, which names this one, has to find it.
         if (_replayBarrierSatisfied)
             (_rowsToTell ??= []).Add(RowLeftByCommit(key, raised, ResolveMergeMode(), delete: null) with { KnowsDeletes = false, DeleteScope = ScopeOfDelete(key, raised.Timestamp) });
+        else
+            (_rowsRaisedByOpening ??= new(StringComparer.Ordinal))[key] = (Guid.Empty, raised.Timestamp, ScopeOfDelete(key, raised.Timestamp));
         if (beside is not null)
             AddChangesAgain(key, beside, row);
         FollowRow(later, key, raised.Timestamp);
