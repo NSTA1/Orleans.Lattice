@@ -24,18 +24,11 @@ internal sealed partial class BPlusLeafGrain
 
     private bool _readEndOfSettled;
 
-    private long _inDoubtSince;
-
-    /// <summary>
-    /// How long the leaf waits for that end. It stores no snapshot meanwhile, so a storage call that never returns would hold back the log of
-    /// all partitions without an end. After that the change stays where it is.
-    /// </summary>
-    private static readonly TimeSpan DoubtHolds = TimeSpan.FromMinutes(2);
-
     /// <summary>Whether the leaf may still open again, so that no snapshot may hold what it has now.</summary>
     private bool IsInDoubt()
     {
-        if (_settledBesideGap is not null && MissingValueClock.GetElapsedTime(_inDoubtSince) >= DoubtHolds)
+        // After that time the change stays where it is.
+        if (_settledBesideGap is not null && !MayWaitWithSnapshot())
             _settledBesideGap = null;
         return _settledBesideGap is not null;
     }
@@ -68,11 +61,10 @@ internal sealed partial class BPlusLeafGrain
             var isGone = Cache.TryPeekRow(key, out var row, out _) && HasReplacedWhatIsOlder(key, row);
             if (!isGone && !(NotedDeleteUnder(key) > prepared))
                 continue;
-            if (_settledBesideGap is null)
-                (_settledBesideGap, _keysInDoubt, _inDoubtSince) = ([], [], MissingValueClock.GetTimestamp());
-            _settledBesideGap.Add(batch);
-            _keysInDoubt!.Add(key);
+            (_settledBesideGap ??= []).Add(batch);
+            (_keysInDoubt ??= []).Add(key);
             _readEndOfSettled |= isGone;
+            MayWaitWithSnapshot();
         }
 
         _changesBesideGap = null;
@@ -90,6 +82,7 @@ internal sealed partial class BPlusLeafGrain
         if (!_readEndOfSettled)
         {
             _settledBesideGap = null;
+            StoreSnapshotThatHadToWait();
             return;
         }
 

@@ -15,6 +15,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// A change that the leaf does not know of must not be lost. So the list notes which row it left after each change, and counts
 /// only while that is there. Whatever else writes the row leaves another one, and the batch's end then leaves the
 /// row alone, as before. So does a leaf that opens from a snapshot of the time between, and one that gets the key by a division.
+/// The leaf waits with that snapshot for a while (<see cref="KeepsChangesBesideOpenBatch"/>).
 /// <para>
 /// Never with what another cluster has a part in. Each cluster would decide this for itself, and one cannot know what the other had
 /// seen when the batch prepared, so the two would differ for good.
@@ -111,6 +112,18 @@ internal sealed partial class BPlusLeafGrain
             beside!.IsGivenUp |= !isKnown;
             (over ??= []).Add((beside, isAfter));
         }
+    }
+
+    /// <summary>
+    /// The same for a row that a commit has left and logged, before it is read into the row. It holds what was there and what the commit
+    /// <paramref name="added"/>, whose end comes later in the log.
+    /// </summary>
+    private List<(ChangesBeside Beside, bool IsAfter)>? OpenBatchesOverRowOf(in LatticeMutation left, out (byte[] Delta, LatticeMergeMode Mode) added)
+    {
+        added = default;
+        return left.IsRowLeftByCommit && _pendingTxDeltas?.GetValueOrDefault(left.TransactionId)?.TryGetValue(left.Key, out added) == true
+            && _pendingTx?.GetValueOrDefault(left.TransactionId)?.TryGetValue(left.Key, out var prepared) == true
+            ? OpenBatchesOver(left.Key, prepared.Timestamp, prepared.OriginClusterId) : null;
     }
 
     private void NoteChangeBeside(List<(ChangesBeside Beside, bool IsAfter)>? over, string key, byte[] delta, LatticeMergeMode mode, long? expiresAtTicks)
@@ -211,5 +224,6 @@ internal sealed partial class BPlusLeafGrain
             return;
         foreach (var key in keys)
             kept.Remove((batch, key));
+        StoreSnapshotThatHadToWait();
     }
 }

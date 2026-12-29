@@ -1936,9 +1936,10 @@ internal sealed partial class BPlusLeafGrain
                 HaveDivisionGoOn();
             }
 
+            var hasDivided = false;
             if (coverageOverride is null && !_comparesItsEnd && !cancellationToken.IsCancellationRequested)
             {
-                await TrySplitForByteOverflowAsync(resolved.MaxLeafKeys, resolved.MaxLeafBytes);
+                hasDivided = await TrySplitForByteOverflowAsync(resolved.MaxLeafKeys, resolved.MaxLeafBytes);
             }
 
             await StoreReplayWorkBeforeCaptureAsync();
@@ -1956,6 +1957,14 @@ internal sealed partial class BPlusLeafGrain
             // Nor while a division has rows away (issue #7047). The timer makes up for that one.
             _snapshotOwed |= _rowsMayBeAway;
             if (_replayBarrierRetired || _openingGivenUp || _rowsMayBeAway)
+            {
+                ObserveSnapshotCaptureDecline(LatticeMetrics.SnapshotDeclineNoCoverageClaim);
+                return;
+            }
+
+            // Nor, for a while, what was changed beside an open batch (issue #7182). A division does not wait for that.
+            var keepsChanges = KeepsChangesBesideOpenBatch();
+            if (keepsChanges && !hasDivided && MayWaitWithSnapshot())
             {
                 ObserveSnapshotCaptureDecline(LatticeMetrics.SnapshotDeclineNoCoverageClaim);
                 return;
@@ -2276,6 +2285,7 @@ internal sealed partial class BPlusLeafGrain
             _snapshotKeptRevision++;
             state.State.SettledChangesAtBirth = null;
             _snapshotOwed = false;
+            EndSnapshotWait(hadReason: keepsChanges);
             captureSucceeded = true;
             if (_storeKeepsUnappliedReplayRecords != true
                 && (unappliedRecords.Length > 0 || HasReplayWorkAwaitingSnapshot))

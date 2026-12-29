@@ -118,7 +118,7 @@ public partial class BPlusLeafGrainTests
         internal CrdtShapeRegistry? Shapes { get; init; }
 
         /// <summary>When set, takes every timer the leaf arms; without it the leaf cannot arm any.</summary>
-        internal ConcurrentBag<SplitCompletionTimer>? Timers { get; init; }
+        internal ConcurrentBag<SplitCompletionTimer>? Timers { get; set; }
         internal IShardRootGrain ShardRoot { get; } = Substitute.For<IShardRootGrain>();
         /// <summary>The silo's queue of leaves that opened over their limit. Without it the leaf does not wait.</summary>
         internal OpenedLeafDivisionQueue? DivisionQueue { get; init; }

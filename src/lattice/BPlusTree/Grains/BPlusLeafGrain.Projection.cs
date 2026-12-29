@@ -1633,10 +1633,12 @@ internal sealed partial class BPlusLeafGrain
                 ExpiresAtTicks = mutation.IsBackstop ? 0 : Math.Max(incoming.ExpiresAtTicks, joinedWith.ExpiresAtTicks),
             };
             var below = OpenDeleteAboveLogged(mutation) ?? NoteThatOutlives(mutation.Key, mutation.Timestamp, addsNothing: joined.AsSpan().SequenceEqual(heldBytes));
+            var over = OpenBatchesOverRowOf(mutation, out var added);
             MergeIntoProjection(mutation.Key, incoming);
             if (!SaysWhatWasDeleted(mutation))
                 NoteUnplacedChange(mutation.Key, mutation.Timestamp);
             Cache.SetMergeMode(mutation.Key, joinedAs);
+            NoteChangeBeside(over, mutation.Key, added.Delta, added.Mode, expiresAtTicks: null);
             NoteRowBelowOpenDelete(mutation.Key, below);
             if (mutation.IsMigrated || mutation.KnowsDeletes)
                 NoteWhatTheCopySaid(mutation.Key, mutation.KnowsDeletes);

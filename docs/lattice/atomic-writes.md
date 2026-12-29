@@ -161,11 +161,13 @@ also to an amount that the value should have replaced. In a tree that declares i
 mode, that happens to any plain value of a batch if the key moves to another leaf while
 the batch is open: 2 written over 1 then shows 3, and 2 in a cluster where the key has
 not moved. Elsewhere there are rare
-exceptions with the same result: the key's leaf stops at that moment and opens from a
-snapshot taken in between, the key moves to another leaf meanwhile (until that leaf
+exceptions with the same result: the key moves to another leaf meanwhile (until that leaf
 opens again, but for good if the key moves once more or the leaf stores a snapshot
 before that), more than 64 changes come in between, or the batch's prepare has to be
-repeated and the change comes while the repeated one is being written. The last
+repeated and the change comes while the repeated one is being written. It is also for good
+if the key's leaf stops in between and the batch has been open, with the change beside it,
+for more than two minutes: for that long the leaf waits with its next snapshot
+([Write-ahead log](wal.md)), unless it has to divide. The last
 exception needs two batches that both delete or overwrite the key, with the change of
 a third batch beside both. The two need not be open at the same time: it is enough
 that the third batch is open before the first of them ends and after the second is

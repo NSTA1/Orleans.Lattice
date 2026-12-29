@@ -80,10 +80,17 @@ found by a stress run of the whole cluster, since the first version of the modul
 - **What begins beside an undecided delete.** A change that is made or prepared between a batch's delete and its decision, and lands
   first, is not older than the delete. The row then holds both. The leaf keeps such changes, puts the delete above the row and adds
   them again (#7182). If anything else has written the row, or another cluster may have a part in it, the delete leaves it alone.
+  No snapshot holds those changes, so the leaf stores none while it keeps any, for two minutes at most, and then as soon as the batch ends.
+  An older change that ends meanwhile can leave its row in the log. An opening takes that for the row it has and this one change.
   The model lets no such change begin (`NoDeleteUndecided`).
-  Pinned by `BPlusLeafGrainTests.A_batchs_delete_or_value_counts_although_the_counter_is_changed_beside_it` and
-  `BPlusLeafGrainTests.No_change_is_lost_beside_a_batch_that_replaces_the_counter_whatever_else_writes_the_row`.
-  Production symbols: `BPlusLeafGrain.DeleteWhatCameBefore`, `BPlusLeafGrain.OpenBatchesOver`, `BPlusLeafGrain.AddChangesAgain`.
+  Pinned by `BPlusLeafGrainTests.A_batchs_delete_or_value_counts_although_the_counter_is_changed_beside_it`,
+  `BPlusLeafGrainTests.No_change_is_lost_beside_a_batch_that_replaces_the_counter_whatever_else_writes_the_row`,
+  `BPlusLeafGrainTests.A_batchs_delete_or_value_counts_although_the_leaf_opens_from_a_snapshot_of_the_time_between`,
+  `BPlusLeafGrainTests.A_batchs_delete_or_value_counts_although_the_log_has_the_row_that_an_older_change_has_left` and
+  `BPlusLeafGrainTests.The_end_of_a_batch_has_the_leaf_store_the_snapshot_that_had_to_wait`.
+  Production symbols: `BPlusLeafGrain.DeleteWhatCameBefore`, `BPlusLeafGrain.OpenBatchesOver`, `BPlusLeafGrain.AddChangesAgain`,
+  `BPlusLeafGrain.KeepsChangesBesideOpenBatch`, `BPlusLeafGrain.StoreSnapshotThatHadToWait`,
+  `BPlusLeafGrain.OpenBatchesOverRowOf`.
 - **A row with a note that moves.** The model leaves it out. The new leaf gets such a row under a stamp that says the
   same as the note. One order cannot be told so: an ordinary delete comes between a batch's delete and its
   decision, an older change ends, and then the key moves. The row's stamp has to be above the ordinary delete, and the batch's

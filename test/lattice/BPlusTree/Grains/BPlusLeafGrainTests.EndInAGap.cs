@@ -20,7 +20,7 @@ public partial class BPlusLeafGrainTests
         where (steps != "aAvVwW" && !steps.EndsWith("log") && delivered) || (late == "A" && end == "lands" && second == "a plain value")
         where delivered || steps == "aAbBvV"
         from decidedFirst in new[] { false, true }
-        where !decidedFirst || (steps == "aAbBvV" && end == "lands" && delivered)
+        where !decidedFirst || (steps is "aAbBvV" or "aAsvV" && end == "lands" && delivered)
         select new TestCaseData(second, late, end, steps, delivered, decidedFirst);
 
     /// <summary>
@@ -42,7 +42,7 @@ public partial class BPlusLeafGrainTests
                 {
                     var story = order.Insert(lands, "!").Insert(opens, "|");
                     runs++;
-                    var what = await TellAsync(story, late, second == "a delete", end, delivered, decidedFirst, endsIn: steps.EndsWith("log") ? 1 : 0, opensTwice: runs % 2 == 0 && !steps.Contains('s') && !steps.Contains('w'));
+                    var what = await TellAsync(story, late, second == "a delete", end, delivered, decidedFirst, endsIn: steps.EndsWith("log") ? 1 : 0, opensTwice: runs % 2 == 0 && !steps.Contains('w'));
                     if (what is not null)
                         wrong.Add($"{story}: {what}");
                 }

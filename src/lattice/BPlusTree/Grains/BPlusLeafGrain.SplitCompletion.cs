@@ -412,7 +412,7 @@ internal sealed partial class BPlusLeafGrain
         try
         {
             await AwaitReplayBarrierAsync();
-            if (HasHandOnToStore)
+            if (HasHandOnToStore || OwesSnapshotAfterWait)
             {
                 await TryCaptureSnapshotForAdvisoryAsync();
             }

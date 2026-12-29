@@ -5631,6 +5631,8 @@ public static class LatticeMetrics
     /// It is transient: the leaf captures normally once its replay converges.
     /// So is a capture declined on an activation whose rows a projection rebuild
     /// has discarded (issue #6961); the next activation captures as usual.
+    /// And so is one declined because the row holds a change made beside an open
+    /// batch that replaces it (issue #7182), for two minutes at most.
     /// </para>
     /// </summary>
     public static readonly KeyValuePair<string, object?> SnapshotDeclineNoCoverageClaim =

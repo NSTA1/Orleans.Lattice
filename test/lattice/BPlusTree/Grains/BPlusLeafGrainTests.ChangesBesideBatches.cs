@@ -3,6 +3,7 @@ using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Testing;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -527,6 +528,7 @@ public partial class BPlusLeafGrainTests
         [Values("a delete", "a plain value")] string with, [ValueSource(nameof(WaysToWriteTheRow))] string way, [Values] bool changedBefore, [Values] bool changedAfter, [Values] bool opensLater)
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        it.Leaf.Clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
         await it.OpenAsync();
         await it.WriteAsync(it.Key, OldAmount);
         var replaces = await ReplaceAsync(it, with);
@@ -575,7 +577,7 @@ public partial class BPlusLeafGrainTests
                 await it.Leaf.ActivateAsync();
                 break;
             case "stops and opens from a snapshot":
-                await StoreSnapshotAsync(it);
+                await StoreSnapshotAfterItsWaitAsync(it);
                 it.Leaf.Crash();
                 await it.Leaf.ActivateAsync();
                 break;
@@ -707,6 +709,7 @@ public partial class BPlusLeafGrainTests
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
         it.Leaf.ClusterId = begins ? string.Empty : "east";
+        it.Leaf.Clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
         await it.OpenAsync();
         await it.WriteAsync(it.Key, OldAmount);
         var replaces = await ReplaceAsync(it, with);
@@ -728,7 +731,7 @@ public partial class BPlusLeafGrainTests
         async Task OpensAsync()
         {
             if (fromSnapshot)
-                await StoreSnapshotAsync(it);
+                await StoreSnapshotAfterItsWaitAsync(it);
             it.Leaf.Crash();
             it.Leaf.ClusterId = begins ? "east" : string.Empty;
             await it.Leaf.ActivateAsync();
