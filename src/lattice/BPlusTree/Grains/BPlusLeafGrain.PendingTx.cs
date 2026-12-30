@@ -711,6 +711,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         _batchesByKey.Remove(bucket.Keys, transactionId);
+        DropWhatWasCopiedSince(transactionId, bucket);
 
 #if LATTICE_DIAG
         // DIAG: commit will drain this bucket.

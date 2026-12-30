@@ -160,7 +160,7 @@ internal sealed class SnapshotProjectionFolder(
     }
 
     private bool IsOlderThanCopyUnder(in LatticeMutation copy) =>
-        copy is { JoinedAs: LatticeMergeMode.LwwRegister, KnowsDeletes: false } && _copiesUnderRows.TryGetValue(copy.Key, out var newest) && copy.Timestamp < newest
+        copy.JoinedAs is LatticeMergeMode.LwwRegister && _copiesUnderRows.TryGetValue(copy.Key, out var newest) && copy.Timestamp < newest
         && GetMode(copy.Key) is not null && _entries.TryGetValue(copy.Key, out var row) && !row.IsTombstone;
 
     // As on the live leaf (issue #7082, see BPlusLeafGrain.LateChanges).
@@ -997,6 +997,17 @@ internal sealed class SnapshotProjectionFolder(
         if (!_pendingTx.Remove(txId, out var bucket))
             return;
         _batchesByKey.Remove(bucket.Keys, txId);
+
+        // As on the live leaf: what another shard had prepared, other than a delete, says nothing about a key whose row this one has logged itself and is newer.
+        foreach (var (key, value) in bucket)
+        {
+            if (value.IsTombstone || !_entries.TryGetValue(key, out var newer) || newer.Timestamp < value.Timestamp || _rowsOfOtherShards.Contains(key) || !_preparesOfOtherShards.Remove((txId, key)))
+                continue;
+            bucket.Remove(key);
+            deltaBucket?.Remove(key);
+            _valuesUnderPrepares.Remove((txId, key));
+        }
+
         foreach (var key in deltaBucket?.Keys ?? Enumerable.Empty<string>())
         {
             if (NamedBy(txId, key) is not { } named)

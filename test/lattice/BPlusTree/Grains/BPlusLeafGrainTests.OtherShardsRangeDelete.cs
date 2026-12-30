@@ -143,6 +143,116 @@ public partial class BPlusLeafGrainTests
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(what == "another, newer copy" ? 4 : isValue ? 9 : (int?)null));
     }
 
+    /// <summary>
+    /// A batch had changed the key where it was before, and the copy that came here has that. Its end is read again, in any order with the
+    /// ends of the batches here, and does nothing more.
+    /// </summary>
+    [Test]
+    public async Task What_a_batch_did_before_the_key_came_here_is_not_done_again(
+        [Values("nothing", "an increase", "a delete", "a batch's increase", "a batch's delete")] string then, [Values] bool isValue, [Values] bool undeclared, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        if (isValue && !undeclared)
+            Assert.Ignore("a tree of counters takes no plain value");
+        var it = undeclared ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = true } : new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0);
+        await it.OpenAsync();
+        var there = Guid.NewGuid();
+        var prepared = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        var record = BuildPreparedSet(there, it.Key, HeldAs(it, 2)) with { Timestamp = prepared, ShardIndex = 1, PrepareStampOriginal = true };
+        Log(it.Leaf, 1, isValue ? record : record with { Delta = GCounterDeltaBytes("r2", 2), Mode = LatticeMergeMode.GCounter });
+        Log(it.Leaf, 1, BuildTerminal(there, committed: true) with { ShardIndex = 1 });
+        await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Create(HeldAs(it, 2), prepared with { Counter = prepared.Counter + 1 }) }, isCrossShardMigration: true);
+        var here = Guid.NewGuid();
+        switch (then)
+        {
+            case "an increase":
+                await it.WriteAsync(it.Key, 3);
+                break;
+            case "a delete":
+                await it.Leaf.Grain.DeleteAsync(it.Key);
+                break;
+            case "a batch's increase":
+                await PrepareAsync(it, here, await StageAsync(it, 3));
+                await it.CommitAsync(here);
+                break;
+            case "a batch's delete":
+                await PrepareDeleteAsync(it, here);
+                await it.CommitAsync(here);
+                break;
+        }
+
+        await it.PadAsync();
+        int? expected = then switch { "nothing" => 2, "an increase" or "a batch's increase" => 5, _ => null };
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "precondition: the open leaf");
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected));
+    }
+
+    /// <summary>
+    /// The batch is still open when the key is copied here, and a newer change is in the copy: the row is above the prepare and lacks its change. A move
+    /// first passes on every prepare that is open, so this shard has logged it too, and the end counts wherever it is read.
+    /// </summary>
+    [Test]
+    public async Task What_a_batch_did_that_was_open_when_the_key_came_here_is_not_lost(
+        [Values] bool copyNamesIt, [Values] bool isToldHere, [Values("before", "after")] string prepareOfOtherShardIsRead, [Values] bool changedHere, [Values] bool undeclared, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = undeclared ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = true } : new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0);
+        await it.OpenAsync();
+        var there = Guid.NewGuid();
+        var prepared = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        var record = BuildPreparedSet(there, it.Key, HeldAs(it, 2)) with
+        {
+            Timestamp = prepared, ShardIndex = 1, PrepareStampOriginal = true, Delta = GCounterDeltaBytes("r2", 2), Mode = LatticeMergeMode.GCounter,
+        };
+        if (prepareOfOtherShardIsRead == "before")
+            Log(it.Leaf, 1, record);
+
+        using (LatticeOriginalPrepareStampContext.WithoutPreparedRoute())
+        using (LatticeOriginalPrepareStampContext.With(new() { [it.Key] = prepared }))
+        using (LatticeDeltaContext.With(GCounterDeltaBytes("r2", 2)))
+        using (LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter))
+            await PrepareAsync(it.Leaf.Grain, there, HeldAs(it, 2), it.Key);
+        var copy = new LwwEntry(it.Key, LwwValue<byte[]>.Create(HeldAs(it, 4), prepared with { Counter = prepared.Counter + 1 }), LatticeMergeMode.GCounter)
+        {
+            DeletedUpTo = copyNamesIt ? default(HybridLogicalClock) : null, OpenChanges = copyNamesIt ? [there] : null,
+        };
+        await CopyBatch.SendAsync([copy], int.MaxValue, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+        if (changedHere)
+            await it.WriteAsync(it.Key, 3);
+        if (prepareOfOtherShardIsRead == "after")
+            Log(it.Leaf, 1, record);
+        it.Decide(there);
+        Log(it.Leaf, 1, BuildTerminal(there, committed: true) with { ShardIndex = 1 });
+        if (isToldHere)
+            await it.CommitAsync(there);
+        await it.PadAsync();
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(changedHere ? 9 : 6));
+    }
+
+    /// <summary>
+    /// The key was here before and has come back: the newer copy had replaced the first one when this shard changed it as a counter. A leaf that has
+    /// run all the time reads the first copy again.
+    /// </summary>
+    [Test]
+    public async Task A_copy_that_a_newer_one_had_replaced_is_not_added_when_it_is_read_again([Values] bool saysWhatWasDeleted)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = true };
+        await it.OpenAsync();
+        var first = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        var newer = first with { Counter = first.Counter + 1 };
+        foreach (var (amount, at) in new[] { (2, first), (4, newer) })
+            await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Create(HeldAs(it, amount), at) }, isCrossShardMigration: true);
+        await it.WriteAsync(it.Key, 3);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(7), "precondition");
+
+        ((ILeafProjection)it.Leaf.Grain).Apply(BuildCommittedSet(it.Key, HeldAs(it, 2)) with
+        {
+            Timestamp = first, ShardIndex = 0, IsMerge = true, IsMigrated = true, JoinedAs = LatticeMergeMode.LwwRegister, KnowsDeletes = saysWhatWasDeleted,
+        });
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(7));
+    }
+
     /// <summary>What a reader gets for the key once the leaf has read its log in this way.</summary>
     private static async Task<int?> ReadAfterAsync(DeletedBatchLeaf it, string how, string key) =>
         await ReadBytesAfterAsync(it, how, key) is { } value ? it.Decode(value) : null;

@@ -92,9 +92,12 @@ internal sealed partial class BPlusLeafGrain
         _copiesUnderRows?.TryGetValue(key, out var newest) == true && stamp < newest
         && IsCrdtRow(key) && Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone;
 
-    /// <summary>The same for a copy that is read. One that was joined when it came has a stamp of this leaf.</summary>
+    /// <summary>
+    /// The same for a copy that is read. One that was joined when it came has a stamp of this leaf. Also for one that says what had been deleted: the newer
+    /// copy replaced it as a plain value would, and a leaf that owned the key before reads its first copies again while it runs (issue #7131).
+    /// </summary>
     private bool IsOlderThanCopyUnder(in LatticeMutation copy) =>
-        copy is { JoinedAs: LatticeMergeMode.LwwRegister, KnowsDeletes: false } && IsOlderThanCopyUnder(copy.Key, copy.Timestamp);
+        copy.JoinedAs is LatticeMergeMode.LwwRegister && IsOlderThanCopyUnder(copy.Key, copy.Timestamp);
 
     private Dictionary<string, HybridLogicalClock>? CaptureCopiesUnderRows()
     {

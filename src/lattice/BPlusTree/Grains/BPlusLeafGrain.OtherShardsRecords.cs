@@ -172,5 +172,24 @@ internal sealed partial class BPlusLeafGrain
     private bool IsOverOwnRow(in LatticeMutation record) =>
         record.IsMerge && Cache.TryPeekRow(record.Key, out var row, out _) && !IsStillACopy(row) && IsOutOfReach(record, record.Key);
 
+    /// <summary>
+    /// Call when a batch ends. What another shard had prepared in it says nothing about a key whose row this shard
+    /// has logged itself and is newer: the copy that came here has what the batch did. A prepare that was still open when
+    /// the key was copied is none of these, for a move passes those on first and this shard logs them too. The ends are read in any
+    /// order, so it would be done once more, on top of what was done here since (issue #7131). Not so a delete:
+    /// releases before 10.2.0 logged every one as shard 0's (issue #4929), and it can be this shard's.
+    /// </summary>
+    private void DropWhatWasCopiedSince(Guid batch, Dictionary<string, LwwValue<byte[]>> prepared)
+    {
+        if (_preparesOfOtherShards is not { Count: > 0 } prepares)
+            return;
+        foreach (var (key, value) in prepared)
+        {
+            if (!value.IsTombstone && Cache.TryPeekRow(key, out var row, out _) && row.Timestamp >= value.Timestamp
+                && _rowsOfOtherShards?.Contains(key) != true && prepares.Remove((batch, key)))
+                prepared.Remove(key);
+        }
+    }
+
     private bool IsPrepareOfOtherShards(Guid batch, string key) => _preparesOfOtherShards?.Contains((batch, key)) == true;
 }

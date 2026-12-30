@@ -115,6 +115,7 @@ public partial class BPlusLeafGrainTests
                 wrong.Add($"{steps}, {how}: {(shown == "" ? "nothing" : shown)} for {(right is null ? "nothing" : right)}");
         }
 
+        Assert.That(played, Is.GreaterThan(100), "the orders were played");
         Assert.That(wrong, Is.Empty, $"{wrong.Count} of {played}: {string.Join(" | ", wrong.Take(40))}");
     }
 
