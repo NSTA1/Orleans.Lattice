@@ -817,7 +817,11 @@ internal sealed class SnapshotProjectionFolder(
             _rowsOfOtherShards.Add(record.Key);
     }
 
-    /// <summary>As on the live leaf (issue #7131): what another shard has prepared before this copy is done in it, and not once more at the batch's end.</summary>
+    /// <summary>
+    /// As on the live leaf (issue #7131): what another shard has prepared before this copy is done in it, and not once more at the batch's end. The leaf has
+    /// a second look at that end, for one that is open and reads the prepare again behind its own copy. A fold needs none: the records of a key
+    /// stand in one log partition in their order, so whoever folds such a prepare folds the copy after it.
+    /// </summary>
     private void DropPreparesInCopy(in LatticeMutation copy)
     {
         foreach (var batch in _batchesByKey.Of(copy.Key)?.ToArray() ?? [])
