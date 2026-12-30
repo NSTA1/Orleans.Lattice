@@ -13,7 +13,7 @@ internal sealed partial class BPlusLeafGrain
     /// this silo cannot add is left out: the commit would fail, and the change is then the plain value it brings along.
     /// </summary>
     private LatticeMergeMode? StagedAs(string key) =>
-        LatticeStagedKindContext.Current?.TryGetValue(key, out var kind) == true && kind != LatticeMergeMode.LwwRegister
+        (LatticeStagedKindContext.Current?.TryGetValue(key, out var kind) == true || IsSaidInClock(out kind)) && kind != LatticeMergeMode.LwwRegister
             && !IsCrdtTree && state.State.TreeId is { Length: > 0 } treeId
             && ResolveCrdtShapeRegistry().TryGet(LogicalTreeId(treeId), kind) is not null
             ? kind : null;

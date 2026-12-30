@@ -39,7 +39,8 @@ internal sealed class CopyBatch(int capacity)
     internal void Add(in LwwEntry entry)
     {
         AddOpenChanges(entry.Key, entry.OpenChanges, entry.OpenChanges is not null);
-        Add(entry.Key, entry.ToLwwValue(), entry.DeletedUpTo is null ? null : default(HybridLogicalClock),
+        // With what it says itself: the row may pass a silo that drops what goes beside it.
+        Add(entry.Key, entry.ToLwwValue() with { VectorClock = entry.VectorClock }, entry.DeletedUpTo is null ? null : default(HybridLogicalClock),
             entry.DeletedUpTo is { } delete && delete != default ? delete : null, entry.MergeMode);
     }
 

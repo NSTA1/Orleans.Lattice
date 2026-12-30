@@ -365,4 +365,17 @@ public partial class LatticeReplicationLocalVcSeederTests
             await leaf.DidNotReceive().GetNextSiblingAsync();
         }
     }
+
+    /// <summary>A leaf writes into the clock of a row what a silo of v10.6.0 has to pass on (issue #7131). That is no cluster, and the frontier is stored.</summary>
+    [Test]
+    public async Task SeedFromTreeAsync_leaves_out_what_a_leaf_says_of_its_row()
+    {
+        var row = new LwwValue<byte[]> { Value = [1], Timestamp = Hlc(9), VectorClock = Vector((OriginA, Hlc(7))) };
+        var said = RowNotes.With(row, new([Guid.NewGuid()], Hlc(5), LatticeMergeMode.GCounter), static _ => Hlc(8)).VectorClock;
+        var (seeder, _, _, _, _) = CreateSeeder(shards: [[[Entry("k", said)]]]);
+
+        var report = await seeder.SeedFromTreeAsync(Tree, CancellationToken.None);
+
+        Assert.That(report.Frontier!.Entries, Is.EqualTo(new Dictionary<string, HybridLogicalClock> { [OriginA] = Hlc(7) }));
+    }
 }

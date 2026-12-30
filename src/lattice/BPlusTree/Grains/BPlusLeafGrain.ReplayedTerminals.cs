@@ -193,7 +193,7 @@ internal sealed partial class BPlusLeafGrain
             IsTombstone = value.IsTombstone,
             ExpiresAtTicks = value.ExpiresAtTicks,
             OriginClusterId = value.OriginClusterId,
-            VectorClock = value.VectorClock,
+            VectorClock = MayNameInRows ? RowNotes.WithKind(value.VectorClock, delta.Mode) : value.VectorClock,
             Delta = delta.Delta,
             Mode = delta.Mode,
             AtomicBatchSize = batch.Size,

@@ -18,9 +18,9 @@ public partial class BPlusLeafGrainTests
     [Test]
     public Task A_row_that_is_copied_after_a_decided_batch_was_settled_reads_as_in_the_old_shard(
         [Values("pdaq|>e", "pdq|>e", "pdq|e>", "pd|>qe", "pwq|>e", "pwaq|>e", "paq|>e", "pq|>e", "vu|>f", "pqevu|>f", "pqvu|>ef", "pvu|>fqe", "pvuq|>ef")] string order,
-        [Values] bool isResize, [Values] bool opensAgain) => OneTurnAtATimeAsync(async () =>
+        [Values] bool isResize, [Values] bool opensAgain, [Values] bool isMiddleOld) => OneTurnAtATimeAsync(async () =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize);
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, leftOut: isMiddleOld ? NotesOfACopy : null);
         if (opensAgain)
             Crash(from, to);
 
@@ -38,9 +38,9 @@ public partial class BPlusLeafGrainTests
     [Test]
     public Task A_key_that_is_deleted_after_its_copy_stays_deleted(
         [Values("pv|>qeufd", "pv|>quefd", "pc|>vqeufd", "pc|v>qeufd", "p|>qed", "v|>ufd", "pv|>qeufD", "pc|>vqeufD")] string order,
-        [Values] bool isResize, [Values("m", "m11k")] string key, [Values("stays open", "opens again", "opens before the delete")] string how) => OneTurnAtATimeAsync(async () =>
+        [Values] bool isResize, [Values("m", "m11k")] string key, [Values("stays open", "opens again", "opens before the delete")] string how, [Values] bool isMiddleOld) => OneTurnAtATimeAsync(async () =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(order, key, isResize, opensBeforeDelete: how == "opens before the delete");
+        var (from, to) = await CopyBesideBatchesAsync(order, key, isResize, opensBeforeDelete: how == "opens before the delete", leftOut: isMiddleOld ? NotesOfACopy : null);
         await StaysAsync(from, to, key, null, opens: how != "stays open");
     });
 
@@ -127,6 +127,70 @@ public partial class BPlusLeafGrainTests
         await StaysAsync(from, to, "m11k", 16, opens: true);
     });
 
+    /// <summary>
+    /// A shard root or a coordinator of v10.6.0 reads the rows from a leaf of this build and sends them on without what the leaf says beside them. The batch is open when
+    /// the key is written (w: 16), increased (a: 1) or deleted (d) directly, so its change of 2 counts. The row, which is newer than the change, says so itself.
+    /// </summary>
+    [Test]
+    public Task A_change_that_is_open_under_a_newer_row_is_in_the_copy_although_an_older_build_sends_that_row(
+        [Values("pcX|gqe>", "pcX|gq>e", "pcX|g>qe", "pcXqe|g>", "pc|Xgqe>", "pc|gXqe>", "pc|gqeX>", "cpX|gqe>", "cpXq|g>e", "pXc|gqe>", "pXc|gq>e", "pXcq|ge>", "pXc|g>!qe")] string order,
+        [Values('w', 'a', 'd')] char write, [Values] bool isResize, [Values] bool opensAgain) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', write), "m11k", isResize, leftOut: NotesOfACopy);
+        var isOver = order == "pc|gqeX>";
+        await StaysAsync(from, to, "m11k", write switch { 'w' => isOver ? 16 : 18, 'a' => 11, _ => isOver ? null : 2 }, opensAgain);
+        Assert.That(to.Wal.SelectMany(static wal => wal.Records).All(static record => record.VectorClock is null), Is.True, "nothing of it is stored");
+    });
+
+    /// <summary>
+    /// The coordinator is of v10.6.0 and both shards are of this build. Its sweep tells the new shard of a decided change only what value it made, which then counts as a plain
+    /// value, and of a batch's delete nothing. The rows that follow say what they stand on, and the new shard corrects its own by that. An earlier page can still show the 8.
+    /// </summary>
+    [TestCase("pvuqc|egf>", 14)]
+    [TestCase("vcdu|gfpqe>", 6)]
+    [TestCase("vcdu|>gfpqe>", 6)]
+    [TestCase("rcu|gp>qef>", 2)]
+    public Task A_batch_that_an_older_sweep_has_told_of_wrongly_is_put_right_by_the_copied_row(string order, int expected) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, valueIsAChange: true, leftOut: NotesOfACopy, isSweepOld: true);
+        await StaysAsync(from, to, "m11k", expected, opens: true);
+    });
+
+    private static async Task EachWayAsync(Func<bool, Task> story)
+    {
+        foreach (var isResize in new[] { true, false })
+            await OneTurnAtATimeAsync(() => story(isResize));
+    }
+
+    /// <summary>
+    /// A row lay on a silo of v10.6.0 for a while and still names a batch that is over since. This leaf takes the row, waits for no such batch, and names none
+    /// in what is deleted or copied later.
+    /// </summary>
+    [Test]
+    public Task An_old_name_in_a_copied_row_leaves_nothing_behind([Values] bool isResize, [Values] bool isTombstone, [Values] bool isKnown, [Values] bool opensAgain) => OneTurnAtATimeAsync(async () =>
+    {
+        var shard = new StoryShard(maxLeafKeys: 64);
+        await shard.OpenRootAsync();
+        await shard.Root.SetAsync("m11k", GCounterState(("r1", 1)));
+        var leaf = shard.LeafOf((await shard.Root.GetLeafIdForKeyAsync("m11k"))!.Value);
+        var at = HybridLogicalClock.Tick(await leaf.Grain.GetClockAsync());
+        var row = isTombstone ? LwwValue<byte[]>.Tombstone(at) : LwwValue<byte[]>.Create(GCounterState(("r16", 16)), at);
+        using (isResize ? LatticeCrdtJoinMergeContext.BeginScope() : null)
+            await shard.FromOutside().MergeManyAsync(new() { ["m12k"] = RowNotes.With(row, new(isKnown ? [Guid.NewGuid()] : null, HybridLogicalClock.Zero, null), _ => at with { WallClockTicks = at.WallClockTicks - TimeSpan.FromHours(2).Ticks }) }, isCrossShardMigration: !isResize);
+        if (opensAgain)
+            Crash(shard);
+
+        Assert.That(await AmountAsync(shard, "m12k"), Is.EqualTo(isTombstone ? (long?)null : 16));
+        Assert.That((await leaf.Grain.GetRawEntryAsync("m12k"))?.VectorClock, Is.Null, "it is not passed on");
+        await shard.Root.ApplyCrdtDeltaAsync("m12k", LatticeMergeMode.GCounter, GCounterDeltaBytes("r5", 5));
+        await shard.Root.DeleteAsync("m12k");
+        var delete = shard.Wal.SelectMany(static wal => wal.Records).Last(static record => record is { Kind: MutationKind.Delete, IsPrepared: false });
+        Assert.That(delete.DeleteScope?.OpenBatches, Is.Null.Or.Empty);
+        Assert.That(shard.Wal.SelectMany(static wal => wal.Records).All(static record => record.VectorClock is null), Is.True, "it is not stored");
+    });
+
+    private static readonly string[] NotesOfASweep = [LatticeEventConstants.TerminalChangesRequestContextKey, LatticeEventConstants.TerminalDeletesRequestContextKey, LatticeEventConstants.AtomicBatchKindMapRequestContextKey];
+
     private static readonly string[] NotesOfACopy = [LatticeEventConstants.CopyOpenChangesRequestContextKey, LatticeEventConstants.CopyDeletesRequestContextKey,
         LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey, LatticeEventConstants.CopyKindsRequestContextKey, LatticeEventConstants.CopyTreeKindRequestContextKey];
 
@@ -171,7 +235,7 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>Two shard roots. What happens on the source once it passes on is passed on by the real code, and so are the sweep and the page of rows.</summary>
     private static async Task<(StoryShard From, StoryShard To)> CopyBesideBatchesAsync(
-        string order, string key, bool isResize, LatticeMergeMode? declared = null, bool valueIsAChange = false, bool opensBeforeDelete = false, bool stops = false, string[]? leftOut = null, bool tellsAll = true)
+        string order, string key, bool isResize, LatticeMergeMode? declared = null, bool valueIsAChange = false, bool opensBeforeDelete = false, bool stops = false, string[]? leftOut = null, bool tellsAll = true, bool isSweepOld = false)
     {
         const int slotCount = 64;
         int[] slots = [.. Enumerable.Range(0, slotCount)];
@@ -249,7 +313,10 @@ public partial class BPlusLeafGrainTests
                         await from.Root.DeleteAsync(key);
                     break;
                 case '|':
+                    if (isSweepOld)
+                        to.LeftOutOfSweep = NotesOfASweep;
                     await PreparedBucketSweep.RunAsync(coordinator, MaterialiserTreeId, (await from.Root.GetLeftmostLeafIdAsync())!.Value, target, slots, slotCount, new(), carryOriginalStamps: true);
+                    to.LeftOutOfSweep = [];
                     break;
                 case '!':
                     Crash(from, to);
