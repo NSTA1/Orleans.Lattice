@@ -1304,7 +1304,7 @@ public partial class BPlusLeafGrainTests
     {
         foreach (var isDeclared in new[] { true, false })
         {
-            foreach (var how in new[] { "stays open", "opens from the log", "opens from a snapshot", "online snapshot" })
+            foreach (var how in new[] { "stays open", "opens from the log", "opens from a snapshot", "online snapshot", "a backup of the whole log" })
             {
                 var it = isDeclared ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { ClusterId = "here" }
                     : new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
@@ -1322,7 +1322,13 @@ public partial class BPlusLeafGrainTests
                     }
                 }
 
-                Assert.That(how == "stays open" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(isDeclared ? declared : undeclared), $"declared: {isDeclared}, {how}");
+                var shown = how switch
+                {
+                    "stays open" => await it.ReadAsync(it.Key),
+                    "a backup of the whole log" => FoldOf(it.Leaf.Wal, it.Key, isDeclared ? "here" : null, declared: isDeclared ? LatticeMergeMode.GCounter : null) is { } value ? it.Decode(value) : null,
+                    _ => await ReadAfterAsync(it, how, it.Key),
+                };
+                Assert.That(shown, Is.EqualTo(isDeclared ? declared : undeclared), $"declared: {isDeclared}, {how}");
             }
         }
     }

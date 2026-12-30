@@ -1033,26 +1033,24 @@ internal sealed partial class SnapshotProjectionFolder(
 
     /// <summary>
     /// Call with the held-back records before the first is applied. A change that was prepared before the delete, or such a value, of a batch that
-    /// has ended too does not count, whichever of the ends was read first. As on the live leaf, it does count in a tree that declares its kind if the row holds
-    /// what was changed beside the open delete.
+    /// has ended too does not count, whichever of the ends was read first. Not in a tree that declares its kind: as on the live leaf, the delete goes by the row it
+    /// meets there, and the ends are applied in the order of the log.
     /// </summary>
     public void CancelChangesBeforeDeletesOf(IEnumerable<LatticeMutation> ends)
     {
+        if (DeclaredKind is not null)
+            return;
         foreach (var end in ends)
         {
             if (end.Kind != MutationKind.TxCommit || !_pendingTx.TryGetValue(end.TransactionId, out var prepared))
                 continue;
             foreach (var (key, value) in prepared)
             {
-                if (RemovesOlderChanges(end.TransactionId, key, value) && (DeclaredKind is null || !HoldsChangeBeside(key, value.Timestamp)))
+                if (RemovesOlderChanges(end.TransactionId, key, value))
                     CancelChangesBeforeBatchDelete(key, value, _preparesOfOtherShards.Contains((end.TransactionId, key)));
             }
         }
     }
-
-    private bool HoldsChangeBeside(string key, HybridLogicalClock delete) =>
-        _entries.TryGetValue(key, out var row) && !row.IsTombstone && row.Timestamp > delete
-        && !(_deletesUnderRows.TryGetValue(key, out var under) && under >= delete) && !HoldsOnlyWhatIsBelow(key, delete) && !HoldsUntoldCopy(key, row);
 
     private HybridLogicalClock? NamedBy(Guid txId, string key) => _valuesUnderPrepares.TryGetValue((txId, key), out var named) ? named : null;
 
