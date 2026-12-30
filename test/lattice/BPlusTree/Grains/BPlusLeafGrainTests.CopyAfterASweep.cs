@@ -208,6 +208,21 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A newer batch writes the value 4 or deletes the key (X), and is open when the row is read. Before that somebody wrote (w: 16), increased (a: 1) or deleted (d) the key directly, so the row
+    /// is newer than the prepare. It also holds what the batch removes: the 8 from before, or the 2 of an older batch that ended after the write. The batch ends before the row arrives or after
+    /// it, and nothing in the row says what of it goes then. The source sends what is left of the row.
+    /// </summary>
+    [Test]
+    public Task What_a_batchs_value_or_delete_removes_from_a_newer_row_is_not_in_the_copy(
+        [Values("pXwqe|guf>", "pXwqe|gu>f", "pXwqe|g>uf", "pXwq|geuf>", "pXw|gqeuf>", "Xa|guf>", "Xa|g>uf", "pXaqe|guf>", "pXaqe|g>uf", "pXdqe|guf>", "pXdqe|g>uf", "pXwqe|guf!>", "pXwqe|g>!uf")] string order,
+        [Values] bool isDelete, [Values] bool isMiddleOld) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, leftOut: isMiddleOld ? NotesOfACopy : null);
+        int? expected = order.Contains('w') ? 16 : order.Contains('d') ? null : isDelete ? 1 : 5;
+        await StaysAsync(from, to, "m11k", expected, opens: true);
+    });
+
+    /// <summary>
     /// A batch deletes the key and ends, and only then another prepares its change, so that names the delete and counts. Both were passed on. Of two that were passed on from one place the
     /// stamps decide, and the later change has the later one. One of another cluster, whose clock is behind (issue #7174), has an older stamp, and there the name decides.
     /// </summary>

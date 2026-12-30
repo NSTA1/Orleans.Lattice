@@ -136,6 +136,35 @@ internal sealed partial class ShardRootGrain
     }
 
     /// <summary>
+    /// The keys that a committed batch deletes or writes as a plain value, with the stamps of its prepares. <see langword="null"/> if there are none, or if no resize mirror is active.
+    /// </summary>
+    private Dictionary<string, HybridLogicalClock>? ReplacedByMirroredBatch(IReadOnlyDictionary<string, byte[]>? committedValues)
+    {
+        if (!LatticeOriginalPrepareStampContext.HasStamps || !HasShadowTarget())
+            return null;
+        var changes = LatticeTerminalChangeContext.Current;
+        Dictionary<string, HybridLogicalClock>? replaced = null;
+        foreach (var key in (committedValues?.Keys ?? Enumerable.Empty<string>()).Concat(LatticeTerminalDeleteContext.Current?.Keys ?? Enumerable.Empty<string>()))
+        {
+            if (changes?.ContainsKey(key) != true && LatticeOriginalPrepareStampContext.TryGetStamp(key, out var preparedAt))
+                (replaced ??= new(StringComparer.Ordinal))[key] = preparedAt;
+        }
+
+        return replaced;
+    }
+
+    /// <summary>
+    /// Call once a batch's end has been applied here and mirrored. If the key was written or changed directly while the batch was open, the row is newer than the prepare, and the end takes only
+    /// a part out of it: what came before. The page of the copy may have been read before that, and the destination cannot tell from the row which part it is (issue #7131). So it gets what is
+    /// left, as after any other write, and passes over a page that comes later.
+    /// </summary>
+    private async Task MirrorRowsNewerThanTheirBatchAsync(Dictionary<string, HybridLogicalClock> preparedAt)
+    {
+        var rows = await AppliedRowsAsync(preparedAt.Keys, MissingRow.Omit);
+        await CopyBatch.SendAsync([.. rows.Values.Where(row => row.Timestamp > preparedAt[row.Key])], int.MaxValue, copied => MirrorRowsAsync(copied));
+    }
+
+    /// <summary>
     /// Mirrors the tombstones a range delete has left on <paramref name="leaf"/> to the resize
     /// destination (issue #7062). Every tombstone of the range, not only those of this call: a
     /// repeated delete finds nothing left on a leaf whose first mirror failed. A no-op when no
