@@ -1554,7 +1554,7 @@ internal sealed partial class AtomicWriteGrain(
                     Existed = existed,
                     ExpiresAtTicks = existed ? raw!.Value.ExpiresAtTicks : 0,
                     OriginClusterId = existed ? raw!.Value.OriginClusterId : null,
-                    VectorClock = existed ? raw!.Value.VectorClock : null,
+                    VectorClock = existed ? RowNotes.Without(raw!.Value.VectorClock) : null,
                 };
             }
 #if LATTICE_DIAG

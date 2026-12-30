@@ -36,6 +36,8 @@ internal static class SplitTransferScope
     /// <param name="CopiesUnderRows">The newest copy from another shard in each CRDT row that holds one, by the stamp it was sent with (issue #7088).</param>
     /// <param name="StandOnlyOn">For each row that holds a copy which stands on an older delete than <paramref name="DeletesUnderRows"/> says: that delete (issue #7033).</param>
     /// <param name="OpenChanges">For copies to another shard or tree: <see cref="LwwEntry.OpenChanges"/> of the rows that have an open change or do not say. <see langword="null"/> if none says.</param>
+    /// <param name="Silent">The rows that say nothing, beside others that do (<see cref="RowNotes"/>). Not sent.</param>
+    /// <param name="Untold">Those that do not say what they stand on. Not sent.</param>
     /// <param name="DividesOn">The rows came in a merge of more than a leaf holds, so the new leaf divides until it is within its limit (issue #6997).</param>
     internal readonly record struct Notes(
         Dictionary<string, HybridLogicalClock>? DeletesUnderRows,
@@ -45,7 +47,9 @@ internal static class SplitTransferScope
         Dictionary<string, HybridLogicalClock>? CopiesUnderRows = null,
         Dictionary<string, HybridLogicalClock>? StandOnlyOn = null,
         bool DividesOn = false,
-        Dictionary<string, Guid[]?>? OpenChanges = null)
+        Dictionary<string, Guid[]?>? OpenChanges = null,
+        HashSet<string>? Silent = null,
+        HashSet<string>? Untold = null)
     {
         /// <summary>The kind of CRDT value <paramref name="key"/> holds; <see langword="null"/> for a plain value and when the donor did not say.</summary>
         internal LatticeMergeMode? KindOf(string key) =>
@@ -80,7 +84,13 @@ internal static class SplitTransferScope
 
         /// <summary>Whether the sender knows every delete under the row of <paramref name="key"/>, sent with <paramref name="stamp"/>.</summary>
         internal bool KnowsDeletesUnder(string key, HybridLogicalClock stamp) =>
-            DeletesUnknownUpTo is { } unknownUpTo && stamp > unknownUpTo && CopyUnder(key) is null;
+            DeletesUnknownUpTo is { } unknownUpTo && stamp > unknownUpTo && CopyUnder(key) is null && !IsSilent(key) && Untold?.Contains(key) != true;
+
+        /// <summary>Whether nothing at all is said of the row of <paramref name="key"/>, as by a sender of v10.6.0.</summary>
+        internal bool IsSilent(string key) => DeletesUnknownUpTo is null || Silent?.Contains(key) == true;
+
+        /// <summary>Whether something is said of the open changes on <paramref name="key"/>, be it that they are not known.</summary>
+        internal bool SaysWhatIsOpen(string key) => OpenChanges is not null && Silent?.Contains(key) != true;
     }
 
     /// <summary>

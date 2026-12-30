@@ -50,13 +50,14 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Notes the batches that a copy of <paramref name="key"/> names and that this leaf has not heard of. They come after what the copy says was deleted or written,
-    /// also one that is decided by the time it is passed on: without the note it would be taken for one that was over before.
+    /// also one that is decided by the time it is passed on: without the note it would be taken for one that was over before. Not one whose end has been here, although it had
+    /// nothing for the key: nothing would remove the note any more, and reads would wait for it. Nor an <paramref name="old"/> one.
     /// </summary>
-    private void MarkOpenWhereItComesFrom(string key, in SplitTransferScope.Notes notes)
+    private void MarkOpenWhereItComesFrom(string key, in SplitTransferScope.Notes notes, HashSet<Guid>? old)
     {
         foreach (var batch in NamedOpen(key, notes) ?? [])
         {
-            if (_pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true && !IsTerminalWitnessed(batch, key))
+            if (_pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true && !IsTerminalWitnessed(batch, key) && !IsRecentlyTerminal(batch) && old?.Contains(batch) != true)
                 AddOpenElsewhere(key, batch);
         }
     }
@@ -65,11 +66,82 @@ internal sealed partial class BPlusLeafGrain
     private static DeleteScope WithNamedOpen(DeleteScope scope, string key, in SplitTransferScope.Notes notes) =>
         NamedOpen(key, notes) is not { Length: > 0 } named ? scope : scope with { OpenBatches = [.. (scope.OpenBatches ?? []).Union(named)] };
 
+    /// <summary>Whether rows leave this leaf with what it says of them (<see cref="RowNotes"/>). Not in a tree that declares its kind: there a vector clock is one.</summary>
+    private bool MayNameInRows => DeclaredMergeMode() is null;
+
+    private LwwEntry SayingItself(in LwwEntry entry) => !MayNameInRows ? entry
+        : entry with { VectorClock = SayingItself(entry.Key, entry.ToLwwValue(), new(entry.OpenChanges, entry.DeletedUpTo, entry.MergeMode)).VectorClock };
+
+    private LwwValue<byte[]> SayingItself(string key, in LwwValue<byte[]> row, in RowNotes.Said said) => RowNotes.With(row, said, batch =>
+        _pendingTx?.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true ? prepared.Timestamp : PreparedElsewhereAt(batch, key) ?? state.State.Clock);
+
+    /// <summary>The same for the rows of a page, with what the page has beside them.</summary>
+    private void LetRowsSay(Dictionary<string, LwwValue<byte[]>> rows, in SplitTransferScope.Notes notes, HybridLogicalClock unknownUpTo, Dictionary<string, Guid[]?> open)
+    {
+        if (!MayNameInRows)
+            return;
+        foreach (var key in rows.Keys.ToArray())
+        {
+            var row = rows[key];
+            var said = new RowNotes.Said(open.TryGetValue(key, out var named) ? named : NoOpenChanges,
+                row.Timestamp <= unknownUpTo ? null : notes.DeleteUnder(key) ?? default(HybridLogicalClock), notes.KindOf(key));
+            if (!said.IsNothing(row.IsTombstone))
+                rows[key] = SayingItself(key, row, said);
+        }
+    }
+
+    /// <summary>A batch that a row names and that has prepared before that is taken to be over: the row has lain somewhere (<see cref="RowNotes.TakeFrom"/>).</summary>
+    private HybridLogicalClock OldestBatchStillOpen() =>
+        new() { WallClockTicks = Math.Max(0, DateTimeOffset.UtcNow.UtcTicks - TreeShardConsolidationGrain.LongestOpenBatch.Ticks) };
+
     /// <summary>
-    /// Whether a copied value stands for all that is older. One that says nothing at all is from a silo of v10.6.0. There a batch's change in a tree that declares no
-    /// kind is a plain value: a newer row holds it already, or replaces it on that shard too, also if the batch ends later.
+    /// What copied rows say themselves that come without a word beside them, in a tree that declares no kind. A coordinator or shard root of v10.6.0 has sent them.
+    /// It can have put rows of this build and rows of v10.6.0 into one call.
     /// </summary>
-    private bool IsWhole(in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes) => notes.DeletesUnknownUpTo is null && !IsCrdtTree && !copy.IsTombstone;
+    private static SplitTransferScope.Notes NotesInRows(Dictionary<string, LwwValue<byte[]>> rows, Dictionary<string, RowNotes.Said> saidInRows)
+    {
+        if (saidInRows.Count == 0)
+            return default;
+        Dictionary<string, HybridLogicalClock> deletes = new(StringComparer.Ordinal);
+        Dictionary<string, LatticeMergeMode> kinds = new(StringComparer.Ordinal);
+        Dictionary<string, Guid[]?> open = new(StringComparer.Ordinal);
+        HashSet<string> silent = new(StringComparer.Ordinal), untold = new(StringComparer.Ordinal);
+        foreach (var (key, row) in rows)
+        {
+            if (!saidInRows.TryGetValue(key, out var said))
+            {
+                silent.Add(key);
+                open[key] = null;
+                continue;
+            }
+
+            if (said.OpenChanges is not { Length: 0 })
+                open[key] = said.OpenChanges;
+            if (row.IsTombstone)
+                continue;
+            if (said.DeletedUpTo is not { } delete)
+                untold.Add(key);
+            else if (delete != default)
+                deletes[key] = delete;
+            if (said.Kind is { } kind)
+                kinds[key] = kind;
+        }
+
+        return new(deletes, HybridLogicalClock.Zero, kinds, OpenChanges: open, Silent: silent, Untold: untold);
+    }
+
+    /// <summary>
+    /// Whether a copied value stands for all that is older. One that says nothing at all is a plain value of a leaf of this build, or from a leaf of v10.6.0. There a batch's
+    /// change in a tree that declares no kind is a plain value: a newer row holds it already, or replaces it on that shard too, also if the batch ends later.
+    /// </summary>
+    private bool IsWhole(string key, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes) => notes.IsSilent(key) && !IsCrdtTree && !copy.IsTombstone;
+
+    /// <summary>The kind of a batch's change that a coordinator of v10.6.0 passes on (<see cref="RowNotes"/>).</summary>
+    private bool IsSaidInClock(out LatticeMergeMode kind)
+    {
+        kind = MayNameInRows && RowNotes.KindIn(LatticeVectorClockContext.AsSent) is { } said ? said : LatticeMergeMode.LwwRegister;
+        return kind != LatticeMergeMode.LwwRegister;
+    }
 
     /// <summary>
     /// The batches this leaf has open on <paramref name="key"/> that were settled where <paramref name="copy"/> comes from: another shard passed their
@@ -77,7 +149,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private List<Guid>? SettledWhereItComesFrom(string key, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes)
     {
-        var isWhole = IsWhole(copy, notes);
+        var isWhole = IsWhole(key, copy, notes);
         if ((isWhole ? NoOpenChanges : NamedOpen(key, notes)) is not { } named || _batchesByKey.Of(key) is not { } batches
             || (isWhole ? copy.Timestamp : RemovedUpTo(key, copy, notes)) is not { } removed)
             return null;
@@ -159,7 +231,7 @@ internal sealed partial class BPlusLeafGrain
     {
         if (!isTheCopy)
             _endedSinceCopy?.Remove(key);
-        else if (lacking.Length > 0 || HasOpenChangeOf(key) || (notes.OpenChanges is not null && NamedOpen(key, notes) is not { Length: 0 }))
+        else if (lacking.Length > 0 || HasOpenChangeOf(key) || (notes.SaysWhatIsOpen(key) && NamedOpen(key, notes) is not { Length: 0 }))
             Remember(key, row, CopySeen.Of(copy.Timestamp, copy.Value), lacking);
         else
             _endedSinceCopy?.Remove(key);
@@ -219,7 +291,9 @@ internal sealed partial class BPlusLeafGrain
             return copy.IsTombstone && !held.IsTombstone && held.Timestamp != default && IsAnyOverHere(key, named, withEnds);
         if (known.Changes.Length == 0 || known.Copy.Stamp == default)
             return false;
-        return copy.Timestamp == known.Copy.Stamp && CopySeen.Of(copy.Timestamp, copy.Value) == known.Copy && (named is null || known.Changes.All(change => named.Contains(change.Batch)));
+        // A copy cannot name a batch that prepared after it was read.
+        var copiedAt = copy.Timestamp;
+        return copiedAt == known.Copy.Stamp && CopySeen.Of(copiedAt, copy.Value) == known.Copy && (named is null || known.Changes.All(change => named.Contains(change.Batch) || change.PreparedAt >= copiedAt));
     }
 
     /// <summary>
@@ -235,24 +309,28 @@ internal sealed partial class BPlusLeafGrain
         string key, in LwwValue<byte[]> held, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes, HashSet<string>? withEnds, ref bool isOutdated, out EndedChange[] kept, out LatticeMergeMode kind,
         out HybridLogicalClock replaces)
     {
-        var (named, copiedAt, keepsAll) = (NamedOpen(key, notes), copy.Timestamp, notes.OpenChanges is not null && !copy.IsTombstone);
-        var isWhole = IsWhole(copy, notes);
+        var (named, copiedAt, keepsAll) = (NamedOpen(key, notes), copy.Timestamp, notes.SaysWhatIsOpen(key) && !copy.IsTombstone);
+        var isWhole = IsWhole(key, copy, notes);
         var removed = isWhole ? copiedAt : RemovedUpTo(key, copy, notes);
         (kept, kind, replaces) = ([], LatticeMergeMode.LwwRegister, default);
         if (held.Timestamp == default || held.IsTombstone)
             return null;
         if (_endedSinceCopy?.TryGetValue(key, out var ended) != true || ended.Row != held.Timestamp || copy.Timestamp < ended.Copy.Stamp)
         {
-            if (isWhole && copiedAt > held.Timestamp && IsStillACopy(held))
+            // Unless the two joined are the copy all the same: a row that is made anew holds up what is written beside it.
+            if (isWhole && copiedAt > held.Timestamp && IsStillACopy(held)
+                && TryJoinMigratedCrdtRow(key, held, copy, told: null, knowsDeletes: false, out var joined, out _) && !joined.Value.AsSpan().SequenceEqual(copy.Value))
                 return copy;
             // It is not known what the row holds. A batch that is open there and over here may be in it.
-            isOutdated = isOutdated && (notes.OpenChanges is null || !IsAnyOverHere(key, named, withEnds));
+            isOutdated = isOutdated && (!notes.SaysWhatIsOpen(key) || !IsAnyOverHere(key, named, withEnds));
             return null;
         }
 
         kept = Array.FindAll(ended.Changes, change => (named is null ? keepsAll || !(change.PreparedAt < removed) : named.Contains(change.Batch)) || change.PreparedAt >= copiedAt);
         var remaining = kept;
-        if (!isOutdated && !(copy.IsTombstone && kept.Length > 0) && !ended.Changes.Any(change => change.PreparedAt < removed && !remaining.Contains(change)))
+        // A delete that this leaf has not heard of removed the older copy too, as a batch's does whose end came without it from a silo of v10.6.0.
+        var isBaseRemoved = ended.Copy.Stamp != default && ended.Copy.Stamp < removed && !copy.IsTombstone;
+        if (!isOutdated && !isBaseRemoved && !(copy.IsTombstone && kept.Length > 0) && !ended.Changes.Any(change => change.PreparedAt < removed && !remaining.Contains(change)))
             return null;
 
         var value = copy.IsTombstone ? null : copy.Value;

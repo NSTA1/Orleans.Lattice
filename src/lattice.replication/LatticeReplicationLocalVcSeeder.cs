@@ -90,7 +90,7 @@ internal sealed class LatticeReplicationLocalVcSeeder(
                 foreach (var entry in page.Entries)
                 {
                     entriesScanned++;
-                    if (entry.VectorClock is { } vc)
+                    if (RowNotes.Without(entry.VectorClock) is { } vc)
                     {
                         frontier.MergeFrom(vc);
                     }

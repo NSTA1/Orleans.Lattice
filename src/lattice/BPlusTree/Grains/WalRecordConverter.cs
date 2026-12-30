@@ -112,7 +112,7 @@ internal static class WalRecordConverter
             IsTombstone = entry.IsTombstone,
             ExpiresAtTicks = entry.ExpiresAtTicks,
             OriginClusterId = entry.OriginClusterId,
-            VectorClock = entry.VectorClock,
+            VectorClock = RowNotes.Without(entry.VectorClock),
             TransactionId = entry.TransactionId,
             AtomicBatchSize = entry.AtomicBatchSize,
             AtomicBatchIndex = entry.AtomicBatchIndex,

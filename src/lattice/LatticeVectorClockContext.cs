@@ -1,4 +1,5 @@
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
 using Orleans.Runtime;
 
@@ -63,9 +64,12 @@ public static class LatticeVectorClockContext
     /// </summary>
     public static VersionVector? Current
     {
-        get => RequestContext.Get(LatticeEventConstants.VectorClockRequestContextKey) as VersionVector;
+        get => RowNotes.Without(AsSent);
         set => SetOwned(value?.Clone());
     }
+
+    /// <summary>The frontier with what a leaf has written into it for a copy (<see cref="RowNotes"/>).</summary>
+    internal static VersionVector? AsSent => RequestContext.Get(LatticeEventConstants.VectorClockRequestContextKey) as VersionVector;
 
     /// <summary>
     /// Stores an already platform-owned frontier without a further copy. Used by
@@ -98,7 +102,7 @@ public static class LatticeVectorClockContext
     /// </param>
     public static IDisposable With(VersionVector? vectorClock)
     {
-        var previous = Current;
+        var previous = AsSent;
         Current = vectorClock;
         return new Scope(previous);
     }

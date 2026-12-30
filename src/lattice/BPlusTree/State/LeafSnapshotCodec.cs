@@ -3,6 +3,7 @@ using System.Buffers.Binary;
 using System.IO.Hashing;
 using System.Runtime.CompilerServices;
 using System.Text;
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.BPlusTree.State;
@@ -1046,7 +1047,7 @@ internal static class LeafSnapshotCodec
                 IsTombstone = (flags & RowFlagTombstone) != 0,
                 ExpiresAtTicks = expiresAtTicks,
                 OriginClusterId = originClusterId,
-                VectorClock = vectorClock,
+                VectorClock = RowNotes.Without(vectorClock),
                 IsMigrated = (flags & RowFlagMigrated) != 0,
             },
             mergeMode);

@@ -110,7 +110,8 @@ internal readonly record struct LwwEntry
     }
 
     /// <summary>
-    /// Rehydrates the flattened fields back into an <see cref="Orleans.Lattice.Primitives.LwwValue{T}"/>.
+    /// Rehydrates the flattened fields back into an <see cref="Orleans.Lattice.Primitives.LwwValue{T}"/>, without what the leaf said in its vector clock
+    /// for a silo of v10.6.0 (<see cref="Orleans.Lattice.BPlusTree.Grains.RowNotes"/>).
     /// </summary>
     public LwwValue<byte[]> ToLwwValue() => new()
     {
@@ -119,7 +120,7 @@ internal readonly record struct LwwEntry
         IsTombstone = IsTombstone,
         ExpiresAtTicks = ExpiresAtTicks,
         OriginClusterId = OriginClusterId,
-        VectorClock = VectorClock,
+        VectorClock = Grains.RowNotes.Without(VectorClock),
     };
 }
 

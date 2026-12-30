@@ -155,6 +155,9 @@ public partial class BPlusLeafGrainTests
         /// <summary>What a sender of an older build does not say beside a copied row.</summary>
         internal string[] NotesLeftOut { get; init; } = [];
 
+        /// <summary>The same for a sweep that is under way.</summary>
+        internal string[] LeftOutOfSweep { get; set; } = [];
+
         /// <summary>For a coordinator that works on this shard and on the one it is copied to.</summary>
         internal IGrainFactory ForCoordinator()
         {
@@ -167,7 +170,7 @@ public partial class BPlusLeafGrainTests
         internal IShardRootGrain FromOutside() => StoryReference.To<IShardRootGrain>(GrainId.Create("shard", "copy/0"), (method, args) =>
         {
             var copier = Serialization.GetRequiredService<DeepCopier>();
-            foreach (var note in NotesLeftOut)
+            foreach (var note in NotesLeftOut.Concat(LeftOutOfSweep))
                 RequestContext.Remove(note);
             return method.Invoke(Root, BindingFlags.DoNotWrapExceptions, null, [.. args.Select(arg => arg is null or string or ValueType ? arg : copier.Copy(arg))], null);
         });

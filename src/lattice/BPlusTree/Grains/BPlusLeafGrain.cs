@@ -1253,7 +1253,7 @@ internal sealed partial class BPlusLeafGrain(
 
         EnsureInternalOrigin(LatticeOperation.Read);
         if (Cache.TryGetRow(key, out var lww))
-            return new LwwEntry(key, lww, Cache.GetMergeMode(key)) { DeletedUpTo = DeletedUpTo(key, lww), OpenChanges = OpenChangesToName(key) };
+            return SayingItself(new LwwEntry(key, lww, Cache.GetMergeMode(key)) { DeletedUpTo = DeletedUpTo(key, lww), OpenChanges = OpenChangesToName(key) });
 
         // A write's shadow forward and resize mirror read their row back through here and
         // skip a missing one, so a moved row must be found, not reported absent.
@@ -4681,6 +4681,9 @@ internal sealed partial class BPlusLeafGrain(
             }
         }
 
+        var open = OpenChangesToName(changed.Keys);
+        LetRowsSay(changed, notes, unknownUpTo, open);
+
         return new StateDelta
         {
             Entries = changed,
@@ -4692,7 +4695,7 @@ internal sealed partial class BPlusLeafGrain(
             DeletesUnknownUpTo = unknownUpTo,
             Kinds = notes.Kinds,
             TreeKind = notes.TreeKind,
-            OpenChanges = OpenChangesToName(changed.Keys),
+            OpenChanges = open,
         };
     }
 
@@ -4709,6 +4712,7 @@ internal sealed partial class BPlusLeafGrain(
         var dividesOn = notes.DividesOn;
         if (notes.DeletesUnknownUpTo is null)
             notes = seedNotes;
+        entries = RowNotes.TakeFrom(entries, default, out _, out _);
         using var routingMutation = EnterLeafRoutingMutation();
         await AwaitReplayBarrierAsync();
 
@@ -5416,17 +5420,17 @@ internal sealed partial class BPlusLeafGrain(
                     if (visibility == PendingReadOutcome.Hidden) continue;
                     if (visibility == PendingReadOutcome.SurfacePrepared)
                     {
-                        result.Add(ToCopiedEntry(key, pending.txid, pending.value));
+                        result.Add(SayingItself(ToCopiedEntry(key, pending.txid, pending.value)));
                         continue;
                     }
                     // InFlight, Aborted, or already-terminal orphan - fall through to Entries
                     // (pre-saga visibility). See GetWithPendingAsync.
                 }
                 if (lww.IsTombstone || lww.IsExpired(nowTicks)) continue;
-                result.Add(new LwwEntry(key, InItsPlace(key, lww), Cache.GetMergeModeWithoutHydrating(key))
+                result.Add(SayingItself(new LwwEntry(key, InItsPlace(key, lww), Cache.GetMergeModeWithoutHydrating(key))
                 {
                     DeletedUpTo = DeletedUpTo(key, lww), OpenChanges = OpenChangesToName(key),
-                });
+                }));
             }
         }
         foreach (var (key, pending) in pendingKeys)
@@ -5434,7 +5438,7 @@ internal sealed partial class BPlusLeafGrain(
             if (Cache.ContainsKey(key)) continue;
             var status = ResolveReadOutcome(outcomes, pending.txid, pendingKeys.Count);
             if (AtomicVisibilityGate.ResolveKey(status, IsRecentlyTerminal(pending.txid), pending.value.IsTombstone || pending.value.IsExpired(nowTicks)) != PendingReadOutcome.SurfacePrepared) continue;
-            result.Add(ToCopiedEntry(key, pending.txid, pending.value));
+            result.Add(SayingItself(ToCopiedEntry(key, pending.txid, pending.value)));
         }
         return result;
     }
@@ -5636,10 +5640,13 @@ internal sealed partial class BPlusLeafGrain(
         // the WAL because they are not committed.
         //
         // A leaf that has opened since does not know by itself which batches have ended here.
+        entries = RowNotes.TakeFrom(entries, OldestBatchStillOpen(), out var saidInRows, out var oldInRows);
+        if (notes.DeletesUnknownUpTo is null && MayNameInRows && (isCrossShardMigration || LatticeCrdtJoinMergeContext.Current))
+            notes = NotesInRows(entries, saidInRows);
         if (notes.OpenChanges is not { Count: 0 } && (isCrossShardMigration || LatticeCrdtJoinMergeContext.Current))
             await EnsureTerminalWitnessHydratedAsync();
 
-        var withEnds = notes.OpenChanges is null && (isCrossShardMigration || LatticeCrdtJoinMergeContext.Current) ? KeysWithEnds(entries) : null;
+        var withEnds = (notes.OpenChanges is null || notes.Silent is { Count: > 0 }) && (isCrossShardMigration || LatticeCrdtJoinMergeContext.Current) ? KeysWithEnds(entries) : null;
         var writer = ResolveCommitLogWriter();
         var treeId = state.State.TreeId ?? string.Empty;
         var shardIndex = state.State.ShardIndex ?? 0;
@@ -5754,8 +5761,10 @@ internal sealed partial class BPlusLeafGrain(
             var buildsOnDelete = joinedAs is null || (under.IsTombstone && incoming.Timestamp < under.Timestamp)
                 ? null
                 : DeleteUnder(key, under, incoming.Timestamp, notes.DeleteUnder(key), isPlain: isTold && told is null && !IsCrdtRow(key));
+            // A sweep of v10.6.0 passes a decided batch's change on as a plain value, which has replaced all that is older. The copy has the stamp of that change, and knows better.
+            var isThatChange = told is not null && incoming.Timestamp == under.Timestamp && ownDelete == under.Timestamp && !IsCrdtRow(key);
             // The other shard still holds what this one has deleted since.
-            if (joinedAs is not null && !under.IsTombstone
+            if (joinedAs is not null && !under.IsTombstone && !isThatChange
                 && (isTold ? !StandsOn(incoming.Timestamp, notes.DeleteUnder(key), buildsOnDelete) : IsBelowDeleteUnder(key, incoming.Timestamp)))
                 continue;
             // Or all of this one's row was deleted where the copy comes from. Not a plain value that was
@@ -6021,7 +6030,7 @@ internal sealed partial class BPlusLeafGrain(
                     if (meets && Cache.TryPeekRow(key, out var now, out _))
                         NoteCopyBesideOpenChanges(key, now.Timestamp, entries[key], isTheCopy, lacking?.GetValueOrDefault(key) ?? [], notes);
                     if (joinCrdt)
-                        MarkOpenWhereItComesFrom(key, notes);
+                        MarkOpenWhereItComesFrom(key, notes, oldInRows);
                     NoteRowBelowOpenDelete(key, below);
                     appliedAny = true;
                     if (value.IsTombstone || !joinCrdt || !Cache.TryPeekRow(key, out row, out _) || row.IsTombstone)
