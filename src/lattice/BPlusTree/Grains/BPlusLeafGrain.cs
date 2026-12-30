@@ -5679,7 +5679,7 @@ internal sealed partial class BPlusLeafGrain(
         // that lists the keys, like the range delete it comes from (issue #7055).
         // Row by row all the same if batches are open or have just ended: then a key can keep a change.
         var isRangeDelete = !isCrossShardMigration && transactionId == Guid.Empty && AreOneRangeDelete(entries)
-            && !(joinCrdt && (HoldsPrepares || _endedSinceCopy is { Count: > 0 } || notes.OpenChanges is { Count: > 0 }));
+            && !(joinCrdt && MayMeetChanges(notes));
         if (writer is not null && entries.Count > 0)
         {
             // Threshold-gated pooling, mirroring CommitSetManyAsync; see
@@ -5750,12 +5750,17 @@ internal sealed partial class BPlusLeafGrain(
             // written here after the move: it is the newer one, whatever its stamp says.
             var isOutdated = isTold && !under.IsTombstone && (under.IsMigrated || IsCrdtRow(key)) && !StandsOn(under.Timestamp, ownDelete, buildsOnDelete);
             var settled = joinCrdt ? SettledWhereItComesFrom(key, incoming, notes) : null;
-            if (joinCrdt && HasNothingToAdd(key, under, incoming, notes))
+            var stays = joinCrdt && HasNothingToAdd(key, under, incoming, notes);
+            // As a copied delete that is older than what was written here.
+            stays |= settled is not null && incoming.IsTombstone && !under.IsTombstone && under.Timestamp != default
+                && (under.Timestamp > incoming.Timestamp || (isCrossShardMigration && !under.IsMigrated && !IsKeyMovedAway(key)))
+                && !IsCopyWithEndedChanges(key, under);
+            if (stays && (settled is null || !Cache.TryGetRow(key, out under)))
                 continue;
             EndedChange[] kept = [];
             var kindOfAnew = LatticeMergeMode.LwwRegister;
             HybridLogicalClock replaces = default;
-            var anew = joinCrdt ? MadeAnewFrom(key, under, incoming, notes, ref isOutdated, out kept, out kindOfAnew, out replaces) : null;
+            var anew = joinCrdt && !stays ? MadeAnewFrom(key, under, incoming, notes, ref isOutdated, out kept, out kindOfAnew, out replaces) : null;
             if (kept.Length > 0)
                 (lacking ??= new(StringComparer.Ordinal))[key] = kept;
             if (anew is { IsTombstone: false } && incoming.IsTombstone)
@@ -5766,7 +5771,15 @@ internal sealed partial class BPlusLeafGrain(
 
             if (isCrossShardMigration && joinedAs is not null && !isTold && under.Timestamp == default)
                 NoteWhatWasPassedOver(key, incoming.Timestamp);
-            if (anew is { } made)
+            if (stays)
+            {
+                // Logged once more, above the copy: the record says which batches are over, and an opening reads their ends after it.
+                toStore = under with { Timestamp = TreeShardConsolidationGrain.JustAbove(under.Timestamp > incoming.Timestamp ? under.Timestamp : incoming.Timestamp) };
+                joinedAs = Cache.GetMergeMode(key) ?? ResolveMergeMode();
+                buildsOnDelete = ownDelete;
+                (joinedModes ??= new(StringComparer.Ordinal))[key] = joinedAs.Value;
+            }
+            else if (anew is { } made)
             {
                 toStore = isCrossShardMigration ? made with { IsMigrated = true } : made;
                 joinedAs = toStore.IsTombstone ? null : kindOfAnew;
@@ -5863,7 +5876,7 @@ internal sealed partial class BPlusLeafGrain(
                     IsMigrated = toStore.IsMigrated,
                     JoinedAs = joinedAs,
                     BuildsOnDelete = buildsOnDelete,
-                    KnowsDeletes = isTold || anew is not null,
+                    KnowsDeletes = isTold || anew is not null || stays,
                     // A batch's change is in the counter that a copied delete removes, or another cluster's delete or plain write. An opening
                     // reads the batch's end after it. So it is with a copied plain value that names its own stamp: it replaced the counter.
                     // It does so whatever is here, for this leaf can hold that value already, or not have read the changes yet.
@@ -5981,10 +5994,11 @@ internal sealed partial class BPlusLeafGrain(
                         NoteCopyUnder(key, sent);
                     var wasKnown = IsCrdtRow(key);
                     var below = NoteThatOutlives(key, sent);
-                    var isTheCopy = joinCrdt && ((Cache.TryPeekRow(key, out var before, out _) ? IsCopyWithEndedChanges(key, before) : before.Timestamp == default)
+                    var meets = joinCrdt && MayMeetChanges(notes);
+                    var isTheCopy = meets && ((Cache.TryPeekRow(key, out var before, out _) ? IsCopyWithEndedChanges(key, before) : before.Timestamp == default)
                         || value.Value.AsSpan().SequenceEqual(entries[key].Value));
                     StoreAdmittedEntry(key, value, ref stranded, isMerge: true);
-                    if (joinCrdt && Cache.TryPeekRow(key, out var now, out _))
+                    if (meets && Cache.TryPeekRow(key, out var now, out _))
                         NoteCopyBesideOpenChanges(key, now.Timestamp, sent, isTheCopy, lacking?.GetValueOrDefault(key) ?? [], notes);
                     NoteRowBelowOpenDelete(key, below);
                     appliedAny = true;
