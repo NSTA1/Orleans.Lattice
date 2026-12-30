@@ -92,7 +92,7 @@ public partial class BPlusLeafGrainTests
 
     private static DeletedBatchLeaf LeafWith(string part) => part switch
     {
-        "the tree is replicated" => new(LatticeMergeMode.GCounter, false, 1, 0) { ReplicatedIn = "east" },
+        "the tree is replicated" => new(LatticeMergeMode.GCounter, false, 1, 0) { ClusterId = "east" },
         "the tree declares its kind" => new(LatticeMergeMode.GCounter, false, 1, 0),
         _ => new(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true },
     };

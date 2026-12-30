@@ -212,6 +212,24 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(madeAfterTheDelete > 0 ? had + 5 : had));
     }
 
+    /// <summary>The true stamp of a copied delete is not that of a later delete made here.</summary>
+    [Test]
+    public async Task CrdtApply_goes_by_a_later_delete_and_not_by_the_true_stamp_of_the_copied_one()
+    {
+        var (it, deletedAt) = await LeafOfANewShardAsync(undeclared: false, aheadBy: 0);
+        var batch = Guid.NewGuid();
+        await PassOnChangeOfPeerAsync(it, batch, Later(deletedAt, 10), 8);
+        await EndOfPeersBatchAsync(it, batch);
+        await CopyFromOldShardAsync(it, LwwValue<byte[]>.Tombstone(deletedAt), deletedUpTo: null, batch);
+        await it.Leaf.Grain.DeleteAsync(it.Key);
+
+        using (LatticeOriginContext.With("west"))
+        using (LatticeHlcOverrideContext.With(Later(deletedAt, 5)))
+            await it.Leaf.Grain.ApplyCrdtDeltaAsync(it.Key, LatticeMergeMode.GCounter, GCounterDeltaBytes("west", 5));
+
+        Assert.That(await it.ReadAsync(it.Key), Is.Null);
+    }
+
     /// <summary>A snapshot says a true stamp for a delete that is no longer the newest. It counts for nothing.</summary>
     [Test]
     public async Task CrdtApply_goes_by_the_newest_delete_if_a_snapshot_names_an_older_one([Values] bool isNamedForTheNewest)

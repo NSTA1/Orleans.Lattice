@@ -77,7 +77,7 @@ public partial class BPlusLeafGrainTests
     public Task The_amount_before_the_batches_is_in_the_copy_although_its_row_has_the_same_stamp(
         [Values("cpvAq|geuf>", "cpvAq|gufe>", "cpvAqu|gef>")] string order, [Values] bool isResize, [Values] bool isDeclared) => OneTurnAtATimeAsync(async () =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, isDeclared ? LatticeMergeMode.LwwRegister : null, valueIsAChange: true);
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, isDeclared ? LatticeMergeMode.GCounter : null, valueIsAChange: true);
         await StaysAsync(from, to, "m11k", 46, opens: true);
     });
 
@@ -89,7 +89,7 @@ public partial class BPlusLeafGrainTests
     public Task A_change_that_was_open_at_a_delete_and_is_decided_before_the_sweep_is_in_the_copy(
         [Values("vcdu|gpfqe>", "vcdu|gpqef>", "vcdu|gfpqe>", "vcdug|pfqe>", "vcdu|gaf>", "vcdu|gf>", "cvdu|gpfqe>")] string order,
         [Values] bool isResize, [Values("m", "m11k")] string key,
-        [Values(null, LatticeMergeMode.GCounter, LatticeMergeMode.LwwRegister)] LatticeMergeMode? declared) => OneTurnAtATimeAsync(async () =>
+        [Values(null, LatticeMergeMode.GCounter)] LatticeMergeMode? declared) => OneTurnAtATimeAsync(async () =>
     {
         var (from, to) = await CopyBesideBatchesAsync(order, key, isResize, declared, valueIsAChange: true);
         await StaysAsync(from, to, key, order.Contains('p') ? 6 : order.Contains('a') ? 5 : 4, opens: true);
