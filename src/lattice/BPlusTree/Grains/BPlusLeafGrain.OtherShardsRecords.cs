@@ -48,20 +48,51 @@ internal sealed partial class BPlusLeafGrain
 
         if (record.Kind is not (MutationKind.Set or MutationKind.Delete))
             return;
+        // A batch can still be aborted, and has done nothing then.
         if (record.IsPrepared)
             _preparesOfOtherShards?.Remove((record.TransactionId, record.Key));
-        if (_rowsOfOtherShards?.Remove(record.Key) != true)
-            return;
-        if (_copiesReplacedByOthers?.Remove(record.Key, out var copy) == true)
+        else if (record.IsMerge && _copiesReplacedByOthers?.TryGetValue(record.Key, out var copy) == true
+            && Cache.TryPeekRow(record.Key, out var late, out _) && record.Timestamp < late.Timestamp)
         {
-            RemoveEntry(record.Key);
-            StoreEntry(record.Key, copy.Row);
-            if (copy.Mode is { } mode)
-                Cache.SetMergeMode(record.Key, mode);
+            // Another copy, and the late one is newer than that too. The row stays the other shard's.
+            _appliesOtherShardsRecord = true;
+            if (record.Timestamp > copy.Row.Timestamp)
+                _copiesReplacedByOthers[record.Key] = (new() { Value = record.IsTombstone ? null : record.Value, Timestamp = record.Timestamp, IsTombstone = record.Kind == MutationKind.Delete || record.IsTombstone,
+                    ExpiresAtTicks = record.ExpiresAtTicks, OriginClusterId = RowOrigin(record.OriginClusterId), VectorClock = record.VectorClock, IsMigrated = record.IsMigrated }, null);
         }
-        else if (Cache.TryPeekRow(record.Key, out var row, out _) && row.IsTombstone)
+        else
         {
-            RemoveEntry(record.Key);
+            EndWhatIsOtherShards(record.Key);
+        }
+    }
+
+    /// <summary>This shard has written or deleted <paramref name="key"/> itself: what was known only from another shard ends.</summary>
+    private void EndWhatIsOtherShards(string key)
+    {
+        if (_rowsOfOtherShards?.Remove(key) != true)
+            return;
+        if (_copiesReplacedByOthers?.Remove(key, out var copy) == true)
+        {
+            RemoveEntry(key);
+            StoreEntry(key, copy.Row);
+            if (copy.Mode is { } mode)
+                Cache.SetMergeMode(key, mode);
+        }
+        else if (Cache.TryPeekRow(key, out var row, out _) && row.IsTombstone)
+        {
+            RemoveEntry(key);
+        }
+    }
+
+    /// <summary>Call before a batch's commit that is read is applied: the same for what this shard had prepared in it.</summary>
+    private void EndWhatIsOtherShards(Guid batch)
+    {
+        if (_rowsOfOtherShards is not { Count: > 0 } || _pendingTx?.TryGetValue(batch, out var prepared) != true)
+            return;
+        foreach (var key in prepared!.Keys)
+        {
+            if (!IsPrepareOfOtherShards(batch, key))
+                EndWhatIsOtherShards(key);
         }
     }
 
@@ -122,13 +153,8 @@ internal sealed partial class BPlusLeafGrain
     /// the two counts, as anywhere. Copies only: older silos logged every other single delete as shard 0's
     /// (issue #4929), and it can be this shard's.
     /// </summary>
-    private bool IsOverOwnRow(in LatticeMutation record)
-    {
-        if (!record.IsMerge || !Cache.TryPeekRow(record.Key, out var row, out _) || !IsOutOfReach(record, record.Key))
-            return false;
-        var key = record.Key;
-        return !IsStillACopy(row) || _batchesByKey.Of(key)?.Exists(batch => !IsPrepareOfOtherShards(batch, key)) == true;
-    }
+    private bool IsOverOwnRow(in LatticeMutation record) =>
+        record.IsMerge && Cache.TryPeekRow(record.Key, out var row, out _) && !IsStillACopy(row) && IsOutOfReach(record, record.Key);
 
     private bool IsPrepareOfOtherShards(Guid batch, string key) => _preparesOfOtherShards?.Contains((batch, key)) == true;
 }

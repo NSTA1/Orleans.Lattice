@@ -112,6 +112,37 @@ public partial class BPlusLeafGrainTests
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected));
     }
 
+    /// <summary>
+    /// Nothing that this shard has done to the key since the late record stands: a batch was aborted, or it logged another copy that is older. The late
+    /// delete or value had been acknowledged, and is the newest there is.
+    /// </summary>
+    [Test]
+    public async Task A_late_copy_of_another_shard_stays_when_this_shard_has_done_nothing_since(
+        [Values("a batch prepared after it is aborted", "a batch prepared before it is aborted", "another copy", "another, newer copy", "two late ones")] string what,
+        [Values] bool isValue, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, 0, 0);
+        await it.OpenAsync();
+        var copied = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        Task CopyAsync(byte value, HybridLogicalClock at) => it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Create([value], at) }, isCrossShardMigration: true);
+        await CopyAsync(2, copied);
+        var batch = Guid.NewGuid();
+        if (what == "a batch prepared before it is aborted")
+            await it.PrepareAsync(batch, 3);
+        if (what == "two late ones")
+            await LogCopyOfAnotherShardAsync(it, !isValue, minutesAhead: 1);
+        await LogCopyOfAnotherShardAsync(it, isValue, minutesAhead: 2);
+        if (what == "a batch prepared after it is aborted")
+            await it.PrepareAsync(batch, 3);
+        if (what.EndsWith("aborted", StringComparison.Ordinal))
+            await it.AbortAsync(batch);
+        if (what is "another copy" or "another, newer copy")
+            await CopyAsync(4, what == "another copy" ? copied with { Counter = copied.Counter + 1 } : copied with { WallClockTicks = copied.WallClockTicks + TimeSpan.FromMinutes(5).Ticks });
+        await it.PadAsync();
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(what == "another, newer copy" ? 4 : isValue ? 9 : (int?)null));
+    }
+
     /// <summary>What a reader gets for the key once the leaf has read its log in this way.</summary>
     private static async Task<int?> ReadAfterAsync(DeletedBatchLeaf it, string how, string key) =>
         await ReadBytesAfterAsync(it, how, key) is { } value ? it.Decode(value) : null;

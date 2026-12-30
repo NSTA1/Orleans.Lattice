@@ -6,6 +6,8 @@ internal sealed partial class BPlusLeafGrain
     {
         NoteReplayBarrierProgress();
         NoteEndRead(mutation);
+        if (mutation.Kind == MutationKind.TxCommit)
+            EndWhatIsOtherShards(mutation.TransactionId);
         CancelChangesReplacedAfterEnd(mutation);
         if (mutation.Kind == MutationKind.TxCommit)
             return new ValueTask(ApplyReplayTxCommitAsync(mutation.TransactionId, mutation.Timestamp));

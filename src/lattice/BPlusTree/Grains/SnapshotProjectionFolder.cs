@@ -500,6 +500,7 @@ internal sealed class SnapshotProjectionFolder(
                 ApplyDeleteRange(mutation);
                 break;
             case MutationKind.TxCommit:
+                EndWhatIsOtherShards(mutation.TransactionId);
                 CancelChangesReplacedAfterEnd(mutation);
                 ApplyTxCommit(mutation.TransactionId);
                 break;
@@ -756,8 +757,35 @@ internal sealed class SnapshotProjectionFolder(
             return;
         }
 
+        // A batch can still be aborted, and has done nothing then.
         if (record.IsPrepared)
+        {
             _preparesOfOtherShards.Remove((batch, key));
+            return;
+        }
+
+        // Another copy, and the late one is newer than that too. The row stays the other shard's.
+        if (record.IsMerge && _copiesReplacedByOthers.TryGetValue(key, out var held) && _entries.TryGetValue(key, out var late) && record.Timestamp < late.Timestamp)
+        {
+            if (record.Timestamp > held.Row.Timestamp)
+                _copiesReplacedByOthers[key] = (BuildLww(record, isTombstone: record.Kind == MutationKind.Delete || record.IsTombstone), null);
+            return;
+        }
+
+        EndWhatIsOtherShards(key);
+    }
+
+    private void EndWhatIsOtherShards(Guid batch)
+    {
+        foreach (var key in _pendingTx.GetValueOrDefault(batch)?.Keys ?? Enumerable.Empty<string>())
+        {
+            if (!_preparesOfOtherShards.Contains((batch, key)))
+                EndWhatIsOtherShards(key);
+        }
+    }
+
+    private void EndWhatIsOtherShards(string key)
+    {
         if (!_rowsOfOtherShards.Remove(key))
             return;
         if (_copiesReplacedByOthers.Remove(key, out var copy))
@@ -798,14 +826,9 @@ internal sealed class SnapshotProjectionFolder(
     /// As on the live leaf (issue #7067): a copy that another shard logged says nothing about what this one has written or deleted.
     /// No copy is logged as a change, so the leaf need not ask for that.
     /// </summary>
-    private bool IsOverOwnRow(in LatticeMutation record)
-    {
-        if (!record.IsMerge || !_entries.TryGetValue(record.Key, out var row) || !IsOutOfReach(record, record.Key))
-            return false;
-        var key = record.Key;
-        return !(row.IsMigrated || row.Timestamp == default || _copiedRows.Contains(key))
-            || _batchesByKey.Of(key)?.Exists(batch => !_preparesOfOtherShards.Contains((batch, key))) == true;
-    }
+    private bool IsOverOwnRow(in LatticeMutation record) =>
+        record.IsMerge && _entries.TryGetValue(record.Key, out var row) && !(row.IsMigrated || row.Timestamp == default || _copiedRows.Contains(record.Key))
+        && IsOutOfReach(record, record.Key);
 
     private void ApplyDeleteRange(in LatticeMutation mutation)
     {
@@ -955,6 +978,7 @@ internal sealed class SnapshotProjectionFolder(
 
     private void ApplyTxCommit(Guid txId)
     {
+        EndWhatIsOtherShards(txId);
         _terminalApplied.Add(txId);
         _pendingTxDeltas.Remove(txId, out var deltaBucket);
         if (!_pendingTx.Remove(txId, out var bucket))
