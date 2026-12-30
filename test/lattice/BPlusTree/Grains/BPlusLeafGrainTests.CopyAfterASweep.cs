@@ -70,7 +70,7 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
-    /// Two batches add 2 and 32, and a third adds 4. The copy settles the first two before the row comes, and its own row gets the very stamp that the row has at
+    /// Two batches add 2 and 4, and one of the other cluster 32. The copy settles the first two before the row comes, and its own row gets the very stamp that the row has at
     /// the source. It is not the same row: the 8 that was there before is only in the one that is sent.
     /// </summary>
     [Test]
@@ -95,6 +95,39 @@ public partial class BPlusLeafGrainTests
         await StaysAsync(from, to, key, order.Contains('p') ? 6 : order.Contains('a') ? 5 : 4, opens: true);
     });
 
+    /// <summary>
+    /// The copied rows do not say which batches are open, as those of a silo of v10.6.0 during a rolling upgrade. A batch's change ends, then the key is deleted.
+    /// </summary>
+    [Test]
+    public Task A_key_that_is_deleted_after_its_copy_stays_deleted_also_if_the_copy_names_no_batches(
+        [Values("cp|gqe>d", "cp|gqed>", "pc|gqe>d", "cp|qeg>d", "cpqe|dg>", "c|gpqed>", "pcqed|g>", "c|g>pqed", "cp|gqeD>")] string order,
+        [Values] bool isResize, [Values] bool saysNothing, [Values(null, LatticeMergeMode.GCounter)] LatticeMergeMode? declared) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, declared, leftOut: saysNothing
+            ? [LatticeEventConstants.CopyOpenChangesRequestContextKey, LatticeEventConstants.CopyDeletesRequestContextKey,
+                LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey, LatticeEventConstants.CopyKindsRequestContextKey, LatticeEventConstants.CopyTreeKindRequestContextKey] : [LatticeEventConstants.CopyOpenChangesRequestContextKey]);
+        await StaysAsync(from, to, "m11k", null, opens: true);
+    });
+
+    /// <summary>
+    /// A passed-on delete names a batch that is open, before the sweep has told this shard of it. The batch is aborted. Then this shard forgets the name, whether it is told
+    /// (x) or not (X; ! is a crash): what is deleted here later names no batch that is over, nor one that has committed and that nobody remembers (Y).
+    /// </summary>
+    [Test]
+    public Task A_batch_that_a_passed_on_delete_has_named_is_forgotten_once_it_is_aborted(
+        [Values("pcd", "pcdx", "pcdX", "pcdX!", "pcdx|g>", "pcdX|g>", "pc>dX", "pcdY", "pcdY!")] string order, [Values] bool isResize, [Values] bool isReadFirst) => OneTurnAtATimeAsync(async () =>
+    {
+        var (_, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false);
+        if (isReadFirst && !order.Contains('Y'))
+            Assert.That(await AmountAsync(to, "m11k"), Is.Null);
+        await to.Root.ApplyCrdtDeltaAsync("m11k", LatticeMergeMode.GCounter, GCounterDeltaBytes("r5", 5));
+        await to.Root.DeleteAsync("m11k");
+        var delete = to.Wal.SelectMany(static wal => wal.Records).Last(static record => record is { Kind: MutationKind.Delete, IsPrepared: false });
+        Assert.That(delete.DeleteScope?.OpenBatches?.Length ?? 0, Is.EqualTo(order == "pcd" ? 1 : 0), "how many batches the delete names as open");
+        Crash(to);
+        Assert.That(await AmountAsync(to, "m11k"), Is.Null);
+    });
+
     private static async Task StaysAsync(StoryShard from, StoryShard to, string key, long? expected, bool opens)
     {
         Assert.That((await AmountAsync(from, key), await AmountAsync(to, key)), Is.EqualTo((expected, expected)), "at once: the source and the copy");
@@ -117,11 +150,11 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>Two shard roots. What happens on the source once it passes on is passed on by the real code, and so are the sweep and the page of rows.</summary>
     private static async Task<(StoryShard From, StoryShard To)> CopyBesideBatchesAsync(
-        string order, string key, bool isResize, LatticeMergeMode? declared = null, bool valueIsAChange = false, bool opensBeforeDelete = false)
+        string order, string key, bool isResize, LatticeMergeMode? declared = null, bool valueIsAChange = false, bool opensBeforeDelete = false, bool stops = false, string[]? leftOut = null, bool tellsAll = true)
     {
         const int slotCount = 64;
         int[] slots = [.. Enumerable.Range(0, slotCount)];
-        var (from, to) = (new StoryShard(maxLeafKeys: 64, declared), new StoryShard(maxLeafKeys: 64, declared));
+        var (from, to) = (new StoryShard(maxLeafKeys: 64, declared), new StoryShard(maxLeafKeys: 64, declared) { NotesLeftOut = leftOut ?? [] });
         from.CopiesTo(to);
         await to.OpenRootAsync();
         await from.OpenRootAsync();
@@ -129,7 +162,8 @@ public partial class BPlusLeafGrainTests
         await AddAsync("r8", 8);
         var (passesOn, page) = (false, (Func<Task>?)null);
         var batches = new Dictionary<char, StoryBatch>();
-        foreach (var step in isResize ? order : order + "g>")
+        List<StoryBatch> toldOnlyHere = [];
+        foreach (var step in isResize || !tellsAll ? order : order + "g>")
         {
             if (step is 'c' or '|' && !passesOn)
             {
@@ -146,15 +180,37 @@ public partial class BPlusLeafGrainTests
                     await PrepareAsync("uf", 4, valueIsAChange);
                     break;
                 case 'A':
-                    await PrepareAsync("xy", 32, isChange: true);
-                    await from.DecideAsync(batches['x'], committed: true);
-                    await EndAsync(batches['y']);
+                    using (LatticeOriginContext.With("west"))
+                    {
+                        var leaf = from.LeafOf((await from.Root.GetLeafIdForKeyAsync(key))!.Value);
+                        using (LatticeHlcOverrideContext.With(HybridLogicalClock.Tick(await leaf.Grain.GetClockAsync())))
+                            await PrepareAsync("xy", 32, isChange: true);
+                        await from.DecideAsync(batches['x'], committed: true);
+                        await EndAsync(batches['y']);
+                    }
+
+                    break;
+                case 'r':
+                    await PrepareAsync("uf", 4, isChange: false, isDelete: true);
+                    break;
+                case 'V':
+                    await PrepareAsync("UF", 4, isChange: false);
+                    await from.DecideAsync(batches['U'], committed: true);
+                    await EndAsync(batches['F']);
                     break;
                 case 'q' or 'u':
                     await from.DecideAsync(batches[step], committed: true);
                     break;
                 case 'e' or 'f':
                     await EndAsync(batches[step]);
+                    break;
+                case 'x' or 'X' or 'Y':
+                    await from.DecideAsync(batches['q'], committed: step == 'Y');
+                    await from.EndAsync(batches['q'], logs: false);
+                    if (step == 'Y')
+                        await from.Registry.ForgetAsync(batches['q'].Id);
+                    if (step == 'x' && !isResize)
+                        await to.EndAsync(batches['q'], logs: false);
                     break;
                 case 'a':
                     await AddAsync("r1", 1);
@@ -171,6 +227,9 @@ public partial class BPlusLeafGrainTests
                 case '|':
                     await PreparedBucketSweep.RunAsync(coordinator, MaterialiserTreeId, (await from.Root.GetLeftmostLeafIdAsync())!.Value, target, slots, slotCount, new(), carryOriginalStamps: true);
                     break;
+                case '!':
+                    Crash(from, to);
+                    break;
                 case 'g':
                     page = await ReadAsync();
                     break;
@@ -181,17 +240,25 @@ public partial class BPlusLeafGrainTests
             }
         }
 
+        foreach (var batch in toldOnlyHere)
+            await from.EndAsync(batch, logs: true, to);
         return (from, to);
 
         Task AddAsync(string replica, int amount) => from.Root.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes(replica, amount));
 
-        async Task PrepareAsync(string steps, int amount, bool isChange)
+        async Task PrepareAsync(string steps, int amount, bool isChange, bool isDelete = false)
         {
             var held = isChange && await from.Root.GetAsync(key) is { } value ? (GCounter)CrdtShape.ForGCounter().DeserializeState(value) : new GCounter();
             held.Increment($"r{amount}", amount);
             var batch = new StoryBatch(amount) { Values = { [key] = CrdtShape.ForGCounter().SerializeState(held) } };
             if (isChange)
                 batch.Changes[key] = (GCounterDeltaBytes($"r{amount}", amount), LatticeMergeMode.GCounter);
+            if (isDelete)
+            {
+                batch.Values[key] = [];
+                batch.Deletes.Add(key);
+            }
+
             Assert.That(await from.PrepareAsync(batch), Is.True);
             foreach (var step in steps)
                 batches[step] = batch;
@@ -200,9 +267,10 @@ public partial class BPlusLeafGrainTests
         // A resize passes the end on itself. After a move the coordinator tells the new shard as well.
         async Task EndAsync(StoryBatch batch)
         {
-            await from.EndAsync(batch, logs: true);
-            if (passesOn && !isResize)
-                await to.EndAsync(batch, logs: true);
+            var moves = passesOn && !isResize;
+            if (moves && stops)
+                toldOnlyHere.Add(batch);
+            await from.EndAsync(batch, logs: !(moves && stops), moves && !stops ? to : null);
         }
 
         async Task<Func<Task>> ReadAsync()

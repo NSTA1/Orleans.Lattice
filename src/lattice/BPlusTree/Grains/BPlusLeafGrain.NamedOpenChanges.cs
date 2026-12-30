@@ -204,6 +204,8 @@ internal sealed partial class BPlusLeafGrain
     private bool HasNothingToAdd(string key, in LwwValue<byte[]> held, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes, HashSet<string>? withEnds)
     {
         var named = NamedOpen(key, notes);
+        if (copy.IsTombstone && named is null)
+            return false;
         // A delete cannot be joined with a row that may hold what it does not know of, so that row stays as it is.
         if (_endedSinceCopy?.TryGetValue(key, out var known) != true || known.Row != held.Timestamp)
             return copy.IsTombstone && !held.IsTombstone && held.Timestamp != default && IsAnyOverHere(key, named, withEnds);
@@ -215,7 +217,8 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// Makes the row of <paramref name="key"/> anew from <paramref name="copy"/>, if the one that is here is that of an older copy with changes that ended
     /// here since, and some of them were removed where the copy comes from. Kept are those of the batches the copy names, which it lacks, and those it cannot
-    /// know yet. A copy that names nothing keeps them all: an old amount too many, not a confirmed one lost. <paramref name="isOutdated"/> says that the
+    /// know yet. A copy that names nothing keeps them all: an old amount too many, not a confirmed one lost. A delete that names nothing removes all that is
+    /// older, as in v10.6.0: nearly always the batch had ended before it, and the key must not come back. <paramref name="isOutdated"/> says that the
     /// row is older than what the copy stands on, and is cleared if the two are to be joined. <paramref name="replaces"/> is above the row that is here and below
     /// the new one: the log names it like a delete, so that an opening drops the old row too.
     /// </summary>
@@ -223,7 +226,7 @@ internal sealed partial class BPlusLeafGrain
         string key, in LwwValue<byte[]> held, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes, HashSet<string>? withEnds, ref bool isOutdated, out EndedChange[] kept, out LatticeMergeMode kind,
         out HybridLogicalClock replaces)
     {
-        var (named, copiedAt, removed) = (NamedOpen(key, notes), copy.Timestamp, RemovedUpTo(key, copy, notes));
+        var (named, copiedAt, isDelete, removed) = (NamedOpen(key, notes), copy.Timestamp, copy.IsTombstone, RemovedUpTo(key, copy, notes));
         (kept, kind, replaces) = ([], LatticeMergeMode.LwwRegister, default);
         if (held.Timestamp == default || held.IsTombstone)
             return null;
@@ -234,7 +237,7 @@ internal sealed partial class BPlusLeafGrain
             return null;
         }
 
-        kept = Array.FindAll(ended.Changes, change => named is null || named.Contains(change.Batch) || change.PreparedAt >= copiedAt);
+        kept = Array.FindAll(ended.Changes, change => (named is null ? !isDelete : named.Contains(change.Batch)) || change.PreparedAt >= copiedAt);
         var remaining = kept;
         if (!isOutdated && !(copy.IsTombstone && kept.Length > 0) && !ended.Changes.Any(change => change.PreparedAt < removed && !remaining.Contains(change)))
             return null;

@@ -41,6 +41,9 @@ internal sealed partial class BPlusLeafGrain
         {
             if (!statuses.TryGetValue(batch, out var status))
                 statuses[batch] = status = await StatusBeforeDeleteAsync(batch, key);
+            // As for a read: such a batch brings nothing, and its end need not come here.
+            if (status == TxStatus.Aborted)
+                ClearSagaShadow(batch);
             if (status != TxStatus.Committed)
                 continue;
             confirmed ??= new(StringComparer.Ordinal);

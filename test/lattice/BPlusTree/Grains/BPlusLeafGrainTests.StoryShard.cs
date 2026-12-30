@@ -152,6 +152,9 @@ public partial class BPlusLeafGrainTests
             other.Registry = Registry;
         }
 
+        /// <summary>What a sender of an older build does not say beside a copied row.</summary>
+        internal string[] NotesLeftOut { get; init; } = [];
+
         /// <summary>For a coordinator that works on this shard and on the one it is copied to.</summary>
         internal IGrainFactory ForCoordinator()
         {
@@ -164,6 +167,8 @@ public partial class BPlusLeafGrainTests
         internal IShardRootGrain FromOutside() => StoryReference.To<IShardRootGrain>(GrainId.Create("shard", "copy/0"), (method, args) =>
         {
             var copier = Serialization.GetRequiredService<DeepCopier>();
+            foreach (var note in NotesLeftOut)
+                RequestContext.Remove(note);
             return method.Invoke(Root, BindingFlags.DoNotWrapExceptions, null, [.. args.Select(arg => arg is null or string or ValueType ? arg : copier.Copy(arg))], null);
         });
 
@@ -443,17 +448,35 @@ public partial class BPlusLeafGrainTests
             return committed ? Registry.MarkCommittedAsync(batch.Id) : Registry.MarkAbortedAsync(batch.Id);
         }
 
-        /// <summary>Tells the shard how the batch ended. The coordinator logs that after it, and then the decision may be forgotten. Returns what it logs.</summary>
-        internal async Task<WalRecord?> EndAsync(StoryBatch batch, bool logs)
+        /// <summary>
+        /// Tells the shard how the batch ended. The coordinator logs that after it, and then the decision may be forgotten. Returns what it logs.
+        /// A shard that divides onto <paramref name="movedTo"/> does not pass the end of a committed batch on: the coordinator tells that shard too, after this one,
+        /// and without the values of the keys that this one has a newer row for.
+        /// </summary>
+        internal async Task<WalRecord?> EndAsync(StoryBatch batch, bool logs, StoryShard? movedTo = null)
         {
             using var stamps = LatticeOriginalPrepareStampContext.With(batch.Committed ? batch.Stamps : null);
             using var changes = LatticeTerminalChangeContext.With(EndsBringChanges && batch.Committed && batch.Changes.Count > 0 ? new(batch.Changes) : null);
             using var deletes = LatticeTerminalDeleteContext.With(batch.Committed && batch.Deletes.Count > 0 ? batch.Deletes.ToDictionary(static key => key, static _ => true) : null);
-            var end = await Root.AppendTxTerminalAsync(batch.Id, batch.Committed, batch.Committed ? batch.Values : null, CancellationToken.None, inlineWalAppend: false);
+            WalRecord? end, movedEnd = null;
+            if (movedTo is null)
+            {
+                end = await Root.AppendTxTerminalAsync(batch.Id, batch.Committed, batch.Committed ? batch.Values : null, CancellationToken.None, inlineWalAppend: false);
+            }
+            else
+            {
+                var answer = await Root.AppendTxTerminalAsync(batch.Id, batch.Values, 64);
+                end = answer.Terminal;
+                var values = batch.Values.Where(value => answer.ReplacedKeys?.Contains(value.Key) != true).ToDictionary(StringComparer.Ordinal);
+                movedEnd = (await movedTo.Root.AppendTxTerminalAsync(batch.Id, values, 64)).Terminal;
+            }
+
             if (!logs)
                 return end;
             if (end is { } record)
                 await Terminals.AppendAsync(record);
+            if (movedEnd is { } moved)
+                await movedTo!.Terminals.AppendAsync(moved);
             await Registry.ForgetAsync(batch.Id);
             return end;
         }
