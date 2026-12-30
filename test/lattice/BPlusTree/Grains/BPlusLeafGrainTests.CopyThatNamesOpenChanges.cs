@@ -16,15 +16,19 @@ public partial class BPlusLeafGrainTests
     /// and ends here. x is a change made on this leaf, which has the key by then: it stays whatever copy still comes.
     /// Of two more nothing can be said by the copy, so the change counts: n is prepared on this leaf itself, and the copy is from a clock ahead; l was prepared
     /// on the old shard after the copy was read, and has overtaken it.
+    /// k is another such one, which ends here too. R opens the leaf again: what it knew of its rows is gone.
     /// </summary>
     private static readonly string[] OrdersOfAnEndAndACopy = ["pCE", "pEC", "EC", "opCE", "opEC", "oEC", "pCrE", "pECr", "pCEr", "ECr", "pCEE", "pECE", "pCwE", "pEwC", "pbEC", "pbCE", "bEC",
-        "pCxEr", "pCExr", "ECxr", "pCxE", "pbxCE", "pbxCrE", "pxCE", "pbCrE", "bpxCE", "nCE", "nCrE", "lCE", "lCrE", "lEC", "opxoEC", "opxoECr", "opxoCE"];
+        "pCxEr", "pCExr", "ECxr", "pCxE", "pbxCE", "pbxCrE", "pxCE", "pbCrE", "bpxCE", "nCE", "nCrE", "lCE", "lCrE", "lEC", "opxoEC", "opxoECr", "opxoCE",
+        "pEkC", "pkEC", "pEkCr", "ClEw", "ClEwr", "pERC", "pERCr", "pRCE"];
 
     [Test]
     public Task A_copy_says_whether_a_batchs_change_was_there_before_what_it_brings(
         [ValueSource(nameof(OrdersOfAnEndAndACopy))] string order, [Values("open", "decided", "not said")] string wasThen, [Values] bool isDelete, [Values] bool isResize,
         [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
     {
+        if (order.StartsWith("ClE", StringComparison.Ordinal) && wasThen == "not said" && isResize)
+            Assert.Ignore("A resize whose source is a silo of v10.6.0 replaces such a change, as v10.6.0 does.");
         var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
         await it.OpenAsync();
         // All that comes from elsewhere is older than what this leaf writes.
@@ -60,6 +64,15 @@ public partial class BPlusLeafGrainTests
                 case 'E':
                     await EndAsync(it, batch, (GCounterState(("p1", 1), ("r2", 2)), GCounterDeltaBytes("r2", 2)), stamp: Later(at, 1));
                     break;
+                case 'k':
+                    await PassOnAsync(other, 32, Later(at, 4));
+                    await it.CommitAsync(other);
+                    break;
+                case 'R':
+                    await it.PadAsync();
+                    it.Leaf.Crash();
+                    await it.Leaf.ActivateAsync();
+                    break;
                 case 'x':
                     await it.WriteAsync(it.Key, 64);
                     break;
@@ -85,7 +98,7 @@ public partial class BPlusLeafGrainTests
         // Such a row holds the old amount and the change made here in one, and nothing takes them apart. What is old in it stays.
         var isUnderAChangeMadeHere = order.StartsWith("opxoE", StringComparison.Ordinal);
         // What is not said is taken for open: an old amount too many, not a confirmed one lost. But a delete or value that is newer has replaced the change then.
-        var sum = (isWrittenAgain ? 16 : isDelete ? 0 : 8) + (wasThen == "decided" && !isUnderAChangeMadeHere && !order.Contains('n') && !order.Contains('l') ? 0 : 2) + (order.Contains('b') ? 32 : 0) + (order.Contains('x') ? 64 : 0)
+        var sum = (isWrittenAgain ? 16 : isDelete ? 0 : 8) + (wasThen == "decided" && !isUnderAChangeMadeHere && !order.Contains('n') && (!order.Contains('l') || isWrittenAgain) ? 0 : 2) + (order.Contains('b') || order.Contains('k') ? 32 : 0) + (order.Contains('x') ? 64 : 0)
             + (order.StartsWith("opxo", StringComparison.Ordinal) ? 1 : 0);
         int? expected = sum == 0 ? null : sum;
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
