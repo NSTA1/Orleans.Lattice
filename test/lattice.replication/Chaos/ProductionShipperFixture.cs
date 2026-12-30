@@ -66,6 +66,7 @@ internal sealed class ProductionShipperFixture : IAsyncDisposable
     private readonly TimeSpan _livenessProbeInterval;
     private readonly TimeSpan? _sourceIdentityBackstopInterval;
     private readonly TimeSpan _interSiteDeployDelay;
+    private readonly Action<LatticeReplicationOptions>? _configure;
 
     /// <summary>
     /// Upper bound on how long <see cref="InitializeAsync"/> waits for every
@@ -107,12 +108,14 @@ internal sealed class ProductionShipperFixture : IAsyncDisposable
     /// seconds to come up, so the fixture's startup-backoff readiness
     /// barrier can be exercised deterministically.
     /// </param>
+    /// <param name="configure">Changes every site's replication options after the fixture's own settings.</param>
     public ProductionShipperFixture(
         string treeName,
         int siteCount = 2,
         TimeSpan? livenessProbeInterval = null,
         TimeSpan? sourceIdentityBackstopInterval = null,
-        TimeSpan? interSiteDeployDelay = null)
+        TimeSpan? interSiteDeployDelay = null,
+        Action<LatticeReplicationOptions>? configure = null)
     {
         ArgumentNullException.ThrowIfNull(treeName);
         if (siteCount < 2)
@@ -120,6 +123,7 @@ internal sealed class ProductionShipperFixture : IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(siteCount), siteCount, "Fixture requires at least two sites.");
         }
         TreeName = treeName;
+        _configure = configure;
         SiteCount = siteCount;
         _clusterIds = Enumerable.Range(0, siteCount).Select(i => ClusterIdForInstance(i)).ToArray();
         _clusters = new TestCluster[siteCount];
@@ -332,6 +336,9 @@ internal sealed class ProductionShipperFixture : IAsyncDisposable
     /// </summary>
     internal Func<string, IOutgoingGrainCallContext, Task>? BeforeOutgoingCall { get; set; }
 
+    /// <summary>Whether the sites answer each other's digest probes. No site probes unless a test turns that on.</summary>
+    internal bool AnswersProbes { get; set; } = true;
+
     /// <summary>Is awaited before a site gets the next item of another site's export, with the item's place in it.</summary>
     internal Func<int, Task>? BeforeImportedItem { get; set; }
 
@@ -388,7 +395,9 @@ internal sealed class ProductionShipperFixture : IAsyncDisposable
                 // own snapshot service over the same partitionable edge.
                 // Without a transport the bootstrap falls back to the local
                 // ISnapshotProvider and re-seeds a peer from its own copy.
-                services.AddSingleton<IRemoteSnapshotTransport>(sp =>
+                services.AddSingleton<IReplicationDigestProbeTransport>(sp =>
+                new LoopbackDigestProbeTransport(FixtureRegistry.GetByCluster(sp.GetRequiredService<IOptions<ClusterOptions>>().Value.ClusterId)!));
+            services.AddSingleton<IRemoteSnapshotTransport>(sp =>
                 {
                     var localClusterId = sp.GetRequiredService<IOptions<ClusterOptions>>().Value.ClusterId;
                     var fixture = FixtureRegistry.GetByCluster(localClusterId)
@@ -422,6 +431,8 @@ internal sealed class ProductionShipperFixture : IAsyncDisposable
             {
                 options.ShipSourceIdentityBackstopInterval = backstop;
             }
+
+            fixture._configure?.Invoke(options);
         }
     }
 
@@ -629,15 +640,25 @@ internal sealed class LoopbackReplicationTransport : IReplicationTransport
                 NullLogger.Instance).ConfigureAwait(false);
         }
 
-        // Decode every entry in the framing-only encoded envelope.
-        var encodedEntries = batch.EncodedEnvelope?.EncodedEntries ?? ReadOnlyMemory<ArraySegment<byte>>.Empty;
-        var mode = batch.EncodedEnvelope?.Header.Mode ?? LatticeMergeMode.LwwRegister;
-        var decoded = new List<WalRecord>(encodedEntries.Length);
-        for (var i = 0; i < encodedEntries.Length; i++)
+        // Decode every entry in the framing-only encoded envelope. The automatic
+        // repair sends the typed one instead, which the gRPC service applies as it is.
+        List<WalRecord> decoded;
+        if (batch.EncodedEnvelope is { } framed)
         {
-            var seg = encodedEntries.Span[i];
-            var record = peerEncoder.Decode(seg.AsSpan(), batch.TreeName, mode);
-            decoded.Add(record);
+            decoded = new List<WalRecord>(framed.EncodedEntries.Length);
+            for (var i = 0; i < framed.EncodedEntries.Length; i++)
+            {
+                var seg = framed.EncodedEntries.Span[i];
+                decoded.Add(peerEncoder.Decode(seg.AsSpan(), batch.TreeName, framed.Header.Mode));
+            }
+        }
+        else if (batch.Envelope is { } typed)
+        {
+            decoded = [.. typed.Entries];
+        }
+        else
+        {
+            return new ReplicationAck { Accepted = false, HighestAppliedHlc = HybridLogicalClock.Zero };
         }
 
         OnBatchObserved?.Invoke(decoded);
