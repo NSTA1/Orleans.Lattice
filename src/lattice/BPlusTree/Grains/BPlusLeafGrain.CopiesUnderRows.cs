@@ -73,14 +73,15 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Call when a copy is in the row of <paramref name="key"/>. If it did not say what had been deleted under it, a
-    /// later one may hold less, and the rules for that stay on (<see cref="IsOutOfReach"/>). A copy without a kind may be a counter then, which matters
-    /// while a change of another cluster is open on it (<see cref="IsCopyOfPlainValue"/>).
+    /// later one may hold less, and the rules for that stay on (<see cref="IsOutOfReach"/>). Another cluster's row may be a
+    /// counter then, although nobody says so, and a late change of that cluster can be missing in it (<see cref="IsCopyOfPlainValue"/>).
     /// </summary>
     private void NoteWhatTheCopySaid(string key, bool knowsDeletes)
     {
         if (knowsDeletes)
             _copiesUnderRows?.Remove(key);
-        else if ((IsCrdtRow(key) || HasTheirOpenChangeOf(key)) && Cache.TryPeekRow(key, out var row, out _) && row is { IsTombstone: false, IsMigrated: true })
+        else if (Cache.TryPeekRow(key, out var row, out _) && row is { IsTombstone: false, IsMigrated: true }
+            && (IsCrdtRow(key) || (!IsCrdtTree && row.OriginClusterId is { Length: > 0 })))
             (_copiesUnderRows ??= []).TryAdd(key, default);
     }
 
@@ -110,7 +111,7 @@ internal sealed partial class BPlusLeafGrain
 
         // Older copies lose to a delete or an ordinary value by their stamp.
         foreach (var key in held.Keys.Where(key => !DeclaresKey(key)
-            || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || !IsCrdtRow(key)).ToArray())
+            || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || !(IsCrdtRow(key) || row.IsMigrated)).ToArray())
             held.Remove(key);
 
         return held.Count > 0 ? new(held) : null;

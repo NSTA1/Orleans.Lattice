@@ -414,8 +414,9 @@ internal sealed class SnapshotProjectionFolder(
 
     private void ApplyKind(in LatticeMutation mutation)
     {
-        if (mutation is { Kind: MutationKind.Set, IsPrepared: false, IsMigrated: true, KnowsDeletes: false, JoinedAs: null } && HasTheirOpenChangeOf(mutation.Key))
-            _copiesUnderRows.TryAdd(mutation.Key, default);
+        // A copy that does not say what it is.
+        if (mutation is { Kind: MutationKind.Set, IsPrepared: false, IsMigrated: true, JoinedAs: null or LatticeMergeMode.LwwRegister, OriginClusterId: { Length: > 0 } cluster } && cluster != _localOrigin)
+            _ = mutation.KnowsDeletes ? _copiesUnderRows.Remove(mutation.Key) : _copiesUnderRows.TryAdd(mutation.Key, default);
 
         switch (mutation.Kind)
         {
@@ -755,17 +756,6 @@ internal sealed class SnapshotProjectionFolder(
     /// <summary>As on the live leaf.</summary>
     private bool IsCopyOfPlainValue(string key, in LwwValue<byte[]> row) =>
         !row.IsTombstone && (row.IsMigrated || _copiedRows.Contains(key)) && GetMode(key) is null && !HoldsUntoldCopy(key, row);
-
-    private bool HasTheirOpenChangeOf(string key)
-    {
-        foreach (var batch in _batchesByKey.Of(key) ?? [])
-        {
-            if (_pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(key) == true && IsTheirs(_pendingTx[batch][key]))
-                return true;
-        }
-
-        return false;
-    }
 
     private bool IsOutOfReach(in LatticeMutation delete, string key) =>
         IsOtherShards(delete) && !_rowsOfOtherShards.Contains(key)

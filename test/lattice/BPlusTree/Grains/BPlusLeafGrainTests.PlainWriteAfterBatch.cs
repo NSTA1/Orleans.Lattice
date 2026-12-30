@@ -348,6 +348,34 @@ public partial class BPlusLeafGrainTests
             (pair.Donor.Row.HighKeyExclusive is null ? pair.Donor : pair.Born).Grain.MergeManyAsync(new() { [key] = row with { OriginClusterId = "east" } }, isCrossShardMigration: false);
     }
 
+    /// <summary>
+    /// A silo of v10.6.0 has copied another cluster's counter here, and did not say that it is one. The copy lacks a change that had ended before the row's stamp
+    /// and arrives late. The change counts: nobody has said that the row replaced it.
+    /// </summary>
+    [Test]
+    public async Task A_change_of_another_cluster_counts_on_a_copy_that_does_not_say_what_it_is(
+        [Values] bool isPreparedBefore, [Values(0, 1)] int readLast,
+        [Values("open", "opens from the log", "opens from a snapshot that claims less", "opens from a snapshot", "is rebuilt", "online snapshot", "is folded")] string how, [Values("no", "from the log", "from a snapshot")] string opensBeforeTheEnd)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { ReplicatedIn = "west" };
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        if (isPreparedBefore)
+            await PrepareAsync();
+        await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Create(GCounterState(("r32", 32), ("r4", 4)), TheirClock(5)) with { OriginClusterId = "east" } }, isCrossShardMigration: true);
+        if (!isPreparedBefore)
+            await PrepareAsync();
+        if (opensBeforeTheEnd != "no")
+            await ReadAfterAsync(it, opensBeforeTheEnd == "from the log" ? "opens from the log" : "opens from a snapshot", it.Key);
+        await EndTheirsAsync(it, batch, 2);
+
+        await it.PadAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(37), "the open leaf");
+        Assert.That(await ReadTheirsAsync(it, how), Is.EqualTo(37));
+
+        Task PrepareAsync() => TheirsAsync(1, () => StageOnAsync(it.Leaf.Grain, batch, 1, it.Key));
+    }
+
     /// <summary>Another cluster's row arrives as an import brings it: a counter or set that holds <paramref name="amounts"/>, or a delete if there are none.</summary>
     private static Task ImportRowAsync(DeletedBatchLeaf it, LatticeMergeMode mode, HybridLogicalClock stamp, params int[] amounts)
     {
