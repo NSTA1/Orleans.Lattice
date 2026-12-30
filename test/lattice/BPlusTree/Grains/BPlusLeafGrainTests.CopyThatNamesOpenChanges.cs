@@ -173,7 +173,18 @@ public partial class BPlusLeafGrainTests
         it.Leaf.Writer.HoldReplies = null;
         Assert.That(copy.IsCompleted, Is.False, "precondition: the copy is being logged");
         var write = isPlainWrite ? it.Leaf.Grain.SetAsync(it.Key, await PlainAsync(LatticeMergeMode.GCounter, 16)) : it.WriteAsync(it.Key, 16);
-        await Task.WhenAny(write, Task.Delay(50));
+        // A change waits where a batch's change may be replaced. All else lands at once.
+        if (isPlainWrite || row == "taken as it is")
+        {
+            await write.WaitAsync(TimeSpan.FromSeconds(30));
+        }
+        else
+        {
+            await Task.Delay(50);
+            Assert.That(write.IsCompleted, Is.False, "precondition: the change waits for the copy");
+        }
+
+        Assert.That(copy.IsCompleted, Is.False, "precondition: the copy is still being logged");
         held.SetResult();
         await copy;
         await write;
