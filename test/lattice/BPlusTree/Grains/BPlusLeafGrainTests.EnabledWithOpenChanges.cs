@@ -1,4 +1,6 @@
+using NSubstitute;
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
@@ -100,6 +102,34 @@ public partial class BPlusLeafGrainTests
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(isEnabledAtTheEnd ? 100 : 102));
     }
 
+    /// <summary>A leaf that opens reads the end of a batch whose key a division has moved since, and hands prepare and end on. The mark's meaning goes along.</summary>
+    [Test]
+    public async Task A_division_that_hands_a_batch_on_with_its_end_says_too_whether_the_changes_count_as_whole_values([Values] bool isEnabledAtTheEnd, [Values] bool newLeafRestarts)
+    {
+        var decided = new HashSet<Guid>();
+        var pair = await PairWithBatchesAsync(decided);
+        pair.Donor.Sibling.ApplyPreparedReplayCommitAsync(Arg.Any<Guid>(), Arg.Any<List<PendingMutationSnapshot>>(), Arg.Any<HybridLogicalClock>(), Arg.Any<int>())
+            .Returns(call => pair.Born.Grain.ApplyPreparedReplayCommitAsync(call.ArgAt<Guid>(0), call.ArgAt<List<PendingMutationSnapshot>>(1), call.ArgAt<HybridLogicalClock>(2), call.ArgAt<int>(3)));
+        var batch = Guid.NewGuid();
+        await StageWithWholeAsync(pair.Donor.Grain, KeyHandedOn, batch, 2, whole: 2);
+        await pair.Donor.Grain.SetAsync(KeyHandedOn, GCounterState(("w", 100)));
+        await pair.DivideAsync();
+        Assert.That(string.CompareOrdinal(KeyHandedOn, pair.Born.Row.LowKeyInclusive), Is.GreaterThanOrEqualTo(0), "precondition: moved");
+
+        decided.Add(batch);
+        pair.Donor.Wal[0].GrowTo(Math.Max(1, pair.Donor.Wal[0].NewestOffset + 1), _ => BuildTerminal(batch, committed: true) with { TakesWholeValues = isEnabledAtTheEnd });
+        pair.Donor.Crash();
+        await pair.Donor.ActivateAsync();
+        await pair.Donor.Sibling.Received(1).ApplyPreparedReplayCommitAsync(batch, Arg.Any<List<PendingMutationSnapshot>>(), Arg.Any<HybridLogicalClock>(), Arg.Any<int>());
+        if (newLeafRestarts)
+        {
+            pair.Born.Crash();
+            await pair.Born.ActivateAsync();
+        }
+
+        Assert.That(await ReadCounterAsync(pair.Born.Grain, KeyHandedOn), Is.EqualTo(isEnabledAtTheEnd ? 100 : 102));
+    }
+
     /// <summary>The other cluster has the tree enabled when the batch ends there, and may have got the key on a leaf without the prepare.</summary>
     [Test]
     public async Task Another_clusters_change_counts_as_the_value_it_brings_once_the_tree_is_enabled([Values] bool hasPrepare)
@@ -130,13 +160,15 @@ public partial class BPlusLeafGrainTests
     private static void Enable(DeletedBatchLeaf it) => (it.Leaf.ClusterId, it.Leaf.MergeMode) = ("east", LatticeMergeMode.LwwRegister);
 
     /// <summary>As a caller stages it: the change, and the whole value that he has made of it.</summary>
-    private static async Task StageWithWholeAsync(DeletedBatchLeaf it, Guid batch, int added, int whole)
+    private static Task StageWithWholeAsync(DeletedBatchLeaf it, Guid batch, int added, int whole) => StageWithWholeAsync(it.Leaf.Grain, it.Key, batch, added, whole);
+
+    private static async Task StageWithWholeAsync(BPlusLeafGrain leaf, string key, Guid batch, int added, int whole)
     {
         using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
         LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
         using var delta = LatticeDeltaContext.With(GCounterDeltaBytes($"r{added}", added));
-        using var kind = LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter);
-        await PrepareAsync(it.Leaf.Grain, batch, GCounterState(($"r{added}", whole)), it.Key);
+        using var kind = LatticeStagedKindContext.With(key, LatticeMergeMode.GCounter);
+        await PrepareAsync(leaf, batch, GCounterState(($"r{added}", whole)), key);
     }
 
     private sealed class ChangingMergeModeResolver(Func<LatticeMergeMode?> now) : ILatticeMergeModeResolver

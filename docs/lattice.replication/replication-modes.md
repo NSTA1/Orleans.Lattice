@@ -18,6 +18,9 @@ the producer cannot recognise CRDT primitives by inspection. Implicit
 opt-in would silently fall back to last-writer-wins on bytes and risk
 concurrent-update data loss; explicit declaration removes the footgun.
 
+Declare a tree on every silo of a cluster, and in every cluster with the same mode. Until each
+silo has the setting, clusters can differ: a silo without it treats the tree as not replicated.
+
 Receivers enforce the declaration independently. The apply path re-resolves the
 tree's enrollment and merge mode on the receiving cluster: an inbound entry for a
 tree that is not replicated there is dropped, and one whose wire mode disagrees
