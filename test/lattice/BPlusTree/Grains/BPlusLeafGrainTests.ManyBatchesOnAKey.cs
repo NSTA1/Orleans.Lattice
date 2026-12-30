@@ -31,6 +31,48 @@ public partial class BPlusLeafGrainTests
             return cost;
         }
     }
+    [Test]
+    public async Task An_opening_with_many_batches_of_one_key_costs_as_much_as_its_log_is_long()
+    {
+        await CostAsync(5, 50);
+
+        Assert.That(await CostAsync(200, 2_000), Is.LessThan(MostForTenTimesAsMuch * await CostAsync(20, 200)));
+
+        static async Task<double> CostAsync(int batches, int changes)
+        {
+            var it = await LeafWithManyBatchesOnAKeyAsync(batches, changes, haveEnded: true);
+            it.Leaf.Crash();
+            var before = GC.GetTotalAllocatedBytes(precise: true);
+            await it.Leaf.ActivateAsync();
+            var cost = GC.GetTotalAllocatedBytes(precise: true) - before;
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(255));
+            return cost;
+        }
+    }
+
+    /// <summary>A snapshot describes each open batch of the key.</summary>
+    [Test]
+    public async Task A_snapshot_beside_many_batches_of_one_key_costs_as_much_as_there_are()
+    {
+        await CostAsync(10);
+
+        Assert.That(await CostAsync(1_000), Is.LessThan(MostForTenTimesAsMuch * await CostAsync(100)));
+
+        static async Task<double> CostAsync(int batches)
+        {
+            var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+            await it.OpenAsync();
+            await it.WriteAsync(it.Key, 1);
+            for (var i = 0; i < batches; i++)
+                await StageWholeCounterAsync(it, Guid.NewGuid(), 4);
+            await it.Leaf.Grain.DriveStarvedCheckpointAsync();
+            var before = GC.GetTotalAllocatedBytes(precise: true);
+            await it.Leaf.Grain.CaptureSnapshotAsync();
+            var cost = GC.GetTotalAllocatedBytes(precise: true) - before;
+            Assert.That(it.Leaf.Stored, Is.Not.Null);
+            return cost;
+        }
+    }
     /// <summary>The key held 256. All batches delete it, and the changes come after them.</summary>
     private static async Task<DeletedBatchLeaf> LeafWithManyBatchesOnAKeyAsync(int batches, int changes, bool haveEnded)
     {

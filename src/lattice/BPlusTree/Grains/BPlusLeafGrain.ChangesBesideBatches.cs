@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
@@ -95,33 +96,62 @@ internal sealed partial class BPlusLeafGrain
 
     private Dictionary<(Guid Batch, string Key), ChangesBeside>? _changesBeside;
 
+    /// <summary>For <see cref="OpenBatchesOver"/> alone.</summary>
+    private List<(Guid Batch, LwwValue<byte[]> Prepared)>? _replacementsOver;
+
     /// <summary>Whether another cluster may have a part in this tree. Only one that declares its kind is replicated (<see cref="ReplicatesToOthers"/>).</summary>
     private bool MayBeReplicated => DeclaredMergeMode() is not null;
 
     /// <summary>The batches that are open and delete <paramref name="key"/> or write it as a plain value.</summary>
-    private List<(Guid Batch, LwwValue<byte[]> Prepared)>? OpenReplacementsOf(string key)
+    /// <param name="key">The key.</param>
+    /// <param name="into">A list to use again. An opening asks for each change it reads, and very many batches can be on one key then.</param>
+    private List<(Guid Batch, LwwValue<byte[]> Prepared)>? OpenReplacementsOf(string key, List<(Guid Batch, LwwValue<byte[]> Prepared)>? into = null)
     {
         var open = _batchesByKey.Of(key);
         if (open is null && _replacementsOpenElsewhere is not { Count: > 0 } && !IsReplacedByPrepareBeingLogged(key))
             return null;
-        List<(Guid, LwwValue<byte[]>)> replacements = [];
+        var replacements = into ?? [];
+        replacements.Clear();
         foreach (var batch in open ?? [])
         {
-            if (_pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true && !IsCrdtChange(batch, key)
-                && !WasChangeCancelled(batch, key) && !IsPrepareOfOtherShards(batch, key))
+            if (PreparedReplacement(batch, key) is { } prepared)
                 replacements.Add((batch, prepared));
         }
 
-        // Only the leaf the key came from has their prepares, and has told of them.
         foreach (var ((batch, of), at) in _replacementsOpenElsewhere ?? [])
         {
-            if (of == key && _recentlyTerminal?.Contains(batch) != true && _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true)
-                replacements.Add((batch, new() { Timestamp = at, IsTombstone = _preparesOpenElsewhere?.GetValueOrDefault((batch, key)).Deletes == true }));
+            if (of == key && ReplacementElsewhere(batch, key, at) is { } prepared)
+                replacements.Add((batch, prepared));
         }
 
         replacements.AddRange(ReplacementsBeingLogged(key));
         return replacements;
     }
+
+    /// <summary>The same for one batch, without a look at the others: a snapshot asks for each batch, and very many can be on one key.</summary>
+    private LwwValue<byte[]>? OpenReplacementOf(Guid batch, string key)
+    {
+        if (PreparedReplacement(batch, key) is { } prepared)
+            return prepared;
+        if (_replacementsOpenElsewhere?.TryGetValue((batch, key), out var at) == true && ReplacementElsewhere(batch, key, at) is { } elsewhere)
+            return elsewhere;
+        foreach (var (logged, value) in ReplacementsBeingLogged(key))
+        {
+            if (logged == batch)
+                return value;
+        }
+
+        return null;
+    }
+
+    private LwwValue<byte[]>? PreparedReplacement(Guid batch, string key) =>
+        _pendingTx?.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true && !IsCrdtChange(batch, key)
+        && !WasChangeCancelled(batch, key) && !IsPrepareOfOtherShards(batch, key) ? prepared : null;
+
+    /// <summary>Only the leaf the key came from has the prepare, and has told of it.</summary>
+    private LwwValue<byte[]>? ReplacementElsewhere(Guid batch, string key, HybridLogicalClock at) =>
+        _recentlyTerminal?.Contains(batch) != true && _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true
+            ? new() { Timestamp = at, IsTombstone = _preparesOpenElsewhere?.GetValueOrDefault((batch, key)).Deletes == true } : null;
 
     /// <summary>
     /// What the row of a batch's change says of them, unless a value goes by the prepares. An opening may read the row before the ends of all, and does not know then which was still open.
@@ -133,14 +163,23 @@ internal sealed partial class BPlusLeafGrain
     /// Call before a CRDT change stamped <paramref name="at"/>, a batch's with the stamp of its prepare, is added to the row, and
     /// <see cref="NoteChangeBeside"/> after, both in one turn. <see langword="null"/> if no open batch replaces the key.
     /// The change of another cluster's batch, <paramref name="theirs"/>, can have come after one of ours with an older stamp: the delete it was made on, <paramref name="named"/>, says so.
+    /// A change that is read can say what it <paramref name="standsOn"/>. If that is a batch's, the batch had ended and had removed all that is older, so the batches before it have nothing left to do.
+    /// An opening has all of them open, and they can be very many.
     /// </summary>
-    private List<(ChangesBeside Beside, bool IsAfter)>? OpenBatchesOver(string key, HybridLogicalClock at, LwwValue<byte[]>? theirs = null, HybridLogicalClock? named = null)
+    private List<(ChangesBeside Beside, bool IsAfter)>? OpenBatchesOver(string key, HybridLogicalClock at, LwwValue<byte[]>? theirs = null, HybridLogicalClock? named = null, HybridLogicalClock? standsOn = null)
     {
         if (MayBeReplicated)
             return null;
+        var open = OpenReplacementsOf(key, _replacementsOver ??= []);
         List<(ChangesBeside, bool)>? over = null;
-        foreach (var (batch, prepared) in OpenReplacementsOf(key) ?? [])
-            Note(batch, prepared);
+        var from = standsOn is { } under && open?.Exists(one => one.Prepared.Timestamp == under && string.IsNullOrEmpty(one.Prepared.OriginClusterId)
+            && (one.Prepared.IsTombstone || GoesByPrepares(one.Batch, key))) == true ? under : default;
+        foreach (var (batch, prepared) in open ?? [])
+        {
+            if (prepared.Timestamp >= from)
+                Note(batch, prepared);
+        }
+
         return over;
 
         void Note(Guid batch, in LwwValue<byte[]> prepared)
@@ -182,12 +221,14 @@ internal sealed partial class BPlusLeafGrain
         added = default;
         var over = left.IsRowLeftByCommit && _pendingTxDeltas?.GetValueOrDefault(left.TransactionId)?.TryGetValue(left.Key, out added) == true
             && _pendingTx?.GetValueOrDefault(left.TransactionId)?.TryGetValue(left.Key, out var prepared) == true
-            ? OpenBatchesOver(left.Key, prepared.Timestamp, string.IsNullOrEmpty(prepared.OriginClusterId) ? null : prepared, DeleteNamedBy(left.TransactionId, left.Key)) : null;
+            ? OpenBatchesOver(left.Key, prepared.Timestamp, string.IsNullOrEmpty(prepared.OriginClusterId) ? null : prepared, DeleteNamedBy(left.TransactionId, left.Key), left.BuildsOnDelete) : null;
         return over;
     }
 
     private void NoteChangeBeside(List<(ChangesBeside Beside, bool IsAfter)>? over, string key, byte[] delta, LatticeMergeMode mode, long? expiresAtTicks)
     {
+        // An opening reads all changes before the first end, so very many batches can be over a change, most with the same list.
+        ((byte[] Delta, LatticeMergeMode Mode, long? ExpiresAtTicks)[] Changes, LwwValue<byte[]>? Before, LwwValue<byte[]>? Added)? summed = null;
         foreach (var (beside, isAfter) in over ?? [])
         {
             if (beside.IsGivenUp)
@@ -201,10 +242,21 @@ internal sealed partial class BPlusLeafGrain
             beside.Row = row.GetValueOrDefault();
             if (beside.Changes.Count <= MaxChangesBesideBatch)
                 continue;
-            if (LeftBy(beside, key, null, beside.Row.Stamp) is { } sum)
+            if (summed is { } known && ReferenceEquals(known.Before?.Value, beside.Added?.Value) && known.Before?.ExpiresAtTicks == beside.Added?.ExpiresAtTicks
+                && CollectionsMarshal.AsSpan(beside.Changes).SequenceEqual(known.Changes))
+            {
+                beside.Added = known.Added;
+            }
+            else if (LeftBy(beside, key, null, beside.Row.Stamp) is { } sum)
+            {
+                summed = ([.. beside.Changes], beside.Added, sum.Added);
                 beside.Added = sum.Added;
+            }
             else
+            {
                 beside.IsGivenUp = true;
+            }
+
             beside.Changes.Clear();
         }
     }

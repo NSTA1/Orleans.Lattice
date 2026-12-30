@@ -1545,7 +1545,7 @@ internal sealed partial class BPlusLeafGrain
                 OriginClusterId = RowOrigin(mutation.OriginClusterId),
                 VectorClock = mutation.VectorClock,
             };
-            var over = OpenBatchesOver(mutation.Key, mutation.Timestamp);
+            var over = OpenBatchesOver(mutation.Key, mutation.Timestamp, standsOn: mutation.BuildsOnDelete);
             MergeIntoProjection(mutation.Key, folded);
             // Re-force the per-entry expiry to the max-absolute-ticks join of
             // the prior row's expiry and this record's expiry. MergeIntoProjection

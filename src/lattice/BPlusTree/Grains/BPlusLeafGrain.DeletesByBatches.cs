@@ -268,7 +268,7 @@ internal sealed partial class BPlusLeafGrain
         if (_pendingTx?.TryGetValue(batch, out var prepared) == true && prepared.TryGetValue(key, out var value)
             && (string.IsNullOrEmpty(value.OriginClusterId) || value.IsTombstone || DeleteNamedBy(batch, key) is not null) && (value.IsTombstone || IsCrdtChange(batch, key)))
             known = (value.Timestamp, value.IsTombstone);
-        var replaces = OpenReplacementsOf(key)?.Find(open => open.Batch == batch).Prepared ?? default;
+        var replaces = OpenReplacementOf(batch, key).GetValueOrDefault();
         HybridLogicalClock? replacesAt = replaces.Timestamp != default && string.IsNullOrEmpty(replaces.OriginClusterId) ? replaces.Timestamp : null;
         var stays = replacesAt is null ? null : WhatStaysAfter(key, batch, replaces, moves);
         return (stays ?? new(key, batch, null, ReplacesAt: replacesAt)) with
