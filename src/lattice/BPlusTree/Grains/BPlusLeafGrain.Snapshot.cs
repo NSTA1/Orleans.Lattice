@@ -1997,6 +1997,7 @@ internal sealed partial class BPlusLeafGrain
             HoldClaimBelowUnstoredReplayWork(perPartitionOffsets);
             var unappliedRecords = CollectUnappliedReplayRecords(perPartitionOffsets);
             var deletesUnderRows = CaptureDeletesForSnapshot();
+            var replacedAt = CaptureReplacedAt();
             var rowsOfOtherShards = CaptureRowsOfOtherShards();
             var copiesUnderRows = CaptureCopiesUnderRows();
             var unplacedChanges = CaptureUnplacedChanges();
@@ -2184,6 +2185,7 @@ internal sealed partial class BPlusLeafGrain
                 SnapshotOffsetsByPartition = perPartitionOffsets,
                 UnappliedReplayRecords = unappliedRecords,
                 DeletesUnderRows = deletesUnderRows,
+                ReplacedAt = replacedAt,
                 DeletesUnknownUpTo = deletesUnknownUpTo,
                 RowsOfOtherShards = rowsOfOtherShards,
                 CopiesUnderRows = copiesUnderRows,
@@ -4793,6 +4795,7 @@ internal sealed partial class BPlusLeafGrain
         state.State.ProjectionHash = null;
         AdoptUnappliedReplayRecords(blob);
         AdoptDeletesUnderRows(blob);
+        AdoptReplacedAt(blob);
         AdoptClock(blob, newestStamp);
         _copiesUnderRows = blob.CopiesUnderRows is { Count: > 0 } copies ? new(copies) : null;
         _unplacedChanges = blob.UnplacedChanges is { Count: > 0 } unplaced ? new(unplaced, StringComparer.Ordinal) : null;

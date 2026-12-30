@@ -81,6 +81,7 @@ internal static class WalRecordConverter
             KnowsDeletes = mutation.KnowsDeletes,
             StagedAs = mutation.StagedAs,
             ValueOrder = mutation.ValueOrder,
+            ReplacedAt = mutation.ReplacedAt,
         };
     }
 
@@ -142,6 +143,7 @@ internal static class WalRecordConverter
             KnowsDeletes = entry.KnowsDeletes,
             StagedAs = entry.StagedAs,
             ValueOrder = entry.ValueOrder,
+            ReplacedAt = entry.ReplacedAt,
         };
     }
 }

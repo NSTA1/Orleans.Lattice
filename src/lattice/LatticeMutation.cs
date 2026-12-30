@@ -422,6 +422,11 @@ public readonly record struct LatticeMutation
     [Newtonsoft.Json.JsonProperty]
     internal BatchValueOrder? ValueOrder { get; init; }
 
+    /// <summary>Mirrors <see cref="WalRecord.ReplacedAt"/> (issue #7131).</summary>
+    [Id(34)]
+    [Newtonsoft.Json.JsonProperty]
+    internal HybridLogicalClock? ReplacedAt { get; init; }
+
     /// <summary>The kind of the CRDT change the record carries. What the tree declares goes before what the record says.</summary>
     internal LatticeMergeMode ChangeKind => Mode != LatticeMergeMode.LwwRegister ? Mode : StagedAs ?? LatticeMergeMode.LwwRegister;
 }
