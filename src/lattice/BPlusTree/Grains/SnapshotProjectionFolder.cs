@@ -411,6 +411,9 @@ internal sealed class SnapshotProjectionFolder(
                     if (mutation is { BuildsOnDelete: { } named, Delta: not null })
                         _valuesUnderPrepares[(mutation.TransactionId, mutation.Key)] = named;
                 }
+                else if (mutation.Delta is null && GetMode(mutation.Key) is null && IsOverOwnRow(mutation))
+                {
+                }
                 else if ((mutation.Delta is not null && mutation.Mode != LatticeMergeMode.LwwRegister
                     || mutation.JoinedAs is { } loggedAs && (loggedAs != LatticeMergeMode.LwwRegister || GetMode(mutation.Key) is not null))
                     && (IsOlderThanCopyUnder(mutation) || WasDeletedSince(mutation)))
@@ -466,7 +469,8 @@ internal sealed class SnapshotProjectionFolder(
                     AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: true), stampedHere: mutation.PrepareStampOriginal && !mutation.IsMigrated);
                 else if (mutation.DeleteScope?.Covers(mutation, mutation.Key) != false)
                 {
-                    StoreDelete(mutation, mutation.Key, BuildLww(mutation, isTombstone: true));
+                    if (!IsOverOwnRow(mutation))
+                        StoreDelete(mutation, mutation.Key, BuildLww(mutation, isTombstone: true));
                     CancelPreparesSettledBefore(mutation);
                     if (mutation.IsBackstop)
                         CancelChangesBeforeBatchDelete(mutation.Key, BuildLww(mutation, isTombstone: true), IsOtherShards(mutation));
@@ -741,6 +745,10 @@ internal sealed class SnapshotProjectionFolder(
         IsOtherShards(delete) && !_rowsOfOtherShards.Contains(key)
         && !(_entries.TryGetValue(key, out var row) && row.IsMigrated && GetMode(key) is not null
             && HoldsUntoldCopy(key, row));
+
+    /// <summary>As on the live leaf (issue #7067): a copy that another shard logged says nothing about a row of this one.</summary>
+    private bool IsOverOwnRow(in LatticeMutation record) =>
+        record.IsMerge && _entries.ContainsKey(record.Key) && IsOutOfReach(record, record.Key);
 
     private void ApplyDeleteRange(in LatticeMutation mutation)
     {

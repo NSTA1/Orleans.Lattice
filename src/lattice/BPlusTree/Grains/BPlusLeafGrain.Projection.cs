@@ -1599,6 +1599,13 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
+        if (IsOverOwnRow(mutation) && !IsCrdtRow(mutation.Key))
+        {
+            AdvanceProjectionClock(mutation.Timestamp);
+            NoteBackstopRead(mutation);
+            return;
+        }
+
         if (IsPlainWrite(mutation))
         {
             // It had an older stamp than the counter's row and changed nothing.
@@ -1758,7 +1765,7 @@ internal sealed partial class BPlusLeafGrain
             VectorClock = mutation.VectorClock,
             IsMigrated = mutation.IsMigrated,
         };
-        if (mutation.DeleteScope?.Covers(mutation, mutation.Key) != false)
+        if (mutation.DeleteScope?.Covers(mutation, mutation.Key) != false && !IsOverOwnRow(mutation))
             StoreReplayedDelete(mutation, mutation.Key, tombstone);
         // The leaf that handed the row over had deleted a counter (issue #7169).
         if (mutation is { IsMerge: true, BuildsOnDelete: not null })

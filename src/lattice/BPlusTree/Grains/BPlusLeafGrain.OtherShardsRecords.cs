@@ -80,5 +80,15 @@ internal sealed partial class BPlusLeafGrain
         IsOtherShards(delete) && _rowsOfOtherShards?.Contains(key) != true
         && !(Cache.TryPeekRow(key, out var row, out _) && row.IsMigrated && HoldsUntoldCopy(key, row) && IsCrdtRow(key));
 
+    /// <summary>
+    /// Whether a single row that another shard logged as a copy says nothing here, since this shard has
+    /// logged the key itself. When a slot comes here, this shard has logged all there was in it as copies.
+    /// The other shard can have logged one that came to it late, with a stamp above what was written
+    /// here since (issue #7067). Copies only: older silos logged every other single delete as shard 0's
+    /// (issue #4929), and it can be this shard's.
+    /// </summary>
+    private bool IsOverOwnRow(in LatticeMutation record) =>
+        record.IsMerge && Cache.ContainsKey(record.Key) && IsOutOfReach(record, record.Key);
+
     private bool IsPrepareOfOtherShards(Guid batch, string key) => _preparesOfOtherShards?.Contains((batch, key)) == true;
 }

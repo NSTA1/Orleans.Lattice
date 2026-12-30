@@ -24,6 +24,44 @@ public partial class BPlusLeafGrainTests
         });
     }
 
+    /// <summary>
+    /// Shard 1 had only a copy of the key's row, which it has handed on to this shard. A third shard's delete or value, late
+    /// and from a clock that is ahead, still comes to it as a copy, and it logs that as a single record.
+    /// </summary>
+    private static async Task LogCopyOfAnotherShardAsync(DeletedBatchLeaf it, bool isValue)
+    {
+        var stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()) with { Counter = 100 };
+        var record = isValue ? BuildCommittedSet(it.Key, [9]) : BuildDelete(it.Key, treeId: MaterialiserTreeId);
+        Log(it.Leaf, 1, record with { Timestamp = stamp, ShardIndex = 1, IsMerge = true, IsMigrated = true });
+    }
+
+    [Test]
+    public async Task What_this_shard_logged_stays_under_a_copy_that_another_shard_logged(
+        [Values("a write", "a delete", "a copied row", "a batch committed after it", "nothing")] string what, [Values] bool isValue, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, 0, 0);
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        if (what is "a write" or "a delete")
+            await it.WriteAsync(it.Key, 3);
+        if (what == "a delete")
+            await it.Leaf.Grain.DeleteAsync(it.Key);
+        else if (what is "a copied row" or "a batch committed after it")
+            await it.Leaf.Grain.MergeManyAsync(
+                new() { [it.Key] = LwwValue<byte[]>.Create([what == "a copied row" ? (byte)3 : (byte)2], HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync())) }, isCrossShardMigration: true);
+        else if (what == "nothing")
+            Log(it.Leaf, 1, BuildCommittedSet(it.Key, [3]) with { Timestamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), ShardIndex = 1 });
+        if (what == "a batch committed after it")
+            await it.PrepareAsync(batch, 3);
+        await LogCopyOfAnotherShardAsync(it, isValue);
+        if (what == "a batch committed after it")
+            await it.CommitAsync(batch);
+        await it.PadAsync();
+
+        int? expected = what switch { "nothing" => isValue ? 9 : null, "a delete" => null, _ => 3 };
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected));
+    }
+
     /// <summary>What a reader gets for the key once the leaf has read its log in this way.</summary>
     private static async Task<int?> ReadAfterAsync(DeletedBatchLeaf it, string how, string key) =>
         await ReadBytesAfterAsync(it, how, key) is { } value ? it.Decode(value) : null;
