@@ -1,0 +1,150 @@
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+/// <summary>
+/// A shard splits or a tree is resized, and this leaf gets the rows. A batch has changed a counter, and then the key was written or deleted. Whether the batch
+/// was decided before that or was open, its end can come here before the copy of the row and after it. The copy says which it was.
+/// </summary>
+public partial class BPlusLeafGrainTests
+{
+    /// <summary>
+    /// p passes the batch's prepare on, E ends it here (by its value alone if there was no p), C is the copy of the key, read after the write or delete.
+    /// o is an older copy of the counter, r the same copy once more, w a later write on the old shard with its copy. b passes on another batch that is open at the write
+    /// and ends here. x is a change made on this leaf, which has the key by then: it stays whatever copy still comes.
+    /// </summary>
+    private static readonly string[] OrdersOfAnEndAndACopy = ["pCE", "pEC", "EC", "opCE", "opEC", "oEC", "pCrE", "pECr", "pCEr", "ECr", "pCEE", "pECE", "pCwE", "pEwC", "pbEC", "pbCE", "bEC",
+        "pCxEr", "pCExr", "ECxr", "pCxE"];
+
+    [Test]
+    public Task A_copy_says_whether_a_batchs_change_was_there_before_what_it_brings(
+        [ValueSource(nameof(OrdersOfAnEndAndACopy))] string order, [Values("open", "decided", "not said")] string wasThen, [Values] bool isDelete, [Values] bool isResize,
+        [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var at = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        var (batch, other) = (Guid.NewGuid(), Guid.NewGuid());
+        var isPassedOn = false;
+        var (written, isWrittenAgain) = (Later(at, 3), false);
+        foreach (var step in order)
+        {
+            switch (step)
+            {
+                case 'p':
+                    isPassedOn = true;
+                    await PassOnAsync(batch, 2, Later(at, 1));
+                    break;
+                case 'b':
+                    await PassOnAsync(other, 32, Later(at, 2));
+                    await it.CommitAsync(other);
+                    break;
+                case 'E' when isPassedOn:
+                    await it.CommitAsync(batch);
+                    break;
+                case 'E':
+                    await EndAsync(it, batch, (GCounterState(("p1", 1), ("r2", 2)), GCounterDeltaBytes("r2", 2)), stamp: Later(at, 1));
+                    break;
+                case 'x':
+                    await it.WriteAsync(it.Key, 64);
+                    break;
+                case 'o':
+                    await CopyAsync(await PlainAsync(LatticeMergeMode.GCounter, 1), at, deletedUpTo: default(HybridLogicalClock), LatticeMergeMode.GCounter, [batch]);
+                    break;
+                case 'w':
+                    isWrittenAgain = true;
+                    await CopyAsync(await PlainAsync(LatticeMergeMode.GCounter, 16), Later(at, 5), Later(at, 5), kind: null, Names());
+                    break;
+                default:
+                    if (isDelete)
+                        await CopyAsync(null, written, deletedUpTo: null, kind: null, Names());
+                    else
+                        await CopyAsync(await PlainAsync(LatticeMergeMode.GCounter, 8), written, written, kind: null, Names());
+                    break;
+            }
+        }
+
+        // What is not said is taken for open: an old amount too many, not a confirmed one lost. But a delete or value that is newer has replaced the change then.
+        var sum = (isWrittenAgain ? 16 : isDelete ? 0 : 8) + (wasThen == "decided" ? 0 : 2) + (order.Contains('b') ? 32 : 0) + (order.Contains('x') ? 64 : 0);
+        int? expected = sum == 0 ? null : sum;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        await ReadAgainAsync(it);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf reads its log again");
+        await it.PadAsync();
+        Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null) is { } value ? it.Decode(value) : (int?)null, Is.EqualTo(expected), "a backup of the whole log");
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected), how);
+
+        // The other batch is open at the write in every order.
+        Guid[]? Names() => wasThen == "not said" ? null : [.. wasThen == "open" ? new[] { batch } : [], .. order.Contains('b') ? new[] { other } : []];
+
+        async Task PassOnAsync(Guid id, int amount, HybridLogicalClock stamp)
+        {
+            using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
+            using var stamps = LatticeOriginalPrepareStampContext.With(new() { [it.Key] = stamp });
+            using var delta = LatticeDeltaContext.With(GCounterDeltaBytes($"r{amount}", amount));
+            using var kind = LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter);
+            await PrepareAsync(it.Leaf.Grain, id, GCounterState(($"r{amount}", amount)), it.Key);
+        }
+
+        async Task CopyAsync(byte[]? value, HybridLogicalClock stamp, HybridLogicalClock? deletedUpTo, LatticeMergeMode? kind, Guid[]? open)
+        {
+            var row = value is null ? LwwValue<byte[]>.Tombstone(stamp) : LwwValue<byte[]>.Create(value, stamp);
+            using var join = isResize ? LatticeCrdtJoinMergeContext.BeginScope() : null;
+            LwwEntry[] copied = [new LwwEntry(it.Key, row, kind) { DeletedUpTo = deletedUpTo, OpenChanges = open }];
+            // As a range delete that a resize passes on, which can be logged as one.
+            if (isResize && value is null)
+                copied = [.. copied, new LwwEntry(it.Key + "x", row) { OpenChanges = open is null ? null : [] }];
+            await CopyBatch.SendAsync(copied, int.MaxValue, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: !isResize));
+        }
+    });
+
+    /// <summary>
+    /// An open leaf reads its log again while a copy is being logged that replaces what this leaf has: an old amount, and a batch's change on top that was
+    /// settled where the copy comes from. What it reads is not joined with the new row.
+    /// </summary>
+    [Test]
+    public Task What_a_leaf_reads_again_while_a_copy_is_logged_is_not_added_to_it(
+        [Values] bool isDelete, [Values] bool isWrittenMeanwhile, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var (it, at) = await LeafOfANewShardAsync(undeclared: true, aheadBy: 0);
+        var (old, batch) = (Guid.NewGuid(), Guid.NewGuid());
+        await PassOnChangeOfPeerAsync(it, batch, Later(at, 1), 8);
+        await EndOfPeersBatchAsync(it, batch);
+        await EndAsync(it, old, (GCounterState(("r2", 2)), GCounterDeltaBytes("r2", 2)), stamp: at);
+        var row = isDelete ? LwwValue<byte[]>.Tombstone(Later(at, 3)) : LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 7), Later(at, 3));
+        TaskCompletionSource held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        it.Leaf.Writer!.HoldReplies = held;
+        var copy = CopyFromOldShardAsync(it, row, isDelete ? null : row.Timestamp);
+        it.Leaf.Writer.HoldReplies = null;
+        Assert.That(copy.IsCompleted, Is.False, "precondition: the copy is being logged");
+        await ReadAgainAsync(it);
+        var write = isWrittenMeanwhile ? it.WriteAsync(it.Key, 32) : Task.CompletedTask;
+        await Task.WhenAny(write, Task.Delay(50));
+        held.SetResult();
+        await copy;
+        await write;
+
+        var sum = (isDelete ? 0 : 7) + (isWrittenMeanwhile ? 32 : 0);
+        int? expected = sum == 0 ? null : sum;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        await ReadAgainAsync(it);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf reads its log again");
+        await it.PadAsync();
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected), how);
+    });
+
+    private static async Task ReadAgainAsync(DeletedBatchLeaf it)
+    {
+        for (var partition = it.Leaf.Wal.Length - 1; partition >= 0; partition--)
+        {
+            var records = await LogOfAsync(it, partition);
+            for (var offset = 0; offset < records.Count; offset++)
+            {
+                using var place = LatticeApplyOffsetContext.BeginScope(partition, offset);
+                ((ILeafProjection)it.Leaf.Grain).Apply(records[offset]);
+            }
+        }
+    }
+}

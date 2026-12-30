@@ -150,11 +150,15 @@ internal sealed partial class ShardRootGrain
         while (HasShadowTarget())
         {
             var page = await leaf.GetDeltaSinceAndNextSiblingAsync(new VersionVector());
-            await MirrorRowsAsync(page.Delta.Entries
-                .Where(entry => entry.Value.IsTombstone
-                    && string.CompareOrdinal(entry.Key, startInclusive) >= 0
-                    && string.CompareOrdinal(entry.Key, endExclusive) < 0)
-                .ToDictionary(StringComparer.Ordinal));
+            var deleted = new CopyBatch(0);
+            foreach (var (key, row) in page.Delta.Entries)
+            {
+                if (row.IsTombstone && string.CompareOrdinal(key, startInclusive) >= 0 && string.CompareOrdinal(key, endExclusive) < 0)
+                    deleted.Add(key, row, page.Delta);
+            }
+
+            if (deleted.Rows.Count > 0)
+                await deleted.SendAsync(copied => MirrorRowsAsync(copied));
             if (!walkEnds || page.NextSibling is not { } next
                 || page.KeyRange.HighKeyExclusive is not { } high || string.CompareOrdinal(high, endExclusive) >= 0)
                 return;

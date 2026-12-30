@@ -173,7 +173,9 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>What a copy of the one row says (see <see cref="LwwEntry.DeletedUpTo"/>).</summary>
     private HybridLogicalClock? DeletedUpTo(string key, in LwwValue<byte[]> row) =>
-        row.IsTombstone || (HoldsUntoldCopy(key, row) && !Cache.HasReplacedCrdtRow(key)) ? null : DeleteToName(key, row) ?? default(HybridLogicalClock);
+        row.IsTombstone || (HoldsUntoldCopy(key, row) && !Cache.HasReplacedCrdtRow(key)
+                && !(row.Timestamp > _deletesUnknownUpTo && _copiesUnderRows?.TryGetValue(key, out var copy) == true && IsWrittenHere(key, copy)))
+            ? null : DeleteToName(key, row) ?? default(HybridLogicalClock);
 
     /// <summary>
     /// The delete the new leaf has to know under a row. A plain value that replaced a counter, as a batch's does that is

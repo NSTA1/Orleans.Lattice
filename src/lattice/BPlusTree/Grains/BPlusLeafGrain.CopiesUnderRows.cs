@@ -56,7 +56,13 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>The newest copy in the row of <paramref name="key"/>, for the leaf a division hands the row to.</summary>
     private HybridLogicalClock? CopyToName(string key) =>
-        _copiesUnderRows?.TryGetValue(key, out var copy) == true && IsCrdtRow(key) ? copy : null;
+        _copiesUnderRows?.TryGetValue(key, out var copy) == true && IsCrdtRow(key) && !IsWrittenHere(key, copy) ? copy : null;
+
+    /// <summary>
+    /// Whether what looks like a copy of an unknown kind in the row of <paramref name="key"/> is a plain value that was written here, and then changed as
+    /// a CRDT. It is noted like a delete then: it replaced all that is older (<see cref="NotePlainValueUnder"/>).
+    /// </summary>
+    private bool IsWrittenHere(string key, HybridLogicalClock copy) => copy != default && NotedDeleteUnder(key) == copy;
 
     /// <summary>The copy sent with <paramref name="stamp"/> is in the CRDT row of <paramref name="key"/> now.</summary>
     private void NoteCopyUnder(string key, HybridLogicalClock stamp)

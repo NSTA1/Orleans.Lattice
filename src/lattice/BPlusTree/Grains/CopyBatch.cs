@@ -18,6 +18,8 @@ internal sealed class CopyBatch(int capacity)
     private Dictionary<string, LatticeMergeMode>? _kinds;
     private LatticeMergeMode? _treeKind;
     private HybridLogicalClock _deletesUnknownUpTo;
+    private Dictionary<string, Guid[]?>? _openChanges;
+    private bool _saysWhatIsOpen;
     private long _noteBytes;
 
     internal Dictionary<string, LwwValue<byte[]>> Rows { get; } = new(capacity, StringComparer.Ordinal);
@@ -29,13 +31,32 @@ internal sealed class CopyBatch(int capacity)
     internal void Add(string key, in LwwValue<byte[]> row, StateDelta page)
     {
         _treeKind ??= page.TreeKind;
+        AddOpenChanges(key, page.OpenChanges is not { } open ? null : open.TryGetValue(key, out var named) ? named : [], page.OpenChanges is not null);
         Add(key, row, page.DeletesUnknownUpTo, page.DeletesUnderRows?.TryGetValue(key, out var delete) == true ? delete : null,
             page.Kinds?.TryGetValue(key, out var kind) == true ? kind : null);
     }
 
-    internal void Add(in LwwEntry entry) => Add(
-        entry.Key, entry.ToLwwValue(), entry.DeletedUpTo is null ? null : default(HybridLogicalClock),
-        entry.DeletedUpTo is { } delete && delete != default ? delete : null, entry.MergeMode);
+    internal void Add(in LwwEntry entry)
+    {
+        AddOpenChanges(entry.Key, entry.OpenChanges, entry.OpenChanges is not null);
+        Add(entry.Key, entry.ToLwwValue(), entry.DeletedUpTo is null ? null : default(HybridLogicalClock),
+            entry.DeletedUpTo is { } delete && delete != default ? delete : null, entry.MergeMode);
+    }
+
+    /// <summary>Notes the rows that have an open change, and those that do not say. For the others it is enough that one of the batch says it.</summary>
+    private void AddOpenChanges(string key, Guid[]? open, bool says)
+    {
+        _saysWhatIsOpen |= says;
+        if (open is { Length: 0 })
+        {
+            _openChanges?.Remove(key);
+            return;
+        }
+
+        (_openChanges ??= new(StringComparer.Ordinal))[key] = open;
+        if (open is not null)
+            _noteBytes += LeafEntryCache.EntryBytes(key, null) + open.Length * 16;
+    }
 
     private void Add(string key, in LwwValue<byte[]> row, HybridLogicalClock? unknownUpTo, HybridLogicalClock? delete, LatticeMergeMode? kind)
     {
@@ -99,12 +120,12 @@ internal sealed class CopyBatch(int capacity)
     {
         await SendLastAsync(merge);
         Rows.Clear();
-        (_deletes, _kinds, _treeKind, _deletesUnknownUpTo, _noteBytes) = (null, null, null, default, 0);
+        (_deletes, _kinds, _treeKind, _deletesUnknownUpTo, _openChanges, _saysWhatIsOpen, _noteBytes) = (null, null, null, default, null, false, 0);
     }
 
     /// <summary>Sends the rows with their notes, and leaves it as it is.</summary>
     private Task SendLastAsync(Func<Dictionary<string, LwwValue<byte[]>>, Task> merge) =>
-        RunAsync(() => merge(Rows), new(_deletes, _deletesUnknownUpTo, _kinds, _treeKind));
+        RunAsync(() => merge(Rows), new(_deletes, _deletesUnknownUpTo, _kinds, _treeKind, OpenChanges: _saysWhatIsOpen ? _openChanges ?? [] : null));
 
     private static readonly AsyncLocal<SplitTransferScope.Notes> Held = new();
 
@@ -171,7 +192,8 @@ internal sealed class CopyBatch(int capacity)
             RequestContext.Get(LatticeEventConstants.CopyDeletesRequestContextKey) as Dictionary<string, HybridLogicalClock>,
             unknownUpTo,
             RequestContext.Get(LatticeEventConstants.CopyKindsRequestContextKey) as Dictionary<string, LatticeMergeMode>,
-            RequestContext.Get(LatticeEventConstants.CopyTreeKindRequestContextKey) as LatticeMergeMode?);
+            RequestContext.Get(LatticeEventConstants.CopyTreeKindRequestContextKey) as LatticeMergeMode?,
+            OpenChanges: RequestContext.Get(LatticeEventConstants.CopyOpenChangesRequestContextKey) as Dictionary<string, Guid[]?>);
         Set(default);
         return notes;
     }
@@ -182,6 +204,7 @@ internal sealed class CopyBatch(int capacity)
         Set(LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey, notes.DeletesUnknownUpTo);
         Set(LatticeEventConstants.CopyKindsRequestContextKey, notes.Kinds);
         Set(LatticeEventConstants.CopyTreeKindRequestContextKey, notes.TreeKind);
+        Set(LatticeEventConstants.CopyOpenChangesRequestContextKey, notes.OpenChanges);
     }
 
     private static void Set(string key, object? value)

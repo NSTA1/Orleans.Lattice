@@ -80,6 +80,13 @@ internal readonly record struct LwwEntry
     [Id(8)] public HybridLogicalClock? DeletedUpTo { get; init; }
 
     /// <summary>
+    /// The batches that are open on the key where the row comes from and change it as a CRDT, empty when there is none. A batch that the
+    /// receiver still has as open and that is not among them was settled before what the row says was deleted or written. <see langword="null"/>
+    /// when the leaf does not say, or there are too many.
+    /// </summary>
+    [Id(9)] public Guid[]? OpenChanges { get; init; }
+
+    /// <summary>
     /// Constructs an <see cref="LwwEntry"/> from a <see cref="Orleans.Lattice.Primitives.LwwValue{T}"/>,
     /// preserving all LWW metadata (value, timestamp, tombstone flag,
     /// expiry, origin cluster id, and vector clock) and, optionally, the

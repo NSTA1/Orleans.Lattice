@@ -1,0 +1,196 @@
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.BPlusTree.Grains;
+
+/// <summary>
+/// A shard splits, or a tree is resized, while atomic batches change its counters, sets and maps (issue #7131). The copy of a row says which batches
+/// are open on the key where it comes from. The leaf that gets it can hold more of them as open: a batch is decided, the key is deleted or written,
+/// and the batch's end is still on its way. The leaf the copy comes from had settled that batch first. Without its word this one would add the change
+/// on top when the end arrives.
+/// </summary>
+internal sealed partial class BPlusLeafGrain
+{
+    /// <summary>More open changes of one key than this are not named. The copy says nothing about them then, as one of v10.6.0.</summary>
+    internal const int MaxOpenChangesNamed = 64;
+
+    private static readonly Guid[] NoOpenChanges = [];
+
+    /// <summary>What a copy of <paramref name="key"/> says (see <see cref="LwwEntry.OpenChanges"/>). Call in the turn that reads the row.</summary>
+    private Guid[]? OpenChangesToName(string key)
+    {
+        if (!HasOpenChangeOf(key))
+            return NoOpenChanges;
+        var open = WithOpenBatches(DeleteScope.NoneOpen, new HashSet<string> { key }, []).OpenBatches ?? NoOpenChanges;
+        return open.Length <= MaxOpenChangesNamed ? open : null;
+    }
+
+    /// <summary>The same for the rows of a page. Nearly always there is no open change, and then the page says just that.</summary>
+    private Dictionary<string, Guid[]?> OpenChangesToName(IEnumerable<string> keys)
+    {
+        Dictionary<string, Guid[]?> named = [];
+        if (!HoldsPrepares)
+            return named;
+        foreach (var key in keys)
+        {
+            var open = OpenChangesToName(key);
+            if (open is not { Length: 0 })
+                named[key] = open;
+        }
+
+        return named;
+    }
+
+    /// <summary>The batches the copy of <paramref name="key"/> names; <see langword="null"/> if it does not say.</summary>
+    private static Guid[]? NamedOpen(string key, in SplitTransferScope.Notes notes) =>
+        notes.OpenChanges is not { } open ? null : open.TryGetValue(key, out var named) ? named : NoOpenChanges;
+
+    /// <summary>This leaf need not have heard yet of a batch that is open where the copy comes from. Its prepare can stand in the log all the same.</summary>
+    private static DeleteScope WithNamedOpen(DeleteScope scope, string key, in SplitTransferScope.Notes notes) =>
+        NamedOpen(key, notes) is not { Length: > 0 } named ? scope : scope with { OpenBatches = [.. (scope.OpenBatches ?? []).Union(named)] };
+
+    /// <summary>
+    /// The batches this leaf has open on <paramref name="key"/> that were settled where <paramref name="copy"/> comes from: another shard passed their
+    /// prepares on, they are older than what the copy says was deleted or written, and the copy does not name them.
+    /// </summary>
+    private List<Guid>? SettledWhereItComesFrom(string key, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes)
+    {
+        if (NamedOpen(key, notes) is not { } named || _batchesByKey.Of(key) is not { } batches || RemovedUpTo(key, copy, notes) is not { } removed)
+            return null;
+
+        List<Guid>? settled = null;
+        foreach (var batch in batches)
+        {
+            if (IsCrdtChange(batch, key) && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var change) == true && change.IsMigrated
+                && change.Timestamp < removed && !named.Contains(batch))
+                (settled ??= []).Add(batch);
+        }
+
+        return settled;
+    }
+
+    /// <summary>The newest delete or plain value that a copy says it is or stands on.</summary>
+    private static HybridLogicalClock? RemovedUpTo(string key, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes) =>
+        copy.IsTombstone ? copy.Timestamp : notes.DeleteUnder(key);
+
+    /// <summary>
+    /// The changes of batches that another shard had passed on and that have ended here, for a row that has had nothing else since the last copy, or since
+    /// there was none: the row's stamp then, that of the copy, and the changes. A copy can have been read before such an end
+    /// and arrive after it. It lacks the change then, and its stamp does not tell. Not stored: a leaf that opened since joins the two if the copy names
+    /// a batch that is over here. Nor is it handed over in a division, and the new leaf does the same. An entry goes with the next copy or write of its
+    /// key. After a move, whether finished or undone, the last ones stay until the leaf closes, up to the limit.
+    /// </summary>
+    private Dictionary<string, RowSinceCopy>? _endedSinceCopy;
+
+    private readonly record struct RowSinceCopy(HybridLogicalClock Row, HybridLogicalClock Copy, EndedChange[] Changes);
+
+    private readonly record struct EndedChange(Guid Batch, HybridLogicalClock PreparedAt, byte[] Delta, LatticeMergeMode Kind);
+
+    private const int MaxRowsWithEndedChanges = 1_000;
+
+    /// <summary>A change that was passed on has been added to <paramref name="before"/>, and the row has the stamp <paramref name="after"/> now.</summary>
+    private void NoteEndedSinceCopy(string key, in EndedChange change, in LwwValue<byte[]> before, HybridLogicalClock after)
+    {
+        RowSinceCopy known = default;
+        if (_endedSinceCopy?.TryGetValue(key, out known) != true || known.Row != before.Timestamp)
+        {
+            if (!IsStillACopy(before))
+            {
+                _endedSinceCopy?.Remove(key);
+                return;
+            }
+
+            known = new(default, before.Timestamp, []);
+        }
+
+        Remember(key, after, known.Copy, [.. known.Changes, change]);
+    }
+
+    /// <summary>
+    /// A copy is in the row of <paramref name="key"/>, which has the stamp <paramref name="row"/> now, with the changes it lacks. Noted if a batch is open on
+    /// the key here or there: its end can come next. Any other copy only ends what was known of the key, and so does one that was joined with something else,
+    /// as with what was written here: the row <paramref name="isTheCopy"/> no longer then.
+    /// </summary>
+    private void NoteCopyBesideOpenChanges(string key, HybridLogicalClock row, HybridLogicalClock copy, bool isTheCopy, EndedChange[] lacking, in SplitTransferScope.Notes notes)
+    {
+        if (!isTheCopy)
+            _endedSinceCopy?.Remove(key);
+        else if (lacking.Length > 0 || HasOpenChangeOf(key) || (notes.OpenChanges is not null && NamedOpen(key, notes) is not { Length: 0 }))
+            Remember(key, row, copy, lacking);
+        else
+            _endedSinceCopy?.Remove(key);
+    }
+
+    /// <summary>If the limit is reached the key is forgotten, and a copy is joined with its row then.</summary>
+    private void Remember(string key, HybridLogicalClock row, HybridLogicalClock copy, EndedChange[] changes)
+    {
+        if (changes.Length > MaxOpenChangesNamed || (_endedSinceCopy is { Count: >= MaxRowsWithEndedChanges } && !_endedSinceCopy.ContainsKey(key)))
+            _endedSinceCopy?.Remove(key);
+        else
+            (_endedSinceCopy ??= new(StringComparer.Ordinal))[key] = new(row, copy, changes);
+    }
+
+    /// <summary>Whether <paramref name="row"/> is none, or came from elsewhere, with nothing but such changes since.</summary>
+    private bool IsCopyWithEndedChanges(string key, in LwwValue<byte[]> row) =>
+        IsStillACopy(row) || (_endedSinceCopy?.TryGetValue(key, out var known) == true && known.Row == row.Timestamp);
+
+    private bool IsAnyOverHere(string key, Guid[]? named) =>
+        named?.Any(batch => _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true && IsTerminalWitnessed(batch, key)) == true;
+
+    /// <summary>
+    /// Whether the row of <paramref name="key"/> stands on a newer copy than <paramref name="copy"/>, or on this one with changes that all still count, so that
+    /// the copy has nothing to add. Only if it is known what the row holds, and changes have ended here since.
+    /// </summary>
+    private bool HasNothingToAdd(string key, in LwwValue<byte[]> held, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes)
+    {
+        var named = NamedOpen(key, notes);
+        // A delete cannot be joined with a row that may hold what it does not know of, so that row stays as it is.
+        if (_endedSinceCopy?.TryGetValue(key, out var known) != true || known.Row != held.Timestamp)
+            return copy.IsTombstone && !held.IsTombstone && held.Timestamp != default && IsAnyOverHere(key, named);
+        if (known.Changes.Length == 0 || known.Copy == default)
+            return false;
+        return copy.Timestamp < known.Copy || (copy.Timestamp == known.Copy && (named is null || known.Changes.All(change => named.Contains(change.Batch))));
+    }
+
+    /// <summary>
+    /// Makes the row of <paramref name="key"/> anew from <paramref name="copy"/>, if the one that is here is that of an older copy with changes that ended
+    /// here since, and some of them were removed where the copy comes from. Kept are those of the batches the copy names, which it lacks, and those it cannot
+    /// know yet. A copy that names nothing keeps them all: an old amount too many, not a confirmed one lost. <paramref name="isOutdated"/> says that the
+    /// row is older than what the copy stands on, and is cleared if the two are to be joined. <paramref name="replaces"/> is above the row that is here and below
+    /// the new one: the log names it like a delete, so that an opening drops the old row too.
+    /// </summary>
+    private LwwValue<byte[]>? MadeAnewFrom(
+        string key, in LwwValue<byte[]> held, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes, ref bool isOutdated, out EndedChange[] kept, out LatticeMergeMode kind,
+        out HybridLogicalClock replaces)
+    {
+        var (named, copiedAt, removed) = (NamedOpen(key, notes), copy.Timestamp, RemovedUpTo(key, copy, notes));
+        (kept, kind, replaces) = ([], LatticeMergeMode.LwwRegister, default);
+        if (held.Timestamp == default || held.IsTombstone)
+            return null;
+        if (_endedSinceCopy?.TryGetValue(key, out var ended) != true || ended.Row != held.Timestamp || copy.Timestamp < ended.Copy)
+        {
+            // It is not known what the row holds. A batch that is open there and over here may be in it.
+            isOutdated &= !IsAnyOverHere(key, named);
+            return null;
+        }
+
+        kept = Array.FindAll(ended.Changes, change => named is null || named.Contains(change.Batch) || change.PreparedAt >= copiedAt);
+        var remaining = kept;
+        if (!isOutdated && !(copy.IsTombstone && kept.Length > 0) && !ended.Changes.Any(change => change.PreparedAt < removed && !remaining.Contains(change)))
+            return null;
+
+        var value = copy.IsTombstone ? null : copy.Value;
+        foreach (var change in kept)
+            value = AddChange(key, change.Delta, change.Kind, value);
+        kind = kept.Length > 0 ? kept[0].Kind : notes.KindOf(key) ?? LatticeMergeMode.LwwRegister;
+        replaces = held.Timestamp >= (removed ?? default) ? TreeShardConsolidationGrain.JustAbove(held.Timestamp) : removed!.Value;
+        var newest = copy.Timestamp > replaces ? copy.Timestamp : replaces;
+        return copy with
+        {
+            Value = value,
+            IsTombstone = value is null,
+            Timestamp = held.Timestamp < copy.Timestamp && kept.Length == 0 && (kind == LatticeMergeMode.LwwRegister || copy.Timestamp > replaces) ? copy.Timestamp
+                : TreeShardConsolidationGrain.JustAbove(newest),
+            IsMigrated = held.IsMigrated,
+        };
+    }
+}

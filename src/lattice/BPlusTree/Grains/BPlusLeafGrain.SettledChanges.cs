@@ -162,12 +162,13 @@ internal sealed partial class BPlusLeafGrain
         Keep(_copiesTakenIn ??= new(StringComparer.Ordinal), key, static copied => copied, offset, stamp, endsRead: -1, ref _sweepCopiesAt);
 
     /// <summary>
-    /// Whether this prepare's change was in such a row, which a delete has removed since (issue #7162). A batch that was
-    /// still open there has a marker here, and one that is open here is not over.
+    /// Whether this prepare's change was in such a row, which a delete has removed since (issue #7162), or was removed before the row came. A batch
+    /// that was still open there has a marker here, and one that is open here is not over.
     /// </summary>
     private bool WasInRemovedCopy(in LatticeMutation prepare, long offset) =>
         _copiesTakenIn?.TryGetValue(prepare.Key, out var copy) == true
-        && offset < copy.Offset && prepare.Timestamp <= copy.HeldAt && WasRemovedSince(prepare.Key, copy.HeldAt)
+        && offset < copy.Offset && prepare.Timestamp <= copy.HeldAt
+        && (WasRemovedSince(prepare.Key, copy.HeldAt) || prepare.Timestamp < NotedDeleteUnder(prepare.Key))
         && _pendingTx?.GetValueOrDefault(prepare.TransactionId)?.ContainsKey(prepare.Key) != true
         && !AwaitsValueOfOpenBatch(prepare.TransactionId, prepare.Key);
 

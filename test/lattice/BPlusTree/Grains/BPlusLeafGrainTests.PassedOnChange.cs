@@ -46,8 +46,8 @@ public partial class BPlusLeafGrainTests
 
     private static HybridLogicalClock Later(HybridLogicalClock stamp, int seconds) => stamp with { WallClockTicks = stamp.WallClockTicks + TimeSpan.FromSeconds(seconds).Ticks };
 
-    private static Task CopyFromOldShardAsync(DeletedBatchLeaf it, LwwValue<byte[]> row, HybridLogicalClock? deletedUpTo) =>
-        CopyBatch.SendAsync(new LwwEntry(it.Key, row) { DeletedUpTo = deletedUpTo }, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+    private static Task CopyFromOldShardAsync(DeletedBatchLeaf it, LwwValue<byte[]> row, HybridLogicalClock? deletedUpTo, params Guid[] open) =>
+        CopyBatch.SendAsync(new LwwEntry(it.Key, row) { DeletedUpTo = deletedUpTo, OpenChanges = open }, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
 
     [Test]
     public async Task A_delete_on_the_old_shard_removes_a_change_that_has_ended_and_only_that(
@@ -58,7 +58,7 @@ public partial class BPlusLeafGrainTests
         await PassOnChangeOfPeerAsync(it, batch, at, 8);
         if (isDeletedAfterTheEnd)
             await EndOfPeersBatchAsync(it, batch);
-        await CopyFromOldShardAsync(it, LwwValue<byte[]>.Tombstone(Later(at, 1)), deletedUpTo: null);
+        await CopyFromOldShardAsync(it, LwwValue<byte[]>.Tombstone(Later(at, 1)), deletedUpTo: null, isDeletedAfterTheEnd ? [] : [batch]);
         if (!isDeletedAfterTheEnd)
             await EndOfPeersBatchAsync(it, batch);
 
@@ -109,7 +109,7 @@ public partial class BPlusLeafGrainTests
         if (isAfterTheEnd)
             await it.CommitAsync(batch);
         var row = isDelete ? LwwValue<byte[]>.Tombstone(Later(at, 1)) : LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 7), Later(at, 1));
-        await CopyFromOldShardAsync(it, row, isDelete ? null : row.Timestamp);
+        await CopyFromOldShardAsync(it, row, isDelete ? null : row.Timestamp, isAfterTheEnd ? [] : [batch]);
         if (!isAfterTheEnd)
             await it.CommitAsync(batch);
 
@@ -131,7 +131,7 @@ public partial class BPlusLeafGrainTests
         var row = isDelete ? LwwValue<byte[]>.Tombstone(Later(at, 1)) : LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 7), Later(at, 1));
         TaskCompletionSource held = new(TaskCreationOptions.RunContinuationsAsynchronously);
         (it.Leaf.Writer!.HoldReplies, it.Leaf.Writer.HoldAppends) = (hasLanded ? held : null, hasLanded ? null : held);
-        var copy = CopyFromOldShardAsync(it, row, isDelete ? null : row.Timestamp);
+        var copy = CopyFromOldShardAsync(it, row, isDelete ? null : row.Timestamp, batch);
         (it.Leaf.Writer.HoldReplies, it.Leaf.Writer.HoldAppends) = (null, null);
         Assert.That(copy.IsCompleted, Is.False, "precondition: the copy is being logged");
         var end = EndOfPeersBatchAsync(it, batch);
