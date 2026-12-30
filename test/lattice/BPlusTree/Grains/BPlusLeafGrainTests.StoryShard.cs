@@ -111,7 +111,7 @@ public partial class BPlusLeafGrainTests
         internal bool WasCut { get; private set; }
 
         /// <summary>What was decided about batches, and what of it is forgotten once <see cref="Clock"/> has gone on.</summary>
-        internal TxRegistryGrain Registry { get; init; }
+        internal TxRegistryGrain Registry { get; private set; }
         private readonly TxRegistryGrain _otherRegistry;
         internal ManualTimeProvider Clock { get; } = new(DateTimeOffset.UtcNow);
         internal Func<LeafSnapshotSaveOutcome> OnSave { get; init; } = static () => LeafSnapshotSaveOutcome.Kept;
@@ -141,6 +141,31 @@ public partial class BPlusLeafGrainTests
                 return new(context, Substitute.For<IGrainFactory>(), options, NullLogger<TxRegistryGrain>.Instance, new FakePersistentState<TxRegistryState>()) { TimeProvider = Clock };
             }
         }
+
+        /// <summary>The shard this one is copied to: by a resize it is one of the tree "copy", and by a move the shard with the index 1.</summary>
+        private StoryShard? _other;
+
+        /// <summary>Both ask one registry about batches from then on, as in a cluster.</summary>
+        internal void CopiesTo(StoryShard other)
+        {
+            _other = other;
+            other.Registry = Registry;
+        }
+
+        /// <summary>For a coordinator that works on this shard and on the one it is copied to.</summary>
+        internal IGrainFactory ForCoordinator()
+        {
+            var factory = Substitute.For<IGrainFactory>();
+            Connect(factory);
+            return factory;
+        }
+
+        /// <summary>This shard's root as another shard or a coordinator calls it: it gets copies of the arguments.</summary>
+        internal IShardRootGrain FromOutside() => StoryReference.To<IShardRootGrain>(GrainId.Create("shard", "copy/0"), (method, args) =>
+        {
+            var copier = Serialization.GetRequiredService<DeepCopier>();
+            return method.Invoke(Root, BindingFlags.DoNotWrapExceptions, null, [.. args.Select(arg => arg is null or string or ValueType ? arg : copier.Copy(arg))], null);
+        });
 
         private static T Copy<T>(T value) => Serialization.GetRequiredService<DeepCopier<T>>().Copy(value)!;
 
@@ -193,7 +218,9 @@ public partial class BPlusLeafGrainTests
             factory.GetGrain<IBPlusLeafGrain>(Arg.Any<Guid>()).Returns(call => From(LeafReference(GrainId.Create("leaf", call.ArgAt<Guid>(0).ToString("N")))));
             factory.GetGrain<IBPlusInternalGrain>(Arg.Any<GrainId>()).Returns(call => From(NodeReference(call.ArgAt<GrainId>(0))));
             factory.GetGrain<IBPlusInternalGrain>(Arg.Any<Guid>()).Returns(call => From(NodeReference(GrainId.Create("node", call.ArgAt<Guid>(0).ToString("N")))));
-            factory.GetGrain<IShardRootGrain>(Arg.Any<string>()).Returns(_ => From(_rootReference));
+            factory.GetGrain<IShardRootGrain>(Arg.Any<string>()).Returns(call =>
+                _other is { } other && (call.ArgAt<string>(0).StartsWith("copy/", StringComparison.Ordinal) || call.ArgAt<string>(0).EndsWith("/1", StringComparison.Ordinal))
+                    ? other.FromOutside() : From(_rootReference));
             factory.GetGrain<ITxRegistryGrain>(Arg.Any<string>()).Returns(call =>
                 CopyOf is null || TxRegistryRouting.TreeIdFromKey(call.ArgAt<string>(0)) == CopyOf ? registry : _otherRegistry);
             if (CopyOf is not null)

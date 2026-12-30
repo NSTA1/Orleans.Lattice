@@ -729,6 +729,7 @@ internal sealed partial class BPlusLeafGrain
         _pendingTxDeltas?.Remove(transactionId, out deltaBucket);
         Dictionary<string, HybridLogicalClock>? deletesNamed = null;
         _deletesUnderPrepares?.Remove(transactionId, out deletesNamed);
+        var cancelled = _cancelledChanges is { Count: > 0 } ? bucket.Keys.Where(key => WasChangeCancelled(transactionId, key)).ToHashSet(StringComparer.Ordinal) : null;
         ForgetCancelledChangesOf(transactionId);
         _pendingTxBatches?.Remove(transactionId);
         foreach (var (key, change) in deltaBucket ?? [])
@@ -868,7 +869,8 @@ internal sealed partial class BPlusLeafGrain
                 // below), never at terminalStamp, so it must not pull
                 // terminalStamp: only unmarked keys and CRDT folds use it.
                 if (IsMarkedLwwPrepare(transactionId, kvp.Key, deltaBucket)
-                    || IsUnmarkedPrepareSupersededByMarkedDrain(transactionId, kvp.Key))
+                    || IsUnmarkedPrepareSupersededByMarkedDrain(transactionId, kvp.Key)
+                    || cancelled?.Contains(kvp.Key) == true)
                     continue;
                 anyUsesTerminalStamp = true;
 
@@ -1012,6 +1014,11 @@ internal sealed partial class BPlusLeafGrain
                 // newer value (its row may be migrated, which the guard below
                 // exempts).
                 if (IsUnmarkedPrepareSupersededByMarkedDrain(transactionId, kvp.Key))
+                    continue;
+
+                // What is left of a change that was removed is its whole value, as it was staged. The row holds what removed the change, or
+                // something newer, and it can be a copied row, which the guard below exempts (issue #7131).
+                if (cancelled?.Contains(kvp.Key) == true)
                     continue;
 
                 // Orphan-drain guard. Under an online reshard, a saga's

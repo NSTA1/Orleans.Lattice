@@ -48,6 +48,19 @@ internal sealed partial class BPlusLeafGrain
     private static Guid[]? NamedOpen(string key, in SplitTransferScope.Notes notes) =>
         notes.OpenChanges is not { } open ? null : open.TryGetValue(key, out var named) ? named : NoOpenChanges;
 
+    /// <summary>
+    /// Notes the batches that a copy of <paramref name="key"/> names and that this leaf has not heard of. They come after what the copy says was deleted or written,
+    /// also one that is decided by the time it is passed on: without the note it would be taken for one that was over before.
+    /// </summary>
+    private void MarkOpenWhereItComesFrom(string key, in SplitTransferScope.Notes notes)
+    {
+        foreach (var batch in NamedOpen(key, notes) ?? [])
+        {
+            if (_pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true && !IsTerminalWitnessed(batch, key))
+                AddOpenElsewhere(key, batch);
+        }
+    }
+
     /// <summary>This leaf need not have heard yet of a batch that is open where the copy comes from. Its prepare can stand in the log all the same.</summary>
     private static DeleteScope WithNamedOpen(DeleteScope scope, string key, in SplitTransferScope.Notes notes) =>
         NamedOpen(key, notes) is not { Length: > 0 } named ? scope : scope with { OpenBatches = [.. (scope.OpenBatches ?? []).Union(named)] };
@@ -91,7 +104,21 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private Dictionary<string, RowSinceCopy>? _endedSinceCopy;
 
-    private readonly record struct RowSinceCopy(HybridLogicalClock Row, HybridLogicalClock Copy, EndedChange[] Changes);
+    private readonly record struct RowSinceCopy(HybridLogicalClock Row, CopySeen Copy, EndedChange[] Changes);
+
+    /// <summary>
+    /// Tells whether a copy is the very one that is here. Its stamp alone does not: a batch's end stamps the row just above what it finds, so a shard that took
+    /// the change before the copy came can have given its row the stamp that the row has where the copy comes from.
+    /// </summary>
+    private readonly record struct CopySeen(HybridLogicalClock Stamp, int Content)
+    {
+        internal static CopySeen Of(HybridLogicalClock stamp, byte[]? value)
+        {
+            HashCode content = default;
+            content.AddBytes(value);
+            return new(stamp, content.ToHashCode());
+        }
+    }
 
     private readonly record struct EndedChange(Guid Batch, HybridLogicalClock PreparedAt, byte[] Delta, LatticeMergeMode Kind);
 
@@ -109,7 +136,7 @@ internal sealed partial class BPlusLeafGrain
                 return;
             }
 
-            known = new(default, before.Timestamp, []);
+            known = new(default, CopySeen.Of(before.Timestamp, before.Value), []);
         }
 
         Remember(key, after, known.Copy, [.. known.Changes, change]);
@@ -120,18 +147,18 @@ internal sealed partial class BPlusLeafGrain
     /// the key here or there: its end can come next. Any other copy only ends what was known of the key, and so does one that was joined with something else,
     /// as with what was written here: the row <paramref name="isTheCopy"/> no longer then.
     /// </summary>
-    private void NoteCopyBesideOpenChanges(string key, HybridLogicalClock row, HybridLogicalClock copy, bool isTheCopy, EndedChange[] lacking, in SplitTransferScope.Notes notes)
+    private void NoteCopyBesideOpenChanges(string key, HybridLogicalClock row, in LwwValue<byte[]> copy, bool isTheCopy, EndedChange[] lacking, in SplitTransferScope.Notes notes)
     {
         if (!isTheCopy)
             _endedSinceCopy?.Remove(key);
         else if (lacking.Length > 0 || HasOpenChangeOf(key) || (notes.OpenChanges is not null && NamedOpen(key, notes) is not { Length: 0 }))
-            Remember(key, row, copy, lacking);
+            Remember(key, row, CopySeen.Of(copy.Timestamp, copy.Value), lacking);
         else
             _endedSinceCopy?.Remove(key);
     }
 
     /// <summary>If the limit is reached the key is forgotten, and a copy is joined with its row then.</summary>
-    private void Remember(string key, HybridLogicalClock row, HybridLogicalClock copy, EndedChange[] changes)
+    private void Remember(string key, HybridLogicalClock row, CopySeen copy, EndedChange[] changes)
     {
         if (changes.Length > MaxOpenChangesNamed || (_endedSinceCopy is { Count: >= MaxRowsWithEndedChanges } && !_endedSinceCopy.ContainsKey(key)))
             _endedSinceCopy?.Remove(key);
@@ -180,9 +207,9 @@ internal sealed partial class BPlusLeafGrain
         // A delete cannot be joined with a row that may hold what it does not know of, so that row stays as it is.
         if (_endedSinceCopy?.TryGetValue(key, out var known) != true || known.Row != held.Timestamp)
             return copy.IsTombstone && !held.IsTombstone && held.Timestamp != default && IsAnyOverHere(key, named, withEnds);
-        if (known.Changes.Length == 0 || known.Copy == default)
+        if (known.Changes.Length == 0 || known.Copy.Stamp == default)
             return false;
-        return copy.Timestamp == known.Copy && (named is null || known.Changes.All(change => named.Contains(change.Batch)));
+        return copy.Timestamp == known.Copy.Stamp && CopySeen.Of(copy.Timestamp, copy.Value) == known.Copy && (named is null || known.Changes.All(change => named.Contains(change.Batch)));
     }
 
     /// <summary>
@@ -200,7 +227,7 @@ internal sealed partial class BPlusLeafGrain
         (kept, kind, replaces) = ([], LatticeMergeMode.LwwRegister, default);
         if (held.Timestamp == default || held.IsTombstone)
             return null;
-        if (_endedSinceCopy?.TryGetValue(key, out var ended) != true || ended.Row != held.Timestamp || copy.Timestamp < ended.Copy)
+        if (_endedSinceCopy?.TryGetValue(key, out var ended) != true || ended.Row != held.Timestamp || copy.Timestamp < ended.Copy.Stamp)
         {
             // It is not known what the row holds. A batch that is open there and over here may be in it.
             isOutdated = isOutdated && !IsAnyOverHere(key, named, withEnds);
