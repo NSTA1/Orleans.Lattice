@@ -1326,4 +1326,36 @@ public partial class BPlusLeafGrainTests
             }
         }
     }
+
+    /// <summary>
+    /// A backup folds a log that v10.6.0 has written. Its records name neither the delete a change was made on nor the batches a delete had found open. The
+    /// batch's end in the log says that its change was over before the delete, which another cluster's batch or a caller here made: it is gone. One that ended
+    /// after the delete counts, as on a leaf of v10.6.0.
+    /// </summary>
+    [Test]
+    public void A_backup_of_a_log_of_v10_6_0_leaves_out_what_had_ended_before_the_delete(
+        [Values("another cluster's batch", "a caller here")] string by, [Values] bool hasEndedBefore, [Values(null, "here")] string? change)
+    {
+        static HybridLogicalClock At(int ticks) => new() { WallClockTicks = ticks };
+        var (added, deletes) = (Guid.NewGuid(), Guid.NewGuid());
+        var shapes = new CrdtShapeRegistry();
+        shapes.Register(MaterialiserTreeId, CrdtShape.ForGCounter());
+        var folder = new SnapshotProjectionFolder(MaterialiserTreeId, shapes, localOriginClusterId: "here") { Shard = 0, DeclaredKind = LatticeMergeMode.GCounter };
+        var isTheirs = by.StartsWith("another");
+        LatticeMutation[] log =
+        [
+            new() { TreeId = MaterialiserTreeId, Kind = MutationKind.Set, Key = "k", Value = GCounterState(("r8", 8)), Delta = GCounterDeltaBytes("r8", 8), Mode = LatticeMergeMode.GCounter, Timestamp = At(10), TransactionId = added, IsPrepared = true, PrepareStampOriginal = true, OriginClusterId = change },
+            new() { TreeId = MaterialiserTreeId, Kind = MutationKind.Delete, Key = "k", IsTombstone = true, Mode = LatticeMergeMode.GCounter, Timestamp = At(30), OriginClusterId = isTheirs ? "west" : change, TransactionId = isTheirs ? deletes : Guid.Empty, IsBackstop = isTheirs, IsMigrated = isTheirs },
+        ];
+        LatticeMutation[] ends = [new() { TreeId = MaterialiserTreeId, Kind = MutationKind.TxCommit, Key = "0", TransactionId = added, Timestamp = At(hasEndedBefore ? 20 : 40) }];
+
+        foreach (var record in log)
+            folder.Apply(record, 0, record.Timestamp.WallClockTicks);
+        folder.CancelChangesBeforeDeletesOf(ends);
+        foreach (var end in folder.InApplyOrder(ends))
+            folder.Apply(end);
+
+        var row = folder.Materialize().Single(static row => row.Key == "k");
+        Assert.That(row.Value.IsTombstone, Is.EqualTo(hasEndedBefore));
+    }
 }

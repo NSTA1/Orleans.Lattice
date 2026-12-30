@@ -487,6 +487,8 @@ internal sealed partial class SnapshotProjectionFolder(
                 {
                     if (!IsOverOwnRow(mutation))
                         StoreDelete(mutation, mutation.Key, BuildLww(mutation, isTombstone: true));
+                    if (mutation.DeleteScope is null && !(_silentDeletes.TryGetValue(mutation.Key, out var silent) && silent > mutation.Timestamp))
+                        _silentDeletes[mutation.Key] = mutation.Timestamp;
                     CancelPreparesSettledBefore(mutation);
                     if (mutation.IsBackstop)
                         CancelChangesBeforeBatchDelete(mutation.Key, BuildLww(mutation, isTombstone: true), IsOtherShards(mutation), mutation.DeleteScope?.OpenBatches);
@@ -893,6 +895,9 @@ internal sealed partial class SnapshotProjectionFolder(
 
     private readonly Dictionary<string, (HybridLogicalClock EndedAt, HybridLogicalClock PreparedAt)> _endsOfPlainValues = new(StringComparer.Ordinal);
 
+    /// <summary>The newest delete of a single key that does not say which batches it had found open.</summary>
+    private readonly Dictionary<string, HybridLogicalClock> _silentDeletes = new(StringComparer.Ordinal);
+
     /// <summary>As on the live leaf (issue #7190).</summary>
     private void CancelChangesReplacedAfterEnd(in LatticeMutation end)
     {
@@ -903,6 +908,14 @@ internal sealed partial class SnapshotProjectionFolder(
         var changes = _pendingTxDeltas.GetValueOrDefault(txId);
         foreach (var (key, value) in prepared)
         {
+            // v10.6.0 does not say on which delete a change was made, nor what a delete had found open. The change was over before the delete that the row is now.
+            if (changes?.ContainsKey(key) == true && NamedBy(txId, key) is null && (string.IsNullOrEmpty(value.OriginClusterId) || value.OriginClusterId == _localOrigin)
+                && _silentDeletes.TryGetValue(key, out var deletedAt) && endedAt < deletedAt && _entries.TryGetValue(key, out var deleted) && deleted.IsTombstone && deleted.Timestamp == deletedAt)
+            {
+                changes.Remove(key);
+                continue;
+            }
+
             if (value.IsTombstone || !string.IsNullOrEmpty(value.OriginClusterId))
                 continue;
             if (changes?.ContainsKey(key) != true)
