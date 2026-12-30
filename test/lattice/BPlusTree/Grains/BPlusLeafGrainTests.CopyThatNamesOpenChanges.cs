@@ -16,7 +16,7 @@ public partial class BPlusLeafGrainTests
     /// and ends here. x is a change made on this leaf, which has the key by then: it stays whatever copy still comes.
     /// </summary>
     private static readonly string[] OrdersOfAnEndAndACopy = ["pCE", "pEC", "EC", "opCE", "opEC", "oEC", "pCrE", "pECr", "pCEr", "ECr", "pCEE", "pECE", "pCwE", "pEwC", "pbEC", "pbCE", "bEC",
-        "pCxEr", "pCExr", "ECxr", "pCxE"];
+        "pCxEr", "pCExr", "ECxr", "pCxE", "pbxCE", "pbxCrE", "pxCE", "pbCrE", "bpxCE"];
 
     [Test]
     public Task A_copy_says_whether_a_batchs_change_was_there_before_what_it_brings(
@@ -25,7 +25,8 @@ public partial class BPlusLeafGrainTests
     {
         var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
         await it.OpenAsync();
-        var at = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        // All that comes from elsewhere is older than what this leaf writes.
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -10);
         var (batch, other) = (Guid.NewGuid(), Guid.NewGuid());
         var isPassedOn = false;
         var (written, isWrittenAgain) = (Later(at, 3), false);
