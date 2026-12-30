@@ -53,26 +53,41 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// Notes the batches that a copy of <paramref name="key"/> names and that this leaf has not heard of. They come after what the copy says was deleted or written,
     /// also one that is decided by the time it is passed on: without the note it would be taken for one that was over before. Not one whose end has been here, although it had
-    /// nothing for the key: nothing would remove the note any more, and reads would wait for it. An opening finds the name in the log, and then has to know that too:
-    /// returns whether there is such a one, to be stored.
+    /// nothing for the key: nothing would remove the note any more, and reads would wait for it. If the copy says when they were prepared, a delete or value of a batch that was prepared later removes them.
     /// </summary>
-    private bool MarkOpenWhereItComesFrom(string key, in SplitTransferScope.Notes notes)
+    private void MarkOpenWhereItComesFrom(string key, in SplitTransferScope.Notes notes)
     {
-        var endedAlready = false;
         foreach (var batch in NamedOpen(key, notes) ?? [])
         {
-            if (_pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) == true || IsTerminalWitnessed(batch, key))
-                continue;
-            if (IsRecentlyTerminal(batch))
+            if (!IsHereOrOver(batch, key))
+                AddOpenElsewhere(key, batch, notes.OpenChangePreparedAt(key, batch));
+        }
+    }
+
+    private bool IsHereOrOver(Guid batch, string key) =>
+        _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) == true || IsTerminalWitnessed(batch, key) || IsRecentlyTerminal(batch);
+
+    /// <summary>
+    /// Call before a copy is logged. An opening finds in the log the batches that it names, and only this says after a crash that the end of one has been here already:
+    /// it would wait for that end.
+    /// </summary>
+    private async Task StoreEndsOfNamedAsync(SplitTransferScope.Notes notes)
+    {
+        var anyEnded = false;
+        foreach (var (key, named) in notes.OpenChanges ?? [])
+        {
+            foreach (var batch in named ?? [])
             {
-                RecordTerminalWitness(batch, key);
-                endedAlready = true;
+                if (_pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) == true || !IsHereOrOver(batch, key))
+                    continue;
+                if (!IsTerminalWitnessed(batch, key))
+                    RecordTerminalWitness(batch, key);
+                anyEnded = true;
             }
-            else
-                AddOpenElsewhere(key, batch);
         }
 
-        return endedAlready;
+        if (anyEnded)
+            await FlushTerminalWitnessAsync();
     }
 
     /// <summary>
@@ -85,23 +100,56 @@ internal sealed partial class BPlusLeafGrain
             return;
         foreach (var batch in named)
         {
-            if (_pendingTx?.GetValueOrDefault(batch)?.ContainsKey(copy.Key) != true && !IsTerminalWitnessed(batch, copy.Key) && !IsRecentlyTerminal(batch))
-                AddOpenElsewhere(copy.Key, batch);
+            if (!IsHereOrOver(batch, copy.Key))
+                AddOpenElsewhere(copy.Key, batch, copy.DeleteScope.OpenBatchesPreparedAt is { } stamps ? RowNotes.PreparedAt(batch, named, stamps) : null);
         }
     }
 
     /// <summary>This leaf need not have heard yet of a batch that is open where the copy comes from. Its prepare can stand in the log all the same.</summary>
-    private static DeleteScope WithNamedOpen(DeleteScope scope, string key, in SplitTransferScope.Notes notes) =>
-        NamedOpen(key, notes) is not { Length: > 0 } named ? scope : scope with { OpenBatches = [.. (scope.OpenBatches ?? []).Union(named)] };
+    private static DeleteScope WithNamedOpen(DeleteScope scope, string key, SplitTransferScope.Notes notes)
+    {
+        if (NamedOpen(key, notes) is not { Length: > 0 } named)
+            return scope;
+        Guid[] open = [.. (scope.OpenBatches ?? []).Union(named)];
+        return scope with
+        {
+            OpenBatches = open,
+            OpenBatchesPreparedAt = notes.OpenChangesPreparedAt?.ContainsKey(key) != true ? null : Array.ConvertAll(open, batch => notes.OpenChangePreparedAt(key, batch) ?? RowNotes.NotKnown(default)),
+        };
+    }
+
+    private void AddOpenElsewhere(string key, Guid batch, HybridLogicalClock? preparedAt)
+    {
+        AddOpenElsewhere(key, batch);
+        if (preparedAt is { } at)
+            (_preparesOpenElsewhere ??= [])[(batch, key)] = (at, false);
+    }
 
     /// <summary>Whether rows leave this leaf with what it says of them (<see cref="RowNotes"/>). Not in a tree that declares its kind: there a vector clock is one.</summary>
     private bool MayNameInRows => DeclaredMergeMode() is null;
 
-    private LwwEntry SayingItself(in LwwEntry entry) => !MayNameInRows ? entry
-        : entry with { VectorClock = SayingItself(entry.Key, entry.ToLwwValue(), new(entry.OpenChanges, entry.DeletedUpTo, entry.MergeMode)).VectorClock };
+    /// <summary>When the open changes that a copy names were prepared.</summary>
+    private HybridLogicalClock[]? WhenPrepared(string key, Guid[]? open) => open is not { Length: > 0 } ? null : Array.ConvertAll(open, batch => PreparedAtOrNotKnown(batch, key));
 
-    private LwwValue<byte[]> SayingItself(string key, in LwwValue<byte[]> row, in RowNotes.Said said) => RowNotes.With(row, said, batch =>
-        _pendingTx?.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true ? prepared.Timestamp : PreparedElsewhereAt(batch, key) ?? state.State.Clock);
+    private Dictionary<string, HybridLogicalClock[]>? WhenPrepared(Dictionary<string, Guid[]?>? open)
+    {
+        Dictionary<string, HybridLogicalClock[]>? prepared = null;
+        foreach (var (key, named) in open ?? [])
+        {
+            if (WhenPrepared(key, named) is { } stamps)
+                (prepared ??= new(StringComparer.Ordinal))[key] = stamps;
+        }
+
+        return prepared;
+    }
+
+    private HybridLogicalClock PreparedAtOrNotKnown(Guid batch, string key) =>
+        _pendingTx?.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true ? prepared.Timestamp : PreparedElsewhereAt(batch, key) ?? RowNotes.NotKnown(state.State.Clock);
+
+    private LwwEntry SayingItself(in LwwEntry entry) => !MayNameInRows ? entry with { OpenChangesPreparedAt = WhenPrepared(entry.Key, entry.OpenChanges) }
+        : entry with { OpenChangesPreparedAt = WhenPrepared(entry.Key, entry.OpenChanges), VectorClock = SayingItself(entry.Key, entry.ToLwwValue(), new(entry.OpenChanges, entry.DeletedUpTo, entry.MergeMode)).VectorClock };
+
+    private LwwValue<byte[]> SayingItself(string key, in LwwValue<byte[]> row, in RowNotes.Said said) => RowNotes.With(row, said, batch => PreparedAtOrNotKnown(batch, key));
 
     /// <summary>The same for the rows of a page, with what the page has beside them.</summary>
     private void LetRowsSay(Dictionary<string, LwwValue<byte[]>> rows, in SplitTransferScope.Notes notes, HybridLogicalClock unknownUpTo, Dictionary<string, Guid[]?> open)
@@ -133,6 +181,7 @@ internal sealed partial class BPlusLeafGrain
         Dictionary<string, HybridLogicalClock> deletes = new(StringComparer.Ordinal);
         Dictionary<string, LatticeMergeMode> kinds = new(StringComparer.Ordinal);
         Dictionary<string, Guid[]?> open = new(StringComparer.Ordinal);
+        Dictionary<string, HybridLogicalClock[]> preparedAt = new(StringComparer.Ordinal);
         HashSet<string> silent = new(StringComparer.Ordinal), untold = new(StringComparer.Ordinal);
         foreach (var (key, row) in rows)
         {
@@ -145,6 +194,8 @@ internal sealed partial class BPlusLeafGrain
 
             if (said.OpenChanges is not { Length: 0 })
                 open[key] = said.OpenChanges;
+            if (said is { OpenChanges.Length: > 0, PreparedAt: { } stamps })
+                preparedAt[key] = stamps;
             if (row.IsTombstone)
                 continue;
             if (said.DeletedUpTo is not { } delete)
@@ -155,7 +206,7 @@ internal sealed partial class BPlusLeafGrain
                 kinds[key] = kind;
         }
 
-        return new(deletes, HybridLogicalClock.Zero, kinds, OpenChanges: open, Silent: silent, Untold: untold);
+        return new(deletes, HybridLogicalClock.Zero, kinds, OpenChanges: open, Silent: silent, Untold: untold, OpenChangesPreparedAt: preparedAt);
     }
 
     /// <summary>
@@ -293,6 +344,9 @@ internal sealed partial class BPlusLeafGrain
         else
             _endedSinceCopy?.Remove(key);
     }
+
+    private bool HasEndedSinceCopy(string key, in LwwValue<byte[]> row) =>
+        _endedSinceCopy?.TryGetValue(key, out var known) == true && known.Row == row.Timestamp && known.Changes.Length > 0;
 
     /// <summary>If the limit is reached the key is forgotten, and a copy is joined with its row then.</summary>
     private void Remember(string key, HybridLogicalClock row, CopySeen copy, EndedChange[] changes)

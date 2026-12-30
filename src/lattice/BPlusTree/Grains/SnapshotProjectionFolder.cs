@@ -420,7 +420,7 @@ internal sealed partial class SnapshotProjectionFolder(
             case MutationKind.Set:
                 if (mutation.IsPrepared)
                 {
-                    AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone), mutation.Delta, mutation.ChangeKind,
+                    AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone) with { IsMigrated = mutation.IsMigrated }, mutation.Delta, mutation.ChangeKind,
                         !mutation.IsMigrated && (mutation.PrepareStampOriginal || (mutation is { Delta: not null, ChangeKind: not LatticeMergeMode.LwwRegister } && LatticeRowOrigin.FromRecord(mutation.OriginClusterId, _localOrigin) is null)), mutation.ValueOrder);
                     if (mutation is { BuildsOnDelete: { } named, Delta: not null })
                         _valuesUnderPrepares[(mutation.TransactionId, mutation.Key)] = named;
@@ -482,7 +482,7 @@ internal sealed partial class SnapshotProjectionFolder(
                 break;
             case MutationKind.Delete:
                 if (mutation.IsPrepared)
-                    AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: true), stampedHere: mutation.PrepareStampOriginal && !mutation.IsMigrated);
+                    AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: true) with { IsMigrated = mutation.IsMigrated }, stampedHere: mutation.PrepareStampOriginal && !mutation.IsMigrated);
                 else if (mutation.DeleteScope?.Covers(mutation, mutation.Key) != false)
                 {
                     if (!IsOverOwnRow(mutation))
@@ -962,8 +962,10 @@ internal sealed partial class SnapshotProjectionFolder(
                 deltaBucket!.Remove(key);
         }
 
-        foreach (var (key, value) in bucket)
+        foreach (var (key, prepared) in bucket)
         {
+            // The rows here do not say that they are copies. That a prepare was passed on counts only beside another one.
+            var value = prepared with { IsMigrated = false };
             var isOtherShards = _preparesOfOtherShards.Remove((txId, key));
             if (!isOtherShards)
                 _rowsOfOtherShards.Remove(key);
@@ -993,7 +995,7 @@ internal sealed partial class SnapshotProjectionFolder(
             else if (_stampedHere.Contains((txId, key)) && !_preparedChanges.Contains((txId, key)) && ReplacesPartOfRow(txId, key, value))
             {
                 if (RemovesOlderChanges(txId, key, value))
-                    CancelChangesBeforeBatchDelete(key, value, isOtherShards);
+                    CancelChangesBeforeBatchDelete(key, prepared, isOtherShards);
             }
             else
             {
@@ -1002,7 +1004,7 @@ internal sealed partial class SnapshotProjectionFolder(
                 if (isBelow && !value.IsTombstone && LaterOpenAbove(key, value.Timestamp) is { } later)
                     _rowsBelowOpenDeletes[key] = later;
                 if (RemovesOlderChanges(txId, key, value))
-                    CancelChangesBeforeBatchDelete(key, value, isOtherShards);
+                    CancelChangesBeforeBatchDelete(key, prepared, isOtherShards);
             }
 
             _valuesUnderPrepares.Remove((txId, key));

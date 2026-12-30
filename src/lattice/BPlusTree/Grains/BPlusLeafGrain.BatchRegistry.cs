@@ -32,6 +32,10 @@ internal sealed partial class BPlusLeafGrain
     private Task<Dictionary<Guid, TxStatus>> GetRecordedBatchStatusesAsync(string registryTreeId, List<Guid> batches) =>
         TxRegistryFanOut.GetRecordedStatusManyAsync(grainFactory, registryTreeId, batches);
 
+    /// <inheritdoc cref="TxRegistryFanOut.GetStatusManyForSettlementAsync"/>
+    private Task<Dictionary<Guid, TxStatus>> GetBatchStatusesForSettlementAsync(string registryTreeId, List<Guid> batches) =>
+        TxRegistryFanOut.GetStatusManyForSettlementAsync(grainFactory, registryTreeId, batches);
+
     /// <summary>What a capture's gate says about <paramref name="batches"/>. The capture has named the registry.</summary>
     private Task<Dictionary<Guid, TxStatus>> GetBatchStatusesAsync(SnapshotDecisionGate gate, List<Guid> batches) =>
         TxRegistryFanOut.GetCaptureGateStatusManyAsync(grainFactory, gate.RegistryTreeId, gate.Token, batches);

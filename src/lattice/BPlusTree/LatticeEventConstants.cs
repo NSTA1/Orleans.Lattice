@@ -415,6 +415,9 @@ public static class LatticeEventConstants
     /// <summary>The batches that are open on copied rows where they come from (<see cref="LwwEntry.OpenChanges"/>), for the rows whose sender says so.</summary>
     internal const string CopyOpenChangesRequestContextKey = "ol.copy.open-changes";
 
+    /// <summary>With it, when each of those was prepared.</summary>
+    internal const string CopyOpenChangesPreparedAtRequestContextKey = "ol.copy.open-changes-prepared-at";
+
     /// <summary>
     /// <see cref="Orleans.Runtime.RequestContext"/> key that keeps a whole-row merge from the
     /// mutation observers: a bulk append that fills the shard's last leaf. Internal - set through

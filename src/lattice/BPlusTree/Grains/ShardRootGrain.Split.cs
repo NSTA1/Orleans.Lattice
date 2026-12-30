@@ -938,7 +938,7 @@ internal sealed partial class ShardRootGrain
         {
             // With the batches that are open on each key: the survivor can have ended one already, and keeps its change then.
             var open = page.Delta.OpenChanges;
-            LwwEntry[] batch = [.. rows.Select(row => new LwwEntry(row.Key, row.Value) { OpenChanges = open is null ? null : open.TryGetValue(row.Key, out var named) ? named : [] })];
+            LwwEntry[] batch = [.. rows.Select(row => new LwwEntry(row.Key, row.Value) { OpenChanges = open is null ? null : open.TryGetValue(row.Key, out var named) ? named : [], OpenChangesPreparedAt = page.Delta.OpenChangesPreparedAt?.GetValueOrDefault(row.Key) })];
             await ForwardWithDeadlineAsync(() => CopyBatch.SendAsync(batch, batch.Length, sent => survivor.MergeManyAsync(sent, isCrossShardMigration: true)));
         }
     }

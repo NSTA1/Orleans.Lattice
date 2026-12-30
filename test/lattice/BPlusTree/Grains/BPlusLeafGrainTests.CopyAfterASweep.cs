@@ -103,7 +103,7 @@ public partial class BPlusLeafGrainTests
         [Values("cp|gqe>d", "cp|gqed>", "pc|gqe>d", "cp|qeg>d", "cpqe|dg>", "c|gpqed>", "pcqed|g>", "c|g>pqed", "cp|gqeD>")] string order,
         [Values] bool isResize, [Values] bool saysNothing, [Values(null, LatticeMergeMode.GCounter)] LatticeMergeMode? declared) => OneTurnAtATimeAsync(async () =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, declared, leftOut: [LatticeEventConstants.CopyOpenChangesRequestContextKey], isSourceOld: saysNothing);
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, declared, leftOut: [LatticeEventConstants.CopyOpenChangesRequestContextKey, LatticeEventConstants.CopyOpenChangesPreparedAtRequestContextKey], isSourceOld: saysNothing);
         await StaysAsync(from, to, "m11k", null, opens: true);
     });
 
@@ -115,7 +115,7 @@ public partial class BPlusLeafGrainTests
         [Values("cp|gqe>w", "pc|gqew>", "cpqe|wg>", "c|rpqeugfw>", "c|vpqegufw>", "cp|gqe>!w", "cp|qe!gw>", "cp|gqe>w!")] string order,
         [Values] bool isResize, [Values] bool saysNothing) => OneTurnAtATimeAsync(async () =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, leftOut: [LatticeEventConstants.CopyOpenChangesRequestContextKey], isSourceOld: saysNothing);
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, leftOut: [LatticeEventConstants.CopyOpenChangesRequestContextKey, LatticeEventConstants.CopyOpenChangesPreparedAtRequestContextKey], isSourceOld: saysNothing);
         await StaysAsync(from, to, "m11k", 16, opens: true);
     });
 
@@ -188,6 +188,65 @@ public partial class BPlusLeafGrainTests
         await StaysAsync(from, to, "m11k", expected, opens: true);
     });
 
+    /// <summary>
+    /// A newer batch writes the value 4 (v) or deletes the key (r), and that is decided before the row is read, but the source has not heard of the end yet. The change of 2 (p) was prepared
+    /// before it, is still open there, and does not count. In the last two it was prepared after the 4 and counts. G: the decision falls while the source waits for the registry.
+    /// </summary>
+    [Test]
+    public Task What_a_decided_value_or_delete_removes_is_not_added_in_the_copy(
+        [Values("cpXu|qg>ef", "cpXuq|ge>f", "pcXuq|ge>f", "pcXqu|gef>", "cpXuq|g!e>f", "cpXuq|ge>!f", "cpXqG>ef", "pcXqG>ef", "pcXG>qef", "cpXd|qugfe>", "pcwqXuf|g>e", "pcwqX!uf|g>!e", "pcwqXuf|g>!e",
+            "Xpqcuf|g>e", "Xpquc|gf>e")] string order,
+        [Values] bool isDelete, [Values] bool isMiddleOld) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, leftOut: isMiddleOld ? NotesOfACopy : null);
+        var after = order.StartsWith('X') ? 2 : 0;
+        await StaysAsync(from, to, "m11k", isDelete || order.Contains('d') ? after > 0 ? after : null : 4 + after, opens: true);
+    });
+
+    /// <summary>
+    /// The new shard reads the same before and after it opens. In the first three a change of 2 ends before the row is read, and an older one of 4, which is open then, after it. In the next the
+    /// new shard opens between a value that is decided and its end. In the last the coordinator stops, and tells the new shard of both ends last of all.
+    /// </summary>
+    [TestCase("c|vpqeg>uf", true, 14)]
+    [TestCase("c|vpqe>uf", true, 14)]
+    [TestCase("c|vpqeg>fu", true, 14)]
+    [TestCase("vuc|g!f>", false, 4)]
+    [TestCase("pqvc|ufeg>", true, 14)]
+    public Task An_opening_of_the_copy_changes_nothing(string order, bool valueIsAChange, int expected) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace("fu", "uf"), "m11k", isResize, valueIsAChange: valueIsAChange, stops: !isResize);
+        await StaysAsync(from, to, "m11k", expected, opens: true);
+    });
+
+    /// <summary>
+    /// Hundreds of batches are open on the leaf that is read. It asks the registry for all of them at once, and for none if none is open. A registry that does not answer fails the page,
+    /// and one that does not know a batch leaves it open.
+    /// </summary>
+    [Test]
+    public Task A_leaf_that_is_copied_asks_once_for_all_open_batches([Values(0, 1, 200)] int count, [Values] bool isResize) => OneTurnAtATimeAsync(async () =>
+    {
+        var shard = new StoryShard(maxLeafKeys: 1024);
+        await shard.OpenRootAsync();
+        await shard.Root.SetAsync("m11k", GCounterState(("r8", 8)));
+        for (var i = 0; i < count; i++)
+            Assert.That(await shard.PrepareAsync(new(1) { Values = { [$"m{i}"] = GCounterState(("r1", 1)) }, Changes = { [$"m{i}"] = (GCounterDeltaBytes("r1", 1), LatticeMergeMode.GCounter) } }), Is.True);
+        var leaf = shard.ForCoordinator().GetGrain<IBPlusLeafGrain>((await shard.Root.GetLeftmostLeafIdAsync())!.Value);
+        List<string> asked = [];
+        shard.OnRegistryAsked = asked.Add;
+        await ReadAsync();
+        Assert.That(asked.Count(static question => question == nameof(ITxRegistryGrain.GetStatusManyForSettlementAsync)), Is.EqualTo(count > 0 ? 1 : 0));
+        Assert.That(asked, Has.Count.LessThanOrEqualTo(count > 0 ? 2 : 0), "the questions: {0}", string.Join(", ", asked));
+        if (count == 0)
+            return;
+
+        shard.IsRegistrySilent = true;
+        Assert.That(ReadAsync, Throws.InstanceOf<Exception>());
+        shard.IsRegistrySilent = false;
+        await ReadAsync();
+
+        async Task ReadAsync() => await (isResize ? leaf.GetLiveRawEntriesAndNextSiblingAsync() : (Task)leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), [.. Enumerable.Range(0, 64)], 64));
+    });
+
     /// <summary>Nine batches are open (N), more than a row names. It says then that it does not know which, and none of them is lost, whoever sends the row.</summary>
     [Test]
     public Task More_open_changes_than_a_row_can_name_are_all_in_the_copy([Values("Ncw|gMO>", "Ncw|gM>O", "NcwM|gO>", "Nwc|g>MO", "cNw|gMO>")] string order, [Values] bool isMiddleOld) => EachWayAsync(async isResize =>
@@ -231,7 +290,7 @@ public partial class BPlusLeafGrainTests
 
     private static readonly string[] NotesOfASweep = [LatticeEventConstants.TerminalChangesRequestContextKey, LatticeEventConstants.TerminalDeletesRequestContextKey, LatticeEventConstants.AtomicBatchKindMapRequestContextKey];
 
-    private static readonly string[] NotesOfACopy = [LatticeEventConstants.CopyOpenChangesRequestContextKey, LatticeEventConstants.CopyDeletesRequestContextKey,
+    private static readonly string[] NotesOfACopy = [LatticeEventConstants.CopyOpenChangesRequestContextKey, LatticeEventConstants.CopyOpenChangesPreparedAtRequestContextKey, LatticeEventConstants.CopyDeletesRequestContextKey,
         LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey, LatticeEventConstants.CopyKindsRequestContextKey, LatticeEventConstants.CopyTreeKindRequestContextKey];
 
     /// <summary>
@@ -371,6 +430,19 @@ public partial class BPlusLeafGrainTests
                     break;
                 case 'g':
                     page = await ReadAsync();
+                    break;
+                // The batch is decided while the leaf that is read waits for the registry: after its first question, and before its second or the page.
+                case 'G':
+                    var asked = 0;
+                    from.OnRegistryAsked = _ =>
+                    {
+                        if (asked++ == 1)
+                            Assert.That(from.DecideAsync(batches['u'], committed: true).IsCompletedSuccessfully, Is.True);
+                    };
+                    page = await ReadAsync();
+                    from.OnRegistryAsked = null;
+                    if (asked == 1)
+                        await from.DecideAsync(batches['u'], committed: true);
                     break;
                 case '>':
                     await (page ?? await ReadAsync())();

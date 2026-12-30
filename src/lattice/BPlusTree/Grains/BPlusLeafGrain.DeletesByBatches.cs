@@ -323,13 +323,14 @@ internal sealed partial class BPlusLeafGrain
     /// Whether what <paramref name="batch"/> had prepared for a key came before another batch's delete. The stamps say that for batches
     /// of two clusters too: neither can have seen the other if both were open here, and the other cluster goes by the stamps as well.
     /// But a change that names the delete came after it, also with an older stamp, if that cluster's clock is behind (issue #7174).
-    /// One of another cluster that says nothing was prepared by v10.6.0, and counts.
+    /// One of another cluster that says nothing was prepared by v10.6.0, and counts. If a shard split or resize has passed on both, the stamps are of one clock, and that the change
+    /// names the delete says only that it was passed on later.
     /// </summary>
     private bool IsBeforeBatchDelete(Guid batch, string key, in LwwValue<byte[]> change, in LwwValue<byte[]> delete) =>
         IsBeforeBatchDelete(DeleteNamedBy(batch, key), change, delete);
 
     internal static bool IsBeforeBatchDelete(HybridLogicalClock? named, in LwwValue<byte[]> change, in LwwValue<byte[]> delete) =>
-        change.Timestamp < delete.Timestamp && !(named >= delete.Timestamp)
+        change.Timestamp < delete.Timestamp && (!(named >= delete.Timestamp) || (change.IsMigrated && delete.IsMigrated && (change.OriginClusterId ?? "") == (delete.OriginClusterId ?? "")))
         && (named is not null || (change.OriginClusterId ?? "") == (delete.OriginClusterId ?? ""));
 
     private HybridLogicalClock? DeleteNamedBy(Guid batch, string key) => DeleteNamed(_deletesUnderPrepares?.GetValueOrDefault(batch), key);

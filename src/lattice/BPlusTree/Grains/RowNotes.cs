@@ -45,6 +45,13 @@ internal static class RowNotes
             OpenChanges is { Length: 0 } && (isTombstone || (DeletedUpTo == default(HybridLogicalClock) && Kind is null or LatticeMergeMode.LwwRegister));
     }
 
+    /// <summary>The stamp of a prepare that the leaf does not know: later than all it knows of.</summary>
+    internal static HybridLogicalClock NotKnown(HybridLogicalClock now) => now with { Counter = int.MaxValue };
+
+    /// <summary>When <paramref name="batch"/>, one of those that are <paramref name="open"/>, prepared its change, or <see langword="null"/> if that is not known.</summary>
+    internal static HybridLogicalClock? PreparedAt(Guid batch, Guid[] open, HybridLogicalClock[] preparedAt) =>
+        Array.IndexOf(open, batch) is >= 0 and var at && at < preparedAt.Length && preparedAt[at].Counter != int.MaxValue ? preparedAt[at] : null;
+
     /// <summary>More than this many are not named, so that the row stays small. It says then that it does not say.</summary>
     internal const int MaxNamed = 8;
 
@@ -125,7 +132,13 @@ internal static class RowNotes
             if (!TryRead(row, out var own))
                 continue;
             var clock = row.VectorClock!.Entries;
-            said[key] = own.OpenChanges is not { Length: > 0 } ? own : own with { OpenChanges = Array.FindAll(own.OpenChanges, batch => !(clock[Prefix + batch.ToString("N")] < since)) };
+            if (own.OpenChanges is { Length: > 0 } named)
+            {
+                named = Array.FindAll(named, batch => !(clock[Prefix + batch.ToString("N")] < since));
+                own = own with { OpenChanges = named, PreparedAt = Array.ConvertAll(named, batch => clock[Prefix + batch.ToString("N")]) };
+            }
+
+            said[key] = own;
         }
 
         return clean ? rows : rows.ToDictionary(static row => row.Key, static row => Without(row.Value), rows.Comparer);

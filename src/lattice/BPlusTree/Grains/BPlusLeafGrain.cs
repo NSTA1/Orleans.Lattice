@@ -4612,6 +4612,7 @@ internal sealed partial class BPlusLeafGrain(
             }
         }
 
+        var said = saysWhatIsOpen ? OpenChangesToName(changed.Keys) : null;
         return new StateDelta
         {
             Entries = changed,
@@ -4619,7 +4620,8 @@ internal sealed partial class BPlusLeafGrain(
             SplitKey = state.State.SplitKey,
             MovedAwaySlots = state.State.MovedAwaySlots is { Length: > 0 } ms2 ? ms2 : null,
             MovedAwayVsc = state.State.MovedAwayVirtualShardCount,
-            OpenChanges = saysWhatIsOpen ? OpenChangesToName(changed.Keys) : null,
+            OpenChanges = said,
+            OpenChangesPreparedAt = WhenPrepared(said),
         };
     }
 
@@ -4651,6 +4653,7 @@ internal sealed partial class BPlusLeafGrain(
             return await EmptyDeltaTask;
         }
 
+        await ApplyDecidedBatchesBeforeCopyAsync(key => Array.BinarySearch(sortedMovedSlots, ShardMap.GetVirtualSlot(key, virtualShardCount)) >= 0);
         var callerClock = sinceVersion.GetClock(ReplicaId);
         var changed = new Dictionary<string, LwwValue<byte[]>>();
 
@@ -4696,6 +4699,7 @@ internal sealed partial class BPlusLeafGrain(
             Kinds = notes.Kinds,
             TreeKind = notes.TreeKind,
             OpenChanges = open,
+            OpenChangesPreparedAt = WhenPrepared(open),
         };
     }
 
@@ -4712,9 +4716,9 @@ internal sealed partial class BPlusLeafGrain(
         var dividesOn = notes.DividesOn;
         if (notes.DeletesUnknownUpTo is null)
             notes = seedNotes;
-        entries = RowNotes.TakeFrom(entries, default, out _);
         using var routingMutation = EnterLeafRoutingMutation();
         await AwaitReplayBarrierAsync();
+        entries = RowNotes.TakeFrom(entries, default, out _);
 
         EnsureInternalOrigin(LatticeOperation.Write);
         var handsOn = SplitTransferScope.IsTransfer;
@@ -5368,8 +5372,17 @@ internal sealed partial class BPlusLeafGrain(
         await TryDropRowsAboveRangeAsync();
 
         EnsureInternalOrigin(LatticeOperation.RangeRead);
+        await ApplyDecidedBatchesBeforeCopyAsync(static _ => true);
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
         var (outcomes, pendingKeys) = await SnapshotPendingForReadAsync();
+        // One can be decided between the two questions. From the last answer on the page is read in one turn.
+        for (var left = int.MaxValue; MayNameInRows && _pendingTx?.Count < left && outcomes.Any(one => one.Value == TxStatus.Committed && _pendingTx.ContainsKey(one.Key));)
+        {
+            left = _pendingTx.Count;
+            await ApplyDecidedBatchesBeforeCopyAsync(static _ => true);
+            (outcomes, pendingKeys) = await SnapshotPendingForReadAsync();
+        }
+
         var result = new List<LwwEntry>(Cache.Count);
         // Converted to a bounded windowed walk (issue #2834), matching the
         // sibling GetLiveEntriesAsync directly above. This was the last
@@ -5644,7 +5657,10 @@ internal sealed partial class BPlusLeafGrain(
         if (notes.DeletesUnknownUpTo is null && MayNameInRows && (isCrossShardMigration || LatticeCrdtJoinMergeContext.Current))
             notes = NotesInRows(entries, saidInRows);
         if (notes.OpenChanges is not { Count: 0 } && (isCrossShardMigration || LatticeCrdtJoinMergeContext.Current))
+        {
             await EnsureTerminalWitnessHydratedAsync();
+            await StoreEndsOfNamedAsync(notes);
+        }
 
         var withEnds = (notes.OpenChanges is null || notes.Silent is { Count: > 0 }) && (isCrossShardMigration || LatticeCrdtJoinMergeContext.Current) ? KeysWithEnds(entries) : null;
         var writer = ResolveCommitLogWriter();
@@ -5781,6 +5797,10 @@ internal sealed partial class BPlusLeafGrain(
                 && (under.Timestamp > incoming.Timestamp || (isCrossShardMigration && !under.IsMigrated && !IsKeyMovedAway(key)))
                 && !IsCopyWithEndedChanges(key, under);
             if (stays && (settled is null || !Cache.TryGetRow(key, out under)))
+                continue;
+            // The very row once more. Stored again it would lose what this leaf knows of its parts, and a batch's delete that ends later could not take the older ones out.
+            if (joinCrdt && isTold && settled is null && !under.IsTombstone && under.Timestamp >= incoming.Timestamp && NamedOpen(key, notes) is { Length: 0 } && !(notes.DeleteUnder(key) > ownDelete)
+                && HasEndedSinceCopy(key, under) && under.Value.AsSpan().SequenceEqual(incoming.Value))
                 continue;
             EndedChange[] kept = [];
             var kindOfAnew = LatticeMergeMode.LwwRegister;
@@ -5996,7 +6016,6 @@ internal sealed partial class BPlusLeafGrain(
         // list allocation.
         foreach (var (batch, key) in settledElsewhere ?? [])
             CancelChange(batch, key);
-        var endedAlready = false;
         if (accepted is not null)
         {
             if (accepted.Count > 0)
@@ -6035,7 +6054,7 @@ internal sealed partial class BPlusLeafGrain(
                     if (meets && Cache.TryPeekRow(key, out var now, out _))
                         NoteCopyBesideOpenChanges(key, now.Timestamp, entries[key], isTheCopy, lacking?.GetValueOrDefault(key) ?? [], notes);
                     if (joinCrdt)
-                        endedAlready |= MarkOpenWhereItComesFrom(key, notes);
+                        MarkOpenWhereItComesFrom(key, notes);
                     NoteRowBelowOpenDelete(key, below);
                     appliedAny = true;
                     if (value.IsTombstone || !joinCrdt || !Cache.TryPeekRow(key, out row, out _) || row.IsTombstone)
@@ -6077,10 +6096,6 @@ internal sealed partial class BPlusLeafGrain(
             PublishVersionAdvance(maxIncoming);
             BumpLocalRevision();
         }
-
-        // Nothing else says after a crash that such an end has been here.
-        if (endedAlready)
-            await FlushTerminalWitnessAsync();
 
         // step 3 (observer) - publish each applied entry to the silo-wide
         // IMutationObserver seam so downstream consumers (the compiled

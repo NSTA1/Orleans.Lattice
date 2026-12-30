@@ -89,6 +89,9 @@ internal sealed record StateDelta
     /// </summary>
     [Id(11)] public Dictionary<string, Guid[]?>? OpenChanges { get; init; }
 
+    /// <summary>As <see cref="LwwEntry.OpenChangesPreparedAt"/>, for the rows that <see cref="OpenChanges"/> names.</summary>
+    [Id(12)] public Dictionary<string, HybridLogicalClock[]>? OpenChangesPreparedAt { get; init; }
+
     /// <summary><c>true</c> if there were no changes to send.</summary>
     public bool IsEmpty => Entries.Count == 0;
 }

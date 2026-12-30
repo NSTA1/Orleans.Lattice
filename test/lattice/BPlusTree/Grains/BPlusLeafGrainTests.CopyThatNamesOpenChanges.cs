@@ -220,6 +220,33 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The end of a batch has been here, and only then a copied row comes that names the batch as open. The leaf stops at once, having stored nothing but its log. It opens again, finds the name
+    /// there, and must not wait for an end that comes no more: every read of the key would be refused.
+    /// </summary>
+    [Test]
+    public Task A_batch_that_has_ended_before_a_copied_row_names_it_is_not_waited_for([Values] bool isDelete, [Values] bool isResize, [Values] bool isDeclared, [Values] bool hadPrepare) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: !isDeclared);
+        await it.OpenAsync();
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -10);
+        var batch = Guid.NewGuid();
+        await EndAsync(it, batch, (GCounterState(("r2", 2)), GCounterDeltaBytes("r2", 2)), stamp: hadPrepare ? Later(at, 1) : null);
+        var written = Later(at, 3);
+        var row = isDelete ? LwwValue<byte[]>.Tombstone(written) : LwwValue<byte[]>.Create(GCounterState(("p1", 8)), written);
+        using (isResize ? LatticeCrdtJoinMergeContext.BeginScope() : null)
+            await CopyBatch.SendAsync(new LwwEntry(it.Key, row, isDelete ? null : LatticeMergeMode.GCounter) { DeletedUpTo = isDelete ? null : default(HybridLogicalClock), OpenChanges = [batch], OpenChangesPreparedAt = [Later(at, 1)] },
+                rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: !isResize));
+        var expected = isDelete ? 2 : 10;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        for (var i = 0; i < 2; i++)
+        {
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), $"opening {i + 1}");
+        }
+    });
+
+    /// <summary>
     /// A joined row that names the open batches replaces all others if it is a copy. The row that a batch's own end leaves in the log names them too, and
     /// replaces nothing.
     /// </summary>
@@ -268,13 +295,14 @@ public partial class BPlusLeafGrainTests
     {
         const LatticeMergeMode mode = LatticeMergeMode.GCounter;
         var older = Later(HybridLogicalClock.Tick(default), -60);
-        var shard = new StoryShard(maxLeafKeys: 6, isDeclared ? LatticeMergeMode.LwwRegister : null) { RowInterval = static () => TimeSpan.Zero };
+        var shard = new StoryShard(maxLeafKeys: 6, isDeclared ? mode : null) { RowInterval = static () => TimeSpan.Zero };
         await shard.OpenRootAsync();
         var key = Enumerable.Range(10, 90).Select(static i => $"q{i}").First(key => WalPartitionHash.Compute(key, 2) == partition);
         await shard.Root.SetAsync("a10", [1]);
         await shard.Root.SetAsync("z20", [1]);
+        // Where a counter is declared it is increased, and nobody writes a plain value.
         if (existed)
-            await shard.Root.SetAsync(key, await PlainAsync(mode, 8));
+            await (isDeclared ? shard.Root.ApplyCrdtDeltaAsync(key, mode, GCounterDeltaBytes("r8", 8)) : shard.Root.SetAsync(key, await PlainAsync(mode, 8)));
         var batch = new StoryBatch(4) { Values = { [key] = await PlainAsync(mode, 4) }, Changes = { [key] = (GCounterDeltaBytes("r4", 4), mode) } };
         Assert.That(await shard.PrepareAsync(batch), Is.True);
         for (var filler = 0; shard.Leaves.Count == 1; filler++)

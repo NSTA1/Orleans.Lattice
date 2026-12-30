@@ -87,6 +87,11 @@ internal readonly record struct LwwEntry
     [Id(9)] public Guid[]? OpenChanges { get; init; }
 
     /// <summary>
+    /// When the <see cref="OpenChanges"/> were prepared, one by one: a delete or value of a batch that was prepared later removes them. <see langword="null"/> when the leaf does not say.
+    /// </summary>
+    [Id(10)] public HybridLogicalClock[]? OpenChangesPreparedAt { get; init; }
+
+    /// <summary>
     /// Constructs an <see cref="LwwEntry"/> from a <see cref="Orleans.Lattice.Primitives.LwwValue{T}"/>,
     /// preserving all LWW metadata (value, timestamp, tombstone flag,
     /// expiry, origin cluster id, and vector clock) and, optionally, the

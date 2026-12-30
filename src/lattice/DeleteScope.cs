@@ -56,6 +56,12 @@ internal sealed record DeleteScope
     [Id(5)] public BPlusTree.State.BatchOpenElsewhere[]? WhatStays { get; init; }
 
     /// <summary>
+    /// When the <see cref="OpenBatches"/> prepared their changes, one by one, if this is a copied row that said so (issue #7131). The log has no prepare of such a batch.
+    /// <see langword="null"/> if none is known. An older decoder skips it.
+    /// </summary>
+    [Id(6)] public HybridLogicalClock[]? OpenBatchesPreparedAt { get; init; }
+
+    /// <summary>
     /// Whether the leaf that wrote <paramref name="delete"/>, which carries this scope, had taken in
     /// the prepare recorded there. <see langword="false"/> if that is not known.
     /// </summary>

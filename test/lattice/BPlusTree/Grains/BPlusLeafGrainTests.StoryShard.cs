@@ -88,6 +88,9 @@ public partial class BPlusLeafGrainTests
         /// <summary>Whether the registry leaves the questions of leaves unanswered.</summary>
         internal bool IsRegistrySilent { get; set; }
 
+        /// <summary>Runs before the registry answers a leaf, with the name of the question.</summary>
+        internal Action<string>? OnRegistryAsked { get; set; }
+
         /// <summary>Whether the end of a batch says what the batch had changed. That of a v10.6.0 coordinator does not.</summary>
         internal bool EndsBringChanges { get; set; } = true;
 
@@ -238,7 +241,10 @@ public partial class BPlusLeafGrainTests
         {
             var registry = isGone is null ? Registry
                 : StoryReference.To<ITxRegistryGrain>(GrainId.Create("tx-registry", MaterialiserTreeId), (method, args) =>
-                    IsRegistrySilent ? Failed(method.ReturnType) : method.Invoke(Registry, BindingFlags.DoNotWrapExceptions, null, args, null));
+                {
+                    OnRegistryAsked?.Invoke(method.Name);
+                    return IsRegistrySilent ? Failed(method.ReturnType) : method.Invoke(Registry, BindingFlags.DoNotWrapExceptions, null, args, null);
+                });
             factory.GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>()).Returns(call => From(LeafReference(call.ArgAt<GrainId>(0))));
             factory.GetGrain<IBPlusLeafGrain>(Arg.Any<Guid>()).Returns(call => From(LeafReference(GrainId.Create("leaf", call.ArgAt<Guid>(0).ToString("N")))));
             factory.GetGrain<IBPlusInternalGrain>(Arg.Any<GrainId>()).Returns(call => From(NodeReference(call.ArgAt<GrainId>(0))));
