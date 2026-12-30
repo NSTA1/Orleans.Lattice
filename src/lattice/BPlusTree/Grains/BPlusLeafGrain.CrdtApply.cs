@@ -107,7 +107,7 @@ internal sealed partial class BPlusLeafGrain
     /// The key's mode is the one recorded when this leaf last folded or applied a
     /// CRDT write to it, else what the copy says (<paramref name="told"/>), else the tree's
     /// declared mode. The joined row is newer than both. If the copy says what had been deleted under
-    /// it (<paramref name="knowsDeletes"/>), it is as new as its newest part (<see cref="JoinedStamp"/>). It
+    /// it (<paramref name="knowsDeletes"/>), or if a batch is open that replaces both, it is as new as its newest part (<see cref="JoinedStamp"/>). It
     /// keeps the stored row's migration flag, origin and vector clock, and the
     /// later of the two expiries, as the CRDT apply path's expiry join does.
     /// </para>
@@ -140,7 +140,7 @@ internal sealed partial class BPlusLeafGrain
             return false;
 
         HybridLogicalClock stamp;
-        if (knowsDeletes)
+        if (knowsDeletes || IsOlderThanOpenReplacement(key, existing.Timestamp > incoming.Timestamp ? existing.Timestamp : incoming.Timestamp))
         {
             stamp = JoinedStamp(existing, incoming, both);
         }
@@ -161,6 +161,13 @@ internal sealed partial class BPlusLeafGrain
         };
         return true;
     }
+
+    /// <summary>
+    /// Whether a batch is open that deletes the key or writes it as a plain value, and was prepared after <paramref name="stamp"/>. A row with a new time would
+    /// lie above it, and keep all that it holds when the batch ends. Not in a tree that declares its kind (<see cref="MayBeReplicated"/>).
+    /// </summary>
+    private bool IsOlderThanOpenReplacement(string key, HybridLogicalClock stamp) =>
+        !MayBeReplicated && OpenReplacementsOf(key)?.Exists(open => open.Prepared.Timestamp > stamp) == true;
 
     /// <summary>
     /// The stamp of two rows joined: that of the newer one if it holds everything, otherwise one step above it. Not a
