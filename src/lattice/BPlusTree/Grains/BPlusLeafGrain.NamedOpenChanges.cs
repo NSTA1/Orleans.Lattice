@@ -25,6 +25,8 @@ internal sealed partial class BPlusLeafGrain
         if (!HasOpenChangeOf(key))
             return NoOpenChanges;
         var open = WithOpenBatches(DeleteScope.NoneOpen, new HashSet<string> { key }, []).OpenBatches ?? NoOpenChanges;
+        // Of one that is open on the leaf this one came from it may only know that it deletes the key or writes it.
+        open = Array.FindAll(open, batch => _replacementsOpenElsewhere?.ContainsKey((batch, key)) != true && _preparesOpenElsewhere?.GetValueOrDefault((batch, key)).Deletes != true);
         return open.Length <= MaxOpenChangesNamed ? open : null;
     }
 
@@ -51,14 +53,40 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// Notes the batches that a copy of <paramref name="key"/> names and that this leaf has not heard of. They come after what the copy says was deleted or written,
     /// also one that is decided by the time it is passed on: without the note it would be taken for one that was over before. Not one whose end has been here, although it had
-    /// nothing for the key: nothing would remove the note any more, and reads would wait for it. Nor an <paramref name="old"/> one.
+    /// nothing for the key: nothing would remove the note any more, and reads would wait for it. An opening finds the name in the log, and then has to know that too:
+    /// returns whether there is such a one, to be stored.
     /// </summary>
-    private void MarkOpenWhereItComesFrom(string key, in SplitTransferScope.Notes notes, HashSet<Guid>? old)
+    private bool MarkOpenWhereItComesFrom(string key, in SplitTransferScope.Notes notes)
     {
+        var endedAlready = false;
         foreach (var batch in NamedOpen(key, notes) ?? [])
         {
-            if (_pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true && !IsTerminalWitnessed(batch, key) && !IsRecentlyTerminal(batch) && old?.Contains(batch) != true)
+            if (_pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) == true || IsTerminalWitnessed(batch, key))
+                continue;
+            if (IsRecentlyTerminal(batch))
+            {
+                RecordTerminalWitness(batch, key);
+                endedAlready = true;
+            }
+            else
                 AddOpenElsewhere(key, batch);
+        }
+
+        return endedAlready;
+    }
+
+    /// <summary>
+    /// The same from the log, for a copied delete or plain value: the leaf that logged it knew the batches. Not for one whose end has been read already, as it can lie
+    /// in another part of the log, nor from a record that is older than any batch can be open.
+    /// </summary>
+    private void NoteBatchesNamedByCopy(in LatticeMutation copy)
+    {
+        if (copy is not { IsMerge: true, IsPrepared: false, DeleteScope.OpenBatches: { Length: > 0 } named } || !DeclaresKey(copy.Key) || copy.Timestamp < OldestBatchStillOpen())
+            return;
+        foreach (var batch in named)
+        {
+            if (_pendingTx?.GetValueOrDefault(batch)?.ContainsKey(copy.Key) != true && !IsTerminalWitnessed(batch, copy.Key) && !IsRecentlyTerminal(batch))
+                AddOpenElsewhere(copy.Key, batch);
         }
     }
 
@@ -176,6 +204,9 @@ internal sealed partial class BPlusLeafGrain
         if ((isWhole ? NoOpenChanges : NamedOpen(key, notes)) is not { } named || _batchesByKey.Of(key) is not { } batches
             || (isWhole ? copy.Timestamp : RemovedUpTo(key, copy, notes)) is not { } removed)
             return null;
+        // A silent row that this leaf has already, by the ends it has heard of itself, tells nothing of the others.
+        if (isWhole && !copy.IsTombstone && Cache.TryGetRow(key, out var held) && !held.IsTombstone && held.Timestamp >= copy.Timestamp && held.Value.AsSpan().SequenceEqual(copy.Value))
+            return null;
 
         List<Guid>? settled = null;
         foreach (var batch in batches)
@@ -194,9 +225,12 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private List<(Guid Batch, string Key)>? _settledByCopiesBeingLogged;
 
-    /// <summary>The newest delete or plain value that a copy says it is or stands on.</summary>
-    private static HybridLogicalClock? RemovedUpTo(string key, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes) =>
-        copy.IsTombstone ? copy.Timestamp : notes.DeleteUnder(key);
+    /// <summary>
+    /// The newest delete or plain value that a copy says it is or stands on. One that says of itself that it is no counter, set or map is a plain value, and in a tree that declares
+    /// no kind what is older counts only if the copy names it as open.
+    /// </summary>
+    private HybridLogicalClock? RemovedUpTo(string key, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes) =>
+        copy.IsTombstone || (!IsCrdtTree && notes.KnowsDeletesUnder(key, copy.Timestamp) && notes.KindOf(key) is null && NamedOpen(key, notes) is not null) ? copy.Timestamp : notes.DeleteUnder(key);
 
     /// <summary>
     /// The changes of batches that another shard had passed on and that have ended here, for a row that has had nothing else since the last copy, or since
@@ -341,7 +375,7 @@ internal sealed partial class BPlusLeafGrain
         if (_endedSinceCopy?.TryGetValue(key, out var ended) != true || ended.Row != held.Timestamp || copy.Timestamp < ended.Copy.Stamp)
         {
             // Unless the two joined are the copy all the same: a row that is made anew holds up what is written beside it.
-            if (isWhole && copiedAt > held.Timestamp && IsStillACopy(held)
+            if ((isWhole || (removed == copiedAt && !copy.IsTombstone && named is { Length: 0 })) && copiedAt > held.Timestamp && IsStillACopy(held)
                 && TryJoinMigratedCrdtRow(key, held, copy, told: null, knowsDeletes: false, out var joined, out _) && !joined.Value.AsSpan().SequenceEqual(copy.Value))
                 return copy;
             // It is not known what the row holds. A batch that is open there and over here may be in it.

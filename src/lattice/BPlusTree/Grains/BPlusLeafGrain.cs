@@ -4712,7 +4712,7 @@ internal sealed partial class BPlusLeafGrain(
         var dividesOn = notes.DividesOn;
         if (notes.DeletesUnknownUpTo is null)
             notes = seedNotes;
-        entries = RowNotes.TakeFrom(entries, default, out _, out _);
+        entries = RowNotes.TakeFrom(entries, default, out _);
         using var routingMutation = EnterLeafRoutingMutation();
         await AwaitReplayBarrierAsync();
 
@@ -5640,7 +5640,7 @@ internal sealed partial class BPlusLeafGrain(
         // the WAL because they are not committed.
         //
         // A leaf that has opened since does not know by itself which batches have ended here.
-        entries = RowNotes.TakeFrom(entries, OldestBatchStillOpen(), out var saidInRows, out var oldInRows);
+        entries = RowNotes.TakeFrom(entries, OldestBatchStillOpen(), out var saidInRows);
         if (notes.DeletesUnknownUpTo is null && MayNameInRows && (isCrossShardMigration || LatticeCrdtJoinMergeContext.Current))
             notes = NotesInRows(entries, saidInRows);
         if (notes.OpenChanges is not { Count: 0 } && (isCrossShardMigration || LatticeCrdtJoinMergeContext.Current))
@@ -5913,6 +5913,8 @@ internal sealed partial class BPlusLeafGrain(
                     // And a copy that says what is open where it comes from says it of all that is older than what it stands on.
                     DeleteScope = settled is not null || anew is not null || (joinCrdt && joinedAs is LatticeMergeMode.LwwRegister && buildsOnDelete == toStore.Timestamp)
                         || (isTold && buildsOnDelete is not null && NamedOpen(key, notes) is not null)
+                        // An opening has to know such a batch, as this leaf does: the change that its end brings counts, although it is older than the copy.
+                        || (joinCrdt && joinedAs is null or LatticeMergeMode.LwwRegister && NamedOpen(key, notes) is { Length: > 0 })
                         || ((joinCrdt ? toStore.IsTombstone : !string.IsNullOrEmpty(toStore.OriginClusterId))
                             && under is { IsTombstone: false } && under.Timestamp != default && (IsCrdtRow(key) || Cache.HasReplacedCrdtRow(key)))
                         ? WithNamedOpen(ScopeOfDelete(key, toStore.Timestamp, settled), key, notes) : null,
@@ -5994,6 +5996,7 @@ internal sealed partial class BPlusLeafGrain(
         // list allocation.
         foreach (var (batch, key) in settledElsewhere ?? [])
             CancelChange(batch, key);
+        var endedAlready = false;
         if (accepted is not null)
         {
             if (accepted.Count > 0)
@@ -6032,7 +6035,7 @@ internal sealed partial class BPlusLeafGrain(
                     if (meets && Cache.TryPeekRow(key, out var now, out _))
                         NoteCopyBesideOpenChanges(key, now.Timestamp, entries[key], isTheCopy, lacking?.GetValueOrDefault(key) ?? [], notes);
                     if (joinCrdt)
-                        MarkOpenWhereItComesFrom(key, notes, oldInRows);
+                        endedAlready |= MarkOpenWhereItComesFrom(key, notes);
                     NoteRowBelowOpenDelete(key, below);
                     appliedAny = true;
                     if (value.IsTombstone || !joinCrdt || !Cache.TryPeekRow(key, out row, out _) || row.IsTombstone)
@@ -6074,6 +6077,10 @@ internal sealed partial class BPlusLeafGrain(
             PublishVersionAdvance(maxIncoming);
             BumpLocalRevision();
         }
+
+        // Nothing else says after a crash that such an end has been here.
+        if (endedAlready)
+            await FlushTerminalWitnessAsync();
 
         // step 3 (observer) - publish each applied entry to the silo-wide
         // IMutationObserver seam so downstream consumers (the compiled

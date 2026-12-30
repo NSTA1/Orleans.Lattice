@@ -112,24 +112,20 @@ internal static class RowNotes
 
     /// <summary>
     /// The rows without them, and what they said. The dictionary itself if no row says anything. A row can have lain on a silo of v10.6.0 for long and still name what
-    /// was open then: <paramref name="old"/> has the batches that prepared before <paramref name="since"/>.
+    /// was open then: the batches that prepared before <paramref name="since"/> are left out.
     /// </summary>
     internal static Dictionary<string, LwwValue<byte[]>> TakeFrom(
-        Dictionary<string, LwwValue<byte[]>> rows, HybridLogicalClock since, out Dictionary<string, Said> said, out HashSet<Guid>? old)
+        Dictionary<string, LwwValue<byte[]>> rows, HybridLogicalClock since, out Dictionary<string, Said> said)
     {
-        (said, old) = ([], null);
+        said = [];
         var clean = true;
         foreach (var (key, row) in rows)
         {
             clean &= !HasNames(row.VectorClock);
             if (!TryRead(row, out var own))
                 continue;
-            said[key] = own;
-            foreach (var batch in own.OpenChanges ?? [])
-            {
-                if (row.VectorClock!.Entries[Prefix + batch.ToString("N")] < since)
-                    (old ??= []).Add(batch);
-            }
+            var clock = row.VectorClock!.Entries;
+            said[key] = own.OpenChanges is not { Length: > 0 } ? own : own with { OpenChanges = Array.FindAll(own.OpenChanges, batch => !(clock[Prefix + batch.ToString("N")] < since)) };
         }
 
         return clean ? rows : rows.ToDictionary(static row => row.Key, static row => Without(row.Value), rows.Comparer);

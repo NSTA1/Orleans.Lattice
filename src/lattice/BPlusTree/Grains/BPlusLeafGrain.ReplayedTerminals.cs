@@ -11,6 +11,7 @@ internal sealed partial class BPlusLeafGrain
             return new ValueTask(ApplyReplayTxCommitAsync(mutation.TransactionId, mutation.Timestamp));
 
         ((ILeafProjection)this).Apply(mutation);
+        NoteBatchesNamedByCopy(mutation);
         return ValueTask.CompletedTask;
     }
 

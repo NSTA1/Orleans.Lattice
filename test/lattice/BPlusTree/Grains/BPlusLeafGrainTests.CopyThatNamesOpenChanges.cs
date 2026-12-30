@@ -169,6 +169,57 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A batch's change is open where the key is written or deleted, and the copied row names the batch. Its prepare is never passed on. The new leaf opens again, once or twice, and only
+    /// then hears of the end, which brings the change. It has been confirmed, so it counts, however old it is. If the row says that no batch was open, or says nothing, it does not.
+    /// </summary>
+    [Test]
+    public Task A_change_that_a_copied_row_names_counts_although_the_leaf_opens_before_it_hears_of_the_end(
+        [Values("open", "decided", "not said")] string wasThen, [Values] bool isDelete, [Values] bool isResize, [Values("", "L", "S", "LS", "SL", "BL", "BLL")] string opens, [Values] bool isDeclared) => OneTurnAtATimeAsync(async () =>
+    {
+        if (isDeclared && !isDelete)
+            Assert.Ignore("No plain value is written where a counter is declared.");
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: !isDeclared);
+        await it.OpenAsync();
+        // B: the snapshot is older than the copy, and the log has the rest.
+        if (opens.StartsWith('B'))
+        {
+            await it.PadAsync();
+            await StoreSnapshotAsync(it);
+        }
+
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -10);
+        var batch = Guid.NewGuid();
+        var written = Later(at, 3);
+        var row = isDelete ? LwwValue<byte[]>.Tombstone(written) : LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 8), written);
+        using (isResize ? LatticeCrdtJoinMergeContext.BeginScope() : null)
+            await CopyBatch.SendAsync(new LwwEntry(it.Key, row) { DeletedUpTo = isDelete ? null : written, OpenChanges = wasThen switch { "open" => [batch], "decided" => [], _ => null } },
+                rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: !isResize));
+        foreach (var opening in opens.TrimStart('B'))
+        {
+            await it.PadAsync();
+            if (opening == 'S')
+                await StoreSnapshotAsync(it);
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+        }
+
+        await EndAsync(it, batch, (GCounterState(("p1", 1), ("r2", 2)), GCounterDeltaBytes("r2", 2)), stamp: Later(at, 1));
+
+        int? expected = (isDelete, wasThen) switch { (true, "open") => 2, (true, _) => null, (false, "open") => 10, _ => 8 };
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        // Now the end stands in the log after the name. No read waits for it any more.
+        foreach (var opening in "LSL")
+        {
+            await it.PadAsync();
+            if (opening == 'S')
+                await StoreSnapshotAsync(it);
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "it opens again");
+        }
+    });
+
+    /// <summary>
     /// A joined row that names the open batches replaces all others if it is a copy. The row that a batch's own end leaves in the log names them too, and
     /// replaces nothing.
     /// </summary>

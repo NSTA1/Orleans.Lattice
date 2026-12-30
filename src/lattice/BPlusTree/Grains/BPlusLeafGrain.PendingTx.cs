@@ -3375,20 +3375,27 @@ internal sealed partial class BPlusLeafGrain
                 perTxBackstopped = new HashSet<string>(StringComparer.Ordinal);
                 _backstoppedTerminals[transactionId] = perTxBackstopped;
             }
+            var wasNamed = false;
             foreach (var kvp in missingKeys)
             {
                 if (passedOn?.ContainsKey(kvp.Key) == true)
                     continue;
                 perTxBackstopped.Add(kvp.Key);
+                var isNamed = _openElsewhere?.GetValueOrDefault(kvp.Key)?.Contains(transactionId) == true;
+                wasNamed |= isNamed;
                 // A backstop that carried the prepare's stamp P installed the key
                 // at P, which the read gate's self-check recognises; only a
                 // backstop without one needs the witness (issue #4545). A leaf that
                 // passes a key on may have sent its own stamp, so those get it too.
                 if (missingStamps is null || !missingStamps.ContainsKey(kvp.Key) || WalForwardChain.Current is not null
-                    || HasUnstampedMarker(transactionId, kvp.Key)
+                    || HasUnstampedMarker(transactionId, kvp.Key) || isNamed
                     || (missingDeletes?.Contains(kvp.Key) != true && KindDelivered(kvp.Key, changes) != LatticeMergeMode.LwwRegister))
                     RecordTerminalWitness(transactionId, kvp.Key);
             }
+
+            // A copied row names the batch, and the log has it. If the end did nothing, only this says that it came, and a leaf that opens would refuse the key for ever.
+            if (wasNamed)
+                await FlushTerminalWitnessAsync();
         }
 
         // Mark the saga's pending-flip dedup. _backstoppedTerminals is

@@ -86,21 +86,20 @@ public class RowNotesTests
     {
         var rows = new Dictionary<string, LwwValue<byte[]>> { ["a"] = Row(), ["b"] = Row("west") };
 
-        Assert.That(RowNotes.TakeFrom(rows, default, out var said, out _), Is.SameAs(rows));
+        Assert.That(RowNotes.TakeFrom(rows, default, out var said), Is.SameAs(rows));
         Assert.That(said, Is.Empty);
     }
 
     [Test]
-    public void The_rows_say_which_of_their_batches_have_prepared_long_ago([Values] bool isOld)
+    public void A_batch_that_prepared_long_ago_is_left_out([Values] bool isOld)
     {
         var batch = Guid.NewGuid();
         var rows = new Dictionary<string, LwwValue<byte[]>> { ["a"] = RowNotes.With(Row(), Open(batch), static _ => At), ["b"] = Row() };
 
-        var taken = RowNotes.TakeFrom(rows, isOld ? HybridLogicalClock.Tick(At) : At, out var said, out var old);
+        var taken = RowNotes.TakeFrom(rows, isOld ? HybridLogicalClock.Tick(At) : At, out var said);
 
         Assert.That(said.Keys, Is.EqualTo(new[] { "a" }));
-        Assert.That(said["a"].OpenChanges, Is.EqualTo(new[] { batch }));
-        Assert.That(old, isOld ? Is.EquivalentTo(new[] { batch }) : Is.Null);
+        Assert.That(said["a"].OpenChanges, Is.EqualTo(isOld ? [] : new[] { batch }));
         Assert.That(taken.Values.All(static row => row.VectorClock is null), Is.True);
     }
 
@@ -124,7 +123,7 @@ public class RowNotesTests
     {
         var changed = RowNotes.With(Row(), Open(Guid.NewGuid()), static _ => At) with { Timestamp = HybridLogicalClock.Tick(At) };
 
-        var taken = RowNotes.TakeFrom(new() { ["a"] = changed }, default, out var said, out _);
+        var taken = RowNotes.TakeFrom(new() { ["a"] = changed }, default, out var said);
 
         Assert.That(said, Is.Empty);
         Assert.That(taken["a"].VectorClock, Is.Null, "nor is it stored");
