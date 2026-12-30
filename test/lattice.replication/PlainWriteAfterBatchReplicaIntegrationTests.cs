@@ -1,6 +1,7 @@
 using Orleans.Core.Internal;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.Replication.Tests.Chaos;
+using Orleans.Lattice.Testing;
 
 
 namespace Orleans.Lattice.Replication.Tests;
