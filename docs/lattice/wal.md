@@ -869,13 +869,9 @@ is still open: the plain value, or a change that was committed beside it, can th
 good. Write it once more if you see that.
 
 **Some snapshots wait for a moment.** While a leaf may have to open once more for that reason, it
-stores no snapshot. Nor does it while a batch is open that deletes a counter, set or map or writes it
-as a plain value, and somebody has changed the key since the batch's prepare: the snapshot would hold
-the row with the change in it, and an opening from it could not put the batch's value under the change
-([#7182](https://github.com/NSTA1/Orleans.Lattice/issues/7182)). The log of the leaf's partitions is kept
-meanwhile, and the leaf stores the snapshot as soon as the batch has ended. A leaf waits for two minutes at most, whatever the reasons, and then stores its snapshots as
-usual until one had nothing to wait for. A leaf that has to divide does not wait for a batch. A leaf that
-is closed in that time stores nothing either, and reads as much more of its log when it opens.
+stores no snapshot. The log of the leaf's partitions is kept meanwhile. A leaf waits for two minutes at
+most, and then stores its snapshots as usual. A leaf that is closed in that time stores nothing either,
+and reads as much more of its log when it opens.
 
 **Deletes and conditional writes read first.** A silo that was wrongly taken for dead can still
 finish an append, and tell its caller so, after the leaf has opened on another silo. A read of

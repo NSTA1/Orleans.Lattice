@@ -50,6 +50,12 @@ internal sealed record DeleteScope
     [Id(4)] public long[]? CarriedPreparesUpTo { get; init; }
 
     /// <summary>
+    /// For the row that this record has left: what each batch leaves of it that is open, and deletes the key or writes it as a plain value (issue #7131).
+    /// The row alone does not say what of it came before such a batch. <see langword="null"/> if there is none. An older decoder skips it.
+    /// </summary>
+    [Id(5)] public BPlusTree.State.BatchOpenElsewhere[]? WhatStays { get; init; }
+
+    /// <summary>
     /// Whether the leaf that wrote <paramref name="delete"/>, which carries this scope, had taken in
     /// the prepare recorded there. <see langword="false"/> if that is not known.
     /// </summary>

@@ -1936,10 +1936,9 @@ internal sealed partial class BPlusLeafGrain
                 HaveDivisionGoOn();
             }
 
-            var hasDivided = false;
             if (coverageOverride is null && !_comparesItsEnd && !cancellationToken.IsCancellationRequested)
             {
-                hasDivided = await TrySplitForByteOverflowAsync(resolved.MaxLeafKeys, resolved.MaxLeafBytes);
+                await TrySplitForByteOverflowAsync(resolved.MaxLeafKeys, resolved.MaxLeafBytes);
             }
 
             await StoreReplayWorkBeforeCaptureAsync();
@@ -1957,14 +1956,6 @@ internal sealed partial class BPlusLeafGrain
             // Nor while a division has rows away (issue #7047). The timer makes up for that one.
             _snapshotOwed |= _rowsMayBeAway;
             if (_replayBarrierRetired || _openingGivenUp || _rowsMayBeAway)
-            {
-                ObserveSnapshotCaptureDecline(LatticeMetrics.SnapshotDeclineNoCoverageClaim);
-                return;
-            }
-
-            // Nor, for a while, what was changed beside an open batch (issue #7182). A division does not wait for that.
-            var keepsChanges = KeepsChangesBesideOpenBatch();
-            if (keepsChanges && !hasDivided && MayWaitWithSnapshot())
             {
                 ObserveSnapshotCaptureDecline(LatticeMetrics.SnapshotDeclineNoCoverageClaim);
                 return;
@@ -2285,7 +2276,7 @@ internal sealed partial class BPlusLeafGrain
             _snapshotKeptRevision++;
             state.State.SettledChangesAtBirth = null;
             _snapshotOwed = false;
-            EndSnapshotWait(hadReason: keepsChanges);
+            EndSnapshotWait();
             captureSucceeded = true;
             if (_storeKeepsUnappliedReplayRecords != true
                 && (unappliedRecords.Length > 0 || HasReplayWorkAwaitingSnapshot))
@@ -4808,7 +4799,7 @@ internal sealed partial class BPlusLeafGrain
         _rowsOfOtherShards = blob.RowsOfOtherShards is { } others ? [.. others] : null;
         for (var p = 0; p < (blob.CarriedPreparesUpTo?.Length ?? 0); p++)
             RaiseCarriedPreparesUpTo(p, blob.CarriedPreparesUpTo![p]);
-        AdoptBatchesOpenElsewhere(blob.BatchesOpenElsewhere, blob.StampsOfBatchesOpenElsewhere);
+        AdoptBatchesOpenElsewhere(blob.BatchesOpenElsewhere ?? [], blob.StampsOfBatchesOpenElsewhere);
         AdoptSettledAtBirth(blob.SettledAtBirth, Named(blob.BatchesOpenElsewhere));
         AdoptSettledChanges(blob.SettledChangesOfDeletedKeys, blob.SettledChangesInRows);
         AdoptWitnesses(blob.UnstoredWitnesses);

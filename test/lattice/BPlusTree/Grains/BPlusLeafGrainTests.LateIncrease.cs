@@ -31,7 +31,7 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>What a point-in-time snapshot shows that reads the log from its start.</summary>
     private static Task<int?> FoldFromStartAsync(DeletedBatchLeaf it, bool lastPartitionFirst = false) =>
-        Task.FromResult(FoldOf(it.Leaf.Wal, it.Key, it.Leaf.ClusterId, lastPartitionFirst ? [1, 0] : [0, 1]) is { } value ? it.Decode(value) : (int?)null);
+        Task.FromResult(FoldOf(it.Leaf.Wal, it.Key, it.Leaf.ClusterId, lastPartitionFirst ? [1, 0] : [0, 1], it.Leaf.MergeMode) is { } value ? it.Decode(value) : (int?)null);
 
     [Test]
     public async Task A_deleted_amount_stays_deleted_beside_a_late_increase_of_a_silo_whose_clock_was_ahead(

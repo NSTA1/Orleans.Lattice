@@ -389,7 +389,7 @@ public readonly record struct LatticeMutation
     /// </summary>
     [Id(27)] public string? Principal { get; init; }
 
-    /// <summary>Mirrors <see cref="WalRecord.DeleteScope"/> (issue #7006).</summary>
+    /// <summary>Mirrors <see cref="WalRecord.DeleteScope"/> (issue #7006): of a delete, a plain write, or the row that a batch's CRDT change has left (issue #7131).</summary>
     [Id(28)]
     [Newtonsoft.Json.JsonProperty]
     internal DeleteScope? DeleteScope { get; init; }

@@ -74,4 +74,7 @@ internal sealed class LeafBaselineFreeze
 
     /// <summary>As <see cref="LeafSnapshotBlob.RowsBelowOpenDeletes"/>.</summary>
     [Id(8)] public Dictionary<string, RowBelowOpenDelete>? RowsBelowOpenDeletes { get; set; }
+
+    /// <summary>What each open batch that deletes a key or writes it as a plain value leaves of its row (issue #7131).</summary>
+    [Id(10)] public BatchOpenElsewhere[]? WhatStays { get; set; }
 }

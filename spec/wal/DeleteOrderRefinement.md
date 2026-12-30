@@ -264,7 +264,7 @@ it to that value. It cannot tell then whether the end is gone from the log or no
   names its stamp (#7169). A change that names a batch's plain value shows that the batch had ended, so an opening puts the
   value in first (#7172). A plain write says which batches with a change of its key were open (`WalRecord.DeleteScope`), as
   a delete does (#7173). A batch's plain value goes above a row that holds only what was prepared before it, and that row is
-  logged once more. Not in a replicated tree, since the other clusters could not do the same. A change asks first
+  logged once more. Not in a replicated tree, since the other clusters could not do the same. There an older batch's change stays below the value by its stamp. A change asks first
   whether a batch that writes its key is confirmed, and applies its end then (#7175). A log written before does not name the
   values: there the fault of #7172 stays. An open leaf that reads its log again can hold the prepare of an ended batch as open
   while a plain value lands. It asks once more at that batch's end whether the row has gone past the change (#7044), the plain

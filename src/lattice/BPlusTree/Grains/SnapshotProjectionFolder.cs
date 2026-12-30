@@ -41,7 +41,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// applies whatever it is given.
 /// </para>
 /// </summary>
-internal sealed class SnapshotProjectionFolder(
+internal sealed partial class SnapshotProjectionFolder(
     string treeId,
     CrdtShapeRegistry crdtShapes,
     ILatticeEnvelopeCodec? envelopeCodec = null,
@@ -413,6 +413,8 @@ internal sealed class SnapshotProjectionFolder(
 
     private void ApplyKind(in LatticeMutation mutation)
     {
+        var read = RowBeforeRecord(mutation);
+
         switch (mutation.Kind)
         {
             case MutationKind.Set:
@@ -504,6 +506,8 @@ internal sealed class SnapshotProjectionFolder(
             default:
                 break;
         }
+
+        NoteRowRead(mutation, read);
     }
 
     /// <summary>
@@ -731,6 +735,7 @@ internal sealed class SnapshotProjectionFolder(
                 _pendingTxDeltas[txId] = deltaBucket;
             }
             deltaBucket[key] = (delta, mode);
+            _preparedChanges.Add((txId, key));
         }
     }
 
@@ -968,7 +973,8 @@ internal sealed class SnapshotProjectionFolder(
                 // The change is added to whatever the row holds now, so the sum has to win over it
                 // even where the row is newer than the prepare, as on the live leaf.
                 var folded = FoldPreparedCrdtDelta(key, dm.Delta, dm.Mode);
-                var stamp = _entries.TryGetValue(key, out var row) && row.Timestamp >= value.Timestamp
+                _entries.TryGetValue(key, out var row);
+                var stamp = row.Timestamp >= value.Timestamp
                     ? row.Timestamp with { Counter = row.Timestamp.Counter + 1 }
                     : value.Timestamp;
                 var above = OpenDeleteAbove(key, value, isOtherShards, NamedBy(txId, key));
@@ -978,6 +984,14 @@ internal sealed class SnapshotProjectionFolder(
                 RecordMode(key, dm.Mode);
                 if (above is { } note)
                     _rowsBelowOpenDeletes[key] = note;
+                FollowRow(key, row.Timestamp, stamp, value.Timestamp, dm.Delta, dm.Mode);
+                if (IsReplacedByOpenBatch(key))
+                    NoteChangeInRow(key, row, stamp, new(value, NamedBy(txId, key), dm.Delta, dm.Mode));
+            }
+            else if (_stampedHere.Contains((txId, key)) && !_preparedChanges.Contains((txId, key)) && ReplacesPartOfRow(txId, key, value))
+            {
+                if (value.IsTombstone)
+                    CancelChangesBeforeBatchDelete(key, value, isOtherShards);
             }
             else
             {
@@ -1072,20 +1086,14 @@ internal sealed class SnapshotProjectionFolder(
         // a JSON decode at byte zero - a row that still reads back cleanly but can
         // never be written again, because every retry re-decodes the same bytes.
         // Sharing the expression makes that asymmetry non-expressible here.
-        var typedDelta = shape.DeserializeDelta(StripForFold(delta));
-        object typedState;
         NoteCopyUnder(key);
-        if (_entries.TryGetValue(key, out var existing)
-            && !existing.IsTombstone
-            && existing.Value is { Length: > 0 } existingBytes)
-        {
-            typedState = shape.DeserializeState(StripForFold(existingBytes));
-        }
-        else
-        {
-            typedState = shape.CreateEmpty();
-        }
-        shape.MergeDelta(typedState, typedDelta);
+        return AddTo(shape, _entries.TryGetValue(key, out var existing) && !existing.IsTombstone ? existing.Value : null, delta);
+    }
+
+    private byte[] AddTo(CrdtShape shape, byte[]? state, byte[] delta)
+    {
+        var typedState = state is { Length: > 0 } ? shape.DeserializeState(StripForFold(state)) : shape.CreateEmpty();
+        shape.MergeDelta(typedState, shape.DeserializeDelta(StripForFold(delta)));
         return shape.SerializeState(typedState);
     }
 

@@ -545,7 +545,7 @@ internal sealed partial class BPlusLeafGrain
                     postMergeEntry = postMergeEntry with { Value = shape.SerializeState(typedState) };
                 }
 
-                var over = OpenBatchesOver(key, postMergeEntry.Timestamp, postMergeEntry.OriginClusterId);
+                var over = OpenBatchesOver(key, postMergeEntry.Timestamp);
                 StoreEntry(key, postMergeEntry);
 
                 // StoreEntry LWW-merges by HLC, and the stamp above is always newer than
@@ -620,7 +620,7 @@ internal sealed partial class BPlusLeafGrain
             {
                 var buffer = _crdtSerializeBuffer ??= new System.Buffers.ArrayBufferWriter<byte>();
                 var serializeInto = shape.SerializeStateInto!;
-                var over = OpenBatchesOver(key, postMergeEntry.Timestamp, postMergeEntry.OriginClusterId);
+                var over = OpenBatchesOver(key, postMergeEntry.Timestamp);
 
                 if (_maintainProjectionDigest)
                 {

@@ -122,6 +122,7 @@ internal sealed partial class BPlusLeafGrain
     {
         await AwaitReplayBarrierAsync();
         EnsureInternalOrigin(LatticeOperation.Write);
+        await CarryOutDeletesToldOfAsync(transactionId);
         if (_pendingTx?.ContainsKey(transactionId) != true || await GetRegistryTreeIdAsync() is not { } registryTreeId)
             return state.State.PrevSibling;
 
@@ -148,6 +149,21 @@ internal sealed partial class BPlusLeafGrain
         PublishVersionAdvance(visibleStamp);
         await PublishDigestUpwardInlineAsync();
         return state.State.PrevSibling;
+    }
+
+    /// <summary>
+    /// The batch deletes keys that came here with a change made beside it, and this leaf was told what stays of them (issue #7131). It needs nothing more, and the leaf before may
+    /// have ended the batch already and pass on nothing.
+    /// </summary>
+    private async Task CarryOutDeletesToldOfAsync(Guid batch)
+    {
+        string[] keys = [.. (_preparesOpenElsewhere ?? []).Where(open => open.Key.Batch == batch && open.Value.Deletes && ChangesNewerRow(batch, open.Key.Key)).Select(static open => open.Key.Key)];
+        if (keys.Length == 0)
+            return;
+        using var _mutationScope = EnterMutationScope();
+        foreach (var key in keys)
+            await ApplyDecidedDeletesOfElsewhereAsync(key);
+        await PublishDigestUpwardInlineAsync();
     }
 
     /// <summary>Whether the key has a marker of the batch and its value has not come: a read of it is refused once the batch has committed.</summary>

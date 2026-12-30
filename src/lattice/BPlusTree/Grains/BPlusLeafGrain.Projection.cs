@@ -1545,7 +1545,7 @@ internal sealed partial class BPlusLeafGrain
                 OriginClusterId = RowOrigin(mutation.OriginClusterId),
                 VectorClock = mutation.VectorClock,
             };
-            var over = OpenBatchesOver(mutation.Key, mutation.Timestamp, folded.OriginClusterId);
+            var over = OpenBatchesOver(mutation.Key, mutation.Timestamp);
             MergeIntoProjection(mutation.Key, folded);
             // Re-force the per-entry expiry to the max-absolute-ticks join of
             // the prior row's expiry and this record's expiry. MergeIntoProjection
@@ -1657,6 +1657,7 @@ internal sealed partial class BPlusLeafGrain
                 NoteUnplacedChange(mutation.Key, mutation.Timestamp);
             Cache.SetMergeMode(mutation.Key, joinedAs);
             NoteChangeBeside(over, mutation.Key, added.Delta, added.Mode, expiresAtTicks: null);
+            AdoptWhatStays(mutation);
             NoteRowBelowOpenDelete(mutation.Key, below);
             if (mutation.IsMigrated || mutation.KnowsDeletes)
                 NoteWhatTheCopySaid(mutation.Key, mutation.KnowsDeletes);
@@ -1666,7 +1667,10 @@ internal sealed partial class BPlusLeafGrain
         }
 
         var note = mutation is { IsTombstone: false, JoinedAs: { } and not LatticeMergeMode.LwwRegister } ? OpenDeleteAboveLogged(mutation) : null;
+        var onDelete = OpenBatchesOverRowOf(mutation, out var begun);
         MergeIntoProjection(mutation.Key, mutation.IsMerge ? incoming : SettledAgainstDeletes(mutation.Key, incoming));
+        NoteChangeBeside(onDelete, mutation.Key, begun.Delta, begun.Mode, expiresAtTicks: null);
+        AdoptWhatStays(mutation);
         NoteRowBelowOpenDelete(mutation.Key, note);
         // Without the kind, the next copy of the row would be joined with it as with a plain value, and deleted.
         if (!meetsValue && mutation is { JoinedAs: { } told and not LatticeMergeMode.LwwRegister }
@@ -1768,6 +1772,7 @@ internal sealed partial class BPlusLeafGrain
         };
         if (mutation.DeleteScope?.Covers(mutation, mutation.Key) != false && !IsOverOwnRow(mutation))
             StoreReplayedDelete(mutation, mutation.Key, tombstone);
+        AdoptWhatStays(mutation);
         // The leaf that handed the row over had deleted a counter (issue #7169).
         if (mutation is { IsMerge: true, BuildsOnDelete: not null })
             (_deletedCounters ??= []).Add(mutation.Key);

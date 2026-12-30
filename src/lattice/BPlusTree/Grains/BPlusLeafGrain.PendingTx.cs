@@ -792,6 +792,7 @@ internal sealed partial class BPlusLeafGrain
             {
                 var toStore = kvp.Value;
                 RowBelowOpenDelete? above = null;
+                List<(ChangesBeside, bool)>? over = null;
                 if (deltaBucket is not null
                     && deltaBucket.TryGetValue(kvp.Key, out var dm))
                 {
@@ -812,6 +813,7 @@ internal sealed partial class BPlusLeafGrain
                     // above both.
                     var foldStamp = StampOfChange(kvp.Key, kvp.Value.Timestamp, replayStamping ? null : state.State.Clock);
                     above = OpenDeleteAbove(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true, DeleteNamed(deletesNamed, kvp.Key));
+                    over = OpenBatchesOver(kvp.Key, kvp.Value.Timestamp, string.IsNullOrEmpty(kvp.Value.OriginClusterId) ? null : kvp.Value, DeleteNamed(deletesNamed, kvp.Key));
                     var folded = FoldPreparedCrdtDelta(kvp.Key, dm.Delta, dm.Mode, foldStamp);
                     if (kvp.Value.IsMigrated)
                         NoteEndedSinceCopy(kvp.Key, new(transactionId, kvp.Value.Timestamp, dm.Delta, dm.Mode), Cache.TryPeekRow(kvp.Key, out var before, out _) ? before : default, foldStamp);
@@ -829,6 +831,7 @@ internal sealed partial class BPlusLeafGrain
                     // (whose byte-row write evicts any prior recorded mode) so a
                     // snapshot capture labels the committed key faithfully.
                     Cache.SetMergeMode(kvp.Key, dmMode.Mode);
+                    NoteChangeBeside(over, kvp.Key, dmMode.Delta, dmMode.Mode, expiresAtTicks: null);
                     NoteRowLeftByCommit(transactionId, kvp.Key, dmMode.Mode, DeleteNamed(deletesNamed, kvp.Key));
                 }
                 AdvanceProjectionClock(toStore.Timestamp);
@@ -979,11 +982,12 @@ internal sealed partial class BPlusLeafGrain
                     DropWhatThePrepareWasMadeOn(kvp.Key, DeleteNamed(deletesNamed, kvp.Key));
                     var above = OpenDeleteAbove(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true, DeleteNamed(deletesNamed, kvp.Key));
                     var foldStamp = StampOfChange(kvp.Key, kvp.Value.Timestamp, replayStamping ? null : terminalStamp);
-                    var over = OpenBatchesOver(kvp.Key, kvp.Value.Timestamp, kvp.Value.OriginClusterId);
+                    var over = OpenBatchesOver(kvp.Key, kvp.Value.Timestamp);
                     var foldedFg = FoldPreparedCrdtDelta(kvp.Key, dmFg.Delta, dmFg.Mode, foldStamp);
                     if (kvp.Value.IsMigrated)
                         NoteEndedSinceCopy(kvp.Key, new(transactionId, kvp.Value.Timestamp, dmFg.Delta, dmFg.Mode), Cache.TryPeekRow(kvp.Key, out var beforeIt, out _) ? beforeIt : default, foldStamp);
                     StoreEntry(kvp.Key, kvp.Value with { Value = foldedFg, Timestamp = foldStamp });
+                    AdvanceProjectionClock(foldStamp);
                     NoteRowBelowOpenDelete(kvp.Key, above);
                     // CRDT commit: record the per-key merge mode after StoreEntry
                     // so a snapshot capture labels the committed key faithfully.
@@ -1003,15 +1007,23 @@ internal sealed partial class BPlusLeafGrain
                 if (IsPrepareStampOriginal(transactionId, kvp.Key))
                 {
                     var beside = ChangesMadeBeside(transactionId, kvp.Key, kvp.Value);
-                    if (!IsRowAtOrAboveOriginalStamp(kvp.Key, kvp.Value.Timestamp))
+                    if (beside is { LaterUnder: not null })
+                    {
+                        TakeOlderChangesOut(kvp.Key, kvp.Value.Timestamp, beside);
+                        beside = null;
+                    }
+                    else if (!IsRowAtOrAboveOriginalStamp(kvp.Key, kvp.Value.Timestamp))
                     {
                         StoreAtOriginalStamp(kvp.Key, kvp.Value);
                         NotePassedOnPlainValue(kvp.Key, kvp.Value);
+                        // The log need not have the end of the change that is replaced now. An opening would add it on top then.
+                        if (beside is { HoldsOlder: true } && !kvp.Value.IsTombstone && _replayBarrierSatisfied)
+                            TellValue(transactionId, kvp.Key, kvp.Value);
                     }
                     else if (!kvp.Value.IsTombstone)
                         StoreAboveWhatCameBefore(transactionId, kvp.Key, kvp.Value, beside);
                     if (kvp.Value.IsTombstone)
-                        DeleteWhatCameBefore(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true, beside);
+                        DeleteWhatCameBefore(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true, beside, transactionId);
                     RecordUnmarkedPreparesSupersededBy(transactionId, kvp.Key, kvp.Value.Timestamp);
                     continue;
                 }
@@ -1118,7 +1130,7 @@ internal sealed partial class BPlusLeafGrain
         if (fromOtherShards is { Length: > 0 })
             (_rowsOfOtherShards ??= []).UnionWith(fromOtherShards);
 
-        ForgetChangesBeside(transactionId, bucket.Keys);
+        ForgetChangesBeside(transactionId);
         var oldPrepares = KeysOfOldPrepares(transactionId, bucket.Keys);
         RemovePendingTxOffsetsForTransaction(transactionId, committed: true);
         // Durable, per-key record of what this terminal settled here without a
@@ -1312,9 +1324,9 @@ internal sealed partial class BPlusLeafGrain
         if (abortedBucket is not null)
         {
             _batchesByKey.Remove(abortedBucket.Keys, transactionId);
-            ForgetChangesBeside(transactionId, abortedBucket.Keys);
         }
 
+        ForgetChangesBeside(transactionId);
         ForgetPrepareStampClassification(transactionId);
         // Drop the parallel CRDT-delta side-map entry for this saga so an
         // aborted prepared CRDT write leaks no folded contribution; the
@@ -3145,10 +3157,10 @@ internal sealed partial class BPlusLeafGrain
                 LwwValue<byte[]> joinedWith = default;
                 HybridLogicalClock? buildsOnDelete = null;
                 RowBelowOpenDelete? above = null;
-                HybridLogicalClock? preparedWhen = null;
+                HybridLogicalClock? preparedAt = null;
                 if (joins)
                 {
-                    var preparedAt = preparedWhen = missingStamps?.TryGetValue(kvp.Key, out var known) == true ? known
+                    preparedAt = missingStamps?.TryGetValue(kvp.Key, out var known) == true ? known
                         : _preparesOpenElsewhere?.TryGetValue((transactionId, kvp.Key), out var told) == true ? told.At : null;
                     if (preparedAt is { } at)
                         above = OpenDeleteAbove(kvp.Key, new() { Timestamp = at, OriginClusterId = origin }, isOtherShards: false, HybridLogicalClock.Zero);
@@ -3159,8 +3171,8 @@ internal sealed partial class BPlusLeafGrain
                     buildsOnDelete = DeleteUnder(kvp.Key, joinedWith, keyStamp);
                     if (preparedAt is { } staged && staged < buildsOnDelete && string.IsNullOrEmpty(origin) && !IsToldOpen(transactionId, kvp.Key))
                         continue;
-                    if (preparedAt is { } made)
-                        keyStamp = StampOfChange(kvp.Key, made, keyStamp);
+                    if (preparedAt is { } changed)
+                        keyStamp = StampOfChange(kvp.Key, changed, keyStamp);
                     // Neither the change nor a join can overwrite a later write, so no original stamp
                     // applies; it is stored at the fresh stamp, which strictly
                     // dominates the row it already contains (StoreEntry is LWW).
@@ -3170,8 +3182,15 @@ internal sealed partial class BPlusLeafGrain
                 }
                 else if (missingStamps is not null && missingStamps.TryGetValue(kvp.Key, out var originalStamp))
                 {
+                    var beside = ChangesMadeBeside(transactionId, kvp.Key, new() { Value = installed, Timestamp = originalStamp, IsTombstone = isDelete });
+                    if (beside is { LaterUnder: not null })
+                    {
+                        TakeOlderChangesOut(kvp.Key, originalStamp, beside);
+                        beside = null;
+                    }
+
                     if (isDelete)
-                        DeleteWhatCameBefore(kvp.Key, LwwValue<byte[]>.Tombstone(originalStamp) with { OriginClusterId = origin }, isOtherShards: false);
+                        DeleteWhatCameBefore(kvp.Key, LwwValue<byte[]>.Tombstone(originalStamp) with { OriginClusterId = origin }, isOtherShards: false, beside, transactionId);
                     // A live row AT the stamp of a delete is the placeholder that an older build
                     // stored, and the tombstone wins the tie.
                     if (IsRowAtOrAboveOriginalStamp(kvp.Key, originalStamp)
@@ -3179,7 +3198,7 @@ internal sealed partial class BPlusLeafGrain
                     {
                         // All that the row holds may have come before the value all the same.
                         if (!isDelete)
-                            StoreAboveWhatCameBefore(transactionId, kvp.Key, new() { Value = installed, Timestamp = originalStamp, OriginClusterId = origin, VectorClock = vc }, beside: null);
+                            StoreAboveWhatCameBefore(transactionId, kvp.Key, new() { Value = installed, Timestamp = originalStamp, OriginClusterId = origin, VectorClock = vc }, beside);
                         continue;
                     }
 
@@ -3219,11 +3238,13 @@ internal sealed partial class BPlusLeafGrain
                         ShardIndex = shardIndex,
                         IsMigrated = migrated,
                         // A plain value replaces the changes before it, but not those of batches that are still open.
-                        DeleteScope = joins || isDelete ? null : ScopeOfPlainWrite(kvp.Key, keyStamp, isNewest: false),
+                        DeleteScope = isDelete ? null : joins ? OpenBesideChange(kvp.Key) : ScopeOfPlainWrite(kvp.Key, keyStamp, isNewest: false),
                         // A joined state carries no delta, so the encoder keeps its
                         // Value and replay installs the joined state at this stamp.
                         Mode = joins ? backstopMode : LatticeMergeMode.LwwRegister,
                     };
+                    if (joins && preparedAt is { } changedAt && changes.TryGet(kvp.Key, out var change))
+                        entry = TellWhatStays(entry, changedAt, change.Delta, backstopMode);
 
                     // Emit the WAL append on the LeafWriteDuration
                     // histogram tagged `kind=backstop` so operators can
@@ -3257,7 +3278,7 @@ internal sealed partial class BPlusLeafGrain
                     && DeleteBeingLoggedOver(kvp.Key) is null)
                 {
                     installed = WithDelivered(kvp.Key, backstopMode, kvp.Value, changes);
-                    keyStamp = stamp = Orleans.Lattice.HybridLogicalClock.Tick(row.Timestamp > stamp ? row.Timestamp : stamp);
+                    keyStamp = preparedAt is { } made ? StampOfChange(kvp.Key, made, stamp) : stamp = Orleans.Lattice.HybridLogicalClock.Tick(row.Timestamp > stamp ? row.Timestamp : stamp);
                 }
 
                 var value = new Primitives.LwwValue<byte[]>
@@ -3271,6 +3292,8 @@ internal sealed partial class BPlusLeafGrain
                 };
                 // Not measured against range deletes: the value has its prepare's stamp, but the caller
                 // may have been told of the commit after the delete.
+                var hasChange = changes.TryGet(kvp.Key, out var delivered);
+                var over = joins && hasChange && preparedAt is { } prepared ? OpenBatchesOver(kvp.Key, prepared) : null;
                 StoreAdmittedEntry(kvp.Key, value, ref passedOn, isMerge: true);
                 if (passedOn?.TryGetValue(kvp.Key, out var leaving) == true)
                 {
@@ -3281,9 +3304,10 @@ internal sealed partial class BPlusLeafGrain
                 else if (joins)
                 {
                     Cache.SetMergeMode(kvp.Key, backstopMode);
+                    NoteChangeBeside(over, kvp.Key, delivered.Delta, backstopMode, expiresAtTicks: null);
                     NoteRowBelowOpenDelete(kvp.Key, above);
                     NoteBroughtChangeSettled(transactionId, kvp.Key, backstopOffset);
-                    if (preparedWhen is { } then && string.IsNullOrEmpty(origin) && changes.TryGet(kvp.Key, out var brought))
+                    if (preparedAt is { } then && string.IsNullOrEmpty(origin) && changes.TryGet(kvp.Key, out var brought))
                         NoteEndedSinceCopy(kvp.Key, new(transactionId, then, brought.Delta, backstopMode), joinedWith, keyStamp);
                 }
                 else
@@ -3368,6 +3392,7 @@ internal sealed partial class BPlusLeafGrain
         // continue to do real work for keys they haven't covered yet.
         (_recentlyTerminal ??= new HashSet<Guid>()).Add(transactionId);
         RecordTerminalLanded(transactionId);
+        ForgetChangesBeside(transactionId);
 
         // First of all, since the row then no longer names the batch. If it throws, the batch is not confirmed and
         // its end comes again (issue #7091).
@@ -3649,7 +3674,8 @@ internal sealed partial class BPlusLeafGrain
             var incorporated = HasTakenIn(key, rowStamp, txid);
             if (!ShadowedMigrationReadGuard.IsSagaSafe(status, terminalApplied, incorporated))
             {
-                if (status == TxStatus.Committed)
+                // What the leaf has been told all of, it ends itself, also long after the batch has been decided.
+                if (status == TxStatus.Committed || ChangesNewerRow(txid, key))
                     NoteMissingValue(txid);
                 ReportLastingRefusal(key, txid);
                 return false;
@@ -3704,10 +3730,10 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Whether a row of this stamp has the batch's value in it or something later. The stamp does not say so of a row that
-    /// is older than an open delete of the batch and has a newer stamp all the same (issue #7162).
+    /// is older than an open delete of the batch and has a newer stamp all the same (issue #7162), or that the batch will change for what lies in it (issue #7131).
     /// </summary>
     private bool HasTakenIn(string key, HybridLogicalClock rowStamp, Guid batch) =>
-        ShadowMarkerStamp(key, batch) is { } preparedAt && !HoldsOnlyWhatIsBelow(key, preparedAt)
+        ShadowMarkerStamp(key, batch) is { } preparedAt && !HoldsOnlyWhatIsBelow(key, preparedAt) && !ChangesNewerRow(batch, key)
         && ShadowedMigrationReadGuard.RowIncorporatesMarkedPrepare(rowStamp, preparedAt);
 
     /// <summary>

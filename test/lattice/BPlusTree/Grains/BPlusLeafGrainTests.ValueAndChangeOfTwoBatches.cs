@@ -256,12 +256,11 @@ public partial class BPlusLeafGrainTests
     private static byte[] ChangeBy(LatticeMergeMode mode, int by) => mode == LatticeMergeMode.GCounter ? GCounterDeltaBytes($"r{by}", by) : SingleAddOrSetDelta($"{by}");
 
     /// <summary>
-    /// Of two batches the one that was prepared first comes first, so a delete takes the change with it that was open then. Not if a plain value is
-    /// written while both are open: the change stays on it, as in the order delete, value, change. The documentation says so. It is no fault that has to
-    /// stay, but whoever changes it should know.
+    /// Of two batches the one that was prepared first comes first, so a delete takes the change with it that was open then. Also if a plain value is
+    /// written while both are open: the change ends on top of it, and goes with the delete's end. The value is newer than both and stays.
     /// </summary>
     [Test]
-    public Task A_change_stays_on_a_plain_value_that_came_while_a_later_batch_was_deleting_the_key(
+    public Task A_change_goes_with_a_later_batchs_delete_although_a_plain_value_was_written_in_between(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool isWrittenBetween, [Values] bool opens) => OneTurnAtATimeAsync(async () =>
     {
         var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1) };
@@ -289,7 +288,7 @@ public partial class BPlusLeafGrainTests
         }
 
         var held = await shard.Root.GetAsync("p");
-        Assert.That(held is null ? (int?)null : CounterLeaf(mode, undeclared: false).Decode(held), Is.EqualTo(isWrittenBetween ? 4 + 2 : null));
+        Assert.That(held is null ? (int?)null : CounterLeaf(mode, undeclared: false).Decode(held), Is.EqualTo(isWrittenBetween ? 4 : null));
 
         byte[] Change(int by) => mode == LatticeMergeMode.GCounter ? GCounterDeltaBytes($"r{by}", by) : SingleAddOrSetDelta($"{by}");
     });

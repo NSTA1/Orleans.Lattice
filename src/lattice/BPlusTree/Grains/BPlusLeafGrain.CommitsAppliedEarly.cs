@@ -156,7 +156,7 @@ internal sealed partial class BPlusLeafGrain
             || !Cache.TryGetRow(key, out var row) || row.IsTombstone || IsRowInDoubt(key))
             return;
 
-        (_rowsToTell ??= []).Add(RowLeftByCommit(key, row, kind, delete) with { TransactionId = batch });
+        (_rowsToTell ??= []).Add(RowLeftByCommit(key, row, kind, delete) with { TransactionId = batch, DeleteScope = OpenBesideChange(key) });
     }
 
     /// <summary>The record of a row as a commit has left it. As maintenance, since views, backups and other regions get the change from the prepare and the commit.</summary>
@@ -189,6 +189,7 @@ internal sealed partial class BPlusLeafGrain
         if (ResolveCommitLogWriter() is not { } writer)
             return;
 
+        TellWhatStays(rows);
         IReadOnlyList<long> offsets;
         try
         {

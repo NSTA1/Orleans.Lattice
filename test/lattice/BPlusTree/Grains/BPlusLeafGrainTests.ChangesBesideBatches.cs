@@ -528,7 +528,6 @@ public partial class BPlusLeafGrainTests
         [Values("a delete", "a plain value")] string with, [ValueSource(nameof(WaysToWriteTheRow))] string way, [Values] bool changedBefore, [Values] bool changedAfter, [Values] bool opensLater)
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
-        it.Leaf.Clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
         await it.OpenAsync();
         await it.WriteAsync(it.Key, OldAmount);
         var replaces = await ReplaceAsync(it, with);
@@ -577,7 +576,7 @@ public partial class BPlusLeafGrainTests
                 await it.Leaf.ActivateAsync();
                 break;
             case "stops and opens from a snapshot":
-                await StoreSnapshotAfterItsWaitAsync(it);
+                await StoreSnapshotBesideBatchAsync(it);
                 it.Leaf.Crash();
                 await it.Leaf.ActivateAsync();
                 break;
@@ -657,8 +656,8 @@ public partial class BPlusLeafGrainTests
         ["the tree is replicated", "the tree declares its kind", "the older amount is theirs", "the batch is theirs", "the change is theirs", "the batch's change is theirs", "all is theirs"];
 
     /// <summary>
-    /// Another cluster may have a part in it. The row is left alone, as each cluster would decide for itself and they could differ for good.
-    /// The documentation says so.
+    /// Another cluster may have a part in it. The row is left alone if the tree is replicated or the batch is the other's, as each cluster would decide
+    /// for itself and they could differ for good. The documentation says so.
     /// </summary>
     [Test]
     public async Task A_batch_that_replaces_the_counter_leaves_a_row_alone_that_another_cluster_has_a_part_in(
@@ -690,7 +689,10 @@ public partial class BPlusLeafGrainTests
 
         await it.CommitAsync(replaces);
         await it.PadAsync();
-        Assert.That(how == "open" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(OldAmount + BesideAmount + (changedBefore ? 2 : 0)));
+        // In a tree that is not replicated only the batch itself has to be this cluster's.
+        var isReplaced = part is "the older amount is theirs" or "the change is theirs" or "the batch's change is theirs";
+        Assert.That(how == "open" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key),
+            Is.EqualTo((isReplaced ? with == "a delete" ? 0 : PlainAmount : OldAmount) + BesideAmount + (changedBefore ? 2 : 0)));
 
         async Task FromAsync(string what, Func<Task> does)
         {
@@ -709,7 +711,6 @@ public partial class BPlusLeafGrainTests
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
         (it.Leaf.ClusterId, it.Leaf.MergeMode) = begins ? (string.Empty, (LatticeMergeMode?)null) : ("east", LatticeMergeMode.LwwRegister);
-        it.Leaf.Clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
         await it.OpenAsync();
         await it.WriteAsync(it.Key, OldAmount);
         var replaces = await ReplaceAsync(it, with);
@@ -731,7 +732,7 @@ public partial class BPlusLeafGrainTests
         async Task OpensAsync()
         {
             if (fromSnapshot)
-                await StoreSnapshotAfterItsWaitAsync(it);
+                await StoreSnapshotBesideBatchAsync(it);
             it.Leaf.Crash();
             (it.Leaf.ClusterId, it.Leaf.MergeMode) = begins ? ("east", LatticeMergeMode.LwwRegister) : (string.Empty, (LatticeMergeMode?)null);
             await it.Leaf.ActivateAsync();
@@ -954,9 +955,9 @@ public partial class BPlusLeafGrainTests
         }
     }
 
-    /// <summary>The list of changes has an end. After that the row is left alone, and nothing is lost.</summary>
+    /// <summary>Many changes are kept as their sum.</summary>
     [Test]
-    public async Task More_changes_beside_a_batch_than_are_kept_are_not_lost([Values(-1, 0, 1)] int over)
+    public async Task More_changes_beside_a_batch_than_are_kept_singly_are_not_lost([Values(-1, 0, 1)] int over)
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
         await it.OpenAsync();
@@ -966,7 +967,6 @@ public partial class BPlusLeafGrainTests
         for (var i = 0; i < changes; i++)
             await it.WriteAsync(it.Key, 1000 + i);
         await it.CommitAsync(replaces);
-        var beside = Enumerable.Range(1000, changes).Sum();
-        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(over > 0 ? beside + 1 : beside));
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(Enumerable.Range(1000, changes).Sum()));
     }
 }

@@ -153,19 +153,14 @@ commit, that change counts on top of the batch's result (issue #7182).
 There are rare exceptions. What was there before the batch then stays, or the batch's plain
 value is lost. Delete the key or write the value once more if you see that:
 
-- The key moves to another leaf meanwhile. The result is right again when that leaf opens
-  the next time, unless the key moves once more, the leaf stores a snapshot before that, or
-  what was there came from a batch that was open when this one was prepared.
-- More than 64 changes come in between.
+- The key moves to another leaf after that change and before the batch ends, and there is too
+  much to pass on: more than 16 KB, for all keys that move together, of what was changed
+  beside open batches.
+- The key's leaf opens again in that time, and the value of the key takes more than about
+  24 KB, or the leaf has more than 256 KB of what was changed beside open batches.
+- A silo of an older version opens the key's leaf in that time.
 - The batch's prepare has to be repeated, and the change comes while the repeated one is
   being written.
-- The key's leaf stops in between, and the batch has been open, with the change beside it,
-  for more than two minutes. For that long the leaf waits with its next snapshot
-  ([Write-ahead log](wal.md)), unless it has to divide.
-- Two batches both delete or overwrite the key, and a third one changes it beside both. The
-  two need not be open at the same time: it is enough that the third batch is open before
-  the first of them ends and after the second is prepared. If the leaf stops after one of
-  the two has ended, and opens before the other does, that other one has no effect.
 
 **In a replicated tree this does not hold,** that is, in one that is listed in
 `LatticeReplicationOptions.ReplicatedTrees` or enabled in the
@@ -185,9 +180,10 @@ A batch cannot write a counter, set or map as a plain value there. It is refused
 
 Three batches on one key can also leave a change that should be gone. One adds to a
 counter, a second one, prepared after it, deletes the counter, and a third writes a
-plain value. If the third ends first, then the one that adds, and the delete last, the
-counter holds the plain value with the change on top: with 2 added and 8 written it
-shows 10, not 8. Write the value once more.
+plain value. If the third ends first, then the one that adds, and the key moves with more
+than 16 KB of that kind, or a silo of an older version opens the leaf, before the delete ends, the counter
+holds the plain value with the change on top: with 2 added and 8 written it shows 10, not 8.
+Write the value once more.
 
 A call that changes the key beside the batch can fail without an answer, for example with
 a timeout, and be stored all the same. If the leaf opens before it has read that record,
@@ -1762,11 +1758,10 @@ without one takes the change by the kind the token carries (`Mode`).
 
 If one batch changes such a key and another batch deletes it, the one that was
 prepared first comes first, whichever of the two is confirmed first. So a change
-that was prepared before the delete is deleted with the key. A change that starts
-after the deleting batch was confirmed counts. If somebody else deletes the key or
-writes a plain value to it while both batches are open, the first batch's change can
-stay. The key then holds what another order of the three would have left: the delete,
-that write, the first batch's change.
+that was prepared before the delete is deleted with the key. A change that begins
+after the deleting batch's prepare counts. If somebody else writes a plain value to
+the key while both batches are open, that value stays and the first batch's change goes.
+In a replicated tree the change can stay on it.
 
 ```csharp verify
 // Stage a PnCounter increment from the tree's accessor. Staging

@@ -1,8 +1,10 @@
+using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 using Orleans.Lattice.Testing;
+using Orleans.Serialization;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -14,12 +16,8 @@ public partial class BPlusLeafGrainTests
 {
     private static readonly string[] KindsChangedBeside = ["a counter", "a set", "a map"];
 
-    private static DeletedBatchLeaf LeafOfKind(string kind, TimeProvider? clock = null)
-    {
-        var it = new DeletedBatchLeaf(kind == "a counter" ? LatticeMergeMode.GCounter : LatticeMergeMode.OrSet, false, 1, 0) { Undeclared = true, WritesWholeValues = kind == "a map" };
-        it.Leaf.Clock = clock;
-        return it;
-    }
+    private static DeletedBatchLeaf LeafOfKind(string kind) =>
+        new(kind == "a counter" ? LatticeMergeMode.GCounter : LatticeMergeMode.OrSet, false, 1, 0) { Undeclared = true, WritesWholeValues = kind == "a map" };
 
     /// <summary>A batch prepares to delete the key, or to write it as a plain value that counts <see cref="PlainAmount"/>.</summary>
     private static async Task<Guid> ReplaceKeyAsync(DeletedBatchLeaf it, string kind, string with)
@@ -43,16 +41,11 @@ public partial class BPlusLeafGrainTests
         await it.Leaf.Grain.CaptureSnapshotAsync();
     }
 
-    /// <summary>
-    /// The leaf waits with its snapshot for as long as it may, and then stores it, with an open batch and a change beside it. Its clock is a
-    /// <see cref="ManualTimeProvider"/>, set before it opened.
-    /// </summary>
-    private static async Task StoreSnapshotAfterItsWaitAsync(DeletedBatchLeaf it)
+    /// <summary>The leaf stores a snapshot, with an open batch and a change beside it.</summary>
+    private static async Task StoreSnapshotBesideBatchAsync(DeletedBatchLeaf it)
     {
         var projection = (ILeafProjection)it.Leaf.Grain;
         await projection.SetCheckpointOffsetAsync(Math.Max(0, await projection.GetCheckpointOffsetAsync()), CancellationToken.None);
-        await it.Leaf.Grain.CaptureSnapshotAsync();
-        ((ManualTimeProvider)it.Leaf.Clock!).Advance(BPlusLeafGrain.SnapshotWaits);
         await StoreSnapshotAsync(it);
     }
 
@@ -154,134 +147,144 @@ public partial class BPlusLeafGrainTests
             return it.WriteAsync(it.Key, amount);
         }
     }
-    /// <summary>More changes than are kept beside the batch: nothing is gained by waiting then, and the leaf stores its snapshot.</summary>
+
+    /// <summary>
+    /// The leaf does not wait with its snapshot for the batch, however many changes come beside it: the snapshot tells what the batch leaves of the row.
+    /// </summary>
     [Test]
-    public async Task A_leaf_that_has_given_the_changes_up_stores_its_snapshot([Values] bool isGivenUp)
+    public async Task A_leaf_stores_its_snapshot_beside_an_open_batch_and_loses_nothing(
+        [Values("a delete", "a plain value")] string with, [Values(1, BPlusLeafGrain.MaxChangesBesideBatch, BPlusLeafGrain.MaxChangesBesideBatch + 1, 3 * BPlusLeafGrain.MaxChangesBesideBatch)] int changes)
     {
         var it = LeafOfKind("a counter");
         await it.OpenAsync();
         await it.GoOnAsync(1);
         await it.WriteAsync(it.Key, OldAmount);
-        var replaces = await ReplaceAsync(it, "a delete");
-        it.Leaf.Stored = null;
-        var changes = BPlusLeafGrain.MaxChangesBesideBatch + (isGivenUp ? 1 : 0);
+        var replaces = await ReplaceAsync(it, with);
         for (var i = 0; i < changes; i++)
             await it.WriteAsync(it.Key, 1000 + i);
+        it.Leaf.Stored = null;
 
         await ReadOnAndCaptureAsync(it);
 
-        Assert.That(it.Leaf.Stored is not null, Is.EqualTo(isGivenUp));
+        Assert.That(it.Leaf.Stored, Is.Not.Null);
         await StopAndOpenAsync(it);
         await it.CommitAsync(replaces);
-        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(Enumerable.Range(1000, changes).Sum() + (isGivenUp ? OldAmount : 0)), "no change is lost");
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(Enumerable.Range(1000, changes).Sum() + (with == "a delete" ? 0 : PlainAmount)));
     }
 
     /// <summary>
-    /// The leaf waits with its snapshot for two minutes in all. If they are not enough it stores snapshots as before, until it has stored one that
-    /// had nothing to wait for. So one batch after the other over the same counter cannot hold back the log.
+    /// What an open batch leaves of the row is said by the row's record, as long as the log's store takes the record then. One of a row that no such batch is open on
+    /// says nothing more than before.
     /// </summary>
     [Test]
-    public async Task A_leaf_waits_for_two_minutes_with_its_snapshot_and_then_not_again_until_one_was_stored_without([Values] bool batchFollowsBatch)
+    public Task The_record_of_a_row_tells_what_an_open_batch_leaves_of_it_as_far_as_it_fits([Values] bool isOpen, [Values(10, 12_000, 30_000)] int length) => OneTurnAtATimeAsync(async () =>
     {
-        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
-        var it = LeafOfKind("a counter", clock);
-        await it.OpenAsync();
-        await it.GoOnAsync(1);
-        await ReadOnAndCaptureAsync(it);
-        Assert.That(it.Leaf.Stored, Is.Not.Null, "precondition");
-        var amount = 1000;
-        var replaces = await ChangeBesideAsync();
-        Assert.That(await StoresAsync(), Is.False, "at first");
-        clock.Advance(TimeSpan.FromSeconds(70));
-        if (batchFollowsBatch)
+        var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1) };
+        await shard.OpenRootAsync();
+        var key = KeyIn('q', 0);
+        await shard.Root.ApplyCrdtDeltaAsync("other", LatticeMergeMode.OrSet, SingleAddOrSetDelta(new string('x', length)));
+        var later = (await shard.Root.GetAsync("other"))!;
+        var (change, replaces, value) = (new StoryBatch(1), new StoryBatch(2), new StoryBatch(3));
+        change.Values[key] = await PlainAsync(LatticeMergeMode.OrSet, 1);
+        change.Changes[key] = (SingleAddOrSetDelta("1"), LatticeMergeMode.OrSet);
+        replaces.Values[key] = await PlainAsync(LatticeMergeMode.OrSet, 2);
+        value.Values[key] = later;
+        await shard.PrepareAsync(change);
+        if (isOpen)
+            await shard.PrepareAsync(replaces);
+        await shard.PrepareAsync(value);
+        await EndAsync(value);
+        await EndAsync(change);
+
+        var records = shard.Wal.SelectMany(static log => log.Entries).Select(static entry => entry.Mutation).Where(record => record.Key == key && !record.IsPrepared).ToList();
+        var row = records.Single(static record => record.IsRowLeftByCommit);
+        Assert.That(records.Where(record => record.Timestamp != row.Timestamp && record.DeleteScope?.WhatStays is not null), Is.Empty);
+        if (!isOpen)
         {
-            await it.CommitAsync(replaces);
-            replaces = await ChangeBesideAsync();
+            Assert.That(row.DeleteScope, Is.Null);
+            return;
         }
 
-        Assert.That(await StoresAsync(), Is.False, "after 70 seconds");
-        clock.Advance(TimeSpan.FromSeconds(60));
-        Assert.That(await StoresAsync(), Is.True, "after 130 seconds");
-
-        await it.CommitAsync(replaces);
-        replaces = await ChangeBesideAsync();
-        Assert.That(await StoresAsync(), Is.True, "the next batch does not make it wait anew");
-
-        await it.CommitAsync(replaces);
-        Assert.That(await StoresAsync(), Is.True, "with nothing to wait for");
-        await ChangeBesideAsync();
-        Assert.That(await StoresAsync(), Is.False, "from then on it waits again");
-
-        async Task<Guid> ChangeBesideAsync()
+        var isTooLarge = row.Value!.Length + later.Length > BPlusLeafGrain.MaxRecordBytesWithWhatStays;
+        Assert.That(isTooLarge, Is.EqualTo(length == 30_000), "precondition");
+        if (isTooLarge)
         {
-            var batch = await ReplaceAsync(it, "a plain value");
-            await it.WriteAsync(it.Key, ++amount);
-            return batch;
+            Assert.That(row.DeleteScope?.WhatStays, Is.Null);
+            return;
         }
 
-        async Task<bool> StoresAsync()
-        {
-            await it.WriteAsync(DeferredWorkKey(0, 70), ++amount);
-            var before = it.Leaf.Stored;
-            await ReadOnAndCaptureAsync(it);
-            return !ReferenceEquals(before, it.Leaf.Stored);
-        }
-    }
+        var told = row.DeleteScope!.WhatStays!.Single();
+        Assert.That((told.Batch, told.Under?.Value, told.Added, told.OnRow), Is.EqualTo((replaces.Id, later, (LwwValue<byte[]>?)null, (HybridLogicalClock?)row.Timestamp)));
 
-    /// <summary>The snapshot that the leaf did not store is stored once the batch has ended, without anybody asking for it.</summary>
+        // The older change goes with the batch, also after an opening.
+        var leaf = shard.LeafOf((await shard.Root.GetLeafIdForKeyAsync(key))!.Value);
+        leaf.Crash();
+        await shard.ReopenAsync(leaf);
+        await EndAsync(replaces);
+        Assert.That(await shard.Root.GetAsync(key), Is.EqualTo(later));
+
+        async Task EndAsync(StoryBatch batch)
+        {
+            await shard.DecideAsync(batch, committed: true);
+            await shard.EndAsync(batch, logs: true);
+        }
+    });
+
+    /// <summary>However many batches are open on the key, a store that takes 64 KiB for a record takes the row's.</summary>
     [Test]
-    public async Task A_snapshot_that_had_to_wait_for_a_batch_is_stored_after_its_end()
+    public Task The_record_of_a_row_is_no_larger_for_many_open_batches() => OneTurnAtATimeAsync(async () =>
     {
-        var it = LeafOfKind("a counter");
-        await it.OpenAsync();
-        await it.GoOnAsync(1);
-        await ReadOnAndCaptureAsync(it);
-        var replaces = await ReplaceAsync(it, "a delete");
-        await it.WriteAsync(it.Key, BesideAmount);
-        var before = it.Leaf.Stored;
-        await ReadOnAndCaptureAsync(it);
-        Assert.That(it.Leaf.Stored, Is.SameAs(before), "precondition: it waits");
+        var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1) };
+        await shard.OpenRootAsync();
+        var key = KeyIn('q', 0);
+        var change = new StoryBatch(1);
+        change.Values[key] = await PlainAsync(LatticeMergeMode.OrSet, 1);
+        change.Changes[key] = (SingleAddOrSetDelta("1"), LatticeMergeMode.OrSet);
+        await shard.PrepareAsync(change);
+        await shard.Root.ApplyCrdtDeltaAsync("other", LatticeMergeMode.OrSet, SingleAddOrSetDelta(new string('x', 30_000)));
+        await shard.Root.SetAsync(key, (await shard.Root.GetAsync("other"))!);
+        for (var i = 0; i < 400; i++)
+        {
+            var replaces = new StoryBatch(2);
+            replaces.Values[key] = await PlainAsync(LatticeMergeMode.OrSet, 2);
+            await shard.PrepareAsync(replaces);
+        }
 
-        await it.Leaf.Grain.OnCoverageLagTimerTickAsync(CancellationToken.None);
-        Assert.That(it.Leaf.Stored, Is.SameAs(before), "the batch is still open");
-        await it.CommitAsync(replaces);
-        await it.Leaf.Grain.OnCoverageLagTimerTickAsync(CancellationToken.None);
+        await shard.DecideAsync(change, committed: true);
+        await shard.EndAsync(change, logs: true);
 
-        Assert.That(it.Leaf.Stored, Is.Not.SameAs(before));
-    }
+        var row = shard.Wal.SelectMany(static log => log.Entries).Select(static entry => entry.Mutation).Single(record => record.Key == key && record.IsRowLeftByCommit);
+        using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
+        Assert.That(row.DeleteScope!.WhatStays, Is.Not.Empty, "precondition");
+        Assert.That(services.GetRequiredService<Serializer>().SerializeToArray(row), Has.Length.LessThan(64 * 1024));
+    });
 
     /// <summary>
-    /// The leaf does not wait for its next regular attempt, which can be minutes away. That one would meet the next batch over the same counter with
-    /// the time over, although the leaf had not waited for this one, and would store the change beside it.
+    /// Many batches that delete a large set are open, and it is changed beside them. The snapshot says of each what stays, up to a limit for all. Those that it says
+    /// nothing of take nothing out, so what was confirmed stays.
     /// </summary>
     [Test]
-    public async Task The_end_of_a_batch_has_the_leaf_store_the_snapshot_that_had_to_wait([Values("a delete", "a plain value")] string with, [Values] bool commits)
+    public async Task A_snapshot_tells_what_open_batches_leave_up_to_a_limit()
     {
-        var clock = new ManualTimeProvider(DateTimeOffset.UtcNow);
-        var it = LeafOfKind("a counter", clock);
-        it.Leaf.Timers = [];
+        var it = LeafOfKind("a set");
         await it.OpenAsync();
         await it.GoOnAsync(1);
         await it.WriteAsync(it.Key, OldAmount);
-        await ReadOnAndCaptureAsync(it);
-        var first = await ReplaceAsync(it, with);
-        await it.WriteAsync(it.Key, BesideAmount);
-        var before = it.Leaf.Stored;
-        await ReadOnAndCaptureAsync(it);
-        Assert.That(it.Leaf.Stored, Is.SameAs(before), "precondition: it waits");
+        List<Guid> deletes = [];
+        for (var i = 0; i < 10; i++)
+            deletes.Add(await ReplaceKeyAsync(it, "a set", "a delete"));
+        var large = new string('0', 40_000) + BesideAmount;
+        await it.Leaf.Grain.ApplyCrdtDeltaAsync(it.Key, LatticeMergeMode.OrSet, SingleAddOrSetDelta(large));
 
-        await (commits ? it.CommitAsync(first) : it.AbortAsync(first));
-        foreach (var due in it.Leaf.Timers.Where(static timer => timer.Options.DueTime == TimeSpan.Zero).ToArray())
-            await due.Turn(CancellationToken.None);
-        Assert.That(it.Leaf.Stored, Is.Not.SameAs(before), "stored after the end");
-
-        clock.Advance(TimeSpan.FromMinutes(3));
-        var second = await ReplaceAsync(it, with);
-        await it.WriteAsync(it.Key, LastAmount);
         await ReadOnAndCaptureAsync(it);
+
+        var told = it.Leaf.Stored!.StampsOfBatchesOpenElsewhere!.Where(static one => one.OnRow is not null).ToList();
+        Assert.That(told, Has.Count.InRange(1, deletes.Count - 1));
+        Assert.That(told.Sum(static one => one.Added!.Value.Value!.Length), Is.LessThanOrEqualTo(BPlusLeafGrain.MaxBytesOfWhatStaysInSnapshot));
         await StopAndOpenAsync(it);
-        await it.CommitAsync(second);
-        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(LastAmount + (with == "a delete" ? 0 : PlainAmount)));
+        foreach (var batch in deletes)
+            await it.CommitAsync(batch);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(BesideAmount));
     }
 
     /// <summary>A leaf over its limit divides when a snapshot is asked for, and stores it as before. Growing leaves are the greater risk.</summary>

@@ -138,6 +138,7 @@ internal sealed partial class BPlusLeafGrain
             CopiesUnderRows = CaptureCopiesUnderRows(),
             UnplacedChanges = CaptureUnplacedChanges(),
             RowsBelowOpenDeletes = CaptureRowsBelowOpenDeletes(),
+            WhatStays = WhatStaysBesideOpenBatches(),
             RecentlyTerminal = _recentlyTerminal is { Count: > 0 } terminal
                 ? [.. terminal]
                 : Array.Empty<Guid>(),
@@ -238,6 +239,7 @@ internal sealed partial class BPlusLeafGrain
         folder.SeedCopies(freeze.CopiesUnderRows);
         folder.SeedUnplacedChanges(freeze.UnplacedChanges);
         folder.SeedRowsBelowOpenDeletes(freeze.RowsBelowOpenDeletes);
+        folder.SeedWhatStays(freeze.WhatStays);
         foreach (var p in freeze.Pending)
         {
             folder.SeedPending(p.TransactionId, p.Key, p.Value, p.Delta, p.Mode, p.StampedHere, p.Carried(), p.ValueOrder);
