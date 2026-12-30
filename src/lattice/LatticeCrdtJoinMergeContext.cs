@@ -1,3 +1,4 @@
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Runtime;
 
 namespace Orleans.Lattice;
@@ -37,15 +38,19 @@ internal static class LatticeCrdtJoinMergeContext
     /// Marks the ambient merge as joining CRDT rows for the lifetime of the
     /// returned scope, restoring the prior value on
     /// <see cref="IDisposable.Dispose"/>. Safe to nest; disposal is idempotent.
+    /// <para>
+    /// The merge says that it is not known which deletes its rows stand on, unless its sender says more (<see cref="CopyBatch"/>). So every joined row of this
+    /// build says something, and a silent one is of v10.6.0: that one stands for all that is older in a tree that declares no kind.
+    /// </para>
     /// </summary>
     public static IDisposable BeginScope()
     {
         var previous = RequestContext.Get(LatticeEventConstants.CrdtJoinMergeRequestContextKey);
         RequestContext.Set(LatticeEventConstants.CrdtJoinMergeRequestContextKey, true);
-        return new Scope(previous);
+        return new Scope(previous, CopyBatch.SayNotKnown());
     }
 
-    private sealed class Scope(object? previous) : IDisposable
+    private sealed class Scope(object? previous, IDisposable? notKnown) : IDisposable
     {
         private bool _disposed;
 
@@ -57,6 +62,7 @@ internal static class LatticeCrdtJoinMergeContext
             }
 
             _disposed = true;
+            notKnown?.Dispose();
             if (previous is null)
             {
                 RequestContext.Remove(LatticeEventConstants.CrdtJoinMergeRequestContextKey);

@@ -262,6 +262,34 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// A row that comes without a word is of v10.6.0, and stands for all that is older. So this build must say something wherever it sends rows to be joined: the join scope does, and a merge into
+    /// another shard goes through a batch or says that nothing is known.
+    /// </summary>
+    [Test]
+    public void No_sender_of_this_build_has_its_rows_joined_without_a_word()
+    {
+        var said = new List<HybridLogicalClock?>();
+        using (LatticeCrdtJoinMergeContext.BeginScope())
+        {
+            CopyBatch.RunAsync(() => { said.Add(CopyBatch.TakeNotes().DeletesUnknownUpTo); return Task.CompletedTask; }, new(null, HybridLogicalClock.Zero, null)).GetAwaiter().GetResult();
+            said.Add(CopyBatch.TakeNotes().DeletesUnknownUpTo);
+        }
+
+        Assert.That(said, Is.EqualTo(new HybridLogicalClock?[] { HybridLogicalClock.Zero, new() { WallClockTicks = long.MaxValue, Counter = int.MaxValue } }));
+        Assert.That(CopyBatch.TakeNotes().DeletesUnknownUpTo, Is.Null, "after the scope");
+
+        var root = TestContext.CurrentContext.TestDirectory;
+        while (!File.Exists(Path.Combine(root, "Orleans.Lattice.slnx")))
+            root = Path.GetDirectoryName(root)!;
+        var senders = Directory.EnumerateFiles(Path.Combine(root, "src", "lattice"), "*.cs", SearchOption.AllDirectories)
+            .SelectMany(file => File.ReadLines(file).Zip(File.ReadLines(file).Prepend(""), (line, before) => (File: Path.GetFileName(file), Line: line.Trim(), Before: before.Trim())))
+            .Where(static one => one.Line.Contains("isCrossShardMigration: true", StringComparison.Ordinal) && !one.Line.StartsWith("//", StringComparison.Ordinal)).ToArray();
+        Assert.That(senders, Has.Length.GreaterThan(5), "the senders are found");
+        Assert.That(senders.Where(static one => !one.Line.Contains("CopyBatch.SendAsync(", StringComparison.Ordinal) && !one.Line.StartsWith("Task MergeAsync(", StringComparison.Ordinal)
+            && one.Before != "using (CopyBatch.SayNotKnown())"), Is.Empty);
+    }
+
+    /// <summary>
     /// A row lay on a silo of v10.6.0 for a while and still names a batch that is over since. This leaf takes the row, waits for no such batch, and names none
     /// in what is deleted or copied later.
     /// </summary>

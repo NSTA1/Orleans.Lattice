@@ -172,6 +172,7 @@ internal sealed class CopyBatch(int capacity)
             return;
         }
 
+        var before = RequestContext.Get(LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey);
         Set(notes);
         try
         {
@@ -180,6 +181,7 @@ internal sealed class CopyBatch(int capacity)
         finally
         {
             Set(default);
+            Set(LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey, before);
         }
     }
 
@@ -188,6 +190,7 @@ internal sealed class CopyBatch(int capacity)
         if (notes.DeletesUnknownUpTo is null)
             return await call();
 
+        var before = RequestContext.Get(LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey);
         Set(notes);
         try
         {
@@ -196,7 +199,24 @@ internal sealed class CopyBatch(int capacity)
         finally
         {
             Set(default);
+            Set(LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey, before);
         }
+    }
+
+    private static readonly HybridLogicalClock Always = new() { WallClockTicks = long.MaxValue, Counter = int.MaxValue };
+
+    /// <summary>Until it is disposed, a merge says of its rows that nothing is known of the deletes under them, if its sender says nothing better. <see langword="null"/> if something is said already.</summary>
+    internal static IDisposable? SayNotKnown()
+    {
+        if (RequestContext.Get(LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey) is not null)
+            return null;
+        Set(LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey, Always);
+        return new NotKnown();
+    }
+
+    private sealed class NotKnown : IDisposable
+    {
+        public void Dispose() => Set(LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey, null);
     }
 
     /// <summary>

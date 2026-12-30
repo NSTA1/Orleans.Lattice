@@ -432,8 +432,13 @@ internal sealed partial class TreeShardConsolidationGrain
         }
 
         var survivor = await GetSurvivorAsync();
-        // Without a word on open batches: these rows are older than any batch can be open, and one that can be the value of a batch the donor has a prepare of was passed over.
-        if (imports.Count > 0) await survivor.MergeManyAsync(imports, isCrossShardMigration: true);
+        // Not known which batches are open: these rows are older than any batch can be open, and one that can be the value of a batch the donor has a prepare of was passed over.
+        if (imports.Count > 0)
+        {
+            using (CopyBatch.SayNotKnown())
+                await survivor.MergeManyAsync(imports, isCrossShardMigration: true);
+        }
+
         if (overOwnRows.Count > 0)
         {
             using (LatticeMaintenanceContext.BeginScope())
