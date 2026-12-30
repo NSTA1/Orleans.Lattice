@@ -746,6 +746,8 @@ internal sealed partial class BPlusLeafGrain
                 deltaBucket!.Remove(key);
         }
 
+        var taken = TakeChangesAsWholeValues(deltaBucket);
+
         // Keys the caller re-routes to the leaf that declares them (a split
         // narrowed this leaf's span after their prepare landed) are never
         // drained here. The bucket is already detached from _pendingTx, so
@@ -1160,6 +1162,8 @@ internal sealed partial class BPlusLeafGrain
         ForgetPrepareStampClassification(transactionId);
         (_recentlyTerminal ??= new HashSet<Guid>()).Add(transactionId);
         RecordTerminalLanded(transactionId);
+
+        TellChangesTakenAsWholeValues(transactionId, taken);
 
         // Bump the same-silo revision cookie so a co-located
         // LeafCacheGrain notices both that the pending bucket has
@@ -1968,9 +1972,7 @@ internal sealed partial class BPlusLeafGrain
         if (!Cache.TryGetRow(key, out var row))
             return false;
 
-        if (_pendingTxDeltas is not null
-            && _pendingTxDeltas.TryGetValue(txid, out var deltas)
-            && deltas.ContainsKey(key))
+        if (WillAddChange(txid, key))
             return false;
 
         if ((value.IsTombstone || IsPrepareStampOriginal(txid, key)) && !row.IsTombstone && GoesAboveRow(key, value))
@@ -2106,7 +2108,7 @@ internal sealed partial class BPlusLeafGrain
     private bool MayHaveNewerRowElsewhere(string key, Guid txid) =>
         !Cache.TryGetRow(key, out _)
         && IsPrepareStampOriginal(txid, key)
-        && !(_pendingTxDeltas?.TryGetValue(txid, out var deltas) == true && deltas.ContainsKey(key))
+        && !WillAddChange(txid, key)
         && TryResolveMovedReadTarget(key, out _);
 
     private static bool HidesOrReplacesRow(TxStatus status) => status is TxStatus.Committed or TxStatus.Indeterminate;

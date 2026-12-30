@@ -170,7 +170,11 @@ only delete there.
 A batch that has started is never refused. Up to v10.6.0 batches were not checked
 ([#7192](https://github.com/NSTA1/Orleans.Lattice/issues/7192)). So a batch can still break the
 rule if a silo of that version took it in, or if it was open when the tree was enabled for
-replication.
+replication. In a tree declared as `LwwRegister`, its staged changes then count as the whole values
+that the caller read and changed, in every cluster: a write made since then wins, and of two such
+batches the later one. If the silo stops in the moment between the batch's commit and the message of
+it to the leaf, the change is added instead, and the clusters can differ until the key is written again.
+What was confirmed before the tree was enabled stays as it is.
 
 **A delete is allowed in every tree,** but do not delete a counter, set or map in a batch with
 `.Delete(key)` while either cluster may still change it. The clusters can end up different for
