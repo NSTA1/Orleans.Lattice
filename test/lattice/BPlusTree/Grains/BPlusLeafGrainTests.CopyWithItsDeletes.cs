@@ -429,4 +429,28 @@ public partial class BPlusLeafGrainTests
             batch.Add(longKey + i, row, page with { DeletesUnderRows = new() { [longKey + i] = new() { WallClockTicks = 10 } } });
         Assert.That(batch.Rows, Has.Count.LessThan(9), "it is sent before the notes get too large for a message's header");
     }
+
+    /// <summary>A page of an older build says nothing. One row for which the leaf speaks must not make it look as if the others had said that they have no open batch.</summary>
+    [Test]
+    public void Copies_that_do_not_say_what_is_open_are_told_apart_from_those_that_do([Values] bool silentFirst)
+    {
+        var row = LwwValue<byte[]>.Create([1], new() { WallClockTicks = 20 });
+        var silent = new StateDelta { Entries = [], Version = new() };
+        var open = new[] { Guid.NewGuid() };
+        var speaks = silent with { OpenChanges = new() { ["b"] = open } };
+        var batch = new CopyBatch(4);
+        SplitTransferScope.Notes Send()
+        {
+            SplitTransferScope.Notes sent = default;
+            batch.SendAsync(_ => { sent = CopyBatch.TakeNotes(); return Task.CompletedTask; }).GetAwaiter().GetResult();
+            return sent;
+        }
+
+        foreach (var (key, page) in silentFirst ? new[] { ("a", silent), ("b", speaks), ("c", speaks) } : [("c", speaks), ("b", speaks), ("a", silent)])
+            batch.Add(key, row, page);
+        Assert.That(Send().OpenChanges, Is.EquivalentTo(new Dictionary<string, Guid[]?> { ["a"] = null, ["b"] = open }));
+
+        batch.Add("a", row, silent);
+        Assert.That(Send().OpenChanges, Is.Null, "none has said anything");
+    }
 }

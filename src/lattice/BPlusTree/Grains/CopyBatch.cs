@@ -43,10 +43,21 @@ internal sealed class CopyBatch(int capacity)
             entry.DeletedUpTo is { } delete && delete != default ? delete : null, entry.MergeMode);
     }
 
-    /// <summary>Notes the rows that have an open change, and those that do not say. For the others it is enough that one of the batch says it.</summary>
+    /// <summary>
+    /// Notes the rows that have an open change, and those that do not say. For the others it is enough that one of the batch says it.
+    /// As long as no row of the batch says anything, nothing is noted.
+    /// </summary>
     private void AddOpenChanges(string key, Guid[]? open, bool says)
     {
-        _saysWhatIsOpen |= says;
+        if (!says && !_saysWhatIsOpen)
+            return;
+        if (!_saysWhatIsOpen)
+        {
+            _saysWhatIsOpen = true;
+            foreach (var silent in Rows.Keys)
+                (_openChanges ??= new(StringComparer.Ordinal))[silent] = null;
+        }
+
         if (open is { Length: 0 })
         {
             _openChanges?.Remove(key);
