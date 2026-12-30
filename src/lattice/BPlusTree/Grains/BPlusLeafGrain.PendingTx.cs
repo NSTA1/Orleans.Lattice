@@ -828,6 +828,8 @@ internal sealed partial class BPlusLeafGrain
                     };
                     above = OpenDeleteAbove(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true, DeleteNamed(deletesNamed, kvp.Key));
                     var folded = FoldPreparedCrdtDelta(kvp.Key, dm.Delta, dm.Mode, foldStamp);
+                    if (kvp.Value.IsMigrated)
+                        NoteEndedSinceCopy(kvp.Key, new(transactionId, kvp.Value.Timestamp, dm.Delta, dm.Mode), existingCrdt, foldStamp);
                     toStore = kvp.Value with { Value = folded, Timestamp = foldStamp };
                 }
                 StoreEntry(kvp.Key, toStore);
@@ -994,6 +996,8 @@ internal sealed partial class BPlusLeafGrain
                     var foldStamp = kvp.Value.IsMigrated ? AboveRowAndPrepare(kvp.Key, kvp.Value.Timestamp) : StampOf(kvp.Key, kvp.Value.Timestamp);
                     var over = OpenBatchesOver(kvp.Key, kvp.Value.Timestamp, kvp.Value.OriginClusterId);
                     var foldedFg = FoldPreparedCrdtDelta(kvp.Key, dmFg.Delta, dmFg.Mode, foldStamp);
+                    if (kvp.Value.IsMigrated)
+                        NoteEndedSinceCopy(kvp.Key, new(transactionId, kvp.Value.Timestamp, dmFg.Delta, dmFg.Mode), Cache.TryPeekRow(kvp.Key, out var beforeIt, out _) ? beforeIt : default, foldStamp);
                     StoreEntry(kvp.Key, kvp.Value with { Value = foldedFg, Timestamp = foldStamp });
                     NoteRowBelowOpenDelete(kvp.Key, above);
                     // CRDT commit: record the per-key merge mode after StoreEntry
@@ -3129,9 +3133,10 @@ internal sealed partial class BPlusLeafGrain
                 LwwValue<byte[]> joinedWith = default;
                 HybridLogicalClock? buildsOnDelete = null;
                 RowBelowOpenDelete? above = null;
+                HybridLogicalClock? preparedWhen = null;
                 if (joins)
                 {
-                    HybridLogicalClock? preparedAt = missingStamps?.TryGetValue(kvp.Key, out var known) == true ? known
+                    var preparedAt = preparedWhen = missingStamps?.TryGetValue(kvp.Key, out var known) == true ? known
                         : _preparesOpenElsewhere?.TryGetValue((transactionId, kvp.Key), out var told) == true ? told.At : null;
                     if (preparedAt is { } at)
                         above = OpenDeleteAbove(kvp.Key, new() { Timestamp = at, OriginClusterId = origin }, isOtherShards: false, HybridLogicalClock.Zero);
@@ -3142,6 +3147,9 @@ internal sealed partial class BPlusLeafGrain
                     buildsOnDelete = DeleteUnder(kvp.Key, joinedWith, keyStamp);
                     if (preparedAt is { } staged && staged < buildsOnDelete && string.IsNullOrEmpty(origin) && !IsToldOpen(transactionId, kvp.Key))
                         continue;
+                    // The row it belongs to can still be on its way here, and stand on something newer than the change.
+                    if (preparedAt is { } own && string.IsNullOrEmpty(origin) && IsCopyWithEndedChanges(kvp.Key, joinedWith))
+                        keyStamp = TreeShardConsolidationGrain.JustAbove(new[] { own, joinedWith.Timestamp, buildsOnDelete ?? default }.Max());
                     // Neither the change nor a join can overwrite a later write, so no original stamp
                     // applies; it is stored at the fresh stamp, which strictly
                     // dominates the row it already contains (StoreEntry is LWW).
@@ -3264,6 +3272,8 @@ internal sealed partial class BPlusLeafGrain
                     Cache.SetMergeMode(kvp.Key, backstopMode);
                     NoteRowBelowOpenDelete(kvp.Key, above);
                     NoteBroughtChangeSettled(transactionId, kvp.Key, backstopOffset);
+                    if (preparedWhen is { } then && string.IsNullOrEmpty(origin) && changes.TryGet(kvp.Key, out var brought))
+                        NoteEndedSinceCopy(kvp.Key, new(transactionId, then, brought.Delta, backstopMode), joinedWith, keyStamp);
                 }
                 else
                 {

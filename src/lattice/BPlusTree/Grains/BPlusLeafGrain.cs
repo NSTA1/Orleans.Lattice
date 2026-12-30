@@ -1248,7 +1248,7 @@ internal sealed partial class BPlusLeafGrain(
 
         EnsureInternalOrigin(LatticeOperation.Read);
         if (Cache.TryGetRow(key, out var lww))
-            return new LwwEntry(key, lww, Cache.GetMergeMode(key)) { DeletedUpTo = DeletedUpTo(key, lww) };
+            return new LwwEntry(key, lww, Cache.GetMergeMode(key)) { DeletedUpTo = DeletedUpTo(key, lww), OpenChanges = OpenChangesToName(key) };
 
         // A write's shadow forward and resize mirror read their row back through here and
         // skip a missing one, so a moved row must be found, not reported absent.
@@ -4530,11 +4530,13 @@ internal sealed partial class BPlusLeafGrain(
     /// <inheritdoc />
     public async Task<LeafDeltaPage> GetDeltaSinceAndNextSiblingAsync(VersionVector sinceVersion)
     {
-        var delta = await GetDeltaSinceAsync(sinceVersion);
+        var delta = await GetDeltaSinceAsync(sinceVersion, saysWhatIsOpen: true);
         return new LeafDeltaPage { Delta = delta, NextSibling = state.State.NextSibling, KeyRange = CurrentKeyRange() };
     }
 
-    public async Task<StateDelta> GetDeltaSinceAsync(VersionVector sinceVersion)
+    public Task<StateDelta> GetDeltaSinceAsync(VersionVector sinceVersion) => GetDeltaSinceAsync(sinceVersion, saysWhatIsOpen: false);
+
+    private async Task<StateDelta> GetDeltaSinceAsync(VersionVector sinceVersion, bool saysWhatIsOpen)
     {
         await AwaitReplayBarrierAsync();
         // A copy must not get an old row of a key that the next leaf has newer or deleted (issue #7087).
@@ -4606,6 +4608,7 @@ internal sealed partial class BPlusLeafGrain(
             SplitKey = state.State.SplitKey,
             MovedAwaySlots = state.State.MovedAwaySlots is { Length: > 0 } ms2 ? ms2 : null,
             MovedAwayVsc = state.State.MovedAwayVirtualShardCount,
+            OpenChanges = saysWhatIsOpen ? OpenChangesToName(changed.Keys) : null,
         };
     }
 
@@ -4678,6 +4681,7 @@ internal sealed partial class BPlusLeafGrain(
             DeletesUnknownUpTo = unknownUpTo,
             Kinds = notes.Kinds,
             TreeKind = notes.TreeKind,
+            OpenChanges = OpenChangesToName(changed.Keys),
         };
     }
 
@@ -5408,7 +5412,10 @@ internal sealed partial class BPlusLeafGrain(
                     // (pre-saga visibility). See GetWithPendingAsync.
                 }
                 if (lww.IsTombstone || lww.IsExpired(nowTicks)) continue;
-                result.Add(new LwwEntry(key, InItsPlace(key, lww), Cache.GetMergeModeWithoutHydrating(key)) { DeletedUpTo = DeletedUpTo(key, lww) });
+                result.Add(new LwwEntry(key, InItsPlace(key, lww), Cache.GetMergeModeWithoutHydrating(key))
+                {
+                    DeletedUpTo = DeletedUpTo(key, lww), OpenChanges = OpenChangesToName(key),
+                });
             }
         }
         foreach (var (key, pending) in pendingKeys)
@@ -5627,8 +5634,11 @@ internal sealed partial class BPlusLeafGrain(
         Dictionary<string, LatticeMergeMode>? joinedModes = null;
         // Copied deletes and plain values that find a batch's change open: its end waits for them, as for a delete of this leaf's own.
         List<DeleteBeingLogged>? overOpenChanges = null;
+        List<(Guid Batch, string Key)>? settledElsewhere = null;
+        // The changes that ended here and that a copy lacks: they are in the row it leaves.
+        Dictionary<string, EndedChange[]>? lacking = null;
         // What each accepted row was joined with, or found: the stamp the row had then.
-        List<(HybridLogicalClock Found, HybridLogicalClock? Delete)>? joinedWith = null;
+        List<(HybridLogicalClock Found, HybridLogicalClock? Delete, bool IsAnew)>? joinedWith = null;
 
         // step 0 (filter + build) - first pass classifies each incoming
         // entry under the asymmetric migration-vs-foreground rule
@@ -5657,9 +5667,14 @@ internal sealed partial class BPlusLeafGrain(
         var walRented = false;
         var appended = false;
         List<KeyValuePair<string, LwwValue<byte[]>>>? accepted = null;
+        // A split's migration import joins CRDT rows (issue #4613), and so does a
+        // resize or snapshot mirror or drain that opts in (issue #4618).
+        var joinCrdt = isCrossShardMigration || LatticeCrdtJoinMergeContext.Current;
         // What a peer's range delete, or one that a view follows, brings here: logged as one record
         // that lists the keys, like the range delete it comes from (issue #7055).
-        var isRangeDelete = !isCrossShardMigration && transactionId == Guid.Empty && AreOneRangeDelete(entries);
+        // Row by row all the same if batches are open or have just ended: then a key can keep a change.
+        var isRangeDelete = !isCrossShardMigration && transactionId == Guid.Empty && AreOneRangeDelete(entries)
+            && !(joinCrdt && (HoldsPrepares || _endedSinceCopy is { Count: > 0 } || notes.OpenChanges is { Count: > 0 }));
         if (writer is not null && entries.Count > 0)
         {
             // Threshold-gated pooling, mirroring CommitSetManyAsync; see
@@ -5671,9 +5686,6 @@ internal sealed partial class BPlusLeafGrain(
                 ? ArrayPool<WalRecord>.Shared.Rent(entries.Count)
                 : new WalRecord[entries.Count];
         }
-        // A split's migration import joins CRDT rows (issue #4613), and so does a
-        // resize or snapshot mirror or drain that opts in (issue #4618).
-        var joinCrdt = isCrossShardMigration || LatticeCrdtJoinMergeContext.Current;
         if (joinCrdt && entries.Count > 0)
             accepted = new List<KeyValuePair<string, LwwValue<byte[]>>>(entries.Count);
 
@@ -5732,9 +5744,35 @@ internal sealed partial class BPlusLeafGrain(
             // Or all of this one's row was deleted where the copy comes from. Not a plain value that was
             // written here after the move: it is the newer one, whatever its stamp says.
             var isOutdated = isTold && !under.IsTombstone && (under.IsMigrated || IsCrdtRow(key)) && !StandsOn(under.Timestamp, ownDelete, buildsOnDelete);
+            var settled = joinCrdt ? SettledWhereItComesFrom(key, incoming, notes) : null;
+            if (joinCrdt && HasNothingToAdd(key, under, incoming, notes))
+                continue;
+            EndedChange[] kept = [];
+            var kindOfAnew = LatticeMergeMode.LwwRegister;
+            HybridLogicalClock replaces = default;
+            var anew = joinCrdt ? MadeAnewFrom(key, under, incoming, notes, ref isOutdated, out kept, out kindOfAnew, out replaces) : null;
+            if (kept.Length > 0)
+                (lacking ??= new(StringComparer.Ordinal))[key] = kept;
+            if (anew is { IsTombstone: false } && incoming.IsTombstone)
+            {
+                NoteDeleteUnder(key, incoming.Timestamp);
+                buildsOnDelete = NotedDeleteUnder(key);
+            }
+
             if (isCrossShardMigration && joinedAs is not null && !isTold && under.Timestamp == default)
                 NoteWhatWasPassedOver(key, incoming.Timestamp);
-            if (joinCrdt
+            if (anew is { } made)
+            {
+                toStore = isCrossShardMigration ? made with { IsMigrated = true } : made;
+                joinedAs = toStore.IsTombstone ? null : kindOfAnew;
+                if (!toStore.IsTombstone && kindOfAnew != LatticeMergeMode.LwwRegister)
+                    (joinedModes ??= new(StringComparer.Ordinal))[key] = kindOfAnew;
+                // It replaces the row, whatever stamp that has. A plain value says so by its own stamp. This leaf has to know it too: it can read again
+                // what it had logged before.
+                if (!toStore.IsTombstone)
+                    buildsOnDelete = kindOfAnew is LatticeMergeMode.LwwRegister ? toStore.Timestamp : replaces;
+            }
+            else if (joinCrdt
                 && !isOutdated
                 && Cache.TryGetRow(key, out var existing)
                 && TryJoinMigratedCrdtRow(key, existing, incoming, told, isTold, out var joined, out var joinedMode))
@@ -5790,11 +5828,14 @@ internal sealed partial class BPlusLeafGrain(
             if (accepted is not null)
             {
                 accepted.Add(new KeyValuePair<string, LwwValue<byte[]>>(key, toStore));
-                (joinedWith ??= new(entries.Count)).Add((Cache.TryPeekRow(key, out var found, out _) ? found.Timestamp : HybridLogicalClock.Zero, buildsOnDelete));
+                (joinedWith ??= new(entries.Count)).Add((Cache.TryPeekRow(key, out var found, out _) ? found.Timestamp : HybridLogicalClock.Zero, buildsOnDelete, anew is not null));
             }
 
-            if (joinCrdt && (toStore.IsTombstone || buildsOnDelete == toStore.Timestamp) && HasOpenChangeOf(key))
+            // Beside a row that is made anew nothing may land: it would be taken for a part of the old one.
+            if (joinCrdt && (anew is not null || ((toStore.IsTombstone || buildsOnDelete == toStore.Timestamp || settled is not null) && HasOpenChangeOf(key))))
                 (overOpenChanges ??= []).Add(NoteDeleteBeingLogged(key, endExclusive: null));
+            foreach (var batch in settled ?? [])
+                (settledElsewhere ??= []).Add((batch, key));
 
             if (walEntries is not null && !isRangeDelete)
             {
@@ -5817,14 +5858,16 @@ internal sealed partial class BPlusLeafGrain(
                     IsMigrated = toStore.IsMigrated,
                     JoinedAs = joinedAs,
                     BuildsOnDelete = buildsOnDelete,
-                    KnowsDeletes = isTold,
+                    KnowsDeletes = isTold || anew is not null,
                     // A batch's change is in the counter that a copied delete removes, or another cluster's delete or plain write. An opening
                     // reads the batch's end after it. So it is with a copied plain value that names its own stamp: it replaced the counter.
                     // It does so whatever is here, for this leaf can hold that value already, or not have read the changes yet.
-                    DeleteScope = (joinCrdt && joinedAs is LatticeMergeMode.LwwRegister && buildsOnDelete == toStore.Timestamp)
+                    // And a copy that says what is open where it comes from says it of all that is older than what it stands on.
+                    DeleteScope = settled is not null || anew is not null || (joinCrdt && joinedAs is LatticeMergeMode.LwwRegister && buildsOnDelete == toStore.Timestamp)
+                        || (isTold && buildsOnDelete is not null && NamedOpen(key, notes) is not null)
                         || ((joinCrdt ? toStore.IsTombstone : !string.IsNullOrEmpty(toStore.OriginClusterId))
                             && under is { IsTombstone: false } && under.Timestamp != default && IsCrdtRow(key))
-                        ? ScopeOfDelete(key, toStore.Timestamp) : null,
+                        ? WithNamedOpen(ScopeOfDelete(key, toStore.Timestamp, settled), key, notes) : null,
                 };
             }
         }
@@ -5900,6 +5943,8 @@ internal sealed partial class BPlusLeafGrain(
         // on the non-migration path every entry survives unchanged and
         // we iterate `entries` directly to avoid the per-batch work
         // list allocation.
+        foreach (var (batch, key) in settledElsewhere ?? [])
+            CancelChange(batch, key);
         if (accepted is not null)
         {
             if (accepted.Count > 0)
@@ -5931,7 +5976,11 @@ internal sealed partial class BPlusLeafGrain(
                         NoteCopyUnder(key, sent);
                     var wasKnown = IsCrdtRow(key);
                     var below = NoteThatOutlives(key, sent);
+                    var isTheCopy = joinCrdt && ((Cache.TryPeekRow(key, out var before, out _) ? IsCopyWithEndedChanges(key, before) : before.Timestamp == default)
+                        || value.Value.AsSpan().SequenceEqual(entries[key].Value));
                     StoreAdmittedEntry(key, value, ref stranded, isMerge: true);
+                    if (joinCrdt && Cache.TryPeekRow(key, out var now, out _))
+                        NoteCopyBesideOpenChanges(key, now.Timestamp, sent, isTheCopy, lacking?.GetValueOrDefault(key) ?? [], notes);
                     NoteRowBelowOpenDelete(key, below);
                     appliedAny = true;
                     if (value.IsTombstone || !joinCrdt || !Cache.TryPeekRow(key, out row, out _) || row.IsTombstone)
@@ -5942,7 +5991,7 @@ internal sealed partial class BPlusLeafGrain(
                     if (joinedModes?.TryGetValue(key, out var mode) == true && (wasKnown || row.Timestamp == value.Timestamp))
                         Cache.SetMergeMode(key, mode);
                     // A snapshot stored while the copy was logged can have dropped the delete: there was no row then.
-                    if (joinedWith![i].Delete is { } delete && _deletesUnderRows?.ContainsKey(key) != true)
+                    if (joinedWith![i].Delete is { } delete && (joinedWith[i].IsAnew || _deletesUnderRows?.ContainsKey(key) != true))
                     {
                         NoteDeleteUnder(key, delete);
                         if (isCrossShardMigration || IsCrdtRow(key))

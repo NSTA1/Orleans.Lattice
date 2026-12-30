@@ -370,7 +370,13 @@ internal sealed class SnapshotProjectionFolder(
     {
         if (mutation.Kind is MutationKind.Set or MutationKind.Delete)
             NoteWhoseRecord(mutation);
+        var isRow = mutation is { Kind: MutationKind.Set, IsPrepared: false };
+        if (isRow && !mutation.IsMigrated)
+            _copiedRows.Remove(mutation.Key);
         ApplyKind(mutation);
+        // Not before: a copy is judged by the row it finds.
+        if (isRow && mutation.IsMigrated)
+            _copiedRows.Add(mutation.Key);
         if (offset >= 0 && CarriedPrepareRecord.Is(mutation))
             NoteCarriedPrepare(mutation.TransactionId, mutation.Key, new(mutation.ShardIndex, partition, offset));
     }
@@ -380,9 +386,6 @@ internal sealed class SnapshotProjectionFolder(
 
     private void ApplyKind(in LatticeMutation mutation)
     {
-        if (mutation is { Kind: MutationKind.Set, IsPrepared: false })
-            _ = mutation.IsMigrated ? _copiedRows.Add(mutation.Key) : _copiedRows.Remove(mutation.Key);
-
         switch (mutation.Kind)
         {
             case MutationKind.Set:

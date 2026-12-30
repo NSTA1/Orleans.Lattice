@@ -1681,7 +1681,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     internal static bool IsPlainWrite(in LatticeMutation mutation) =>
         mutation is { IsTombstone: false, JoinedAs: null } && (!mutation.IsMerge || mutation.DeleteScope is not null)
-        || mutation is { IsTombstone: false, IsMerge: true, JoinedAs: LatticeMergeMode.LwwRegister, DeleteScope: not null };
+        || mutation is { IsTombstone: false, IsMerge: true, JoinedAs: not null, DeleteScope: not null };
 
     private void NoteBackstopRead(in LatticeMutation mutation)
     {
