@@ -107,6 +107,27 @@ internal sealed partial class BPlusLeafGrain
     private bool HasReplacedWhatIsOlder(string key, in LwwValue<byte[]> row) =>
         !row.IsTombstone && row.Timestamp != default && (Cache.HasReplacedCrdtRow(key) || (!row.IsMigrated && Cache.GetMergeMode(key) is null));
 
+    /// <summary>
+    /// Whether the change that comes in was made in another cluster, before the delete or plain value that <paramref name="row"/> is or stands on.
+    /// There the change came first and is gone, so it is not added here either (issue #7131). A change that only says an older stamp and no other
+    /// cluster was made just now.
+    /// </summary>
+    private bool IsRemovedBeforeItCame(string key, in LwwValue<byte[]> row)
+    {
+        if (!IsMadeElsewhere(out var madeAt))
+            return false;
+        if (row.IsTombstone || HasReplacedWhatIsOlder(key, row))
+            return madeAt <= row.Timestamp;
+        return _deletesUnderRows?.TryGetValue(key, out var removedUpTo) == true && madeAt <= removedUpTo;
+    }
+
+    /// <summary>Whether the change that comes in is another cluster's, which made it at <paramref name="madeAt"/>.</summary>
+    private bool IsMadeElsewhere(out HybridLogicalClock madeAt)
+    {
+        madeAt = LatticeHlcOverrideContext.Current ?? default;
+        return madeAt != default && LatticeOriginContext.Current is { Length: > 0 } origin && origin != LocalOrigin;
+    }
+
     /// <summary>Call before a CRDT change is added to <paramref name="row"/>, and before it is logged, so that it names the plain value like a delete.</summary>
     private void NotePlainValueUnder(string key, in LwwValue<byte[]> row)
     {

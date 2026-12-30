@@ -400,6 +400,8 @@ internal sealed partial class BPlusLeafGrain
         var hasExistingRow = hasRow
             && !existing.IsTombstone
             && (existingDeferred || existing.Value is { Length: > 0 });
+        if (IsRemovedBeforeItCame(key, existing))
+            return new CrdtApplyResult { Version = existing.Timestamp };
 
         // Per-entry (whole-key) expiry convergence: resolve the surviving
         // absolute expiry as a max-absolute-ticks join with 0 (durable) as
@@ -454,8 +456,13 @@ internal sealed partial class BPlusLeafGrain
             // the one that wrote the row. The folded state holds the row's content and the
             // change, so it must win over the row, here and when the record is replayed. At
             // its own stamp it would lose and the change with it.
-            stamp = state.State.Clock = HybridLogicalClock.Tick(
-                HybridLogicalClock.Merge(state.State.Clock, existing.Timestamp));
+            // Another cluster's goes just above the row and not to now: a batch may have prepared a delete since, and when
+            // it ends it has to be above what was there before it (issue #7131).
+            stamp = IsMadeElsewhere(out _)
+                ? TreeShardConsolidationGrain.JustAbove(existing.Timestamp)
+                : HybridLogicalClock.Tick(HybridLogicalClock.Merge(state.State.Clock, existing.Timestamp));
+            if (stamp > state.State.Clock)
+                state.State.Clock = stamp;
         }
 
         PublishVersionAdvance(stamp);
