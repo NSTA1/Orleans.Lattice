@@ -107,7 +107,7 @@ internal sealed partial class BPlusLeafGrain
     /// The key's mode is the one recorded when this leaf last folded or applied a
     /// CRDT write to it, else what the copy says (<paramref name="told"/>), else the tree's
     /// declared mode. The joined row is newer than both. If the copy says what had been deleted under
-    /// it (<paramref name="knowsDeletes"/>), or says nothing at all, as from v10.6.0 (then that is set too), or if a batch is open that replaces both, it is as new as its newest part (<see cref="JoinedStamp"/>). It
+    /// it (<paramref name="knowsDeletes"/>), or says nothing at all, as from v10.6.0 (then that is set too, unless the tree declares its kind: <see cref="StandsForWhatIsOlder"/>), or if a batch is open that replaces both, it is as new as its newest part (<see cref="JoinedStamp"/>). It
     /// keeps the stored row's migration flag, origin and vector clock, and the
     /// later of the two expiries, as the CRDT apply path's expiry join does.
     /// </para>

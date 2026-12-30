@@ -64,6 +64,43 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// A tree declares a kind, and a batch of a silo of v10.6.0 has written a plain value. That was passed on, and then the leaf of v10.6.0 sends its row: the very same, and without a word but
+    /// its kind. The value is still there however the leaf reads its log, and also if another batch has changed the key.
+    /// </summary>
+    [Test]
+    public async Task A_batchs_plain_value_stays_where_a_kind_is_declared_although_the_same_row_comes_without_a_word(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool isResize, [Values] bool isRowSent, [Values] bool isPeers, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = CounterLeaf(mode, undeclared: false);
+        await it.OpenAsync();
+        var preparedAt = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), 2);
+        var value = await PlainAsync(mode, 4);
+        var batch = Guid.NewGuid();
+        using (LatticeOriginContext.With(isPeers ? "peer" : null))
+        using (LatticeOriginalPrepareStampContext.WithoutPreparedRoute())
+        using (isPeers ? null : LatticeOriginalPrepareStampContext.With(new() { [it.Key] = preparedAt }))
+        using (isPeers ? LatticeHlcOverrideContext.With(preparedAt) : null)
+        {
+            await PrepareAsync(it.Leaf.Grain, batch, value, it.Key);
+            await it.CommitAsync(batch);
+        }
+
+        if (isRowSent)
+        {
+            var row = LwwValue<byte[]>.Create(value, preparedAt) with { OriginClusterId = isPeers ? "peer" : null };
+            using (isResize ? LatticeCrdtJoinMergeContext.BeginScope() : null)
+                await CopyBatch.SendAsync(new LwwEntry(it.Key, row, mode) { OpenChangesPreparedAt = null }, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: !isResize));
+        }
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(4), "the open leaf");
+        await it.PadAsync();
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(4));
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(4), "it opens once more");
+    }
+
+    /// <summary>
     /// The old shard has logged a change and its end, and this leaf reads both when it opens. A plain value that was copied or passed on replaced the
     /// change, whichever of the two comes, and whatever is read last.
     /// </summary>

@@ -227,7 +227,13 @@ internal sealed partial class BPlusLeafGrain
     /// Whether a copied value stands for all that is older. One that says nothing at all is a plain value of a leaf of this build, or from a leaf of v10.6.0. There a batch's
     /// change in a tree that declares no kind is a plain value: a newer row holds it already, or replaces it on that shard too, also if the batch ends later.
     /// </summary>
-    private bool IsWhole(string key, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes) => notes.IsSilent(key) && !IsCrdtTree && !copy.IsTombstone;
+    private bool IsWhole(string key, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes) => StandsForWhatIsOlder(key, notes) && !copy.IsTombstone;
+
+    /// <summary>
+    /// The same for a row of any kind. Not where the tree declares a counter, set or map: a silent row is joined there with what is here, and the two together are newer than both. Under the stamp
+    /// of a plain value that a batch has written here, the log would say that the row stands on something unknown that is as new as itself, and an opening would drop it.
+    /// </summary>
+    private bool StandsForWhatIsOlder(string key, in SplitTransferScope.Notes notes) => notes.IsSilent(key) && !IsCrdtTree;
 
     /// <summary>The kind of a batch's change that a coordinator of v10.6.0 passes on (<see cref="RowNotes"/>).</summary>
     private bool IsSaidInClock(out LatticeMergeMode kind)

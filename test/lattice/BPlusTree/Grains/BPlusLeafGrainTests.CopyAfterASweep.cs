@@ -223,6 +223,26 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The tree declares a counter, and a batch on a silo of v10.6.0 writes the plain value 4. The leaf there says nothing of its row but the kind. The copy shows the value, also after it has opened.
+    /// </summary>
+    [Test]
+    public Task A_plain_value_of_a_batch_in_a_declared_tree_is_in_the_copy_of_an_older_leaf_after_an_opening(
+        [Values("c|vugf>", "cv|ufg>", "c|vufg>", "cv|gu>f", "vc|ufg>", "cvu|fg>", "vufc|g>")] string order, [Values("silent", "read by us", "ours")] string source) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, LatticeMergeMode.GCounter, isSourceOld: source != "ours", isSourceReadByUs: source == "read by us");
+        var expected = await AmountAsync(from, "m11k");
+        Assert.That(await AmountAsync(to, "m11k"), Is.EqualTo(expected), "at once");
+        for (var i = 0; i < 3; i++)
+        {
+            Crash(to);
+            Assert.That(await AmountAsync(to, "m11k"), Is.EqualTo(expected), $"opening {i + 1}");
+        }
+
+        Assert.That(expected, Is.EqualTo(4));
+        Assert.That(FoldOf(to.Wal, "m11k", clusterId: "here", declared: LatticeMergeMode.GCounter) is { } folded ? ((GCounter)CrdtShape.ForGCounter().DeserializeState(folded)).Value : (long?)null, Is.EqualTo(4), "a backup of the copy's whole log");
+    });
+
+    /// <summary>
     /// A batch deletes the key and ends, and only then another prepares its change, so that names the delete and counts. Both were passed on. Of two that were passed on from one place the
     /// stamps decide, and the later change has the later one. One of another cluster, whose clock is behind (issue #7174), has an older stamp, and there the name decides.
     /// </summary>
