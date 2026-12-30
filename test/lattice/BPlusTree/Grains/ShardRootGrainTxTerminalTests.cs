@@ -71,13 +71,21 @@ public partial class ShardRootGrainTxTerminalTests
     private static Harness CreateHarness(
         IReadOnlyList<HybridLogicalClock> leafClocks,
         bool registerWriter = true,
-        bool emptyChain = false)
+        bool emptyChain = false,
+        LatticeMergeMode? declares = null)
     {
         CapturingCommitLogWriter? writer = registerWriter ? new CapturingCommitLogWriter() : null;
 
         var sc = new ServiceCollection();
         if (writer is not null)
             sc.AddSingleton<ICommitLogWriter>(writer);
+        if (declares is not null)
+        {
+            var kinds = Substitute.For<ILatticeMergeModeResolver>();
+            kinds.Resolve(TreeId).Returns(declares);
+            sc.AddSingleton(kinds);
+        }
+
         var services = sc.BuildServiceProvider();
 
         var context = Substitute.For<IGrainContext>();
@@ -287,6 +295,17 @@ public partial class ShardRootGrainTxTerminalTests
         var h = CreateHarness([new HybridLogicalClock { WallClockTicks = 50, Counter = 0 }]);
         await h.Grain.AppendTxTerminalAsync(Guid.NewGuid(), committed: false);
         Assert.That(h.Writer!.Appended[0].Op, Is.EqualTo(MutationKind.TxAbort));
+    }
+
+    [TestCase(LatticeMergeMode.LwwRegister, true, true)]
+    [TestCase(LatticeMergeMode.LwwRegister, false, false)]
+    [TestCase(LatticeMergeMode.GCounter, true, false)]
+    [TestCase(null, true, false)]
+    public async Task AppendTxTerminalAsync_says_whether_changes_count_as_whole_values(LatticeMergeMode? declares, bool committed, bool expected)
+    {
+        var h = CreateHarness([new HybridLogicalClock { WallClockTicks = 50, Counter = 0 }], declares: declares);
+        await h.Grain.AppendTxTerminalAsync(Guid.NewGuid(), committed);
+        Assert.That(h.Writer!.Appended[0].TakesWholeValues, Is.EqualTo(expected));
     }
 
     // --- Typed shard-index slot ---

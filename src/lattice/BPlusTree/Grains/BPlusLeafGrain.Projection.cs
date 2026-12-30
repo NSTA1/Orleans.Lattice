@@ -254,6 +254,7 @@ internal sealed partial class BPlusLeafGrain
                 ApplyDeleteRange(mutation);
                 break;
             case MutationKind.TxCommit:
+                NoteEndOfWholeValues(mutation);
                 ApplyTxCommit(mutation.TransactionId);
                 AdvanceProjectionClock(mutation.Timestamp);
                 break;

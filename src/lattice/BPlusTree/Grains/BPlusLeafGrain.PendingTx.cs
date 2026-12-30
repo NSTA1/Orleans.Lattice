@@ -746,7 +746,7 @@ internal sealed partial class BPlusLeafGrain
                 deltaBucket!.Remove(key);
         }
 
-        var taken = TakeChangesAsWholeValues(deltaBucket);
+        var taken = TakeChangesAsWholeValues(transactionId, deltaBucket);
 
         // Keys the caller re-routes to the leaf that declares them (a split
         // narrowed this leaf's span after their prepare landed) are never

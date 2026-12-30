@@ -172,9 +172,7 @@ A batch that has started is never refused. Up to v10.6.0 batches were not checke
 rule if a silo of that version took it in, or if it was open when the tree was enabled for
 replication. In a tree declared as `LwwRegister`, its staged changes then count as the whole values
 that the caller read and changed, in every cluster: a write made since then wins, and of two such
-batches the later one. If the silo stops in the moment between the batch's commit and the message of
-it to the leaf, the change is added instead, and the clusters can differ until the key is written again.
-What was confirmed before the tree was enabled stays as it is.
+batches the later one. What was confirmed before the tree was enabled stays as it is.
 
 **A delete is allowed in every tree,** but do not delete a counter, set or map in a batch with
 `.Delete(key)` while either cluster may still change it. The clusters can end up different for
@@ -182,6 +180,10 @@ good: one has deleted the key, and the other still shows what it held. This happ
 other cluster changes the key before the delete has reached it. A change made before the delete
 goes in both clusters, also if it arrives after it. If the clusters differ, wait until all changes
 have arrived everywhere, and delete the key once more.
+
+While the clusters are connected and both run this version, they end with the same value. But that
+can be too high if the key was changed between the delete's staging and the batch's commit: the
+delete then removes nothing, as before. Delete the key once more in that case too.
 
 The clusters can also differ if the key is changed in the moment between the batch's commit
 and the message of it to the leaf. The moment lasts milliseconds. If the silo stops just then,

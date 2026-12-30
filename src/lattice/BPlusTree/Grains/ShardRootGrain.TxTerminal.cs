@@ -366,6 +366,7 @@ internal sealed partial class ShardRootGrain
                 // routes through the legacy single-tree per-shard gate.
                 CrossTreeOperationId = LatticeCrossTreeTerminalContext.Current?.OperationId,
                 CrossTreeParticipants = LatticeCrossTreeTerminalContext.Current?.Participants,
+                TakesWholeValues = committed && DeclaredMergeMode() == LatticeMergeMode.LwwRegister,
             };
 
                 if (inlineWalAppend)
@@ -543,8 +544,7 @@ internal sealed partial class ShardRootGrain
             return null;
 
         List<string>? replaced = null;
-        var declared = context.ActivationServices?.GetService<ILatticeMergeModeResolver>()?
-            .Resolve(TreeDeletionGrain.ResizeLogicalTreeId(TreeId) ?? TreeId) ?? LatticeMergeMode.LwwRegister;
+        var declared = DeclaredMergeMode() ?? LatticeMergeMode.LwwRegister;
         foreach (var rows in await Task.WhenAll(byLeaf.Select(leaf => ResolveLeafGrain(leaf.Key).GetRawEntriesAsync(leaf.Value))))
         {
             foreach (var row in rows)
@@ -1011,4 +1011,8 @@ internal sealed partial class ShardRootGrain
         list.Sort();
         return list;
     }
+
+    /// <summary>The kind the logical tree declares, as its leaves have it, or <see langword="null"/>.</summary>
+    private LatticeMergeMode? DeclaredMergeMode() => context.ActivationServices?.GetService<ILatticeMergeModeResolver>()?
+        .Resolve(TreeDeletionGrain.ResizeLogicalTreeId(TreeId) ?? TreeId);
 }

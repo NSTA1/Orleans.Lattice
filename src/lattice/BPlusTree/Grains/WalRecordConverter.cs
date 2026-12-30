@@ -82,6 +82,7 @@ internal static class WalRecordConverter
             StagedAs = mutation.StagedAs,
             ValueOrder = mutation.ValueOrder,
             ReplacedAt = mutation.ReplacedAt,
+            TakesWholeValues = mutation.TakesWholeValues,
         };
     }
 
@@ -144,6 +145,7 @@ internal static class WalRecordConverter
             StagedAs = entry.StagedAs,
             ValueOrder = entry.ValueOrder,
             ReplacedAt = entry.ReplacedAt,
+            TakesWholeValues = entry.TakesWholeValues,
         };
     }
 }
