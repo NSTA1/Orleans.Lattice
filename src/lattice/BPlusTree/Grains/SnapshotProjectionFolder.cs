@@ -908,9 +908,11 @@ internal sealed partial class SnapshotProjectionFolder(
         var changes = _pendingTxDeltas.GetValueOrDefault(txId);
         foreach (var (key, value) in prepared)
         {
-            // v10.6.0 does not say on which delete a change was made, nor what a delete had found open. The change was over before the delete that the row is now.
+            // v10.6.0 does not say on which delete a change was made, nor what a delete had found open. This build's prepares always say it. The change was over before
+            // the delete that the row is now. One that was made here after the delete has a newer prepare, since the leaf's clock had taken the delete in, and this shard's
+            // end is newer still. But if only another shard's record of the end is there, its stamp is from that shard's clock.
             if (changes?.ContainsKey(key) == true && NamedBy(txId, key) is null && (string.IsNullOrEmpty(value.OriginClusterId) || value.OriginClusterId == _localOrigin)
-                && _silentDeletes.TryGetValue(key, out var deletedAt) && endedAt < deletedAt && _entries.TryGetValue(key, out var deleted) && deleted.IsTombstone && deleted.Timestamp == deletedAt)
+                && _silentDeletes.TryGetValue(key, out var deletedAt) && value.Timestamp < deletedAt && endedAt < deletedAt && _entries.TryGetValue(key, out var deleted) && deleted.IsTombstone && deleted.Timestamp == deletedAt)
             {
                 changes.Remove(key);
                 continue;
