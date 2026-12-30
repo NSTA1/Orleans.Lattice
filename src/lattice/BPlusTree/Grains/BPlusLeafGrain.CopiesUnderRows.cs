@@ -73,19 +73,26 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Call when a copy is in the row of <paramref name="key"/>. If it did not say what had been deleted under it, a
-    /// later one may hold less, and the rules for that stay on (<see cref="IsOutOfReach"/>).
+    /// later one may hold less, and the rules for that stay on (<see cref="IsOutOfReach"/>). A copy without a kind may be a counter then, which matters
+    /// while a change of another cluster is open on it (<see cref="IsCopyOfPlainValue"/>).
     /// </summary>
     private void NoteWhatTheCopySaid(string key, bool knowsDeletes)
     {
         if (knowsDeletes)
             _copiesUnderRows?.Remove(key);
-        else if (IsCrdtRow(key) && Cache.TryPeekRow(key, out var row, out _) && row is { IsTombstone: false, IsMigrated: true })
+        else if ((IsCrdtRow(key) || HasTheirOpenChangeOf(key)) && Cache.TryPeekRow(key, out var row, out _) && row is { IsTombstone: false, IsMigrated: true })
             (_copiesUnderRows ??= []).TryAdd(key, default);
     }
 
     /// <summary>Whether the row of <paramref name="key"/> came with, or holds, a copy that did not say what had been deleted under it.</summary>
     private bool HoldsUntoldCopy(string key, in LwwValue<byte[]> row) =>
         _copiesUnderRows?.ContainsKey(key) == true || row.Timestamp <= _deletesUnknownUpTo;
+
+    /// <summary>
+    /// Whether the row came as a copy of a plain value. A division and a copy of this version say so if a row is a counter or a set. v10.6.0 does not.
+    /// </summary>
+    private bool IsCopyOfPlainValue(string key, in LwwValue<byte[]> row) =>
+        row is { IsTombstone: false, IsMigrated: true } && Cache.GetMergeMode(key) is null && !HoldsUntoldCopy(key, row);
 
     /// <summary>Whether a copy sent with <paramref name="stamp"/> is older than the one the row stands on.</summary>
     private bool IsOlderThanCopyUnder(string key, HybridLogicalClock stamp) =>

@@ -414,6 +414,9 @@ internal sealed class SnapshotProjectionFolder(
 
     private void ApplyKind(in LatticeMutation mutation)
     {
+        if (mutation is { Kind: MutationKind.Set, IsPrepared: false, IsMigrated: true, KnowsDeletes: false, JoinedAs: null } && HasTheirOpenChangeOf(mutation.Key))
+            _copiesUnderRows.TryAdd(mutation.Key, default);
+
         switch (mutation.Kind)
         {
             case MutationKind.Set:
@@ -749,6 +752,21 @@ internal sealed class SnapshotProjectionFolder(
     private bool HoldsUntoldCopy(string key, in LwwValue<byte[]> row) =>
         _copiesUnderRows.ContainsKey(key) || row.Timestamp <= _deletesUnknownUpTo;
 
+    /// <summary>As on the live leaf.</summary>
+    private bool IsCopyOfPlainValue(string key, in LwwValue<byte[]> row) =>
+        !row.IsTombstone && (row.IsMigrated || _copiedRows.Contains(key)) && GetMode(key) is null && !HoldsUntoldCopy(key, row);
+
+    private bool HasTheirOpenChangeOf(string key)
+    {
+        foreach (var batch in _batchesByKey.Of(key) ?? [])
+        {
+            if (_pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(key) == true && IsTheirs(_pendingTx[batch][key]))
+                return true;
+        }
+
+        return false;
+    }
+
     private bool IsOutOfReach(in LatticeMutation delete, string key) =>
         IsOtherShards(delete) && !_rowsOfOtherShards.Contains(key)
         && !(_entries.TryGetValue(key, out var row) && row.IsMigrated && GetMode(key) is not null
@@ -881,7 +899,7 @@ internal sealed class SnapshotProjectionFolder(
         {
             if (IsTheirs(value) && !IsCrdtTree && changes?.ContainsKey(key) == true
                 && _entries.TryGetValue(key, out var written) && written.OriginClusterId == value.OriginClusterId && endedAt < written.Timestamp
-                && (written.IsTombstone || HasReplacedWhatIsOlder(key, written)))
+                && (written.IsTombstone || HasReplacedWhatIsOlder(key, written) || IsCopyOfPlainValue(key, written)))
             {
                 changes.Remove(key);
                 continue;

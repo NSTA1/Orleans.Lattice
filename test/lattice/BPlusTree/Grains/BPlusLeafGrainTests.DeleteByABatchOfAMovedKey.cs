@@ -360,9 +360,11 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>Two leaves of a tree in which a batch is decided once <paramref name="decided"/> has it. The old one passes the ends on.</summary>
-    private static async Task<DividingPair> PairWithBatchesAsync(HashSet<Guid> decided)
+    private static async Task<DividingPair> PairWithBatchesAsync(HashSet<Guid> decided, string? replicatedIn = null)
     {
-        var pair = new DividingPair();
+        var pair = new DividingPair(mode: replicatedIn is null ? null : LatticeMergeMode.LwwRegister);
+        if (replicatedIn is not null)
+            (pair.Donor.ClusterId, pair.Born.ClusterId) = (replicatedIn, replicatedIn);
         TxStatus Status(Guid batch) => decided.Contains(batch) ? TxStatus.Committed : TxStatus.InFlight;
         foreach (var registry in new[] { pair.Donor.Registry, pair.Born.Registry })
         {

@@ -290,6 +290,64 @@ public partial class BPlusLeafGrainTests
         });
     });
 
+    /// <summary>
+    /// The leaf divides while another cluster's batch is on its way. The new leaf has the write that the other cluster made after the batch had ended, or while it was
+    /// open, and tells the two apart as the old one would.
+    /// </summary>
+    [Test]
+    public async Task A_new_leaf_knows_whether_another_clusters_write_came_after_its_batch(
+        [Values("a delete", "a plain write")] string write, [Values] bool cameAfterTheEnd, [Values] bool hadAmount, [Values("before the write", "after the write", "after the end")] string divides,
+        [Values("open", "opens from the log", "opens from a snapshot", "is folded")] string how)
+    {
+        const string key = "m06x";
+        var decided = new HashSet<Guid>();
+        var pair = await PairWithBatchesAsync(decided, replicatedIn: "west");
+        if (hadAmount)
+            await ArrivesAsync(LwwValue<byte[]>.Create(GCounterState(("r32", 32)), TheirClock(0)));
+        var batch = Guid.NewGuid();
+        await TheirsAsync(1, () => StageOnAsync(pair.Donor.Grain, batch, 1, key));
+        if (divides == "before the write")
+            await pair.DivideAsync();
+        var writtenAt = TheirClock(cameAfterTheEnd ? 4 : 2);
+        await ArrivesAsync(write == "a delete" ? LwwValue<byte[]>.Tombstone(writtenAt) : LwwValue<byte[]>.Create(GCounterState(("r8", 8)), writtenAt));
+        if (divides == "after the write")
+            await pair.DivideAsync();
+        decided.Add(batch);
+        pair.Donor.Wal[0].GrowTo(pair.Donor.Wal[0].NewestOffset + 1, _ => BuildTerminal(batch, committed: true) with { Timestamp = TheirClock(3), OriginClusterId = "east" });
+        await TheirsAsync(3, () => pair.Donor.Grain.ApplyTxTerminalAsync(batch, committed: true));
+        if (divides == "after the end")
+            await pair.DivideAsync();
+        Assert.That(string.CompareOrdinal(key, pair.Born.Row.LowKeyInclusive), Is.GreaterThanOrEqualTo(0), "precondition: the key has moved");
+
+        var expected = (write == "a delete" ? 0 : 8) + (cameAfterTheEnd ? 0 : 1);
+        Assert.That(await ReadCounterAsync(pair.Born.Grain, key) ?? 0, Is.EqualTo(expected), "the running leaf");
+        if (how == "is folded")
+        {
+            var folded = FoldOf(pair.Donor.Wal, key, "west");
+            Assert.That(folded is null ? 0 : (int)((GCounter)CrdtShape.ForGCounter().DeserializeState(folded)).Value, Is.EqualTo(expected));
+            return;
+        }
+
+        if (how == "open")
+            return;
+        if (how == "opens from a snapshot")
+        {
+            pair.Born.OnSave = null;
+            await pair.Born.RestartAsync(cleanly: true);
+            Assert.That(pair.Born.Stored, Is.Not.Null, "precondition: the new leaf has a snapshot");
+        }
+        else
+        {
+            pair.Born.Crash();
+            await pair.Born.ActivateAsync();
+        }
+
+        Assert.That(await ReadCounterAsync(pair.Born.Grain, key) ?? 0, Is.EqualTo(expected), how);
+
+        Task ArrivesAsync(LwwValue<byte[]> row) =>
+            (pair.Donor.Row.HighKeyExclusive is null ? pair.Donor : pair.Born).Grain.MergeManyAsync(new() { [key] = row with { OriginClusterId = "east" } }, isCrossShardMigration: false);
+    }
+
     /// <summary>Another cluster's row arrives as an import brings it: a counter or set that holds <paramref name="amounts"/>, or a delete if there are none.</summary>
     private static Task ImportRowAsync(DeletedBatchLeaf it, LatticeMergeMode mode, HybridLogicalClock stamp, params int[] amounts)
     {

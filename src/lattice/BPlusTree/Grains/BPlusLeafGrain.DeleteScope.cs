@@ -680,7 +680,7 @@ internal sealed partial class BPlusLeafGrain
     }
 
     private bool WasReplacedAfterTheirEnd(string key, in LwwValue<byte[]> row, string cluster, HybridLogicalClock endedAt) =>
-        row.OriginClusterId == cluster && endedAt < row.Timestamp && (row.IsTombstone || HasReplacedWhatIsOlder(key, row));
+        row.OriginClusterId == cluster && endedAt < row.Timestamp && (row.IsTombstone || HasReplacedWhatIsOlder(key, row) || IsCopyOfPlainValue(key, row));
 
     /// <summary>
     /// The copies of ends in the partition that is applied while it is read, until this shard's own end of the batch is read there.
