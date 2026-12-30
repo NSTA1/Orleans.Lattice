@@ -1670,7 +1670,7 @@ internal sealed partial class BPlusLeafGrain
         var onDelete = OpenBatchesOverRowOf(mutation, out var begun);
         MergeIntoProjection(mutation.Key, mutation.IsMerge ? incoming : SettledAgainstDeletes(mutation.Key, incoming));
         if (mutation is { IsBackstop: true, IsTombstone: false, JoinedAs: null } && GoesByPrepares(mutation.TransactionId, mutation.Key))
-            CancelOlderChanges(mutation.Key, incoming, IsOtherShards(mutation));
+            CancelOlderChanges(mutation.Key, incoming, IsOtherShards(mutation), mutation.DeleteScope?.OpenBatches);
         NoteChangeBeside(onDelete, mutation.Key, begun.Delta, begun.Mode, expiresAtTicks: null);
         AdoptWhatStays(mutation);
         NoteRowBelowOpenDelete(mutation.Key, note);
@@ -1784,7 +1784,7 @@ internal sealed partial class BPlusLeafGrain
         if (mutation.IsBackstop)
         {
             RecordTerminalWitness(mutation.TransactionId, mutation.Key);
-            DeleteWhatCameBefore(mutation.Key, tombstone, IsOtherShards(mutation));
+            DeleteWhatCameBefore(mutation.Key, tombstone, IsOtherShards(mutation), spared: mutation.DeleteScope?.OpenBatches);
         }
     }
 

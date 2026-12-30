@@ -62,15 +62,21 @@ internal sealed partial class BPlusLeafGrain
     /// A batch ends, and <paramref name="ended"/> is its delete or its value: the older changes that are still open do not count any more, here or on the leaf
     /// the key came from.
     /// </summary>
-    private void CancelOlderChanges(string key, LwwValue<byte[]> ended, bool isOtherShards)
+    /// <param name="key">The key.</param>
+    /// <param name="ended">The delete or value.</param>
+    /// <param name="isOtherShards">Whether another shard's record says it.</param>
+    /// <param name="spared">
+    /// The batches that a record names as open still. It can hold the row as the batch's end has found it, and that can be a later write or delete of somebody else.
+    /// </param>
+    private void CancelOlderChanges(string key, LwwValue<byte[]> ended, bool isOtherShards, Guid[]? spared = null)
     {
-        CancelChanges(key, onlyOfOtherShards: isOtherShards, (batch, change) => IsBeforeBatchDelete(batch, key, change, ended), byABatch: true);
+        CancelChanges(key, onlyOfOtherShards: isOtherShards, (batch, change) => IsBeforeBatchDelete(batch, key, change, ended) && spared?.Contains(batch) != true, byABatch: true);
         if (!isOtherShards && _preparesBeingLogged is { Count: > 0 } logged)
         {
             foreach (var prepare in logged)
                 prepare.NoteDeletedMeanwhile(key, ended);
         }
 
-        SettleBatchesOpenElsewhereBefore(key, ended);
+        SettleBatchesOpenElsewhereBefore(key, ended, spared);
     }
 }

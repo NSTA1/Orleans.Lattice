@@ -459,9 +459,9 @@ internal sealed partial class BPlusLeafGrain
     /// Removes with it what came before it: the changes that are still open, and a row that has a newer stamp only
     /// because such a change ended first.
     /// </summary>
-    private void DeleteWhatCameBefore(string key, LwwValue<byte[]> delete, bool isOtherShards, ChangesBeside? beside = null, Guid batch = default)
+    private void DeleteWhatCameBefore(string key, LwwValue<byte[]> delete, bool isOtherShards, ChangesBeside? beside = null, Guid batch = default, Guid[]? spared = null)
     {
-        CancelOlderChanges(key, delete, isOtherShards);
+        CancelOlderChanges(key, delete, isOtherShards, spared);
         if ((beside is not null || HoldsOnlyWhatIsBelow(key, delete.Timestamp)) && Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && row.Timestamp >= delete.Timestamp)
             RaiseDelete(batch, key, delete, delete.Timestamp, row, beside);
     }
@@ -489,13 +489,13 @@ internal sealed partial class BPlusLeafGrain
     /// The same for the batches whose prepare only the leaf the key came from has. That leaf passes their end on, and what it
     /// brings is not added any more then.
     /// </summary>
-    private void SettleBatchesOpenElsewhereBefore(string key, in LwwValue<byte[]> delete)
+    private void SettleBatchesOpenElsewhereBefore(string key, in LwwValue<byte[]> delete, Guid[]? spared = null)
     {
         if (_preparesOpenElsewhere is not { Count: > 0 } open)
             return;
         foreach (var ((batch, of), (at, deletes)) in open.ToArray())
         {
-            if (deletes || of != key || at >= delete.Timestamp)
+            if (deletes || of != key || at >= delete.Timestamp || spared?.Contains(batch) == true)
                 continue;
             SettleElsewhere(batch, key);
         }

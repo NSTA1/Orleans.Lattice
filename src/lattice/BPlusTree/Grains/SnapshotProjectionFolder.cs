@@ -468,7 +468,7 @@ internal sealed partial class SnapshotProjectionFolder(
                         DropWhatWasDeletedUnder(mutation);
                     StorePlainValue(mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone));
                     if (mutation is { IsBackstop: true, IsTombstone: false, JoinedAs: null } && OrderOfValue(mutation.TransactionId, mutation.Key) == BatchValueOrder.ByPrepares)
-                        CancelChangesBeforeBatchDelete(mutation.Key, BuildLww(mutation, isTombstone: false), IsOtherShards(mutation));
+                        CancelChangesBeforeBatchDelete(mutation.Key, BuildLww(mutation, isTombstone: false), IsOtherShards(mutation), mutation.DeleteScope?.OpenBatches);
                 }
 
                 // The row has the change of this batch. Its end can stand behind another batch's value that replaces it.
@@ -489,7 +489,7 @@ internal sealed partial class SnapshotProjectionFolder(
                         StoreDelete(mutation, mutation.Key, BuildLww(mutation, isTombstone: true));
                     CancelPreparesSettledBefore(mutation);
                     if (mutation.IsBackstop)
-                        CancelChangesBeforeBatchDelete(mutation.Key, BuildLww(mutation, isTombstone: true), IsOtherShards(mutation));
+                        CancelChangesBeforeBatchDelete(mutation.Key, BuildLww(mutation, isTombstone: true), IsOtherShards(mutation), mutation.DeleteScope?.OpenBatches);
                 }
                 break;
             case MutationKind.DeleteRange:
@@ -1038,11 +1038,12 @@ internal sealed partial class SnapshotProjectionFolder(
     private bool RemovesOlderChanges(Guid txId, string key, in LwwValue<byte[]> ended) => ended.IsTombstone || (!_preparedChanges.Contains((txId, key))
         && BatchValueOrders.Of(_valuesNotByPrepares.TryGetValue((txId, key), out var said) ? said : BatchValueOrder.ByPrepares, DeclaredKind) == BatchValueOrder.ByPrepares);
 
-    private void CancelChangesBeforeBatchDelete(string key, in LwwValue<byte[]> delete, bool isOtherShards)
+    /// <summary>As on the live leaf (<c>CancelOlderChanges</c>). A record can name the batches that are <paramref name="spared"/>.</summary>
+    private void CancelChangesBeforeBatchDelete(string key, in LwwValue<byte[]> delete, bool isOtherShards, Guid[]? spared = null)
     {
         foreach (var (txId, deltas) in _pendingTxDeltas)
         {
-            if (deltas.ContainsKey(key) && _pendingTx.TryGetValue(txId, out var prepared) && prepared.TryGetValue(key, out var change)
+            if (deltas.ContainsKey(key) && spared?.Contains(txId) != true && _pendingTx.TryGetValue(txId, out var prepared) && prepared.TryGetValue(key, out var change)
                 && BPlusLeafGrain.IsBeforeBatchDelete(NamedBy(txId, key), change, delete) && (!isOtherShards || _preparesOfOtherShards.Contains((txId, key))))
             {
                 deltas.Remove(key);

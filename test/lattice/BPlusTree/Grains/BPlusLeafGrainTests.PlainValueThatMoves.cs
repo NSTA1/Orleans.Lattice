@@ -94,8 +94,51 @@ public partial class BPlusLeafGrainTests
     /// </summary>
     [Test]
     public Task A_direct_delete_that_stands_again_spares_what_was_open_when_it_came(
-        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values("abxfdBXFo", "abvfdBVFo", "bxfdBXoFo", "abxfdBXSoFo", "abxfdBDXFo", "abxfdBXDFo")] string story) => OneTurnAtATimeAsync(async () =>
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values("abxfdBXFo", "abvfdBVFo", "bxfdBXoFo", "abxfdBXSoFo", "abxfdBDXFo", "abxfdBXDFo", "vbfDoBdVFo", "abvDofBdVFo")] string story) => OneTurnAtATimeAsync(async () =>
         Assert.That(await TellOrderAsync(story, mode, isDeclared: false, 0, 0, isAhead: false), Is.Null));
+
+    /// <summary>
+    /// A reader spares the changes that a record in a batch's name lists as open. So one of the batch's own delete or value may not list a change that this removes: the change
+    /// goes first, and then the others are named.
+    /// </summary>
+    [Test]
+    public Task A_record_in_a_batchs_name_does_not_list_what_the_batch_removes(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool deletes, [Values] bool opensAgain) => OneTurnAtATimeAsync(async () =>
+    {
+        var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1) };
+        await shard.OpenRootAsync();
+        var key = KeyIn('q', 0);
+        await shard.Root.SetAsync("z20", [1]);
+        var (older, replaces, later) = (new StoryBatch(1), new StoryBatch(2), new StoryBatch(4));
+        foreach (var change in new[] { older, later })
+        {
+            change.Values[key] = await PlainAsync(mode, 2);
+            change.Changes[key] = (ChangeBy(mode, 2), mode);
+        }
+
+        replaces.Values[key] = deletes ? [] : await PlainAsync(mode, 4);
+        if (deletes)
+            replaces.Deletes.Add(key);
+        foreach (var batch in new[] { older, replaces, later })
+            Assert.That(await shard.PrepareAsync(batch), Is.True);
+        for (var i = 0; shard.Leaves.Count == 1; i++)
+            await shard.Root.SetAsync($"a{i:D2}", [1]);
+        foreach (var leaf in opensAgain ? shard.Leaves.Values.ToArray() : [])
+        {
+            leaf.Crash();
+            await shard.ReopenAsync(leaf);
+        }
+
+        await shard.DecideAsync(replaces, committed: true);
+        await shard.EndAsync(replaces, logs: true);
+
+        var named = shard.Wal.SelectMany(static log => log.Entries).Select(static entry => entry.Mutation)
+            .Where(record => record.TransactionId == replaces.Id && record.Key == key && record.IsBackstop).SelectMany(static record => record.DeleteScope?.OpenBatches ?? []).ToList();
+        // A delete that comes with the batch's end lists none; the row that a leaf logs after an opening does.
+        if (opensAgain || !deletes)
+            Assert.That(named, Does.Contain(later.Id));
+        Assert.That(named, Does.Not.Contain(older.Id));
+    });
 
     /// <summary>
     /// A leaf that a division has made has opened, and knows of a batch that is open on the leaf before. Then others prepare on it, and it divides too. The next leaf
