@@ -497,6 +497,8 @@ internal sealed partial class SnapshotProjectionFolder(
                 break;
             case MutationKind.TxCommit:
                 CancelChangesReplacedAfterEnd(mutation);
+                if (mutation.TakesWholeValues)
+                    TakeChangesAsWholeValues(mutation.TransactionId);
                 ApplyTxCommit(mutation.TransactionId);
                 break;
             case MutationKind.TxAbort:
@@ -920,6 +922,15 @@ internal sealed partial class SnapshotProjectionFolder(
                 && (endedAt < at || (_endsOfPlainValues.TryGetValue(key, out var plain) && endedAt < plain.EndedAt && value.Timestamp < plain.PreparedAt)))
                 changes.Remove(key);
         }
+    }
+
+    /// <summary>As on the live leaf: the batch's changes are gone, and leave the whole values they brought.</summary>
+    private void TakeChangesAsWholeValues(Guid txId)
+    {
+        if (!_pendingTxDeltas.Remove(txId, out var changes))
+            return;
+        foreach (var key in changes.Keys)
+            _preparedChanges.Remove((txId, key));
     }
 
     private void ApplyTxCommit(Guid txId)

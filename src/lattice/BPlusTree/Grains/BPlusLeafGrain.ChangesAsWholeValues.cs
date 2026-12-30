@@ -7,13 +7,11 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// (issue #7192). But a batch may have been open when the tree was enabled for replication. Its change then counts as the whole value it brings, by the
 /// stamp of its prepare, so that all clusters hold the same, also one on v10.6.0 (issue #7131).
 /// <para>
-/// The leaf decides that once, when the batch ends, and logs the row it leaves. An opening goes by that record. A change that ended without one was
-/// added to the row, and is so again: the tree declared nothing then.
+/// The answer is given once, when the batch ends. The shard writes it into the end (<see cref="WalRecord.TakesWholeValues"/>), and the leaf logs the row it
+/// leaves. An opening goes by those two. A change that ended without them was added to the row, and is so again: the tree declared nothing then.
 /// </para>
 /// </summary>
-/// <remarks>
-/// If the silo stops after the end was logged and before the leaf has applied it, or has not read the settings yet, the change is added.
-/// </remarks>
+/// <remarks>While a silo has not read the settings, a leaf on it adds the change.</remarks>
 internal sealed partial class BPlusLeafGrain
 {
     private bool HoldsWholeValuesOnly => DeclaredMergeMode() == LatticeMergeMode.LwwRegister;
@@ -21,10 +19,24 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Whether the open <paramref name="batch"/> adds a change to the row when it ends. A read between its decision and its end goes by that.</summary>
     private bool WillAddChange(Guid batch, string key) => HasChange(batch, key) && !HoldsWholeValuesOnly;
 
-    /// <summary>Drops the <paramref name="changes"/> of a batch that ends now, which leaves their whole values. Returns their keys.</summary>
-    private List<string>? TakeChangesAsWholeValues(Dictionary<string, (byte[] Delta, LatticeMergeMode Mode)>? changes)
+    /// <summary>The batches with changes here whose end says so, as read from the log. It is applied next.</summary>
+    private HashSet<Guid>? _endsOfWholeValues;
+
+    private void NoteEndOfWholeValues(in LatticeMutation end)
     {
-        if (changes is not { Count: > 0 } || !_replayBarrierSatisfied || _replayTerminalStamping || LatticeApplyOffsetContext.Current is not null || !HoldsWholeValuesOnly)
+        if (end is { Kind: MutationKind.TxCommit, TakesWholeValues: true } && _pendingTxDeltas?.ContainsKey(end.TransactionId) == true)
+            (_endsOfWholeValues ??= []).Add(end.TransactionId);
+    }
+
+    /// <summary>
+    /// Drops the <paramref name="changes"/> of the <paramref name="batch"/> that ends now, if they count as whole values, which leaves those. Returns their
+    /// keys. Of an end that is read from the log it is known already.
+    /// </summary>
+    private List<string>? TakeChangesAsWholeValues(Guid batch, Dictionary<string, (byte[] Delta, LatticeMergeMode Mode)>? changes)
+    {
+        var isSaid = _endsOfWholeValues?.Remove(batch) == true;
+        var isRead = !_replayBarrierSatisfied || _replayTerminalStamping || LatticeApplyOffsetContext.Current is not null;
+        if (changes is not { Count: > 0 } || !(isSaid || (!isRead && HoldsWholeValuesOnly)))
             return null;
         List<string> keys = [.. changes.Keys];
         changes.Clear();

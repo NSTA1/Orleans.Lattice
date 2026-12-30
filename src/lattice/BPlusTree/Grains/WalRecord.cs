@@ -622,6 +622,14 @@ public readonly record struct WalRecord
     internal HybridLogicalClock? ReplacedAt { get; init; }
 
     /// <summary>
+    /// On the end of a committed batch: the tree declared <see cref="LatticeMergeMode.LwwRegister"/> when it was logged, so the batch's CRDT changes count as the
+    /// whole values they bring (issue #7131). <see langword="false"/> from a build that does not say it. An older decoder skips it.
+    /// </summary>
+    [Id(40)]
+    [Newtonsoft.Json.JsonProperty]
+    internal bool TakesWholeValues { get; init; }
+
+    /// <summary>
     /// Whether this is the row a batch's commit has left above a delete that its prepare did not name (issue #7031). It
     /// tells only an opening of this leaf something new: the change itself was logged with the prepare.
     /// </summary>

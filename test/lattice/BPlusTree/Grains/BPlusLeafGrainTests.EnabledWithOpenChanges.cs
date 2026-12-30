@@ -61,19 +61,43 @@ public partial class BPlusLeafGrainTests
                 case 'b': await StageWithWholeAsync(it, first, 2, whole: had + 2); break;
                 case 'c': await StageWithWholeAsync(it, second, 8, whole: had + 8); break;
                 case 'B': await it.CommitAsync(first); break;
-                case 'C': Enable(it); await it.CommitAsync(second); break;
+                case 'C':
+                    Enable(it);
+                    it.Decide(second);
+                    early = await it.ReadAsync(it.Key);
+                    await it.CommitAsync(second);
+                    break;
                 case 'w': await it.Leaf.Grain.SetAsync(it.Key, GCounterState(("w", 100))); break;
                 case 'd': await it.Leaf.Grain.DeleteAsync(it.Key); break;
             }
         }
 
         var live = await it.ReadAsync(it.Key);
-        if (order[^1] == 'B')
+        if (order[^1] is 'B' or 'C')
             Assert.That(early, Is.EqualTo(live), "a read between the decision and the end shows what the end leaves");
         var folded = await ReadAfterAsync(it, "online snapshot", it.Key);
         var fromLog = await ReadAfterAsync(it, "opens from the log", it.Key);
         var fromSnapshot = await ReadAfterAsync(it, "opens from a snapshot", it.Key);
         Assert.That((live, folded, fromLog, fromSnapshot), Is.EqualTo((expected, expected, expected, expected)));
+    }
+
+    /// <summary>
+    /// The silo stops after the batch's end was logged, and before the leaf has heard of it. The shard has written into the end what the tree declared then, and
+    /// the leaf that opens goes by that. An end from before the tree was enabled says nothing, and its change is added.
+    /// </summary>
+    [Test]
+    public async Task An_end_that_only_the_log_has_says_whether_the_changes_count_as_whole_values([Values] bool isEnabledAtTheEnd, [Values("opens from the log", "online snapshot")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { CanBeEnabled = true };
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        await StageWithWholeAsync(it, batch, 2, whole: 2);
+        await it.Leaf.Grain.SetAsync(it.Key, GCounterState(("w", 100)));
+        it.Decide(batch);
+        it.Leaf.Wal[0].GrowTo(Math.Max(1, it.Leaf.Wal[0].NewestOffset + 1), _ => BuildTerminal(batch, committed: true) with { TakesWholeValues = isEnabledAtTheEnd });
+        Enable(it);
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(isEnabledAtTheEnd ? 100 : 102));
     }
 
     /// <summary>The other cluster has the tree enabled when the batch ends there, and may have got the key on a leaf without the prepare.</summary>
