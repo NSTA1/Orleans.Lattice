@@ -385,7 +385,7 @@ internal sealed partial class ShardRootGrain
 
         var held = new Dictionary<string, LwwEntry>(late.Count);
         await ReadAppliedRowsAsync(late, held);
-        Dictionary<IShardRootGrain, Dictionary<string, LwwValue<byte[]>>> byOwner = [];
+        Dictionary<IShardRootGrain, List<LwwEntry>> byOwner = [];
         foreach (var (key, row) in held)
         {
             if (!row.IsTombstone || row.Timestamp != entries[key].Timestamp
@@ -394,12 +394,12 @@ internal sealed partial class ShardRootGrain
 
             if (!byOwner.TryGetValue(owner, out var batch))
                 byOwner[owner] = batch = [];
-            batch[key] = entries[key];
+            batch.Add(row);
         }
 
         foreach (var (owner, batch) in byOwner)
         {
-            await ForwardWithDeadlineAsync(() => owner.MergeManyAsync(batch, isCrossShardMigration: true));
+            await ForwardWithDeadlineAsync(() => CopyBatch.SendAsync(batch, batch.Count, rows => owner.MergeManyAsync(rows, isCrossShardMigration: true)));
         }
     }
 
@@ -936,8 +936,10 @@ internal sealed partial class ShardRootGrain
         if (batchSize <= 0) batchSize = LatticeOptions.DefaultConsolidationDrainBatchSize;
         foreach (var rows in tombstones.Chunk(batchSize))
         {
-            var batch = rows.ToDictionary(StringComparer.Ordinal);
-            await ForwardWithDeadlineAsync(() => survivor.MergeManyAsync(batch, isCrossShardMigration: true));
+            // With the batches that are open on each key: the survivor can have ended one already, and keeps its change then.
+            var open = page.Delta.OpenChanges;
+            LwwEntry[] batch = [.. rows.Select(row => new LwwEntry(row.Key, row.Value) { OpenChanges = open is null ? null : open.TryGetValue(row.Key, out var named) ? named : [] })];
+            await ForwardWithDeadlineAsync(() => CopyBatch.SendAsync(batch, batch.Length, sent => survivor.MergeManyAsync(sent, isCrossShardMigration: true)));
         }
     }
 
