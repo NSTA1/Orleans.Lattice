@@ -183,6 +183,35 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(5));
     }
 
+    /// <summary>
+    /// A shard's copy says that the key was deleted, and a batch's change that was prepared after that has ended here before the copy came. The leaf puts the
+    /// copy above its row then, and notes a newer stamp for the delete than it has. Another cluster goes by the true one.
+    /// </summary>
+    [Test]
+    public async Task CrdtApply_goes_by_the_true_stamp_of_a_copied_delete(
+        [Values(-5, 5)] int madeAfterTheDelete, [Values("a delete", "a plain value")] string copied,
+        [Values("stays open", "opens from the log", "opens from a snapshot", "opens from a snapshot twice")] string how)
+    {
+        var (it, deletedAt) = await LeafOfANewShardAsync(undeclared: false, aheadBy: 0);
+        var had = copied == "a delete" ? 8 : 24;
+        var batch = Guid.NewGuid();
+        await PassOnChangeOfPeerAsync(it, batch, Later(deletedAt, 10), 8);
+        await EndOfPeersBatchAsync(it, batch);
+        if (copied == "a delete")
+            await CopyFromOldShardAsync(it, LwwValue<byte[]>.Tombstone(deletedAt), deletedUpTo: null, batch);
+        else
+            await CopyFromOldShardAsync(it, LwwValue<byte[]>.Create(GCounterState(("v", 16)), deletedAt), deletedUpTo: deletedAt, batch);
+        if (how.EndsWith("twice"))
+            await ReadAfterAsync(it, how, it.Key);
+        Assert.That(how == "stays open" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(had), "precondition");
+
+        using (LatticeOriginContext.With("west"))
+        using (LatticeHlcOverrideContext.With(Later(deletedAt, madeAfterTheDelete)))
+            await it.Leaf.Grain.ApplyCrdtDeltaAsync(it.Key, LatticeMergeMode.GCounter, GCounterDeltaBytes("west", 5));
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(madeAfterTheDelete > 0 ? had + 5 : had));
+    }
+
     [TestCase(false, 0, Description = "what the delete meets when it ends is all older")]
     [TestCase(true, 8, Description = "made after the delete, it keeps the row, as before (issue #7192)")]
     public async Task CrdtApply_leaves_another_clusters_change_to_the_batchs_delete_that_is_still_open(bool madeAfterThePrepare, long expected)

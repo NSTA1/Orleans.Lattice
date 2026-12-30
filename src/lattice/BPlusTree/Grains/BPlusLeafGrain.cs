@@ -5785,6 +5785,7 @@ internal sealed partial class BPlusLeafGrain(
             EndedChange[] kept = [];
             var kindOfAnew = LatticeMergeMode.LwwRegister;
             HybridLogicalClock replaces = default;
+            HybridLogicalClock? replacedAt = null;
             var anew = joinCrdt && !stays ? MadeAnewFrom(key, under, incoming, notes, withEnds, ref isOutdated, out kept, out kindOfAnew, out replaces) : null;
             if (kept.Length > 0)
                 (lacking ??= new(StringComparer.Ordinal))[key] = kept;
@@ -5815,6 +5816,8 @@ internal sealed partial class BPlusLeafGrain(
                 // what it had logged before.
                 if (!toStore.IsTombstone)
                     buildsOnDelete = kindOfAnew is LatticeMergeMode.LwwRegister ? toStore.Timestamp : replaces;
+                if (RemovedUpTo(key, incoming, notes) is { } removed && NoteReplacedAt(key, toStore.IsTombstone ? toStore.Timestamp : buildsOnDelete!.Value, removed))
+                    replacedAt = removed;
             }
             else if (joinCrdt
                 && !isOutdated
@@ -5906,6 +5909,7 @@ internal sealed partial class BPlusLeafGrain(
                     JoinedAs = joinedAs,
                     BuildsOnDelete = buildsOnDelete,
                     KnowsDeletes = isTold || anew is not null || stays,
+                    ReplacedAt = replacedAt,
                     // A batch's change is in the counter that a copied delete removes, or another cluster's delete or plain write. An opening
                     // reads the batch's end after it, also if another batch's plain value had replaced the counter before.
                     // So it is with a copied plain value that names its own stamp: it replaced the counter.

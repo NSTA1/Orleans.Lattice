@@ -117,8 +117,8 @@ internal sealed partial class BPlusLeafGrain
         if (!IsMadeElsewhere(out var madeAt))
             return false;
         if (row.IsTombstone || HasReplacedWhatIsOlder(key, row))
-            return madeAt <= row.Timestamp;
-        return _deletesUnderRows?.TryGetValue(key, out var removedUpTo) == true && madeAt <= removedUpTo;
+            return madeAt <= ReplacedAt(key, row.Timestamp);
+        return _deletesUnderRows?.TryGetValue(key, out var removedUpTo) == true && madeAt <= ReplacedAt(key, removedUpTo);
     }
 
     /// <summary>Whether the change that comes in is another cluster's, which made it at <paramref name="madeAt"/>.</summary>

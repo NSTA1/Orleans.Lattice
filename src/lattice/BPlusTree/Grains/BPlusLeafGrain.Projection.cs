@@ -234,6 +234,8 @@ internal sealed partial class BPlusLeafGrain
 
     private void ApplyRecord(in LatticeMutation mutation)
     {
+        if (mutation is { ReplacedAt: { } at })
+            NoteReplacedAt(mutation.Key, mutation.IsTombstone ? mutation.Timestamp : mutation.BuildsOnDelete.GetValueOrDefault(), at);
         switch (mutation.Kind)
         {
             case MutationKind.Set:
