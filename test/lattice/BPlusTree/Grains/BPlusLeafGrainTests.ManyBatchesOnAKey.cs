@@ -1,0 +1,104 @@
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+/// <summary>
+/// Very many batches and changes of one key stand in the part of the log that is read again. No change and no batch may have to look at all the others (issue #7131).
+/// The tests count what is allocated, which does not depend on how busy the machine is: of ten times as much of both, ten times as much work is right, and a hundred
+/// times as much is what growing with the product would be.
+/// </summary>
+public partial class BPlusLeafGrainTests
+{
+    private const int MostForTenTimesAsMuch = 30;
+
+    [Test]
+    public async Task A_backup_of_a_key_with_many_batches_costs_as_much_as_its_log_is_long([Values] bool haveEnded)
+    {
+        // Once before, for what is made only once.
+        await CostAsync(5, 50);
+
+        Assert.That(await CostAsync(200, 2_000), Is.LessThan(MostForTenTimesAsMuch * await CostAsync(20, 200)));
+
+        async Task<double> CostAsync(int batches, int changes)
+        {
+            var it = await LeafWithManyBatchesOnAKeyAsync(batches, changes, haveEnded);
+            var before = GC.GetTotalAllocatedBytes(precise: true);
+            var held = FoldOf(it.Leaf.Wal, it.Key, clusterId: null);
+            var cost = GC.GetTotalAllocatedBytes(precise: true) - before;
+            Assert.That(it.Decode(held!), Is.EqualTo(255 | (haveEnded ? 0 : 256)));
+            return cost;
+        }
+    }
+    /// <summary>The key held 256. All batches delete it, and the changes come after them.</summary>
+    private static async Task<DeletedBatchLeaf> LeafWithManyBatchesOnAKeyAsync(int batches, int changes, bool haveEnded)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 256);
+        for (var i = 0; i < batches; i++)
+        {
+            var batch = Guid.NewGuid();
+            await StageDeleteAsync(it, batch, it.Key);
+            if (haveEnded)
+                await it.CommitAsync(batch);
+        }
+
+        for (var i = 0; i < changes; i++)
+            await it.WriteAsync(it.Key, 1 << (i % 8));
+        await it.PadAsync();
+        return it;
+    }
+    /// <summary>
+    /// A backup keeps many changes of a key as their sum. Dozens of changes and batches that are open across each other, in 40 orders drawn from a fixed seed: it makes no
+    /// difference from how many changes on they are summed up.
+    /// </summary>
+    [Test]
+    public async Task A_backup_that_sums_up_changes_shows_what_one_shows_that_keeps_them_all([Range(0, 39)] int seed)
+    {
+        var draw = new Random(seed);
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, seed % 2) { Undeclared = true };
+        await it.OpenAsync();
+        List<Guid> open = [];
+        for (var i = 0; i < 80; i++)
+        {
+            var batch = Guid.NewGuid();
+            switch (draw.Next(10))
+            {
+                case 0:
+                    await StageDeleteAsync(it, batch, it.Key);
+                    open.Add(batch);
+                    break;
+                case 1:
+                    await StageWholeCounterAsync(it, batch, 1_000 + i);
+                    open.Add(batch);
+                    break;
+                case 2:
+                    await StageOnAsync(it.Leaf.Grain, batch, 2_000 + i, it.Key);
+                    open.Add(batch);
+                    break;
+                case 3 or 4 when open.Count > 0:
+                    var ends = open[draw.Next(open.Count)];
+                    open.Remove(ends);
+                    await it.CommitAsync(ends);
+                    break;
+                case 5 when draw.Next(4) == 0:
+                    await it.Leaf.Grain.DeleteAsync(it.Key);
+                    break;
+                default:
+                    await it.WriteAsync(it.Key, 1 + i);
+                    break;
+            }
+        }
+
+        var all = Fold(int.MaxValue);
+        Assert.That(new[] { 1, 2, 5, 20 }.Select(Fold), Is.All.EqualTo(all));
+        Assert.That(Shown(await it.Leaf.Grain.GetAsync(it.Key)), Is.EqualTo(all), "the leaf");
+
+        string Fold(int summedFrom) => Shown(FoldOf(it.Leaf.Wal, it.Key, clusterId: null, summedFrom: summedFrom));
+
+        static string Shown(byte[]? value) => value is null ? "nothing"
+            : string.Join(' ', ((GCounter)CrdtShape.ForGCounter().DeserializeState(value)).Increments.OrderBy(static one => one.Key, StringComparer.Ordinal).Select(static one => $"{one.Key}={one.Value}"));
+    }
+}

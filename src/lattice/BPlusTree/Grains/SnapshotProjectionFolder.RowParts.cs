@@ -10,15 +10,24 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// </summary>
 internal sealed partial class SnapshotProjectionFolder
 {
+    /// <summary>Once a row holds this many changes, those that no batch on the key parts are kept as their sum. A long tail can have very many of a counter.</summary>
+    internal int MaxChangesKeptSingly { get; init; } = 128;
+
     /// <summary>A change that has ended, with its prepare and the delete or plain value that it names. One that no batch made has its own stamp.</summary>
     /// <param name="OpenThen">The batches that replace the key and were open when it ended, if its row says so. The others had ended, and do not take it out if they are values that go by the ends.</param>
-    private readonly record struct EndedChange(LwwValue<byte[]> Prepared, HybridLogicalClock? Named, byte[] Delta, LatticeMergeMode Mode, Guid[]? OpenThen = null);
+    /// <param name="SumFrom">Set for a sum of changes, whose state is in <c>Delta</c>: where the oldest of them stands. The newest stands at the stamp of <c>Prepared</c>.</param>
+    private readonly record struct EndedChange(LwwValue<byte[]> Prepared, HybridLogicalClock? Named, byte[] Delta, LatticeMergeMode Mode, Guid[]? OpenThen = null, HybridLogicalClock? SumFrom = null)
+    {
+        /// <summary>A batch's delete or value that was prepared later than this removes the change (<see cref="BPlusLeafGrain.IsBeforeBatchDelete(HybridLogicalClock?, in LwwValue{byte[]}, in LwwValue{byte[]})"/>).</summary>
+        internal HybridLogicalClock Place => Named > Prepared.Timestamp ? Named.Value : Prepared.Timestamp;
+    }
 
     /// <param name="Under">What lies under the changes. A batch's value or delete can have a newer stamp here than its prepare.</param>
     /// <param name="Place">When that was: the stamp of the prepare for a batch's.</param>
     /// <param name="Row">The stamp of the row that this was noted for.</param>
     /// <param name="Changes">The changes in their order.</param>
-    private readonly record struct RowParts(LwwValue<byte[]> Under, HybridLogicalClock Place, HybridLogicalClock Row, List<EndedChange> Changes);
+    /// <param name="SumAt">With how many changes they are summed up next.</param>
+    private readonly record struct RowParts(LwwValue<byte[]> Under, HybridLogicalClock Place, HybridLogicalClock Row, List<EndedChange> Changes, int SumAt = 0);
 
     private readonly Dictionary<string, RowParts> _rowParts = [];
 
@@ -116,7 +125,65 @@ internal sealed partial class SnapshotProjectionFolder
             parts = new(OpenValueAt(key, named) ?? LwwValue<byte[]>.Tombstone(named), named, named, []);
         if (!parts.Changes.Exists(known => known.Prepared.Timestamp == change.Prepared.Timestamp && known.Delta.AsSpan().SequenceEqual(change.Delta)))
             parts.Changes.Add(change);
+        if (parts.Changes.Count >= Math.Max(MaxChangesKeptSingly, parts.SumAt))
+        {
+            var summed = SummedUp(key, parts.Changes);
+            // Where many batches part them, not for each change again.
+            parts = parts with { Changes = summed, SumAt = 2 * summed.Count };
+        }
+
         _rowParts[key] = parts with { Row = left };
+    }
+
+    /// <summary>
+    /// The same changes, with those as one that every batch on the key takes out together or not at all. A batch whose prepare is read only later and lies between them can
+    /// no longer part them. The stamps decide then (<see cref="ReplacesPartOfRow"/>).
+    /// </summary>
+    private List<EndedChange> SummedUp(string key, List<EndedChange> changes)
+    {
+        List<HybridLogicalClock> batches = [];
+        foreach (var batch in _batchesByKey.Of(key) ?? [])
+        {
+            if (!_preparedChanges.Contains((batch, key)) && _pendingTx.GetValueOrDefault(batch)?.TryGetValue(key, out var replaces) == true)
+                batches.Add(replaces.Timestamp);
+        }
+
+        batches.Sort();
+        List<EndedChange> summed = [];
+        Dictionary<(int, LatticeMergeMode, string?, bool), int> places = [];
+        foreach (var change in changes)
+        {
+            var after = batches.BinarySearch(change.Place);
+            var group = (after < 0 ? ~after : after + 1, change.Mode, change.Prepared.OriginClusterId, change.Named is null);
+            if (places.TryGetValue(group, out var at) && SumOf(summed[at], change) is { } sum)
+            {
+                summed[at] = sum;
+                continue;
+            }
+
+            places[group] = summed.Count;
+            summed.Add(change);
+        }
+
+        return summed;
+    }
+
+    private EndedChange? SumOf(in EndedChange one, in EndedChange other)
+    {
+        if (!(one.OpenThen ?? []).AsSpan().SequenceEqual(other.OpenThen ?? []) || one.OpenThen is null != other.OpenThen is null || Added(Added(null, one), other) is not { } state)
+            return null;
+        var (first, last) = (one.SumFrom ?? one.Place, one.Place);
+        first = (other.SumFrom ?? other.Place) < first ? other.SumFrom ?? other.Place : first;
+        last = other.Place > last ? other.Place : last;
+        return one with { Prepared = one.Prepared with { Timestamp = last }, Named = one.Named is null ? null : last, Delta = state, SumFrom = first };
+    }
+
+    /// <summary><paramref name="state"/> with the change in it.</summary>
+    private byte[]? Added(byte[]? state, in EndedChange change)
+    {
+        if (crdtShapes.TryGet(_shapeTreeId, change.Mode) is not { } shape)
+            return null;
+        return change.SumFrom is null ? AddTo(shape, state, change.Delta) : Joined(new() { Value = state }, change.Delta, change.Mode);
     }
 
     private LwwValue<byte[]>? OpenValueAt(string key, HybridLogicalClock stamp)
@@ -200,27 +267,31 @@ internal sealed partial class SnapshotProjectionFolder
         if (ReplacesAsTold(batch, key, replaces, row))
             return true;
         if (!_rowParts.TryGetValue(key, out var parts) || row.Timestamp != parts.Row
-            || row.Timestamp < replaces.Timestamp || parts.Place == replaces.Timestamp || !(Built(parts.Under, parts.Changes) is { } built && built.AsSpan().SequenceEqual(row.Value)))
+            || row.Timestamp < replaces.Timestamp || parts.Place == replaces.Timestamp
+            || parts.Changes.Exists(change => change.SumFrom < replaces.Timestamp && change.Place >= replaces.Timestamp))
             return false;
         var isOver = parts.Place < replaces.Timestamp;
         var isSpared = !RemovesOlderChanges(batch, key, replaces);
         var later = parts.Changes.FindAll(change => !BPlusLeafGrain.IsBeforeBatchDelete(change.Named, change.Prepared, replaces) || (isSpared && change.OpenThen?.Contains(batch) == false));
         var under = isOver ? replaces : parts.Under;
-        if ((!isOver && later.Count == parts.Changes.Count) || (later.Count > 0 && Built(under, later) is null))
+        // Most batches of a long tail change nothing, so this comes before the row is built.
+        if ((!isOver && later.Count == parts.Changes.Count) || !(Built(parts.Under, parts.Changes) is { } built && built.AsSpan().SequenceEqual(row.Value))
+            || (later.Count > 0 && Built(under, later) is null))
             return false;
 
         var stamp = TreeShardConsolidationGrain.JustAbove(row.Timestamp);
         StorePlainValue(key, under with { Timestamp = stamp });
         if (later.Count == 0 && !under.IsTombstone && isOver && LaterOpenAbove(key, replaces.Timestamp) is { } above)
             _rowsBelowOpenDeletes[key] = above;
-        foreach (var (_, _, delta, mode, _) in later)
+        foreach (var change in later)
         {
             stamp = TreeShardConsolidationGrain.JustAbove(stamp);
-            MergeIntoEntries(key, row with { Value = FoldPreparedCrdtDelta(key, delta, mode), Timestamp = stamp });
-            RecordMode(key, mode);
+            NoteCopyUnder(key);
+            MergeIntoEntries(key, row with { Value = Added(_entries.TryGetValue(key, out var held) && !held.IsTombstone ? held.Value : null, change), Timestamp = stamp });
+            RecordMode(key, change.Mode);
         }
 
-        _rowParts[key] = new(under, isOver ? replaces.Timestamp : parts.Place, stamp, later);
+        _rowParts[key] = new(under, isOver ? replaces.Timestamp : parts.Place, stamp, later, parts.SumAt);
         return true;
     }
 
@@ -230,11 +301,11 @@ internal sealed partial class SnapshotProjectionFolder
         var state = under.IsTombstone ? null : under.Value;
         try
         {
-            foreach (var (_, _, delta, mode, _) in changes)
+            foreach (var change in changes)
             {
-                if (crdtShapes.TryGet(_shapeTreeId, mode) is not { } shape)
+                if (Added(state, change) is not { } added)
                     return null;
-                state = AddTo(shape, state, delta);
+                state = added;
             }
         }
         catch (Exception)
