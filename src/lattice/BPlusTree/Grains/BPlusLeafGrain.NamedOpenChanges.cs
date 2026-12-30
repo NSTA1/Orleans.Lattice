@@ -71,6 +71,12 @@ internal sealed partial class BPlusLeafGrain
         return settled;
     }
 
+    /// <summary>
+    /// Those of copies that are being logged. They are still open here, but were over before the copy was read. What is written meanwhile
+    /// does not name them as open.
+    /// </summary>
+    private List<(Guid Batch, string Key)>? _settledByCopiesBeingLogged;
+
     /// <summary>The newest delete or plain value that a copy says it is or stands on.</summary>
     private static HybridLogicalClock? RemovedUpTo(string key, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes) =>
         copy.IsTombstone ? copy.Timestamp : notes.DeleteUnder(key);
