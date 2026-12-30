@@ -1606,6 +1606,9 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
+        if (!IsCrdtRow(mutation.Key))
+            NoteCopyReplacedBy(mutation);
+
         if (IsPlainWrite(mutation))
         {
             // It had an older stamp than the counter's row and changed nothing.
@@ -1767,7 +1770,11 @@ internal sealed partial class BPlusLeafGrain
             IsMigrated = mutation.IsMigrated,
         };
         if (mutation.DeleteScope?.Covers(mutation, mutation.Key) != false && !IsOverOwnRow(mutation))
+        {
+            NoteCopyReplacedBy(mutation);
             StoreReplayedDelete(mutation, mutation.Key, tombstone);
+        }
+
         // The leaf that handed the row over had deleted a counter (issue #7169).
         if (mutation is { IsMerge: true, BuildsOnDelete: not null })
             (_deletedCounters ??= []).Add(mutation.Key);

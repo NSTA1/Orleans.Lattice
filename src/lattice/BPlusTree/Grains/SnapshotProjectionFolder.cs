@@ -400,9 +400,10 @@ internal sealed class SnapshotProjectionFolder(
         var isRow = mutation is { Kind: MutationKind.Set, IsPrepared: false };
         if (isRow && !mutation.IsMigrated)
             _copiedRows.Remove(mutation.Key);
+        var isOver = isRow && mutation is { IsMigrated: true, Delta: null } && GetMode(mutation.Key) is null && IsOverOwnRow(mutation);
         ApplyKind(mutation);
         // Not before: a copy is judged by the row it finds.
-        if (isRow && mutation.IsMigrated)
+        if (isRow && mutation.IsMigrated && !isOver)
             _copiedRows.Add(mutation.Key);
         if (offset >= 0 && CarriedPrepareRecord.Is(mutation with { OriginClusterId = LatticeRowOrigin.FromRecord(mutation.OriginClusterId, _localOrigin) }))
             NoteCarriedPrepare(mutation.TransactionId, mutation.Key, new(mutation.ShardIndex, partition, offset));
@@ -425,6 +426,7 @@ internal sealed class SnapshotProjectionFolder(
                 }
                 else if (mutation.Delta is null && GetMode(mutation.Key) is null && IsOverOwnRow(mutation))
                 {
+                    // Its key stays what it was: the record is not in the row.
                 }
                 else if ((mutation.Delta is not null && mutation.Mode != LatticeMergeMode.LwwRegister
                     || mutation.JoinedAs is { } loggedAs && (loggedAs != LatticeMergeMode.LwwRegister || GetMode(mutation.Key) is not null))
@@ -464,6 +466,8 @@ internal sealed class SnapshotProjectionFolder(
                     // A plain value that a division has moved names what it had replaced. The ends of those batches are applied after it.
                     if (mutation is { IsTombstone: false, BuildsOnDelete: not null })
                         DropWhatWasDeletedUnder(mutation);
+                    if (GetMode(mutation.Key) is null)
+                        NoteCopyReplacedBy(mutation);
                     StorePlainValue(mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone));
                 }
 
@@ -482,7 +486,11 @@ internal sealed class SnapshotProjectionFolder(
                 else if (mutation.DeleteScope?.Covers(mutation, mutation.Key) != false)
                 {
                     if (!IsOverOwnRow(mutation))
+                    {
+                        NoteCopyReplacedBy(mutation);
                         StoreDelete(mutation, mutation.Key, BuildLww(mutation, isTombstone: true));
+                    }
+
                     CancelPreparesSettledBefore(mutation);
                     if (mutation.IsBackstop)
                         CancelChangesBeforeBatchDelete(mutation.Key, BuildLww(mutation, isTombstone: true), IsOtherShards(mutation));
@@ -750,8 +758,32 @@ internal sealed class SnapshotProjectionFolder(
 
         if (record.IsPrepared)
             _preparesOfOtherShards.Remove((batch, key));
-        if (_rowsOfOtherShards.Remove(key) && _entries.TryGetValue(key, out var row) && row.IsTombstone)
+        if (!_rowsOfOtherShards.Remove(key))
+            return;
+        if (_copiesReplacedByOthers.Remove(key, out var copy))
+        {
+            _entries[key] = copy.Row;
+            _modes.Remove(key);
+            if (copy.Mode is { } mode)
+                RecordMode(key, mode);
+        }
+        else if (_entries.TryGetValue(key, out var row) && row.IsTombstone)
+        {
             _entries.Remove(key);
+        }
+    }
+
+    private readonly Dictionary<string, (LwwValue<byte[]> Row, LatticeMergeMode? Mode)> _copiesReplacedByOthers = new(StringComparer.Ordinal);
+
+    /// <summary>As on the live leaf (issue #7131): what this shard logs after another's late copy was done on its own copy.</summary>
+    private void NoteCopyReplacedBy(in LatticeMutation record)
+    {
+        var key = record.Key;
+        if (!record.IsMerge || !IsOtherShards(record) || _rowsOfOtherShards.Contains(key)
+            || !_entries.TryGetValue(key, out var row) || record.Timestamp <= row.Timestamp)
+            return;
+        _copiesReplacedByOthers[key] = (row, GetMode(key));
+        _rowsOfOtherShards.Add(key);
     }
 
     private bool HoldsUntoldCopy(string key, in LwwValue<byte[]> row) =>
@@ -763,11 +795,17 @@ internal sealed class SnapshotProjectionFolder(
             && HoldsUntoldCopy(key, row));
 
     /// <summary>
-    /// As on the live leaf (issue #7067): a copy that another shard logged says nothing about a row of this one.
+    /// As on the live leaf (issue #7067): a copy that another shard logged says nothing about what this one has written or deleted.
     /// No copy is logged as a change, so the leaf need not ask for that.
     /// </summary>
-    private bool IsOverOwnRow(in LatticeMutation record) =>
-        record.IsMerge && _entries.ContainsKey(record.Key) && IsOutOfReach(record, record.Key);
+    private bool IsOverOwnRow(in LatticeMutation record)
+    {
+        if (!record.IsMerge || !_entries.TryGetValue(record.Key, out var row) || !IsOutOfReach(record, record.Key))
+            return false;
+        var key = record.Key;
+        return !(row.IsMigrated || row.Timestamp == default || _copiedRows.Contains(key))
+            || _batchesByKey.Of(key)?.Exists(batch => !_preparesOfOtherShards.Contains((batch, key))) == true;
+    }
 
     private void ApplyDeleteRange(in LatticeMutation mutation)
     {

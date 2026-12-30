@@ -28,11 +28,23 @@ public partial class BPlusLeafGrainTests
     /// Shard 1 had only a copy of the key's row, which it has handed on to this shard. A third shard's delete or value, late
     /// and from a clock that is ahead, still comes to it as a copy, and it logs that as a single record.
     /// </summary>
-    private static async Task LogCopyOfAnotherShardAsync(DeletedBatchLeaf it, bool isValue)
+    private static async Task LogCopyOfAnotherShardAsync(DeletedBatchLeaf it, bool isValue, int minutesAhead = 0)
     {
         var stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()) with { Counter = 100 };
-        var record = isValue ? BuildCommittedSet(it.Key, [9]) : BuildDelete(it.Key, treeId: MaterialiserTreeId);
+        stamp = stamp with { WallClockTicks = stamp.WallClockTicks + TimeSpan.FromMinutes(minutesAhead).Ticks };
+        var record = isValue ? BuildCommittedSet(it.Key, HeldAs(it, 9)) : BuildDelete(it.Key, treeId: MaterialiserTreeId);
         Log(it.Leaf, 1, record with { Timestamp = stamp, ShardIndex = 1, IsMerge = true, IsMigrated = true });
+    }
+
+    /// <summary>The bytes of a row that holds <paramref name="amount"/>.</summary>
+    private static byte[] HeldAs(DeletedBatchLeaf it, int amount)
+    {
+        if (it.IsPlain)
+            return [(byte)amount];
+        var shape = CrdtShape.ForGCounter();
+        var held = shape.CreateEmpty();
+        shape.MergeDelta(held, shape.DeserializeDelta(GCounterDeltaBytes($"r{amount}", amount)));
+        return shape.SerializeState(held);
     }
 
     [Test]
@@ -58,7 +70,45 @@ public partial class BPlusLeafGrainTests
             await it.CommitAsync(batch);
         await it.PadAsync();
 
-        int? expected = what switch { "nothing" => isValue ? 9 : null, "a delete" => null, _ => 3 };
+        // Where this shard has only a copy as well, the newer of the two counts: a delete or value that was acknowledged late.
+        int? expected = what switch { "nothing" or "a copied row" => isValue ? 9 : null, "a delete" => null, _ => 3 };
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected));
+    }
+
+    /// <summary>
+    /// This shard has a copy of the row, another one logs a late copy with a clock that is a minute ahead, and then this shard writes. The
+    /// open leaf has not read the late one, so the write is stamped below it, and is acknowledged on top of the copy it had.
+    /// </summary>
+    [Test]
+    public async Task What_this_shard_does_after_a_late_copy_of_another_shard_is_done_on_its_own_copy(
+        [Values("writes", "deletes", "adds", "writes in a batch", "adds in a batch", "deletes in a batch")] string what, [Values] bool isValue, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        if (isValue && what.StartsWith("adds", StringComparison.Ordinal))
+            Assert.Ignore("a copied counter is joined, whichever comes later");
+        var it = new DeletedBatchLeaf(what.StartsWith("adds", StringComparison.Ordinal) ? LatticeMergeMode.GCounter : LatticeMergeMode.LwwRegister, range: true, 0, 0);
+        await it.OpenAsync();
+        var copied = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Create(HeldAs(it, 2), copied) }, isCrossShardMigration: true);
+        await LogCopyOfAnotherShardAsync(it, isValue, minutesAhead: 1);
+        var batch = Guid.NewGuid();
+        switch (what)
+        {
+            case "writes" or "adds":
+                await it.WriteAsync(it.Key, 3);
+                break;
+            case "deletes":
+                await it.Leaf.Grain.DeleteAsync(it.Key);
+                break;
+            default:
+                await (what == "deletes in a batch" ? PrepareDeleteAsync(it, batch) : it.PrepareAsync(batch, 3));
+                await it.CommitAsync(batch);
+                break;
+        }
+
+        await it.PadAsync();
+        int? expected = what switch { "deletes" or "deletes in a batch" => null, "adds" or "adds in a batch" => 5, _ => 3 };
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "precondition: the open leaf");
+
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected));
     }
 

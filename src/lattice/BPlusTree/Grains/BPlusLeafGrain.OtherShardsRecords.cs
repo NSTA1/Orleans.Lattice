@@ -50,15 +50,50 @@ internal sealed partial class BPlusLeafGrain
             return;
         if (record.IsPrepared)
             _preparesOfOtherShards?.Remove((record.TransactionId, record.Key));
-        if (_rowsOfOtherShards?.Remove(record.Key) == true && Cache.TryPeekRow(record.Key, out var row, out _) && row.IsTombstone)
+        if (_rowsOfOtherShards?.Remove(record.Key) != true)
+            return;
+        if (_copiesReplacedByOthers?.Remove(record.Key, out var copy) == true)
+        {
             RemoveEntry(record.Key);
+            StoreEntry(record.Key, copy.Row);
+            if (copy.Mode is { } mode)
+                Cache.SetMergeMode(record.Key, mode);
+        }
+        else if (Cache.TryPeekRow(record.Key, out var row, out _) && row.IsTombstone)
+        {
+            RemoveEntry(record.Key);
+        }
+    }
+
+    /// <summary>
+    /// The copies this shard had logged that a late copy of another shard has replaced (<see cref="NoteCopyReplacedBy"/>), with the kind of
+    /// value the leaf knew. Not in a snapshot: an increase that follows after an opening was cut off there lacks what the copy held.
+    /// </summary>
+    private Dictionary<string, (LwwValue<byte[]> Row, LatticeMergeMode? Mode)>? _copiesReplacedByOthers;
+
+    /// <summary>
+    /// Call before a <paramref name="record"/> that is read is applied to its row. If another shard's late copy replaces one of this
+    /// shard, the row is known only from the other from then on. What this shard logs after that was done on its own copy, and can
+    /// have a stamp below the late one: a running leaf does not read that.
+    /// </summary>
+    private void NoteCopyReplacedBy(in LatticeMutation record)
+    {
+        var key = record.Key;
+        if (!record.IsMerge || !IsOtherShards(record) || _rowsOfOtherShards?.Contains(key) == true
+            || !Cache.TryPeekRow(key, out var row, out _) || record.Timestamp <= row.Timestamp)
+            return;
+        (_copiesReplacedByOthers ??= [])[key] = (row, Cache.GetMergeMode(key));
+        (_rowsOfOtherShards ??= []).Add(key);
     }
 
     /// <summary>Call before a row is stored.</summary>
     private void NoteWhoseRow(string key)
     {
         if (!_appliesOtherShardsRecord)
+        {
             _rowsOfOtherShards?.Remove(key);
+            _copiesReplacedByOthers?.Remove(key);
+        }
         else if (!Cache.ContainsKey(key))
             (_rowsOfOtherShards ??= []).Add(key);
     }
@@ -82,13 +117,18 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Whether a single row that another shard logged as a copy says nothing here, since this shard has
-    /// logged the key itself. When a slot comes here, this shard has logged all there was in it as copies.
-    /// The other shard can have logged one that came to it late, with a stamp above what was written
-    /// here since (issue #7067). Copies only: older silos logged every other single delete as shard 0's
+    /// written or deleted the key itself. The other shard can have logged one that came to it late, with a stamp
+    /// above what was written here since (issue #7067). Where this shard has no more than a copy too, the newer of
+    /// the two counts, as anywhere. Copies only: older silos logged every other single delete as shard 0's
     /// (issue #4929), and it can be this shard's.
     /// </summary>
-    private bool IsOverOwnRow(in LatticeMutation record) =>
-        record.IsMerge && Cache.ContainsKey(record.Key) && IsOutOfReach(record, record.Key);
+    private bool IsOverOwnRow(in LatticeMutation record)
+    {
+        if (!record.IsMerge || !Cache.TryPeekRow(record.Key, out var row, out _) || !IsOutOfReach(record, record.Key))
+            return false;
+        var key = record.Key;
+        return !IsStillACopy(row) || _batchesByKey.Of(key)?.Exists(batch => !IsPrepareOfOtherShards(batch, key)) == true;
+    }
 
     private bool IsPrepareOfOtherShards(Guid batch, string key) => _preparesOfOtherShards?.Contains((batch, key)) == true;
 }
