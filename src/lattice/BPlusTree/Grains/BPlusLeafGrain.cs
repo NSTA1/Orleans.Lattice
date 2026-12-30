@@ -5633,6 +5633,7 @@ internal sealed partial class BPlusLeafGrain(
         if (notes.OpenChanges is not { Count: 0 } && (isCrossShardMigration || LatticeCrdtJoinMergeContext.Current))
             await EnsureTerminalWitnessHydratedAsync();
 
+        var withEnds = notes.OpenChanges is null && (isCrossShardMigration || LatticeCrdtJoinMergeContext.Current) ? KeysWithEnds(entries) : null;
         var writer = ResolveCommitLogWriter();
         var treeId = state.State.TreeId ?? string.Empty;
         var shardIndex = state.State.ShardIndex ?? 0;
@@ -5755,7 +5756,7 @@ internal sealed partial class BPlusLeafGrain(
             // written here after the move: it is the newer one, whatever its stamp says.
             var isOutdated = isTold && !under.IsTombstone && (under.IsMigrated || IsCrdtRow(key)) && !StandsOn(under.Timestamp, ownDelete, buildsOnDelete);
             var settled = joinCrdt ? SettledWhereItComesFrom(key, incoming, notes) : null;
-            var stays = joinCrdt && HasNothingToAdd(key, under, incoming, notes);
+            var stays = joinCrdt && HasNothingToAdd(key, under, incoming, notes, withEnds);
             // As a copied delete that is older than what was written here.
             stays |= settled is not null && incoming.IsTombstone && !under.IsTombstone && under.Timestamp != default
                 && (under.Timestamp > incoming.Timestamp || (isCrossShardMigration && !under.IsMigrated && !IsKeyMovedAway(key)))
@@ -5765,7 +5766,7 @@ internal sealed partial class BPlusLeafGrain(
             EndedChange[] kept = [];
             var kindOfAnew = LatticeMergeMode.LwwRegister;
             HybridLogicalClock replaces = default;
-            var anew = joinCrdt && !stays ? MadeAnewFrom(key, under, incoming, notes, ref isOutdated, out kept, out kindOfAnew, out replaces) : null;
+            var anew = joinCrdt && !stays ? MadeAnewFrom(key, under, incoming, notes, withEnds, ref isOutdated, out kept, out kindOfAnew, out replaces) : null;
             if (kept.Length > 0)
                 (lacking ??= new(StringComparer.Ordinal))[key] = kept;
             if (anew is { IsTombstone: false } && incoming.IsTombstone)
