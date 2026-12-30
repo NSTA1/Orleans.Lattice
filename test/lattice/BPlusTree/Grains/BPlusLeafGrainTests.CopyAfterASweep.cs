@@ -103,11 +103,32 @@ public partial class BPlusLeafGrainTests
         [Values("cp|gqe>d", "cp|gqed>", "pc|gqe>d", "cp|qeg>d", "cpqe|dg>", "c|gpqed>", "pcqed|g>", "c|g>pqed", "cp|gqeD>")] string order,
         [Values] bool isResize, [Values] bool saysNothing, [Values(null, LatticeMergeMode.GCounter)] LatticeMergeMode? declared) => OneTurnAtATimeAsync(async () =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, declared, leftOut: saysNothing
-            ? [LatticeEventConstants.CopyOpenChangesRequestContextKey, LatticeEventConstants.CopyDeletesRequestContextKey,
-                LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey, LatticeEventConstants.CopyKindsRequestContextKey, LatticeEventConstants.CopyTreeKindRequestContextKey] : [LatticeEventConstants.CopyOpenChangesRequestContextKey]);
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, declared, leftOut: saysNothing ? NotesOfACopy : [LatticeEventConstants.CopyOpenChangesRequestContextKey]);
         await StaysAsync(from, to, "m11k", null, opens: true);
     });
+
+    /// <summary>
+    /// The same sender, and the key is overwritten with a plain value of 16 instead. The value replaced what batches had changed, so nothing is added to it.
+    /// </summary>
+    [Test]
+    public Task A_plain_value_that_replaced_a_change_is_not_added_to_it_in_the_copy_if_it_names_no_batches(
+        [Values("cp|gqe>w", "pc|gqew>", "cpqe|wg>", "c|rpqeugfw>", "c|vpqegufw>", "cp|gqe>!w", "cp|qe!gw>", "cp|gqe>w!")] string order,
+        [Values] bool isResize, [Values] bool saysNothing) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, leftOut: saysNothing ? NotesOfACopy : [LatticeEventConstants.CopyOpenChangesRequestContextKey]);
+        await StaysAsync(from, to, "m11k", 16, opens: true);
+    });
+
+    /// <summary>The batch is decided before that, and its end comes after the copy. A silo of v10.6.0 has the change as an older plain value, so its newer row replaces it.</summary>
+    [Test]
+    public Task A_plain_value_from_an_older_build_replaces_a_change_that_ends_after_it([Values("cp|qwge>", "cp|qwg>e", "pc|qgw>e")] string order, [Values] bool isResize) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, leftOut: NotesOfACopy);
+        await StaysAsync(from, to, "m11k", 16, opens: true);
+    });
+
+    private static readonly string[] NotesOfACopy = [LatticeEventConstants.CopyOpenChangesRequestContextKey, LatticeEventConstants.CopyDeletesRequestContextKey,
+        LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey, LatticeEventConstants.CopyKindsRequestContextKey, LatticeEventConstants.CopyTreeKindRequestContextKey];
 
     /// <summary>
     /// A passed-on delete names a batch that is open, before the sweep has told this shard of it. The batch is aborted. Then this shard forgets the name, whether it is told
@@ -217,6 +238,9 @@ public partial class BPlusLeafGrainTests
                     break;
                 case 'w':
                     await from.Root.SetAsync(key, GCounterState(("r16", 16)));
+                    break;
+                case 'R':
+                    await from.DeleteRangeAsync(key, key + "\0");
                     break;
                 case 'd' or 'D':
                     if (opensBeforeDelete)
