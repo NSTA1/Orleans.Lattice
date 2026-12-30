@@ -276,10 +276,13 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
+        // The old leaf has made whole values of the changes. This one can have read their prepares itself, and would add them.
+        var takesWholeValues = HoldsWholeValuesOnly && preparedMutations.TrueForAll(static mutation => mutation.Delta is null);
         records.Add(new WalRecord
         {
             TreeId = state.State.TreeId ?? string.Empty,
             ShardIndex = state.State.ShardIndex ?? 0,
+            TakesWholeValues = takesWholeValues,
             Op = MutationKind.TxCommit,
             Key = (state.State.ShardIndex ?? 0).ToString(System.Globalization.CultureInfo.InvariantCulture),
             TransactionId = transactionId,
@@ -306,6 +309,8 @@ internal sealed partial class BPlusLeafGrain
             ((ILeafProjection)this).Apply(WalRecordConverter.FromWalRecord(record));
         }
         beingLogged.Dispose();
+        if (takesWholeValues)
+            NoteEndAheadOfTheLog(transactionId);
         await ApplyReplayTxCommitAsync(transactionId, terminalTimestamp);
         var visibleStamp = HybridLogicalClock.Zero;
         foreach (var record in records)

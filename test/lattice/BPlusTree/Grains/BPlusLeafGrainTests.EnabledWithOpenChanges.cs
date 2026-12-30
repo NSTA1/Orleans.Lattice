@@ -138,7 +138,20 @@ public partial class BPlusLeafGrainTests
     // b a batch with a change of 2 on the 8 before, t a write of 4, d a delete, D the leaf divides, S snapshots, | all leaves stop and open again, B the batch ends.
     [Test]
     public Task A_key_can_be_read_after_a_batch_that_left_its_newer_row_alone(
-        [Values("btDS|B", "bdDS|B", "bDS|tB", "bDS|dB", "bDtS|B", "bDdS|B", "bDS|Bt", "bDtB", "btDB", "bD|tB", "btD|B")] string order, [Values] bool isTheirs) => OneTurnAtATimeAsync(async () =>
+        [Values("btDS|B", "bdDS|B", "bDS|tB", "bDS|dB", "bDtS|B", "bDdS|B", "bDS|Bt", "bDtB", "btDB", "bD|tB", "btD|B")] string order, [Values] bool isTheirs) =>
+        ReadsAfterAsync(order, isTheirs, order.Contains('t') ? GCounterState(("t", 4)) : null);
+
+    /// <summary>
+    /// The key is deleted, and then a batch brings a change whose caller had read 8 before that: it counts as the 10 he made of it. The new leaf reads the prepare in the log
+    /// itself, and the old one hands the whole value on. The end may be known from another shard's record of it only.
+    /// </summary>
+    [Test]
+    public Task A_change_counts_as_a_whole_value_on_the_leaf_that_a_division_gave_its_key_to(
+        [Values("dbDo|B", "dbD|oB", "dbDoB", "dbo|DB", "dbDS|oB", "dbDB|", "dbD|B", "dbc|", "dbDc|", "dbc|D|")] string order, [Values] bool isTheirs) =>
+        ReadsAfterAsync(order, isTheirs, GCounterState(("h", 8), ("r2", 2)));
+
+    // o the batch's other shard logs its end where this leaf reads it, c the batch is committed and its coordinator stops, so no end is logged.
+    private static Task ReadsAfterAsync(string order, bool isTheirs, byte[]? expected) => OneTurnAtATimeAsync(async () =>
     {
         const string key = "q50";
         var isKept = false;
@@ -171,6 +184,11 @@ public partial class BPlusLeafGrainTests
                         await leaf.Grain.CaptureSnapshotAsync();
                     isKept = false;
                     break;
+                case 'c': await shard.DecideAsync(batch, committed: true); break;
+                case 'o':
+                    await shard.DecideAsync(batch, committed: true);
+                    shard.Wal[1].GrowTo(Math.Max(1, shard.Wal[1].NewestOffset + 1), _ => BuildTerminal(batch.Id, committed: true) with { ShardIndex = 1, Key = "1", Timestamp = HybridLogicalClock.Tick(default), TakesWholeValues = true });
+                    break;
                 case 'B':
                     await shard.DecideAsync(batch, committed: true);
                     if (!isTheirs)
@@ -188,7 +206,7 @@ public partial class BPlusLeafGrainTests
 
         for (var opened = 0; opened < 3; opened++)
         {
-            Assert.That(await shard.Root.GetAsync(key), Is.EqualTo(order.Contains('t') ? GCounterState(("t", 4)) : null), $"opened {opened} times since");
+            Assert.That(await shard.Root.GetAsync(key), Is.EqualTo(expected), $"opened {opened} times since");
             await OpenAsync();
         }
 
