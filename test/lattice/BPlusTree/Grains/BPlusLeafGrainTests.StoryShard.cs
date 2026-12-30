@@ -94,6 +94,9 @@ public partial class BPlusLeafGrainTests
         /// <summary>Whether the end of a batch says what the batch had changed. That of a v10.6.0 coordinator does not.</summary>
         internal bool EndsBringChanges { get; set; } = true;
 
+        /// <summary>The id of the cluster if the tree declares nothing.</summary>
+        internal string ClusterId { get; init; } = string.Empty;
+
         /// <summary>The name of the tree, if the shard is one of a copy. Its batches are on record under that name.</summary>
         internal string? CopyOf { get; init; }
         internal int NodeCount => _nodes.Count;
@@ -388,7 +391,7 @@ public partial class BPlusLeafGrainTests
                 HasNoRow = true,
                 Timers = AsyncSplits is null ? null : [],
                 AsyncSplits = AsyncSplits ?? true,
-                ClusterId = _declared is null ? string.Empty : "here",
+                ClusterId = _declared is null ? ClusterId : "here",
             };
             Leaves[id] = leaf;
             leaf.OnSave = _ =>
