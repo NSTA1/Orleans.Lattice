@@ -186,7 +186,8 @@ batch again, in either cluster: both hold the same afterwards. A further increme
 help. Never bootstrap the other cluster again for this: a bootstrap adds the old amount once
 more instead of replacing it. [Drift detection](automatic-drift-remediation.md), which is off
 by default, can find such a difference. A mismatch alone does not prove one, and the automatic
-repair does not correct it.
+repair does not correct it: it can make the clusters agree by bringing the deleted counter back.
+So delete the key again before you switch it on.
 
 ## How the mode is resolved at commit time
 
