@@ -160,6 +160,29 @@ public partial class BPlusLeafGrainTests
         Assert.That(BPlusLeafGrain.IsPlainWrite(logged), Is.EqualTo(isCopy && names));
     }
 
+    /// <summary>The key was written here as a plain value, after an older row of it was read elsewhere. The copy of that adds nothing, in a backup neither.</summary>
+    [Test]
+    public Task An_older_copy_is_not_added_to_a_plain_value_that_was_written_here(
+        [Values] bool isResize, [Values] bool saysWhatIsOpen, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var older = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -10);
+        await it.WriteAsync(it.Key, 4);
+        await it.Leaf.Grain.SetAsync(it.Key, await PlainAsync(LatticeMergeMode.GCounter, 8));
+        using (isResize ? LatticeCrdtJoinMergeContext.BeginScope() : null)
+        {
+            var copied = new LwwEntry(it.Key, LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 1), older), LatticeMergeMode.GCounter)
+                { DeletedUpTo = default(HybridLogicalClock), OpenChanges = saysWhatIsOpen ? [] : null };
+            await CopyBatch.SendAsync(copied, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: !isResize));
+        }
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(8), "the open leaf");
+        await it.PadAsync();
+        Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null) is { } value ? it.Decode(value) : (int?)null, Is.EqualTo(8), "a backup of the whole log");
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(8), how);
+    });
+
     /// <summary>
     /// A leaf divides while a batch's change is open, and the change ends on the new leaf. Then a shard move brings an older row of the key with an amount
     /// that this shard has not. The new leaf's row came from the division and not from that shard: the amount is added.

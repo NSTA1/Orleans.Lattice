@@ -5752,6 +5752,9 @@ internal sealed partial class BPlusLeafGrain(
             if (joinedAs is not null && !under.IsTombstone
                 && (isTold ? !StandsOn(incoming.Timestamp, notes.DeleteUnder(key), buildsOnDelete) : IsBelowDeleteUnder(key, incoming.Timestamp)))
                 continue;
+            // Or this one's row is a plain value that was written here and has replaced all that is older.
+            if (joinCrdt && !IsCrdtTree && incoming.Timestamp < under.Timestamp && HasReplacedWhatIsOlder(key, under))
+                continue;
             // Or all of this one's row was deleted where the copy comes from. Not a plain value that was
             // written here after the move: it is the newer one, whatever its stamp says.
             var isOutdated = isTold && !under.IsTombstone && (under.IsMigrated || IsCrdtRow(key)) && !StandsOn(under.Timestamp, ownDelete, buildsOnDelete);
