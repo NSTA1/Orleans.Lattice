@@ -58,10 +58,30 @@ public partial class PublicReplicationApiContractTests
         Assert.That(Str(await lwwOnA.GetAsync("ballot")), Is.EqualTo("cast"));
     }
 
-    // The second tree is replicated without a kind of value: the changes say themselves what they are for (issue #7094).
-    [TestCase("crdt-pncounter-bothsites")]
-    [TestCase("undeclared-bothsites")]
-    public async Task Set_staged_crdt_writes_from_both_sites_converge_to_the_typed_delta_union(string label)
+    [Test]
+    public async Task Set_staged_crdt_write_is_refused_in_a_replicated_tree_of_plain_values()
+    {
+        // The other cluster reads what comes by the declared kind alone (issue #7192).
+        var tree = NextTreeId("plain-values");
+        var sibling = NextTreeId("plain-values-sibling");
+        var onA = await CreateReplicatedTreeAsync(tree);
+        var siblingOnA = await CreateReplicatedTreeAsync(sibling);
+        var staged = await onA.PnCounter("total").StageIncrementAsync("site-a", 5);
+        var operationId = $"refused-{Guid.NewGuid():N}";
+
+        var refusal = Assert.ThrowsAsync<LatticeReplicationModeMismatchException>(() => ClientA.BeginAtomicWrite(operationId)
+            .ForTree(tree).Set(staged)
+            .ForTree(sibling).Set("a", Bytes("a"))
+            .CommitAsync());
+
+        Assert.That((refusal!.TreeId, refusal.DeclaredMode, refusal.AttemptedMode), Is.EqualTo((tree, LatticeMergeMode.LwwRegister, LatticeMergeMode.PnCounter)));
+        Assert.That((await onA.GetAsync("total"), await siblingOnA.GetAsync("a")), Is.EqualTo(((byte[]?)null, (byte[]?)null)));
+        Assert.That(await ClientA.BeginAtomicWrite(operationId).ForTree(tree).Set("total", Bytes("5")).CommitAsync(),
+            Is.EqualTo(CrossTreeAtomicWriteOutcome.Committed), "the operationId stays free");
+    }
+
+    [Test]
+    public async Task Set_staged_crdt_writes_from_both_sites_converge_to_the_typed_delta_union()
     {
         // Each site couples its own increment to the SAME counter key in an
         // independent cross-tree atomic write. The prepared/terminal
@@ -71,7 +91,7 @@ public partial class PublicReplicationApiContractTests
         // converge by the per-replica UNION (5 + 3 = 8) on BOTH sites -
         // identical to the live (non-atomic) accessor path - rather than by
         // last-writer-wins of their merged states {5, 3}.
-        var counterTree = NextTreeId(label);
+        var counterTree = NextTreeId("crdt-pncounter-bothsites");
         var lwwTree = NextTreeId("lww-bothsites-sibling");
         var counterOnA = await CreateReplicatedTreeAsync(counterTree);
         await CreateReplicatedTreeAsync(lwwTree);

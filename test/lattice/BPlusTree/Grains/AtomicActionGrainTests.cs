@@ -41,9 +41,12 @@ public sealed partial class AtomicActionGrainTests
         IAtomicActionCatalog catalog,
         FakePersistentState<AtomicActionState>? existingState = null,
         LatticeOptions? options = null,
-        string? operationId = null)
+        string? operationId = null,
+        IServiceProvider? activationServices = null)
     {
         var context = Substitute.For<IGrainContext>();
+        if (activationServices is not null)
+            context.ActivationServices.Returns(activationServices);
         context.GrainId.Returns(GrainId.Create("atomic-action", operationId ?? OperationId));
 
         var grainFactory = Substitute.For<IGrainFactory>();

@@ -182,6 +182,7 @@ internal sealed class AtomicActionGrain(
         // has a reminder-driven recovery path), then run.
         var options = optionsMonitor.CurrentValue;
         ValidateAndStampPlan(plan, options);
+        SingleShapeRule.ThrowIfBroken(GrainContext.ActivationServices, plan);
 
         state.State.Started = true;
         state.State.Phase = AtomicActionPhase.Forward;

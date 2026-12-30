@@ -167,6 +167,11 @@ internal sealed class LatticeCrossTreeTxGrain(
         // and non-throwing under the default null gate / system-origin turn.
         await EnforceCrossTreeLegsAsync(batches);
 
+        // Before the schema step, which can store a dead letter: a refused batch leaves nothing, and its operationId stays
+        // free. One that has started is never refused, or its staged writes would be left without an end (issue #7192).
+        if (state.State.Phase == CrossTreeTxPhase.NotStarted)
+            SingleShapeRule.ThrowIfBroken(GrainContext.ActivationServices, batches);
+
         // Fail-closed schema enforcement / versioning of every leg up front, before
         // any staging or prepare, mirroring the single-tree SetManyAtomicAsync choke
         // point. Each plain whole-value upsert is validated (a reject or, for an

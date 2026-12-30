@@ -345,7 +345,7 @@ public sealed class LatticeAtomicWriteBuilderTests
         var value = Bytes("v1");
         var delta = Bytes("d1");
 
-        var builder = factory.BeginAtomicWrite("op").ForTree("orders").SetWithDelta("k", value, delta);
+        var builder = factory.BeginAtomicWrite("op").ForTree("orders").SetWithDelta("k", value, delta, LatticeMergeMode.OrFlag);
         value[0] = (byte)'X';
         delta[0] = (byte)'Y';
         await builder.CommitAsync();
@@ -355,6 +355,7 @@ public sealed class LatticeAtomicWriteBuilderTests
         {
             Assert.That(Encoding.UTF8.GetString(batch.Entries.Single().Value), Is.EqualTo("v1"));
             Assert.That(Encoding.UTF8.GetString(batch.EntryDeltas!.Single()!), Is.EqualTo("d1"));
+            Assert.That(batch.ChangeKinds, Is.EqualTo(new Dictionary<string, LatticeMergeMode> { ["k"] = LatticeMergeMode.OrFlag }));
         });
     }
 

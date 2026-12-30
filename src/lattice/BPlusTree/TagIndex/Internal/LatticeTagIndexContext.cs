@@ -1238,7 +1238,7 @@ internal sealed class LatticeTagIndexContext : ILatticeTagIndex
                 foreach (var rowKey in rowKeys)
                 {
                     var (state, delta) = MintFlagEnableRow(states.GetValueOrDefault(rowKey));
-                    builder.SetWithDelta(rowKey, state, delta);
+                    builder.SetWithDelta(rowKey, state, delta, _membershipMode);
                 }
             }
             else

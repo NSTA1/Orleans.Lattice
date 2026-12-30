@@ -186,6 +186,14 @@ tree, so the action ends in `CompensationFailed` at that step. During an upgrade
 whose coordinator still runs on a v10.6.0 silo gives no such answer; the action waits until
 the coordinator runs on a newer silo, or the tree is recovered.
 
+**A step for a replicated tree writes plain values,** so a plan that upserts into a tree declared
+as a CRDT mode is refused with `LatticeReplicationModeMismatchException` when it is first
+submitted, before anything is stored
+([Replication modes](../lattice.replication/replication-modes.md#single-shape-per-tree)).
+A step that deletes a counter, set or map there is allowed. If a later step fails, the undo
+writes the deleted value back as a plain value, and clusters that change the key meanwhile can
+then differ. Make such a step the last one, or do not use it.
+
 ### Spanning multiple trees
 
 To mutate more than one tree in a single plan, add one `.TreeWrite` step per tree.

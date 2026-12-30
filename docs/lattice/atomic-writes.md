@@ -171,28 +171,16 @@ value is lost. Delete the key or write the value once more if you see that:
 `LatticeReplicationOptions.ReplicatedTrees` or enabled in the
 [runtime configuration](../lattice.replication/runtime-config.md). Each cluster would have to
 decide for itself, and the clusters could then hold different values for good. So if a
-counter, set or map is changed there while a batch deletes it or writes it as a plain value:
-
-- The key keeps what it had before, with the other change, and a plain value of the batch is
-  lost, although the batch is confirmed. If another batch had prepared its change first and
-  ends first, the plain value replaces that change. In a cluster that still runs an older
-  version the value is lost, as it was before, and the two clusters differ until the key is
-  written again.
-- If the leaf hears of the commit twice, for example after a lost answer, it can add such a
-  lost value after all. It does so only if the value had nothing to replace. Otherwise the
-  value stays lost, because the old amount would count with it.
+counter, set or map is changed there while a batch deletes it, the key keeps what it had
+before, with the other change, although the batch is confirmed.
 
 A tree that is enabled in the runtime configuration only counts as not replicated from the
 start of a silo until the silo has read that configuration, and while its clusters disagree
 about its merge mode. A batch that ends in that time can leave the clusters with different
 values for good.
 
-In a tree that declares its merge mode, a plain value of a batch is also added to what the
-key held if the key moves to another leaf while the batch is open, even if nobody else
-changes the key: 2 written over 1 can show 3 then. A cluster in which the key has not moved
-shows 2. A value that had been lost can also come back after the key was deleted or
-replaced, if the key's leaf has divided or opened again since and then hears of the commit
-a second time. So do not write counters, sets or maps as plain values in a batch there (see
+A batch cannot write a counter, set or map as a plain value there. It is refused with
+`LatticeReplicationModeMismatchException` before anything is written (see
 [Replication modes](../lattice.replication/replication-modes.md#single-shape-per-tree)).
 
 Three batches on one key can also leave a change that should be gone. One adds to a
@@ -1768,7 +1756,8 @@ A `Stage*` call:
 It performs **no** durable write - the saga owns the commit. Hand the
 token to the builder's `Set(LatticeStagedCrdtWrite)` overload under the
 `ForTree(...)` of the tree the accessor was obtained from. If that tree is
-configured with a merge mode, it must match the accessor's primitive. A tree
+configured with a merge mode, it must match the accessor's primitive, or the commit throws
+`LatticeReplicationModeMismatchException` and nothing is written. A tree
 without one takes the change by the kind the token carries (`Mode`).
 
 If one batch changes such a key and another batch deletes it, the one that was

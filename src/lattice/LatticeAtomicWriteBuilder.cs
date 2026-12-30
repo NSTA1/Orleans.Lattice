@@ -105,7 +105,7 @@ public sealed class LatticeAtomicWriteBuilder
     /// reads decode without replaying the delta. Internal: the public surface
     /// stages value-only entries; only the built-in tag index attaches deltas.
     /// </summary>
-    internal LatticeAtomicWriteBuilder SetWithDelta(string key, byte[] value, byte[] delta)
+    internal LatticeAtomicWriteBuilder SetWithDelta(string key, byte[] value, byte[] delta, LatticeMergeMode kind)
     {
         ArgumentNullException.ThrowIfNull(key);
         ArgumentNullException.ThrowIfNull(value);
@@ -117,6 +117,7 @@ public sealed class LatticeAtomicWriteBuilder
         slice.Entries.Add(new KeyValuePair<string, byte[]>(key, (byte[])value.Clone()));
         slice.EntryDeltas.Add((byte[])delta.Clone());
         slice.EntryDeletes.Add(false);
+        slice.ChangeKinds[key] = kind;
         return this;
     }
 

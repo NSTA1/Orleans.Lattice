@@ -152,40 +152,37 @@ shape already matches the declared mode, including a plain write to a tree
 declared as `LwwRegister`. It costs a single cached resolver reference and one
 per-tree dictionary read per write.
 
-The rejection covers the direct `ILattice` write surface. The
-[cross-tree atomic write](../lattice/api.md) builder stages writes through a
-separate coordinator saga; when a slice of a cross-tree batch targets a
-replicated tree, the same single-shape rule applies - stage the slice with the
-matching accessor's `Stage*` method rather than a plain value write.
+The same rule holds for atomic batches: the
+[cross-tree atomic write](../lattice/api.md) builder, for one tree or for several, and the
+tree-write steps of an [atomic action](../lattice/atomic-action.md). A batch is checked when
+it is first submitted, before anything is staged or stored, so its `operationId` stays free.
+It throws `LatticeReplicationModeMismatchException` for
 
-The builder does not check this, neither for one tree nor for several
-([#7192](https://github.com/NSTA1/Orleans.Lattice/issues/7192)). In a replicated
-tree, do not delete a counter, set or map in such a batch with `.Delete(key)`, and do
-not overwrite it with a plain `.Set(key, value)`. The clusters can end up with
-different values for good: one has deleted the key, and the other still shows what it
-held, or has lost the plain value. This happens if the batch is committed before the
-last change of the key has arrived in the other cluster, or if both clusters change
-the key at the same time. If you have done it, wait until all changes have arrived
-everywhere, and delete the key once more if one of the clusters still shows it.
+- a plain value (`.Set(key, value)`) in a tree declared as a CRDT mode. Stage the change with
+  the accessor's `Stage*` method instead;
+- a staged change of another mode than the declared one, also in a tree declared as
+  `LwwRegister`.
+
+A batch that has started is never refused. Up to v10.6.0 batches were not checked
+([#7192](https://github.com/NSTA1/Orleans.Lattice/issues/7192)). So a batch can still break the
+rule if a silo of that version took it in, or if it was open when the tree was enabled for
+replication.
+
+**A delete is allowed in every tree,** but do not delete a counter, set or map in a batch with
+`.Delete(key)` while either cluster may still change it. The clusters can end up different for
+good: one has deleted the key, and the other still shows what it held. This happens if the
+batch is committed before the last change of the key has arrived in the other cluster, or if
+both clusters change the key at the same time. If you have done it, wait until all changes
+have arrived everywhere, and delete the key once more if one of the clusters still shows it.
 
 The clusters can also differ if the key is changed in the moment between the batch's commit
-and the message of it to the leaf. The writing cluster then holds the batch's value and the
-change, and the other one the old amount and the change. If the key moves to another leaf in
-that moment, which of them shows more can change. The moment lasts milliseconds. If the silo
-stops just then, it lasts until the batch is taken up again, which is tried every minute.
-Write the value again in a batch, or delete the key in one, in either cluster: both hold the
-same afterwards. A further increment does not help. Never bootstrap the other cluster again
-for this: a bootstrap adds the old amount once more instead of replacing it.
-[Drift detection](automatic-drift-remediation.md), which is off by default, can find such a
-difference. A mismatch alone does not prove one. The automatic repair does not correct it, so
-write the value again all the same.
-
-The same goes for a tree that is declared as `LwwRegister` and gets CRDT changes
-through the `Stage*` methods. The other clusters add such changes to what they hold
-([#7094](https://github.com/NSTA1/Orleans.Lattice/issues/7094)). Up to v10.6.0 they
-took them as plain values, so of two changes made at the same time only one stayed.
-But a `DeleteAsync` or `SetAsync` of such a key can meet a change that is still on its
-way, and then the clusters differ in the same way.
+and the message of it to the leaf. The moment lasts milliseconds. If the silo stops just then,
+it lasts until the batch is taken up again, which is tried every minute. Delete the key in a
+batch again, in either cluster: both hold the same afterwards. A further increment does not
+help. Never bootstrap the other cluster again for this: a bootstrap adds the old amount once
+more instead of replacing it. [Drift detection](automatic-drift-remediation.md), which is off
+by default, can find such a difference. A mismatch alone does not prove one, and the automatic
+repair does not correct it.
 
 ## How the mode is resolved at commit time
 

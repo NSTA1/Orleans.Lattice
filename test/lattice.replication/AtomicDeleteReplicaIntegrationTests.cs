@@ -104,7 +104,12 @@ public sealed class AtomicDeleteReplicaIntegrationTests
             return release[nth].Task;
         };
         var client = fixture.ClientOf(0);
-        var add = client.BeginAtomicWrite($"add-{Guid.NewGuid():N}").ForTree(TreeName).Set(await source.PnCounter("m").StageIncrementAsync("batch", 2)).CommitAsync();
+        // The tree holds plain values, so a new batch may not bring a change (issue #7192). One that was open when the tree was
+        // enabled for replication does: this one passes the check as a write of a named cluster, its own.
+        var change = await source.PnCounter("m").StageIncrementAsync("batch", 2);
+        Task<CrossTreeAtomicWriteOutcome> add;
+        using (LatticeOriginContext.With(fixture.ClusterIds[0]))
+            add = client.BeginAtomicWrite($"add-{Guid.NewGuid():N}").ForTree(TreeName).Set(change).CommitAsync();
         try
         {
             Assert.That(await Task.WhenAny(reached[0].Task, add, Task.Delay(Limit)), Is.SameAs(reached[0].Task), "precondition: the change is prepared");

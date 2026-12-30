@@ -875,26 +875,6 @@ internal sealed partial class LatticeGrain(
     }
 
     /// <summary>
-    /// Maps a typed CRDT <see cref="LatticeMergeMode"/> to the
-    /// <see cref="ILattice"/> accessor that authors it, for use in the
-    /// single-shape guard's diagnostic messages.
-    /// </summary>
-    private static string CrdtAccessorHint(LatticeMergeMode mode) => mode switch
-    {
-        LatticeMergeMode.OrSet => "OrSet(key)",
-        LatticeMergeMode.PnCounter => "PnCounter(key)",
-        LatticeMergeMode.OrFlag => "OrFlag(key)",
-        LatticeMergeMode.RwFlag => "RwFlag(key)",
-        LatticeMergeMode.RwSet => "RwSet(key)",
-        LatticeMergeMode.VersionVector => "VersionVector(key)",
-        LatticeMergeMode.MvRegister => "MvRegister<T>(key)",
-        LatticeMergeMode.OrMap => "OrMap<TKey, TValue>(key)",
-        LatticeMergeMode.Sequence => "Sequence<T>(key)",
-        LatticeMergeMode.GSet => "GSet(key)",
-        _ => "the matching CRDT accessor",
-    };
-
-    /// <summary>
     /// Guards the plain last-writer-wins write surface (<c>SetAsync</c>,
     /// <c>SetManyAsync</c>, <c>SetManyAtomicAsync</c>, <c>SetIfVersionAsync</c>,
     /// <c>GetOrSetAsync</c>, <c>DeleteAsync</c>, <c>DeleteRangeAsync</c>,
@@ -924,16 +904,7 @@ internal sealed partial class LatticeGrain(
             return;
         var declared = ResolveDeclaredReplicationMode();
         if (declared is { } mode && mode != LatticeMergeMode.LwwRegister)
-            throw new LatticeReplicationModeMismatchException(
-                $"Tree '{TreeId}' is declared for replication as '{mode}', a typed CRDT mode. A "
-                + "replicated tree is single-shape: every value must be authored through the matching "
-                + $"CRDT accessor (for example ILattice.{CrdtAccessorHint(mode)}). Plain last-writer-wins "
-                + "writes (SetAsync, SetManyAsync, SetManyAtomicAsync, SetIfVersionAsync, GetOrSetAsync, "
-                + "DeleteAsync, DeleteRangeAsync, BulkLoadAsync) are rejected because they would ship bytes "
-                + "the receiver cannot decode under the declared shape. Use the CRDT accessor, or declare "
-                + "the tree as LwwRegister if it holds plain values. See "
-                + "docs/lattice.replication/replication-modes.md.",
-                TreeId, mode, LatticeMergeMode.LwwRegister);
+            throw SingleShapeRule.PlainWrite(TreeId, mode);
     }
 
     /// <summary>
@@ -963,14 +934,7 @@ internal sealed partial class LatticeGrain(
             return;
         var declared = ResolveDeclaredReplicationMode();
         if (declared is { } d && d != mode)
-            throw new LatticeReplicationModeMismatchException(
-                $"Tree '{TreeId}' is declared for replication as '{d}', but this write uses '{mode}'. A "
-                + "replicated tree is single-shape: every value must be authored under the declared mode. "
-                + (d == LatticeMergeMode.LwwRegister
-                    ? "This tree replicates plain last-writer-wins values; author them with SetAsync instead of a CRDT accessor. "
-                    : $"Author values with the matching accessor (ILattice.{CrdtAccessorHint(d)}). ")
-                + "See docs/lattice.replication/replication-modes.md.",
-                TreeId, d, mode);
+            throw SingleShapeRule.Change(TreeId, d, mode);
     }
 
 

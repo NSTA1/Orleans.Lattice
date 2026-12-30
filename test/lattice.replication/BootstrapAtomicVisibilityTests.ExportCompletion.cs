@@ -85,10 +85,11 @@ public partial class BootstrapAtomicVisibilityTests
     }
 
     [Test]
-    public async Task A_batch_open_at_the_export_adds_its_change_on_the_receiver_when_the_tree_declares_no_kind()
+    public async Task A_batch_open_at_the_export_adds_its_change_on_the_receiver_of_a_tree_of_plain_values()
     {
         // The change of an open batch says itself that it is for a counter (issue #7094). Stored as a plain value it
-        // would lose to what the receiver has counted since the export. Such a tree takes changes in batches only.
+        // would lose to what the receiver has counted since the export. No new batch brings such a change (issue #7192): one
+        // that was open when the tree was enabled for replication does, so all of them are prepared past the check here.
         var suffix = Guid.NewGuid().ToString("N");
         var (sourceTree, receiverTree) = ($"snap-kind-src-{suffix}", $"snap-kind-rcv-{suffix}");
         var source = _cluster.Client.GetGrain<ILattice>(sourceTree);
@@ -112,8 +113,10 @@ public partial class BootstrapAtomicVisibilityTests
         async Task AddAsync(string tree, string by, long amount)
         {
             var change = await _cluster.Client.GetGrain<ILattice>(tree).GCounter("n").StageIncrementAsync(by, amount);
-            Assert.That(await _cluster.Client.BeginAtomicWrite($"{by}-{suffix}").ForTree(tree).Set(change).CommitAsync(),
-                Is.EqualTo(CrossTreeAtomicWriteOutcome.Committed));
+            var (id, apply) = (Guid.NewGuid(), _cluster.Client.GetGrain<IReplicationApplyGrain>(tree));
+            await apply.ApplyPreparedSetAsync("n", change.Value, Hlc(DateTime.UtcNow.Ticks), ClusterId, sourceVectorClock: null, expiresAtTicks: 0,
+                id, atomicBatchSize: 1, atomicBatchIndex: 0, change.Delta, change.Mode);
+            await apply.ApplyTxTerminalAsync(id, committed: true, LatticeSharding.GetShardIndex("n", LatticeConstants.DefaultShardCount), Hlc(DateTime.UtcNow.Ticks), ClusterId);
         }
     }
 
