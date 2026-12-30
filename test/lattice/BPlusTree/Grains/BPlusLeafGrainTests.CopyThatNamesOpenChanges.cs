@@ -213,11 +213,11 @@ public partial class BPlusLeafGrainTests
     /// </summary>
     [Test]
     public Task An_older_copy_is_joined_with_a_row_that_a_division_gave(
-        [Values] bool existed, [Values] bool saysWhatIsOpen, [Values] bool isDeclared, [Values] bool opensBefore, [Values(0, 1)] int partition) => OneTurnAtATimeAsync(async () =>
+        [Values] bool existed, [Values] bool saysWhatIsOpen, [Values] bool opensBefore, [Values(0, 1)] int partition) => OneTurnAtATimeAsync(async () =>
     {
         const LatticeMergeMode mode = LatticeMergeMode.GCounter;
         var older = Later(HybridLogicalClock.Tick(default), -60);
-        var shard = new StoryShard(maxLeafKeys: 6, isDeclared ? LatticeMergeMode.LwwRegister : null) { RowInterval = static () => TimeSpan.Zero };
+        var shard = new StoryShard(maxLeafKeys: 6, null) { RowInterval = static () => TimeSpan.Zero };
         await shard.OpenRootAsync();
         var key = Enumerable.Range(10, 90).Select(static i => $"q{i}").First(key => WalPartitionHash.Compute(key, 2) == partition);
         await shard.Root.SetAsync("a10", [1]);

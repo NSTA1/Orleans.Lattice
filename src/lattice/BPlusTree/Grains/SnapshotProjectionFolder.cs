@@ -925,13 +925,7 @@ internal sealed partial class SnapshotProjectionFolder(
     }
 
     /// <summary>As on the live leaf: the batch's changes are gone, and leave the whole values they brought.</summary>
-    private void TakeChangesAsWholeValues(Guid txId)
-    {
-        if (!_pendingTxDeltas.Remove(txId, out var changes))
-            return;
-        foreach (var key in changes.Keys)
-            _preparedChanges.Remove((txId, key));
-    }
+    private void TakeChangesAsWholeValues(Guid txId) => _pendingTxDeltas.Remove(txId);
 
     private void ApplyTxCommit(Guid txId)
     {
