@@ -1,0 +1,12 @@
+# Pairs with NothingIsLost.
+MODULE: ChangeStampAddReplacesTheRow
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: Add
+SUMMARY: a direct change replaces what was added before it
+
+--- FIND
+!.row = Added(@, Next1, clock + 1)]
+--- REPLACE
+!.row = Added([NoRow EXCEPT !.under = @.under], Next1, clock + 1)]
+--- END

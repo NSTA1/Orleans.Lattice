@@ -1,0 +1,16 @@
+# Pairs with NothingIsLost.
+MODULE: ChangeStampSnapshotNamesNothing
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: Save
+SUMMARY: a snapshot does not say which batches are open
+
+--- FIND
+    /\ stored' = Given(leaf)
+    /\ log' = <<>>
+    /\ saves'
+--- REPLACE
+    /\ stored' = [Given(leaf) EXCEPT !.held = {}]
+    /\ log' = <<>>
+    /\ saves'
+--- END

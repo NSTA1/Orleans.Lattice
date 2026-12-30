@@ -63,7 +63,7 @@ once, either here or in the
 | Area | Modules | Mutations | Behaviour rows | Detector tests | Page |
 |------|---------|-----------|----------------|----------------|------|
 | Single-cluster atomic commit | 1 | 21 | 17 | 42 | [Verified Atomic-Commit](verified-atomic-commit.md) |
-| WAL durability lifecycle | 23 | 768 | 585 | 750 | [Verified WAL](verified-wal.md#the-tla-specification-and-the-scope-of-the-assurance) |
+| WAL durability lifecycle | 24 | 787 | 597 | 754 | [Verified WAL](verified-wal.md#the-tla-specification-and-the-scope-of-the-assurance) |
 | Shard ownership | 13 | 397 | 320 | 375 | [Verified Shard Ownership](verified-shard-ownership.md) |
 | Cross-cluster atomic visibility | 1 | 66 | 43 | 150 | [Verified Atomic-Commit: the replicated half](verified-atomic-commit.md#scope-the-single-cluster-protocol-and-the-replicated-half-checked-separately) |
 | Replication convergence | 5 | 100 | 82 | 218 | [Replication: formal verification](../lattice.replication/architecture.md#formal-verification) |
@@ -492,6 +492,7 @@ gaps, states its full scope.
     leaves divide faster than they read (`WalDivisionPosition`); what a trim may take where a leaf holds
     nothing yet (`WalEmptyPin`); a leaf that a division bears beside an undecided batch
     (`WalBatchAtBirth`); a batch's value that is open while its key moves on (`WalWaitingValue`); atomic batches that delete what other batches change (`WalBatchDeletes`);
+    the stamp that a batch's change gives the row (`WalChangeStamp`);
     a leaf whose stored position lies beyond the end of its log
     (`WalPositionBeyondEnd`); the grain that stores a leaf's snapshot, whose writes can
     fail and which can be replaced in the middle of a save (`WalSnapshotStore`,

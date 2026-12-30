@@ -1,0 +1,11 @@
+# Pairs with NothingIsLost.
+MODULE: ChangeStampValueTakesLaterChanges
+TARGET: NothingIsLost
+CLASS: Invariant
+SUMMARY: the end of a value or delete removes the changes that were prepared or made after it
+
+--- FIND
+!.adds = {c \in r.adds \ r.given : At(c) > At(b)}]
+--- REPLACE
+!.adds = {}]
+--- END

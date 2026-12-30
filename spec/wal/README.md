@@ -27,6 +27,7 @@ cores in the product assembly, and a Coyote model that executes those cores.
 | [`WalBatchAtBirth.tla`](WalBatchAtBirth.tla) | A leaf that a division bears while an atomic batch on one of its keys is undecided (#7091): the batch's prepare below its birth, which no pin of the leaf keeps, trims, half-saved openings, the end of the batch, and a silo of v10.6.0. See [below](#walbatchatbirth). |
 | [`WalWaitingValue.tla`](WalWaitingValue.tla) | A batch's plain value or delete that is open while its key moves on from leaf to leaf (#7131): which of the changes that are over the new leaf passes over in the log, and which it takes in again because the value needs them. See [below](#walwaitingvalue). |
 | [`WalBatchDeletes.tla`](WalBatchDeletes.tla) | Atomic batches that delete a counter, set or map which other batches change (#7162): their ends in any order, writes and ordinary deletes between them, snapshots, openings, a leaf that reads its log again, and a key that moves to another leaf. See [below](#walbatchdeletes). |
+| [`WalChangeStamp.tla`](WalChangeStamp.tla) | Which stamp a batch's change gives the row (#7131), so that a leaf that is given the row can tell by it what came before an open value or delete: just above its own prepare, the row and the delete under it, with a tick of room below each prepare. See [below](#walchangestamp). |
 | [`WalPositionBeyondEnd.tla`](WalPositionBeyondEnd.tla) | A leaf whose stored position lies beyond the end of its log (#7037), as an online resize of v10.6.0 could leave it (#7034): how it finds out, the correction of its pin, snapshot and row in three steps, stops between them, trims, and values that only the snapshot has. See [below](#walpositionbeyondend). |
 | [`WalRoutingFloor.tla`](WalRoutingFloor.tla) | The routing floor of the fenced live checkpoint advance (epic #5605): a tree's purge and re-creation keeping every write the purged incarnation admitted below the close the re-created incarnation's first initialisation records, and every live shard root's routing generation above its own floor - the per-initiator floors in the row and at the WAL, the claim where a floor is checked, the seam retry that never re-stamps (#5705), and the re-seed catch-up after a purge that finished on 10.2.0 (#5716). The third module promoted from the design draft. See [below](#walroutingfloor). |
 | [`WalBulkSwitch.tla`](WalBulkSwitch.tla) | The bulk switch of the fenced live checkpoint advance: a bulk append's leaf born from the old rightmost leaf's range - the birth hint stored with the switch's open token, the heads each chunk reads and the fence that folds its completed switches, the drain before the narrow, and the relocation of the rows the range held (copy, deliver, drop) - against a crash of the shard root, a drain past its deadline and a foreign record of the range the old leaf replays, with the hint capped at its read frontier. See [below](#walbulkswitch). |
@@ -79,6 +80,7 @@ and its mutations as the record each module took its own from.
 | `WalBatchAtBirth` | 5 | 0 | 17 | 26 | 20 | 19,509 |
 | `WalWaitingValue` | 3 | 0 | 9 | 14 | 10 | 106,383 |
 | `WalBatchDeletes` | 3 | 0 | 12 | 23 | 13 | 56,511 |
+| `WalChangeStamp` | 4 | 0 | 10 | 19 | 12 | 91,967 |
 | `WalPositionBeyondEnd` | 5 | 0 | 16 | 20 | 19 | 350,122 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 9 | 1 | 23 | 34 | 31 | 6,925,482 |
@@ -116,6 +118,7 @@ find 4,680,662 (`Free`), 2,386,428 (`FreeKeyMove`), 3,562,343 (`FreeSplitHint`),
 (`OnTheWay`) and 1,695,141 (`RouterStamp`) distinct states.
 `WalCarriedPrepares`'s `Two` variant finds 1,756,108. `WalBatchDeletes`'s variants find 367,155 (`EarlyEnd`), 25,806
 (`EarlyEndMovedRow`), 120,884 (`FourCalls`), 1,193,507 (`FourCallsSnapshot`), 424,462 (`LaggingSnapshot`) and 394,161 (`MovedRow`).
+`WalChangeStamp`'s variants find 2,500,830 (`ThreeBatches`) and 959,330 (`TwoDirectCalls`).
 `WalBulkSwitch` searches to depth 31, and its `Skip` variant finds 650,328 distinct
 states to depth 32.
 `WalLiveAdvanceComposite`'s actions are non-behavioural interface steps, which the five
@@ -242,6 +245,9 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | `WalBatchDeletes.tla` / `.cfg` / `.manifest.json` | The module of atomic batches that delete, its TLC model with six variant configurations, and its manifest. |
 | [`batch-deletes-mutations/`](batch-deletes-mutations/) | One or more deliberate defects per property and per action of `WalBatchDeletes`. |
 | [`BatchDeletesRefinement.md`](BatchDeletesRefinement.md) | `WalBatchDeletes` mapped to production. |
+| `WalChangeStamp.tla` / `.cfg` / `.manifest.json` | The module of the stamp of a batch's change, its TLC model with two variant configurations, and its manifest. |
+| [`change-stamp-mutations/`](change-stamp-mutations/) | One or more deliberate defects per property and per action of `WalChangeStamp`. |
+| [`ChangeStampRefinement.md`](ChangeStampRefinement.md) | `WalChangeStamp` mapped to production. |
 | `WalPositionBeyondEnd.tla` / `.cfg` / `.manifest.json` | The module of positions beyond the end of the log, its TLC model and its manifest. |
 | [`position-beyond-end-mutations/`](position-beyond-end-mutations/) | One or more deliberate defects per property and per action of `WalPositionBeyondEnd`. |
 | [`PositionBeyondEndRefinement.md`](PositionBeyondEndRefinement.md) | `WalPositionBeyondEnd` mapped to production. |
@@ -1010,6 +1016,36 @@ open delete: one order is wrong there, see the refinement note.
 
 ```powershell
 java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalBatchDeletes.cfg WalBatchDeletes.tla
+```
+
+## WalChangeStamp
+
+The order of atomic batches on a key is that of their prepares. A change is added to the row when its batch ends, and the
+row has one stamp for all that is in it. A leaf that is given the row has only that to go by. `WalChangeStamp` checks the one rule that gives
+the stamp everywhere (#7131): just above the change's own prepare, the row, and the newest delete known under it.
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `NothingIsLost` | Invariant | The newest confirmed value, and every change that comes after it, is there, on the open leaf and after an opening at any moment. |
+| `NothingOldComesBack` | Invariant | What was prepared before a confirmed value or delete is gone. |
+| `RowIsAboveItsDelete` | Invariant | A row with a change is newer than the delete it stands on. |
+
+### Defects on this path
+
+| Issue | Defect | Mutations |
+|-------|--------|-----------|
+| #7131 | A leaf that a division had made stamped a batch's change by its clock, above a value that was prepared later. The next opening or division took the row for newer than the value, and it was lost. **Fixed**: one rule for all leaves. | `ChangeStampNewLeafGoesByItsClock` |
+| #7131 | Found by a search over the rules of this module: with a clock that is ahead of the time, the end of a change reached the stamp of the next prepare. **Fixed** before release: a prepare leaves room below it. | `ChangeStampPrepareTakesTheNextStep`, `ChangeStampRoomLiesAboveThePrepare` |
+
+### What it covers, and what it does not
+
+It covers one key, up to three batches and one call without a batch, or two and two, with one move to a new leaf, one snapshot and one opening. It has one
+condition, `StampTellsAll`: when the key moves or a snapshot is stored, nothing in the row came after a value or delete that is still
+open. Without it a confirmed value can be lost, see the refinement note.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalChangeStamp.cfg WalChangeStamp.tla
 ```
 
 ## WalPositionBeyondEnd

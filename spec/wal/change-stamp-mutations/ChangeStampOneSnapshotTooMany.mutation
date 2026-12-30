@@ -1,0 +1,12 @@
+# Pairs with TypeOK.
+MODULE: ChangeStampOneSnapshotTooMany
+TARGET: TypeOK
+CLASS: Invariant
+PERTURBS: Save
+SUMMARY: more snapshots are stored than the model allows
+
+--- FIND
+    /\ saves < MaxSaves
+--- REPLACE
+    /\ saves <= MaxSaves
+--- END

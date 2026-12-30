@@ -1,0 +1,11 @@
+# Pairs with RowIsAboveItsDelete.
+MODULE: ChangeStampGoesByTheRowAlone
+TARGET: RowIsAboveItsDelete
+CLASS: Invariant
+SUMMARY: a change is stamped by the row alone and not by its prepare
+
+--- FIND
+Stamp(r, b) == Max(At(b), Max(r.ts, r.under)) + 1
+--- REPLACE
+Stamp(r, b) == Max(r.ts, r.under) + 1
+--- END

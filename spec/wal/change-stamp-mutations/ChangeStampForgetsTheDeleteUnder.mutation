@@ -1,0 +1,11 @@
+# Pairs with RowIsAboveItsDelete.
+MODULE: ChangeStampForgetsTheDeleteUnder
+TARGET: RowIsAboveItsDelete
+CLASS: Invariant
+SUMMARY: the stamp leaves out a delete whose row has been cleaned up
+
+--- FIND
+Stamp(r, b) == Max(At(b), Max(r.ts, r.under)) + 1
+--- REPLACE
+Stamp(r, b) == Max(At(b), r.ts) + 1
+--- END

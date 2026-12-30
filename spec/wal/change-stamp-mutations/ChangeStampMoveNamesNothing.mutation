@@ -1,0 +1,18 @@
+# Pairs with NothingIsLost.
+MODULE: ChangeStampMoveNamesNothing
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: Move
+SUMMARY: the new leaf is not told which batches are open
+
+--- FIND
+    /\ leaf' = Given(leaf)
+    /\ stored' = Given(leaf)
+    /\ log' = <<>>
+    /\ moves'
+--- REPLACE
+    /\ leaf' = [Given(leaf) EXCEPT !.held = {}]
+    /\ stored' = [Given(leaf) EXCEPT !.held = {}]
+    /\ log' = <<>>
+    /\ moves'
+--- END

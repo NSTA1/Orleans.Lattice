@@ -1,0 +1,13 @@
+# Pairs with NothingIsLost.
+MODULE: ChangeStampSavesALaterPart
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: Save
+SUMMARY: a snapshot is stored with a change in its row that came after an open value or delete
+
+--- FIND
+    /\ saves < MaxSaves
+    /\ StampTellsAll
+--- REPLACE
+    /\ saves < MaxSaves
+--- END

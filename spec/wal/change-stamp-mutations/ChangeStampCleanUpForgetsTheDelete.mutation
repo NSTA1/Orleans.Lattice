@@ -1,0 +1,12 @@
+# Pairs with NothingOldComesBack.
+MODULE: ChangeStampCleanUpForgetsTheDelete
+TARGET: NothingOldComesBack
+CLASS: Invariant
+PERTURBS: CleanUp
+SUMMARY: the leaf does not keep the stamp of a delete whose row it cleans up, and an older value comes back
+
+--- FIND
+!.row = [NoRow EXCEPT !.under = leaf.row.under]]
+--- REPLACE
+!.row = NoRow]
+--- END

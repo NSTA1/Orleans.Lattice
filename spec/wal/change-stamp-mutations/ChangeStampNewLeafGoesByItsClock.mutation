@@ -1,0 +1,12 @@
+# Pairs with NothingIsLost.
+MODULE: ChangeStampNewLeafGoesByItsClock
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: End
+SUMMARY: a leaf that the key has moved to stamps a change by its clock, above later prepares
+
+--- FIND
+Ended(leaf, b, Stamp(leaf.row, b))
+--- REPLACE
+Ended(leaf, b, IF moves > 0 THEN Max(clock + 1, Stamp(leaf.row, b)) ELSE Stamp(leaf.row, b))
+--- END

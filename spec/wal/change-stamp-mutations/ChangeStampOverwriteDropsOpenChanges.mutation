@@ -1,0 +1,12 @@
+# Pairs with NothingIsLost.
+MODULE: ChangeStampOverwriteDropsOpenChanges
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: Overwrite
+SUMMARY: a direct write or delete drops the changes that are open, although they end after it
+
+--- FIND
+    /\ leaf' = [leaf EXCEPT !.row = [NoRow EXCEPT !.ts = clock + 1,
+--- REPLACE
+    /\ leaf' = [leaf EXCEPT !.held = {h \in @ : Kind(h) # "change"}, !.row = [NoRow EXCEPT !.ts = clock + 1,
+--- END
