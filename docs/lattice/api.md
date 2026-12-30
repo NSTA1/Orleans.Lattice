@@ -2847,7 +2847,10 @@ await foreach (var hit in multi.WithAnyTags("red").WithCancellation(cancellation
   rows become visible together and every other cluster converges each row
   by replaying the author's enable dot (enable-wins under `OrFlag`,
   remove-wins under `RwFlag`). The value write on the subject tree stays a
-  plain last-writer-wins set. Flag membership reads scan and decode row
+  plain last-writer-wins set. A client that opens the index itself needs the
+  replication options too, as the silos do: without them it takes the index
+  tree for a plain one, and its atomic writes are refused with
+  `LatticeReplicationModeMismatchException`. Flag membership reads scan and decode row
   values (the LWW path scans keys only), the documented cost of convergent
   membership.
 - **Reserved characters.** Neither a tag nor a tree id may contain the
