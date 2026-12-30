@@ -896,6 +896,24 @@ public partial class ShardRootGrainSplitShadowForwardTests
         Assert.That(sent.SelectMany(rows => rows.Values).All(row => row.IsTombstone && row.Timestamp == stamp), Is.True);
     }
 
+    /// <summary>
+    /// A batch that is open at the delete keeps its change. The survivor can have ended it by the time the tombstone comes, so that names the batch (issue #7131).
+    /// </summary>
+    [Test]
+    public async Task DeleteRangeAsync_tells_a_folds_survivor_which_batches_were_open_on_a_key()
+    {
+        var h = CreateHarness(NewSplit(ShardSplitPhase.Drain));
+        StubMap(h, fold: true);
+        var batch = Guid.NewGuid();
+        StubRangeDelete(h, deleted: 2, new HybridLogicalClock { WallClockTicks = 42 }, ["k1", "k2"], openChanges: new() { ["k1"] = [batch] });
+        Dictionary<string, Guid[]?>? told = null;
+        await h.ShadowTarget.MergeManyAsync(Arg.Do<Dictionary<string, LwwValue<byte[]>>>(_ => told = CopyBatch.TakeNotes().OpenChanges), true);
+
+        await h.Grain.DeleteRangeBoundedAsync("k", "l", null);
+
+        Assert.That(told, Is.EquivalentTo(new Dictionary<string, Guid[]?> { ["k1"] = [batch] }));
+    }
+
     [Test]
     public async Task A_range_delete_outside_a_migration_reads_no_leaf_a_second_time()
     {
@@ -986,7 +1004,7 @@ public partial class ShardRootGrainSplitShadowForwardTests
 
     /// <summary>The leaf's answer to a range delete, and the rows it holds afterwards.</summary>
     private static void StubRangeDelete(
-        Harness h, int deleted, HybridLogicalClock stamp, string[]? tombstones = null, SealedSlotDeletes? sealedSlots = null)
+        Harness h, int deleted, HybridLogicalClock stamp, string[]? tombstones = null, SealedSlotDeletes? sealedSlots = null, Dictionary<string, Guid[]?>? openChanges = null)
     {
         tombstones ??= ["k"];
         h.Leaf.DeleteRangeAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<LatticePredicateNode?>()).Returns(new RangeDeleteResult
@@ -1008,6 +1026,7 @@ public partial class ShardRootGrainSplitShadowForwardTests
                 {
                     Entries = rows.Where(row => slots.Contains(ShardMap.GetVirtualSlot(row.Key, call.ArgAt<int>(2)))).ToDictionary(),
                     Version = new VersionVector(),
+                    OpenChanges = openChanges,
                 },
             };
         });
