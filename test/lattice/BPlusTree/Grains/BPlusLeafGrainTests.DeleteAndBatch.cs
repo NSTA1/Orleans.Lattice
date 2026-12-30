@@ -33,10 +33,16 @@ public partial class BPlusLeafGrainTests
             init => Leaf = new() { WritesLog = true, MergeMode = Leaf.MergeMode, ClusterId = value };
         }
 
-        /// <summary>The tree is replicated and holds plain values, as one must that a batch may put a counter's changes into. The value is the cluster's id.</summary>
+        /// <summary>The tree is replicated and holds plain values. The value is the cluster's id.</summary>
         internal string ReplicatedIn
         {
             init => Leaf = new() { WritesLog = true, MergeMode = LatticeMergeMode.LwwRegister, ClusterId = value };
+        }
+
+        /// <summary>The tree declares nothing in a cluster that has an id. A batch may put a counter's changes into it, and what another cluster wrote can be told apart.</summary>
+        internal string UndeclaredIn
+        {
+            init => Leaf = new() { WritesLog = true, ClusterId = value };
         }
 
         /// <summary>How many unfinished records the leaf may keep in its row. Set after <see cref="Undeclared"/>.</summary>
@@ -49,6 +55,12 @@ public partial class BPlusLeafGrainTests
         internal LiveAdvanceRig FollowedBy
         {
             init => Leaf = new(value) { WritesLog = true, MergeMode = Leaf.MergeMode };
+        }
+
+        /// <summary>The tree declares nothing at first, and can be enabled for replication while the leaf runs.</summary>
+        internal bool CanBeEnabled
+        {
+            init => Leaf = value ? new() { WritesLog = true, LearnsMergeMode = true } : Leaf;
         }
 
         /// <summary>The leaf's row is written rarely.</summary>

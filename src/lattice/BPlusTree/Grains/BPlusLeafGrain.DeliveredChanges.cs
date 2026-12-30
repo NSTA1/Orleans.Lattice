@@ -68,7 +68,7 @@ internal sealed partial class BPlusLeafGrain
     {
         if (IsCrdtTree)
             return ResolveMergeMode();
-        return changes.TryGet(key, out var change) && change.Kind != LatticeMergeMode.LwwRegister
+        return !HoldsWholeValuesOnly && changes.TryGet(key, out var change) && change.Kind != LatticeMergeMode.LwwRegister
             && ResolveCrdtShapeRegistry().TryGet(LogicalTreeId(state.State.TreeId ?? string.Empty), change.Kind) is not null
                 ? change.Kind : LatticeMergeMode.LwwRegister;
     }

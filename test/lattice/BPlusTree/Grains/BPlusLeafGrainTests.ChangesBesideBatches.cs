@@ -890,7 +890,7 @@ public partial class BPlusLeafGrainTests
         [Values] bool hasLanded, [Values] bool inOneCall, [Values] bool hadAmount, [Values("nothing", "a write", "is prepared again", "is prepared again beside the first")] string after,
         [Values] bool isReplicated, [Values("open", "opens from the log", "opens from a snapshot", "is rebuilt")] string how)
     {
-        var it = isReplicated ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { ReplicatedIn = "east" }
+        var it = isReplicated ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { UndeclaredIn = "east" }
             : new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
         await it.OpenAsync();
         if (hadAmount)

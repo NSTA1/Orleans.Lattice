@@ -99,6 +99,9 @@ public partial class BPlusLeafGrainTests
         internal DeferredWorkWriter? Writer { get; private set; }
         internal LatticeMergeMode? MergeMode { get; set; }
 
+        /// <summary>The running leaf sees a new <see cref="MergeMode"/> too, and not only one that opens.</summary>
+        internal bool LearnsMergeMode { get; init; }
+
         /// <summary>
         /// The id of the leaf's cluster, which the log writes into its own records. A tree declares its kind of value only for
         /// replication, and a cluster that replicates has an id. Without a declared kind it is empty, as in a single cluster.
@@ -314,7 +317,9 @@ public partial class BPlusLeafGrainTests
                     : new FencedDeferredWorkWriter(Wal, ReportsOffsets, MergeMode ?? LatticeMergeMode.LwwRegister, Cuts) { ClusterId = ClusterId });
             if (Shapes is not null)
                 services.AddSingleton(Shapes);
-            if (MergeMode is { } mode)
+            if (LearnsMergeMode)
+                services.AddSingleton<ILatticeMergeModeResolver>(new ChangingMergeModeResolver(() => MergeMode));
+            else if (MergeMode is { } mode)
                 services.AddSingleton<ILatticeMergeModeResolver>(new FixedMergeModeResolver(mode));
             if (Timers is { } timers)
             {
