@@ -5677,9 +5677,9 @@ internal sealed partial class BPlusLeafGrain(
         var joinCrdt = isCrossShardMigration || LatticeCrdtJoinMergeContext.Current;
         // What a peer's range delete, or one that a view follows, brings here: logged as one record
         // that lists the keys, like the range delete it comes from (issue #7055).
-        // Row by row all the same if batches are open or have just ended: then a key can keep a change.
+        // Row by row all the same if batches are open or have just ended, or a row here is newer: then a key can keep a change.
         var isRangeDelete = !isCrossShardMigration && transactionId == Guid.Empty && AreOneRangeDelete(entries)
-            && !(joinCrdt && MayMeetChanges(notes));
+            && !(joinCrdt && (MayMeetChanges(notes) || entries.Any(entry => IsOutlivedByCrdtRow(entry.Key, entry.Value.Timestamp))));
         if (writer is not null && entries.Count > 0)
         {
             // Threshold-gated pooling, mirroring CommitSetManyAsync; see

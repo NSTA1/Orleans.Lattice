@@ -14,9 +14,11 @@ public partial class BPlusLeafGrainTests
     /// p passes the batch's prepare on, E ends it here (by its value alone if there was no p), C is the copy of the key, read after the write or delete.
     /// o is an older copy of the counter, r the same copy once more, w a later write on the old shard with its copy. b passes on another batch that is open at the write
     /// and ends here. x is a change made on this leaf, which has the key by then: it stays whatever copy still comes.
+    /// Of two more nothing can be said by the copy, so the change counts: n is prepared on this leaf itself, and the copy is from a clock ahead; l was prepared
+    /// on the old shard after the copy was read, and has overtaken it.
     /// </summary>
     private static readonly string[] OrdersOfAnEndAndACopy = ["pCE", "pEC", "EC", "opCE", "opEC", "oEC", "pCrE", "pECr", "pCEr", "ECr", "pCEE", "pECE", "pCwE", "pEwC", "pbEC", "pbCE", "bEC",
-        "pCxEr", "pCExr", "ECxr", "pCxE", "pbxCE", "pbxCrE", "pxCE", "pbCrE", "bpxCE"];
+        "pCxEr", "pCExr", "ECxr", "pCxE", "pbxCE", "pbxCrE", "pxCE", "pbCrE", "bpxCE", "nCE", "nCrE", "lCE", "lCrE", "lEC", "opxoEC", "opxoECr", "opxoCE"];
 
     [Test]
     public Task A_copy_says_whether_a_batchs_change_was_there_before_what_it_brings(
@@ -29,7 +31,7 @@ public partial class BPlusLeafGrainTests
         var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -10);
         var (batch, other) = (Guid.NewGuid(), Guid.NewGuid());
         var isPassedOn = false;
-        var (written, isWrittenAgain) = (Later(at, 3), false);
+        var (written, isWrittenAgain) = (Later(at, order.Contains('n') ? 60 : 3), false);
         foreach (var step in order)
         {
             switch (step)
@@ -37,6 +39,16 @@ public partial class BPlusLeafGrainTests
                 case 'p':
                     isPassedOn = true;
                     await PassOnAsync(batch, 2, Later(at, 1));
+                    break;
+                case 'l':
+                    isPassedOn = true;
+                    await PassOnAsync(batch, 2, Later(at, 4));
+                    break;
+                case 'n':
+                    isPassedOn = true;
+                    using (LatticeDeltaContext.With(GCounterDeltaBytes("r2", 2)))
+                    using (LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter))
+                        await PrepareAsync(it.Leaf.Grain, batch, GCounterState(("r2", 2)), it.Key);
                     break;
                 case 'b':
                     await PassOnAsync(other, 32, Later(at, 2));
@@ -59,16 +71,22 @@ public partial class BPlusLeafGrainTests
                     await CopyAsync(await PlainAsync(LatticeMergeMode.GCounter, 16), Later(at, 5), Later(at, 5), kind: null, Names());
                     break;
                 default:
+                    var logged = it.Leaf.Wal[1].NewestOffset;
                     if (isDelete)
                         await CopyAsync(null, written, deletedUpTo: null, kind: null, Names());
                     else
                         await CopyAsync(await PlainAsync(LatticeMergeMode.GCounter, 8), written, written, kind: null, Names());
+                    if (order == "pECr" && step == 'r' && wasThen != "decided")
+                        Assert.That(it.Leaf.Wal[1].NewestOffset, Is.EqualTo(logged + (isResize && isDelete ? 1 : 0)), "the same copy once more adds nothing, only the other key is logged");
                     break;
             }
         }
 
+        // Such a row holds the old amount and the change made here in one, and nothing takes them apart. What is old in it stays.
+        var isUnderAChangeMadeHere = order.StartsWith("opxoE", StringComparison.Ordinal);
         // What is not said is taken for open: an old amount too many, not a confirmed one lost. But a delete or value that is newer has replaced the change then.
-        var sum = (isWrittenAgain ? 16 : isDelete ? 0 : 8) + (wasThen == "decided" ? 0 : 2) + (order.Contains('b') ? 32 : 0) + (order.Contains('x') ? 64 : 0);
+        var sum = (isWrittenAgain ? 16 : isDelete ? 0 : 8) + (wasThen == "decided" && !isUnderAChangeMadeHere && !order.Contains('n') && !order.Contains('l') ? 0 : 2) + (order.Contains('b') ? 32 : 0) + (order.Contains('x') ? 64 : 0)
+            + (order.StartsWith("opxo", StringComparison.Ordinal) ? 1 : 0);
         int? expected = sum == 0 ? null : sum;
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
         await ReadAgainAsync(it);
@@ -195,6 +213,40 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
         await it.PadAsync();
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected), how);
+    });
+
+    /// <summary>
+    /// A change that ends on the leaf a division has made stays near its prepare. A range delete that took its stamp in between, and comes
+    /// after the end, removes it, as it did when the change had the leaf's clock: then it told its caller to delete the key.
+    /// </summary>
+    [Test]
+    public Task A_change_that_ends_on_a_new_leaf_goes_with_a_range_delete_that_is_on_its_way([Values] bool declared) => OneTurnAtATimeAsync(async () =>
+    {
+        var shard = new StoryShard(maxLeafKeys: 6, declared ? LatticeMergeMode.GCounter : null) { RowInterval = static () => TimeSpan.FromHours(1) };
+        await shard.OpenRootAsync();
+        await shard.Root.ApplyCrdtDeltaAsync("m5", LatticeMergeMode.GCounter, GCounterDeltaBytes("r1", 1));
+        var batch = new StoryBatch(2);
+        batch.Changes["m5"] = (GCounterDeltaBytes("r2", 2), LatticeMergeMode.GCounter);
+        batch.Values["m5"] = GCounterState(("r1", 1), ("r2", 2));
+        Assert.That(await shard.PrepareAsync(batch), Is.True);
+        var first = (await shard.Root.GetLeafIdForKeyAsync("m5"))!.Value;
+        for (var i = 0; (await shard.Root.GetLeafIdForKeyAsync("m5"))!.Value == first && i < 20; i++)
+            await shard.Root.ApplyCrdtDeltaAsync($"a{i:D2}", LatticeMergeMode.GCounter, GCounterDeltaBytes("r1", 1));
+        var leaf = shard.LeafOf((await shard.Root.GetLeafIdForKeyAsync("m5"))!.Value).Grain;
+        Assert.That(leaf.GetGrainId(), Is.Not.EqualTo(first), "precondition: the key is on a new leaf");
+        var delete = HybridLogicalClock.Tick(await leaf.GetClockAsync());
+        await shard.DecideAsync(batch, true);
+        await shard.EndAsync(batch, logs: true);
+        Assert.That(Held(await shard.Root.GetAsync("m5"), "known counter"), Is.EqualTo("3"), "precondition: the batch has ended");
+
+        RangeDeleteResult result;
+        using (LatticeHlcOverrideContext.With(delete))
+        using (LatticeFreshStampContext.Begin())
+            result = await leaf.DeleteRangeAsync("m0", "n");
+        TestContext.Out.WriteLine($"told to delete by itself: {string.Join(",", result.NewerCrdtKeys ?? [])}");
+        foreach (var key in result.NewerCrdtKeys ?? [])
+            await shard.Root.DeleteAsync(key);
+        Assert.That(await shard.Root.GetAsync("m5"), Is.Null);
     });
 
     private static async Task ReadAgainAsync(DeletedBatchLeaf it)
