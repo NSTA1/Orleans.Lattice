@@ -4799,7 +4799,7 @@ internal sealed partial class BPlusLeafGrain
         _rowsOfOtherShards = blob.RowsOfOtherShards is { } others ? [.. others] : null;
         for (var p = 0; p < (blob.CarriedPreparesUpTo?.Length ?? 0); p++)
             RaiseCarriedPreparesUpTo(p, blob.CarriedPreparesUpTo![p]);
-        AdoptBatchesOpenElsewhere(blob.BatchesOpenElsewhere ?? [], blob.StampsOfBatchesOpenElsewhere);
+        AdoptBatchesOpenElsewhere(blob.BatchesOpenElsewhere, blob.StampsOfBatchesOpenElsewhere, isSnapshot: true);
         AdoptSettledAtBirth(blob.SettledAtBirth, Named(blob.BatchesOpenElsewhere));
         AdoptSettledChanges(blob.SettledChangesOfDeletedKeys, blob.SettledChangesInRows);
         AdoptWitnesses(blob.UnstoredWitnesses);

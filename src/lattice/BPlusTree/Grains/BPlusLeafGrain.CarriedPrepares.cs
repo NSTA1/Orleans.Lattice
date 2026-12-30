@@ -203,7 +203,10 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>This cluster's open batches that delete a key or write it as a plain value, and whose prepare only the leaf the key came from has, with its stamp.</summary>
     private Dictionary<(Guid Batch, string Key), HybridLogicalClock>? _replacementsOpenElsewhere;
 
-    private void AdoptBatchesOpenElsewhere(Dictionary<string, Guid[]>? batches, BatchOpenElsewhere[]? stamps)
+    /// <param name="batches">The batches that are open on the leaf the keys came from. At a birth <paramref name="stamps"/> can name more.</param>
+    /// <param name="stamps">What is known of them, and in a snapshot what the batches leave whose prepare is in this leaf's own log.</param>
+    /// <param name="isSnapshot">Whether a snapshot says it.</param>
+    private void AdoptBatchesOpenElsewhere(Dictionary<string, Guid[]>? batches, BatchOpenElsewhere[]? stamps, bool isSnapshot = false)
     {
         foreach (var (key, open) in batches ?? [])
         {
@@ -216,9 +219,8 @@ internal sealed partial class BPlusLeafGrain
             var (key, batch, onRow) = (told.Key, told.Batch, told.OnRow);
             if (told.HasEnded)
                 continue;
-            if (batches is not null && batches.GetValueOrDefault(key)?.Contains(batch) != true)
+            if (isSnapshot && batches?.GetValueOrDefault(key)?.Contains(batch) != true)
             {
-                // Its prepare is in this leaf's log.
                 AdoptWhatStays(told, new(onRow.GetValueOrDefault(), ToldOnly, 0, null));
                 continue;
             }

@@ -97,6 +97,15 @@ public partial class BPlusLeafGrainTests
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values("abxfdBXFo", "abvfdBVFo", "bxfdBXoFo", "abxfdBXSoFo", "abxfdBDXFo", "abxfdBXDFo")] string story) => OneTurnAtATimeAsync(async () =>
         Assert.That(await TellOrderAsync(story, mode, isDeclared: false, 0, 0, isAhead: false), Is.Null));
 
+    /// <summary>
+    /// A leaf that a division has made has opened, and knows of a batch that is open on the leaf before. Then others prepare on it, and it divides too. The next leaf
+    /// is told of those as well.
+    /// </summary>
+    [Test]
+    public Task The_leaf_of_a_second_division_is_told_what_was_prepared_after_the_first(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values("abDoxEfFXo", "abDoxEfFBXo", "abDovfEBFVo", "avDwSobEBVWo", "vDobEwVWBo", "bDfxSoEXBFo")] string story) => OneTurnAtATimeAsync(async () =>
+        Assert.That(await TellOrderAsync(story, mode, isDeclared: false, 0, 1, isAhead: false), Is.Null));
+
     /// <summary>A read does not wait for an open batch's delete whose key a later batch has deleted already, also after the leaf has opened from a snapshot.</summary>
     [Test]
     public Task A_deleted_key_can_be_read_after_an_older_batchs_delete_has_ended(
