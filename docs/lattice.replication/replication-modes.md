@@ -175,9 +175,9 @@ replication.
 **A delete is allowed in every tree,** but do not delete a counter, set or map in a batch with
 `.Delete(key)` while either cluster may still change it. The clusters can end up different for
 good: one has deleted the key, and the other still shows what it held. This happens if the
-batch is committed before the last change of the key has arrived in the other cluster, or if
-both clusters change the key at the same time. If you have done it, wait until all changes
-have arrived everywhere, and delete the key once more if one of the clusters still shows it.
+other cluster changes the key before the delete has reached it. A change made before the delete
+goes in both clusters, also if it arrives after it. If the clusters differ, wait until all changes
+have arrived everywhere, and delete the key once more.
 
 The clusters can also differ if the key is changed in the moment between the batch's commit
 and the message of it to the leaf. The moment lasts milliseconds. If the silo stops just then,

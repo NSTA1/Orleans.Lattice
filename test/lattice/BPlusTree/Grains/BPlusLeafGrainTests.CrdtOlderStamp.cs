@@ -87,6 +87,125 @@ public partial class BPlusLeafGrainTests
             Is.EqualTo((5L, 5L)));
     }
 
+    // d the key is deleted at 20, p a plain value is written at 20, c another change is made at 30.
+    [TestCase("d", 15, 0)]
+    [TestCase("d", 20, 0, Description = "the delete wins a draw, as it does over a row")]
+    [TestCase("d", 25, 5)]
+    [TestCase("dc", 15, 3)]
+    [TestCase("dc", 25, 8)]
+    [TestCase("p", 15, 100)]
+    [TestCase("pc", 15, 103)]
+    [TestCase("pc", 25, 108)]
+    [TestCase("c", 15, 8, Description = "nothing has replaced the row")]
+    public async Task CrdtApply_does_not_add_another_clusters_change_from_before_the_delete_or_value_it_meets(string before, long madeAt, long expected)
+    {
+        Assert.That((await RunAsync(batched: false), await RunAsync(batched: true)), Is.EqualTo(((expected, expected), (expected, expected))));
+
+        async Task<(long, long)> RunAsync(bool batched)
+        {
+            var writer = new FakeCommitLogWriter();
+            var grain = CreateCrdtGrain(commitLog: writer);
+            await ApplyAtAsync(grain, OlderStampAt(10), "b", 0, batched: false);
+            foreach (var step in before)
+            {
+                using (LatticeHlcOverrideContext.With(OlderStampAt(20)))
+                {
+                    if (step == 'd')
+                        await grain.DeleteAsync("k");
+                    else if (step == 'p')
+                        await grain.SetAsync("k", JsonLatticeSerializer<GCounter>.Default.Serialize(new GCounter { Increments = { ["plain"] = 100 } }));
+                }
+
+                if (step == 'c')
+                    await ApplyAtAsync(grain, OlderStampAt(30), "b", 3, batched: false);
+            }
+
+            using (LatticeOriginContext.With("elsewhere"))
+                await ApplyAtAsync(grain, OlderStampAt(madeAt), "a", 5, batched);
+
+            var reopened = CreateCrdtGrain();
+            foreach (var record in writer.Appended)
+                ((ILeafProjection)reopened).Apply(WalRecordConverter.FromWalRecord(record));
+            return (OlderStampValue(await grain.GetAsync("k")), OlderStampValue(await reopened.GetAsync("k")));
+        }
+    }
+
+    [TestCase("here", 5, Description = "it was made just now, only its stamp is older")]
+    [TestCase("elsewhere", 0)]
+    public async Task CrdtApply_drops_an_older_change_only_if_it_names_another_cluster(string origin, long expected)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { ClusterId = "here" };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 3);
+        var madeAt = (await it.Leaf.Grain.GetRawEntryAsync(it.Key))!.Value.Timestamp;
+        await it.DeleteAsync();
+
+        using (LatticeOriginContext.With(origin))
+        using (LatticeHlcOverrideContext.With(madeAt))
+            await it.Leaf.Grain.ApplyCrdtDeltaAsync(it.Key, LatticeMergeMode.GCounter, OlderStampDelta("a", 5));
+
+        Assert.That(OlderStampValue(await it.Leaf.Grain.GetAsync(it.Key)), Is.EqualTo(expected));
+    }
+
+    /// <summary>
+    /// The other cluster goes by the stamps, so a change that was made on its delete must have the newer one, also where the clock is behind.
+    /// </summary>
+    [Test]
+    public async Task CrdtApply_on_a_delete_from_a_cluster_whose_clock_is_ahead_gets_a_newer_stamp_than_the_delete(
+        [Values("reads on", "opens from the log", "opens from a snapshot", "moves to another leaf")] string how, [Values] bool hadRow, [Values] bool batched)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { ClusterId = "here", WritesInBatches = batched };
+        await it.OpenAsync();
+        if (hadRow)
+            await it.WriteAsync(it.Key, 3);
+        var deletedAt = new HybridLogicalClock { WallClockTicks = DateTimeOffset.UtcNow.AddMinutes(1).Ticks };
+        var deletes = Guid.NewGuid();
+        using (LatticeOriginContext.With("elsewhere"))
+        using (LatticeHlcOverrideContext.With(deletedAt))
+            await StageDeleteAsync(it, deletes);
+        await it.CommitAsync(deletes);
+        if (how == "moves to another leaf")
+        {
+            var row = LwwValue<byte[]>.Tombstone((await it.Leaf.Grain.GetRawEntryAsync(it.Key))!.Value.Timestamp) with { OriginClusterId = "elsewhere" };
+            it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { ClusterId = "here", WritesInBatches = batched };
+            await it.OpenAsync();
+            await it.Leaf.Grain.MergeManyAsync(new Dictionary<string, LwwValue<byte[]>> { [it.Key] = row }, isCrossShardMigration: true);
+        }
+        else
+        {
+            await ReadAfterAsync(it, how, it.Key);
+        }
+
+        await it.WriteAsync(it.Key, 5);
+
+        var change = it.Leaf.Wal.SelectMany(static log => log.Records).Last(record => record.Key == it.Key && record.Delta is not null);
+        Assert.That(change.Timestamp, Is.GreaterThan(deletedAt));
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(5));
+    }
+
+    [TestCase(false, 0, Description = "what the delete meets when it ends is all older")]
+    [TestCase(true, 8, Description = "made after the delete, it keeps the row, as before (issue #7192)")]
+    public async Task CrdtApply_leaves_another_clusters_change_to_the_batchs_delete_that_is_still_open(bool madeAfterThePrepare, long expected)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0);
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 3);
+        var madeAt = (await it.Leaf.Grain.GetRawEntryAsync(it.Key))!.Value.Timestamp;
+        var deletes = Guid.NewGuid();
+        await StageDeleteAsync(it, deletes);
+        if (madeAfterThePrepare)
+            madeAt = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+
+        using (LatticeOriginContext.With("elsewhere"))
+        using (LatticeHlcOverrideContext.With(madeAt))
+            await it.Leaf.Grain.ApplyCrdtDeltaAsync(it.Key, LatticeMergeMode.GCounter, OlderStampDelta("a", 5));
+        await it.CommitAsync(deletes);
+        var live = OlderStampValue(await it.Leaf.Grain.GetAsync(it.Key));
+        await RebuildAsync(it);
+
+        Assert.That((live, OlderStampValue(await it.Leaf.Grain.GetAsync(it.Key))), Is.EqualTo((expected, expected)));
+    }
+
     [Test]
     public async Task CrdtApply_below_its_row_keeps_the_longer_lifetime()
     {
