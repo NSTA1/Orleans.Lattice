@@ -48,6 +48,9 @@ internal readonly record struct LeafBaselinePendingEntry(
     /// <summary>The offset of that record.</summary>
     [Id(8)] public long CarriedOffset { get; init; }
 
+    /// <summary>What the prepare of a whole value says of the order it counts by (<see cref="WalRecord.ValueOrder"/>).</summary>
+    [Id(9)] public BatchValueOrder? ValueOrder { get; init; }
+
     /// <summary>The three together. A method, so that no serializer takes it for a member.</summary>
     internal CarriedPrepareRecord? Carried() =>
         CarriedShard is { } shard ? new(shard, CarriedPartition, CarriedOffset) : null;

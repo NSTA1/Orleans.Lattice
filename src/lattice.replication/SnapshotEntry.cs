@@ -238,6 +238,12 @@ public readonly record struct SnapshotEntry
     [Id(16)] internal ImmutableDictionary<string, long>? CrossTreeDecisionSequences { get; init; }
 
     /// <summary>
+    /// What the prepare of a whole value says of the order by which it replaces changes. Mirrors <c>WalRecord.ValueOrder</c>;
+    /// <see langword="null"/> if it says nothing, and from an older sender.
+    /// </summary>
+    [Id(17)] internal BatchValueOrder? ValueOrder { get; init; }
+
+    /// <summary>
     /// Compares two entries by value, with <see cref="Value"/> and
     /// <see cref="Delta"/> compared by content. The compiler-generated
     /// record-struct equality compares each <see cref="byte"/> array with

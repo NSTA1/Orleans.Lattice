@@ -208,6 +208,8 @@ internal sealed partial class BPlusLeafGrain
             if (preparedAt is { } stamp && _openElsewhere?.TryGetValue(key, out var open) == true && open.Contains(batch))
                 RecordShadowMarkerStamp(key, batch, stamp);
         }
+
+        NoteValueOrdersTold(stamps);
     }
 
     /// <summary>For an opening without a snapshot.</summary>
@@ -245,6 +247,7 @@ internal sealed partial class BPlusLeafGrain
                 _preparesOpenElsewhere!.Remove(open);
         }
 
+        ForgetValueOrders(batch);
         KeepOpenAtBirth(open => open.Batch != batch || HasValueToLog(batch, open.Key));
     }
 
@@ -292,6 +295,7 @@ internal sealed partial class BPlusLeafGrain
         if (_openElsewhere?.TryGetValue(key, out var batches) == true && batches.Remove(batch) && batches.Count == 0)
             _openElsewhere.Remove(key);
         _preparesOpenElsewhere?.Remove((batch, key));
+        ForgetValueOrderTold(batch, key);
     }
 
     private void ForgetCarriedPreparesOf(Guid batch)

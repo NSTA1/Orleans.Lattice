@@ -1747,7 +1747,8 @@ internal sealed partial class BPlusLeafGrain
             batch: (mutation.AtomicBatchSize, mutation.AtomicBatchIndex),
             stampOriginal: mutation.PrepareStampOriginal,
             replayedFromShard: mutation.ShardIndex,
-            deleteUnder: mutation.BuildsOnDelete);
+            deleteUnder: mutation.BuildsOnDelete,
+            valueOrder: mutation.ValueOrder);
         NoteWhatReplayedValueReplaces(mutation, incoming);
         NoteCarriedPrepareRead(mutation);
         AdvanceProjectionClock(mutation.Timestamp);

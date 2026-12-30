@@ -602,6 +602,16 @@ public readonly record struct WalRecord
     internal LatticeMergeMode? StagedAs { get; init; }
 
     /// <summary>
+    /// On a prepare of a whole value: by which order it replaces the CRDT changes that other batches make to its key
+    /// (issue #7131). A copy of the prepare says what the original says. <see langword="null"/> on every other record, in a
+    /// tree that declares a CRDT kind, and from an older build: the tree then decides
+    /// (<see cref="BatchValueOrders.Of"/>). An older decoder skips it.
+    /// </summary>
+    [Id(38)]
+    [Newtonsoft.Json.JsonProperty]
+    internal BatchValueOrder? ValueOrder { get; init; }
+
+    /// <summary>
     /// Whether this is the row a batch's commit has left above a delete that its prepare did not name (issue #7031). It
     /// tells only an opening of this leaf something new: the change itself was logged with the prepare.
     /// </summary>

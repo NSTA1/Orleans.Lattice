@@ -199,6 +199,7 @@ internal sealed partial class BPlusLeafGrain
             AtomicBatchSize = batch.Size,
             AtomicBatchIndex = batch.Index,
             StampIsOriginal = IsPrepareStampOriginal(transactionId, key),
+            ValueOrder = SaidOrderOf(transactionId, key),
         };
     }
 
@@ -261,6 +262,7 @@ internal sealed partial class BPlusLeafGrain
                 AtomicBatchSize = mutation.AtomicBatchSize,
                 AtomicBatchIndex = mutation.AtomicBatchIndex,
                 PrepareStampOriginal = mutation.StampIsOriginal,
+                ValueOrder = mutation.ValueOrder,
                 IsMigrated = mutation.StampIsOriginal,
             });
         }

@@ -147,4 +147,10 @@ internal readonly record struct PendingMutationSnapshot
     /// <see langword="false"/>: the previous behaviour.
     /// </summary>
     [Id(14)] public bool SupersededByRow { get; init; }
+
+    /// <summary>
+    /// What the prepare of a whole value says of the order it counts by (<see cref="WalRecord.ValueOrder"/>), or
+    /// <see langword="null"/> if it says nothing, and from an older silo.
+    /// </summary>
+    [Id(15)] public BatchValueOrder? ValueOrder { get; init; }
 }

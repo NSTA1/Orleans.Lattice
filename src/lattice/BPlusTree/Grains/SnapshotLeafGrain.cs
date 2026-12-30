@@ -40,6 +40,7 @@ internal sealed class SnapshotLeafGrain(
             Shard = _shardIndex,
             // As the leaf decides it: only a tree that declares its kind is replicated.
             ReplicatesToOthers = !string.IsNullOrEmpty(origin) && mergeModeResolver?.Resolve(MetricTreeId) is not null,
+            DeclaredKind = mergeModeResolver?.Resolve(MetricTreeId),
         };
     }
 

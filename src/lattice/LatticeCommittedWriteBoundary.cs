@@ -53,6 +53,7 @@ internal static class LatticeCommittedWriteBoundary
         LatticeEventConstants.AtomicBatchIndexMapRequestContextKey,
         LatticeEventConstants.AtomicBatchDeltaMapRequestContextKey,
         LatticeEventConstants.AtomicBatchKindMapRequestContextKey,
+        LatticeEventConstants.BatchValueOrdersRequestContextKey,
         LatticeEventConstants.AtomicBatchDeleteSetRequestContextKey,
         LatticeEventConstants.AtomicShardCountRequestContextKey,
         LatticeEventConstants.CrossTreeTerminalRequestContextKey,

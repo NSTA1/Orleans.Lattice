@@ -1471,6 +1471,7 @@ internal sealed partial class BPlusLeafGrain(
             };
 
         var options = await GetOptionsAsync();
+        var valueOrder = isPrepared && LatticeAtomicBatchContext.ChangeOf(key) is null ? OrderToLog(key, OrderToSay()) : null;
 
         // step 1 (wal) - propagate exceptions: pre-Apply failure leaves
         // state untouched and the foreground caller observes the WAL error.
@@ -1489,6 +1490,7 @@ internal sealed partial class BPlusLeafGrain(
             {
                 PrepareStampOriginal = stampOriginal,
                 StagedAs = isPrepared && LatticeAtomicBatchContext.ChangeOf(key) is not null ? StagedAs(key) : null,
+                ValueOrder = valueOrder,
                 BuildsOnDelete = named,
                 DeleteScope = isPrepared ? null : ScopeOfPlainWrite(key, stamp, isNewest: stamp == state.State.Clock),
             };
@@ -1529,7 +1531,8 @@ internal sealed partial class BPlusLeafGrain(
                     mode: preparedMode,
                     batch: LatticeAtomicBatchContext.EntryOf(key) ?? default,
                     stampOriginal: stampOriginal,
-                    deleteUnder: deleteUnder);
+                    deleteUnder: deleteUnder,
+                    valueOrder: valueOrder);
                 if (preparedDelta is null)
                     NoteWhatValueReplaces(LatticeTransactionContext.Current, key, newEntry);
             }
@@ -2024,6 +2027,7 @@ internal sealed partial class BPlusLeafGrain(
             && IsPreparedRouteToThisShard();
         var hasCarriedStamps = isPrepared && LatticeOriginalPrepareStampContext.HasStamps;
 
+        var orderToSay = isPrepared ? OrderToSay() : null;
         for (var i = 0; i < count; i++)
         {
             var key = entries[i].Key;
@@ -2102,6 +2106,7 @@ internal sealed partial class BPlusLeafGrain(
                 IsMigrated = lww.IsMigrated,
                 Principal = principal,
                 StagedAs = isPrepared && atomicBatchDeltaMap?.ContainsKey(key) == true ? StagedAs(key) : null,
+                ValueOrder = isPrepared && !lww.IsTombstone && atomicBatchDeltaMap?.ContainsKey(key) != true ? OrderToLog(key, orderToSay) : null,
                 BuildsOnDelete = !isPrepared ? null
                     : atomicBatchDeltaMap?.ContainsKey(key) == true ? DeleteUnderPrepare(key) ?? HybridLogicalClock.Zero
                     : lww.IsTombstone ? null : NamedByPlainPrepare(key, stampCarried),
@@ -2203,7 +2208,8 @@ internal sealed partial class BPlusLeafGrain(
                     mode: perEntryDelta is not null ? KindOfStagedChange(key) : LatticeMergeMode.LwwRegister,
                     batch: membership,
                     stampOriginal: walEntries[i].PrepareStampOriginal,
-                    deleteUnder: walEntries[i].BuildsOnDelete);
+                    deleteUnder: walEntries[i].BuildsOnDelete,
+                    valueOrder: walEntries[i].ValueOrder);
                 if (perEntryDelta is null)
                     NoteWhatValueReplaces(transactionId, key, values[i]);
             }

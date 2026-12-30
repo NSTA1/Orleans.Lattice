@@ -417,6 +417,11 @@ public readonly record struct LatticeMutation
     [Newtonsoft.Json.JsonProperty]
     internal LatticeMergeMode? StagedAs { get; init; }
 
+    /// <summary>Mirrors <see cref="WalRecord.ValueOrder"/> (issue #7131).</summary>
+    [Id(33)]
+    [Newtonsoft.Json.JsonProperty]
+    internal BatchValueOrder? ValueOrder { get; init; }
+
     /// <summary>The kind of the CRDT change the record carries. What the tree declares goes before what the record says.</summary>
     internal LatticeMergeMode ChangeKind => Mode != LatticeMergeMode.LwwRegister ? Mode : StagedAs ?? LatticeMergeMode.LwwRegister;
 }

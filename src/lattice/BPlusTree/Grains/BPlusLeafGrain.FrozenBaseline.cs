@@ -182,6 +182,7 @@ internal sealed partial class BPlusLeafGrain
                     CarriedShard = carried?.Shard,
                     CarriedPartition = carried?.Partition ?? 0,
                     CarriedOffset = carried?.Offset ?? 0,
+                    ValueOrder = SaidOrderOf(txId, key),
                 });
             }
         }
@@ -223,7 +224,7 @@ internal sealed partial class BPlusLeafGrain
                 "FoldTailOntoFrozenAsync was called on a leaf whose tree id is unset; the shard root "
                 + "must only fold baseline tails for leaves it has already attached.");
 
-        var folder = new SnapshotProjectionFolder(treeId, ResolveCrdtShapeRegistry(), ResolveEnvelopeCodec(), MetricTreeId, LocalOrigin) { Shard = LogsAsShard, MayHaveBeenCleanedUp = MayHaveBeenCleanedUp, ReplicatesToOthers = ReplicatesToOthers };
+        var folder = new SnapshotProjectionFolder(treeId, ResolveCrdtShapeRegistry(), ResolveEnvelopeCodec(), MetricTreeId, LocalOrigin) { Shard = LogsAsShard, MayHaveBeenCleanedUp = MayHaveBeenCleanedUp, ReplicatesToOthers = ReplicatesToOthers, DeclaredKind = DeclaredMergeMode() };
 
         // Seed the frozen committed cache and prepared sagas before the tail
         // fold so a terminal in the tail resolves against the real prepared
@@ -239,7 +240,7 @@ internal sealed partial class BPlusLeafGrain
         folder.SeedRowsBelowOpenDeletes(freeze.RowsBelowOpenDeletes);
         foreach (var p in freeze.Pending)
         {
-            folder.SeedPending(p.TransactionId, p.Key, p.Value, p.Delta, p.Mode, p.StampedHere, p.Carried());
+            folder.SeedPending(p.TransactionId, p.Key, p.Value, p.Delta, p.Mode, p.StampedHere, p.Carried(), p.ValueOrder);
         }
 
         var replayShardMap = await ResolveReplayShardMapAsync(treeId);

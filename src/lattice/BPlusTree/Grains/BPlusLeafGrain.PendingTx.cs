@@ -443,6 +443,7 @@ internal sealed partial class BPlusLeafGrain
     /// <param name="transactionId">The transaction owning the prepared mutation.</param>
     /// <param name="replayedFromShard">The shard that logged the record, when the prepare is read from the log.</param>
     /// <param name="deleteUnder">The delete that the prepare's CRDT change names.</param>
+    /// <param name="valueOrder">What the prepare of a whole value says of the order it counts by.</param>
     private void AddPreparedMutation(
         Guid transactionId,
         string key,
@@ -453,7 +454,8 @@ internal sealed partial class BPlusLeafGrain
         (int Size, int Index) batch = default,
         bool stampOriginal = false,
         int? replayedFromShard = null,
-        HybridLogicalClock? deleteUnder = null)
+        HybridLogicalClock? deleteUnder = null,
+        BatchValueOrder? valueOrder = null)
     {
         if (transactionId == Guid.Empty)
         {
@@ -473,6 +475,7 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
+        var isValue = !incoming.IsTombstone && (delta is null || mode == LatticeMergeMode.LwwRegister);
         var pending = _pendingTx ??= new Dictionary<Guid, Dictionary<string, LwwValue<byte[]>>>();
         if (!pending.TryGetValue(transactionId, out var bucket))
         {
@@ -498,13 +501,17 @@ internal sealed partial class BPlusLeafGrain
             // The mark follows the value the merge kept: a re-delivered prepare
             // that loses the merge leaves the surviving value's classification.
             if (merged.Timestamp.Equals(incoming.Timestamp))
+            {
                 SetPrepareStampOriginal(transactionId, key, stampOriginal);
+                NoteValueOrder(transactionId, key, isValue, valueOrder);
+            }
         }
         else
         {
             bucket[key] = incoming;
             _batchesByKey.Add(key, transactionId);
             SetPrepareStampOriginal(transactionId, key, stampOriginal);
+            NoteValueOrder(transactionId, key, isValue, valueOrder);
         }
 
         // The leaf clock dominates every prepared stamp it holds (issue #4530):

@@ -1534,6 +1534,7 @@ internal sealed class LatticeSnapshotProvider(
                         // Mode=LwwRegister and stay on the unchanged path.
                         Delta = m.Delta,
                         Mode = m.Mode,
+                        ValueOrder = m.ValueOrder,
                     };
                 }
 

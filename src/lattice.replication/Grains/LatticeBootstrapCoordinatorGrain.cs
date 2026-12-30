@@ -3390,6 +3390,7 @@ internal sealed partial class LatticeBootstrapCoordinatorGrain(
             // stays on the unchanged path.
             Delta = entry.Delta,
             StagedAs = isPrepared && entry.Delta is not null && entry.Mode != mergeMode ? entry.Mode : null,
+            ValueOrder = isPrepared ? entry.ValueOrder : null,
         };
     }
 }

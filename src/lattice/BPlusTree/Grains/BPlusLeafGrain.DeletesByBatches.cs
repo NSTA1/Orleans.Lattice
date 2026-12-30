@@ -240,7 +240,7 @@ internal sealed partial class BPlusLeafGrain
         if (_pendingTx?.TryGetValue(batch, out var prepared) == true && prepared.TryGetValue(key, out var value)
             && (string.IsNullOrEmpty(value.OriginClusterId) || value.IsTombstone || DeleteNamedBy(batch, key) is not null) && (value.IsTombstone || IsCrdtChange(batch, key)))
             known = (value.Timestamp, value.IsTombstone);
-        return new(key, batch, preparedAt, known is { Deletes: true } delete ? delete.At : null, known is { Deletes: false } change ? change.At : null);
+        return new(key, batch, preparedAt, known is { Deletes: true } delete ? delete.At : null, known is { Deletes: false } change ? change.At : null) { ValueOrder = SaidOrderOf(batch, key) };
     }
 
     /// <summary>The deletes of <paramref name="key"/> by batches that have not ended here.</summary>

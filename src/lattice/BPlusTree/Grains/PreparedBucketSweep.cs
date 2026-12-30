@@ -151,6 +151,7 @@ internal static class PreparedBucketSweep
                         carryOriginalStamps ? OriginalStamps([snapshot]) : null))
                     using (LatticeTerminalDeleteContext.With(Deletes([snapshot])))
                     using (LatticeTerminalChangeContext.With(Changes([snapshot])))
+                    using (LatticeValueOrderContext.With(snapshot.Key, snapshot.ValueOrder))
                     {
                         await target.AppendTxTerminalAsync(snapshot.TransactionId, committed: true, committedValues);
                     }
@@ -278,6 +279,7 @@ internal static class PreparedBucketSweep
                     committed && carryOriginalStamps ? OriginalStamps(perTxSnapshots[txid]) : null))
                 using (LatticeTerminalDeleteContext.With(committed ? Deletes(perTxSnapshots[txid]) : null))
                 using (LatticeTerminalChangeContext.With(committed ? Changes(perTxSnapshots[txid]) : null))
+                using (LatticeValueOrderContext.With(committed ? ValueOrders(perTxSnapshots[txid]) : null))
                 {
                     await target.AppendTxTerminalAsync(txid, committed, committedValues);
                 }
@@ -331,6 +333,19 @@ internal static class PreparedBucketSweep
         }
 
         return changes;
+    }
+
+    /// <summary>By which order each value among <paramref name="snapshots"/> counts, for the same terminal, if its prepare says it.</summary>
+    private static Dictionary<string, BatchValueOrder>? ValueOrders(IEnumerable<PendingMutationSnapshot> snapshots)
+    {
+        Dictionary<string, BatchValueOrder>? orders = null;
+        foreach (var snapshot in snapshots)
+        {
+            if (snapshot.ValueOrder is { } order)
+                (orders ??= new(StringComparer.Ordinal))[snapshot.Key] = order;
+        }
+
+        return orders;
     }
 
     /// <summary>
@@ -466,6 +481,7 @@ internal static class PreparedBucketSweep
                 ? LatticeDeltaContext.With(snapshot.Delta)
                 : null;
             using var kindScope = LatticeStagedKindContext.With(snapshot.Key, snapshot.Mode);
+            using var orderScope = LatticeValueOrderContext.With(snapshot.Key, snapshot.ValueOrder);
 
             if (snapshot.IsTombstone)
             {

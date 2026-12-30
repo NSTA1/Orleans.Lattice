@@ -305,6 +305,18 @@ internal sealed class SnapshotProjectionFolder(
     /// <summary>As on the live leaf, whether the tree is replicated. The caller says it, as only it can ask for the kind that the tree declares.</summary>
     internal bool ReplicatesToOthers { get; init; }
 
+    /// <summary>The kind the tree declares, as the live leaf has it. The caller says it, for the same reason.</summary>
+    internal LatticeMergeMode? DeclaredKind { get; init; }
+
+    // As on the live leaf: the prepared values that do not say BatchValueOrder.ByPrepares.
+    private readonly Dictionary<(Guid Batch, string Key), BatchValueOrder?> _valuesNotByPrepares = [];
+
+    /// <summary>As on the live leaf: by which order the value counts that <paramref name="batch"/> has prepared for <paramref name="key"/>.</summary>
+    internal BatchValueOrder OrderOfValue(Guid batch, string key) => BatchValueOrders.Of(
+        _pendingTx.GetValueOrDefault(batch)?.ContainsKey(key) != true ? null
+            : _valuesNotByPrepares.TryGetValue((batch, key), out var said) ? said : BatchValueOrder.ByPrepares,
+        DeclaredKind);
+
     private bool IsBelowDeleteInRow(string key, HybridLogicalClock stamp) =>
         (_deletesUnderRows.TryGetValue(key, out var under) && under >= stamp)
         || (_entries.TryGetValue(key, out var row) && row.IsTombstone && row.Timestamp >= stamp);
@@ -353,9 +365,9 @@ internal sealed class SnapshotProjectionFolder(
     /// Used to pre-load a leaf's frozen pending-tx state before the tail fold
     /// so a terminal in the tail resolves against the real prepared mutation.
     /// </summary>
-    public void SeedPending(Guid txId, string key, LwwValue<byte[]> value, byte[]? delta, LatticeMergeMode mode, bool stampedHere = false, CarriedPrepareRecord? carried = null)
+    public void SeedPending(Guid txId, string key, LwwValue<byte[]> value, byte[]? delta, LatticeMergeMode mode, bool stampedHere = false, CarriedPrepareRecord? carried = null, BatchValueOrder? valueOrder = null)
     {
-        AddPreparedMutation(txId, key, value, delta, mode, stampedHere);
+        AddPreparedMutation(txId, key, value, delta, mode, stampedHere, valueOrder);
         // A delete that it named has ended before. Every other that is still open here was not known to it.
         if (delta is not null)
             _valuesUnderPrepares[(txId, key)] = HybridLogicalClock.Zero;
@@ -407,7 +419,7 @@ internal sealed class SnapshotProjectionFolder(
                 if (mutation.IsPrepared)
                 {
                     AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone), mutation.Delta, mutation.ChangeKind,
-                        !mutation.IsMigrated && (mutation.PrepareStampOriginal || (mutation is { Delta: not null, ChangeKind: not LatticeMergeMode.LwwRegister } && LatticeRowOrigin.FromRecord(mutation.OriginClusterId, _localOrigin) is null)));
+                        !mutation.IsMigrated && (mutation.PrepareStampOriginal || (mutation is { Delta: not null, ChangeKind: not LatticeMergeMode.LwwRegister } && LatticeRowOrigin.FromRecord(mutation.OriginClusterId, _localOrigin) is null)), mutation.ValueOrder);
                     if (mutation is { BuildsOnDelete: { } named, Delta: not null })
                         _valuesUnderPrepares[(mutation.TransactionId, mutation.Key)] = named;
                 }
@@ -694,8 +706,12 @@ internal sealed class SnapshotProjectionFolder(
         }
     }
 
-    private void AddPreparedMutation(Guid txId, string key, LwwValue<byte[]> incoming, byte[]? delta = null, LatticeMergeMode mode = LatticeMergeMode.LwwRegister, bool stampedHere = false)
+    private void AddPreparedMutation(Guid txId, string key, LwwValue<byte[]> incoming, byte[]? delta = null, LatticeMergeMode mode = LatticeMergeMode.LwwRegister, bool stampedHere = false, BatchValueOrder? valueOrder = null)
     {
+        if (valueOrder != BatchValueOrder.ByPrepares && !incoming.IsTombstone && (delta is null || mode == LatticeMergeMode.LwwRegister))
+            _valuesNotByPrepares[(txId, key)] = valueOrder;
+        else
+            _valuesNotByPrepares.Remove((txId, key));
         if (stampedHere)
             _stampedHere.Add((txId, key));
         if (!_pendingTx.TryGetValue(txId, out var bucket))

@@ -1238,9 +1238,25 @@ internal sealed partial class ReplicationApplier(
                     nameof(entry));
             }
 
-            return apply.ApplyPreparedSetAsync(
+            return ApplyPreparedValueAsync(apply, entry);
+        }
+
+        return apply.ApplyPreparedDeleteAsync(
+            entry.Key,
+            entry.Timestamp,
+            entry.OriginClusterId!,
+            sourceVectorClock: null,
+            entry.TransactionId,
+            entry.AtomicBatchSize,
+            entry.AtomicBatchIndex);
+
+        static async Task ApplyPreparedValueAsync(IReplicationApplyGrain apply, WalRecord entry)
+        {
+            // The peer's prepare says by which order its value replaces changes, and the copy here has to say the same.
+            using var order = LatticeValueOrderContext.With(entry.Key, entry.ValueOrder);
+            await apply.ApplyPreparedSetAsync(
                 entry.Key,
-                entry.Value,
+                entry.Value!,
                 entry.Timestamp,
                 entry.OriginClusterId!,
                 sourceVectorClock: null,
@@ -1256,15 +1272,6 @@ internal sealed partial class ReplicationApplier(
                 entry.Delta,
                 entry.ChangeKind);
         }
-
-        return apply.ApplyPreparedDeleteAsync(
-            entry.Key,
-            entry.Timestamp,
-            entry.OriginClusterId!,
-            sourceVectorClock: null,
-            entry.TransactionId,
-            entry.AtomicBatchSize,
-            entry.AtomicBatchIndex);
     }
 
     /// <summary>

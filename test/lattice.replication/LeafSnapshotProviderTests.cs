@@ -127,6 +127,7 @@ public class LeafSnapshotProviderTests
             ExpiresAtTicks = 42,
             Delta = new byte[] { 5, 6 },
             Mode = LatticeMergeMode.GCounter,
+            ValueOrder = BatchValueOrder.ByEnds,
         };
         var adapter = new LeafSnapshotProvider(
             SnapshotProviderYielding(prepared), Substitute.For<ICommitLogReader>());
@@ -144,6 +145,7 @@ public class LeafSnapshotProviderTests
         Assert.That(projected.ExpiresAtTicks, Is.EqualTo(42));
         Assert.That(projected.Delta, Is.EqualTo(new byte[] { 5, 6 }));
         Assert.That(projected.Mode, Is.EqualTo(LatticeMergeMode.GCounter));
+        Assert.That(projected.ValueOrder, Is.EqualTo(BatchValueOrder.ByEnds));
     }
 
     [Test]

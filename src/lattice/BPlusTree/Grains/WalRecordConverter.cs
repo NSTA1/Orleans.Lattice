@@ -80,6 +80,7 @@ internal static class WalRecordConverter
             JoinedAs = mutation.JoinedAs,
             KnowsDeletes = mutation.KnowsDeletes,
             StagedAs = mutation.StagedAs,
+            ValueOrder = mutation.ValueOrder,
         };
     }
 
@@ -140,6 +141,7 @@ internal static class WalRecordConverter
             JoinedAs = entry.JoinedAs,
             KnowsDeletes = entry.KnowsDeletes,
             StagedAs = entry.StagedAs,
+            ValueOrder = entry.ValueOrder,
         };
     }
 }

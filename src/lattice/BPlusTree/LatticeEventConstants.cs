@@ -233,6 +233,12 @@ public static class LatticeEventConstants
     internal const string TerminalChangesRequestContextKey = "ol.term.changes";
 
     /// <summary>
+    /// Beside a prepare that is copied, or a committed batch's values: by which order each value replaces the changes of
+    /// others, by key (issue #7131). Set through <see cref="LatticeValueOrderContext"/>, and stripped from external clients.
+    /// </summary>
+    internal const string BatchValueOrdersRequestContextKey = "ol.batch.vorder";
+
+    /// <summary>
     /// Orleans <c>RequestContext</c> key used to carry an optional
     /// per-saga set of keys that the in-flight atomic-write batch applies as
     /// <b>tombstone (delete)</b> writes rather than value (set) writes,

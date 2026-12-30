@@ -15,10 +15,10 @@ public partial class ShardRootGrainSplitShadowForwardTests
 {
     private static readonly HybridLogicalClock ForwardedP = new() { WallClockTicks = 638_000_000_000_000_000, Counter = 9 };
 
-    private sealed record ForwardCapture(bool Forwarded, bool CarriedStamp, HybridLogicalClock Stamp, string? Route, byte[]? Delta = null);
+    private sealed record ForwardCapture(bool Forwarded, bool CarriedStamp, HybridLogicalClock Stamp, string? Route, byte[]? Delta = null, BatchValueOrder? Order = null);
 
     private static async Task<ForwardCapture> PreparedForwardAsync(
-        bool localPrepareMarked, bool delete = false, LatticeMergeMode mode = LatticeMergeMode.LwwRegister, byte[]? delta = null)
+        bool localPrepareMarked, bool delete = false, LatticeMergeMode mode = LatticeMergeMode.LwwRegister, byte[]? delta = null, BatchValueOrder? order = null)
     {
         var h = CreateHarness(NewSplit(ShardSplitPhase.BeginShadowWrite));
         var txid = Guid.NewGuid();
@@ -27,7 +27,7 @@ public partial class ShardRootGrainSplitShadowForwardTests
             new()
             {
                 TransactionId = txid, Key = "k", Value = [1, 2], Timestamp = ForwardedP,
-                StampIsOriginal = localPrepareMarked, Mode = mode, Delta = delta,
+                StampIsOriginal = localPrepareMarked, Mode = mode, Delta = delta, ValueOrder = order,
             },
         });
 
@@ -35,10 +35,12 @@ public partial class ShardRootGrainSplitShadowForwardTests
         var carried = false;
         HybridLogicalClock stamp = default;
         string? route = null;
+        BatchValueOrder? forwardedOrder = null;
         byte[]? forwardedDelta = null;
         void Capture()
         {
             forwarded = true;
+            forwardedOrder = LatticeValueOrderContext.Of("k");
             forwardedDelta = LatticeDeltaContext.Current;
             carried = LatticeOriginalPrepareStampContext.TryGetStamp("k", out stamp);
             route = LatticeOriginalPrepareStampContext.PreparedRoute;
@@ -71,7 +73,7 @@ public partial class ShardRootGrainSplitShadowForwardTests
             LatticeTransactionContext.Set(Guid.Empty);
         }
 
-        return new ForwardCapture(forwarded, carried, stamp, route, forwardedDelta);
+        return new ForwardCapture(forwarded, carried, stamp, route, forwardedDelta, forwardedOrder);
     }
 
     [Test]
@@ -106,6 +108,16 @@ public partial class ShardRootGrainSplitShadowForwardTests
         Assert.That(capture.Forwarded, Is.True);
         Assert.That(capture.Delta, Is.EqualTo(new byte[] { 7 }));
         Assert.That(LatticeDeltaContext.Current, Is.Null, "it names this key's change only");
+    }
+
+    /// <summary>Issue #7131: both shards log the prepare, and both records say by which order its value counts.</summary>
+    [Test]
+    public async Task A_prepared_shadow_forward_says_the_order_of_a_value_that_the_local_prepare_says([Values] bool localPrepareMarked)
+    {
+        var capture = await PreparedForwardAsync(localPrepareMarked, order: BatchValueOrder.ByPrepares);
+
+        Assert.That(capture.Forwarded, Is.True);
+        Assert.That(capture.Order, Is.EqualTo(BatchValueOrder.ByPrepares));
     }
 
     [Test]

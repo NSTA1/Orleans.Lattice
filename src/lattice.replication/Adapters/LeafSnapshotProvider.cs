@@ -100,6 +100,7 @@ internal sealed class LeafSnapshotProvider(
             AtomicBatchIndex = entry.IsPrepared ? entry.AtomicBatchIndex : 0,
             IsPrepared = entry.IsPrepared,
             Mode = entry.IsPrepared ? entry.Mode : default,
+            ValueOrder = entry.IsPrepared ? entry.ValueOrder : null,
         };
     }
 

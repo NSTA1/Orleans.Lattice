@@ -27,4 +27,11 @@ internal readonly record struct BatchOpenElsewhere(
     [property: Id(2)] HybridLogicalClock? PreparedAt,
     [property: Id(3)] HybridLogicalClock? DeletedAt = null,
     [property: Id(4)] HybridLogicalClock? ChangedAt = null,
-    [property: Id(5)] bool HasEnded = false);
+    [property: Id(5)] bool HasEnded = false)
+{
+    /// <summary>
+    /// What the prepare of a whole value says of the order it counts by (<see cref="WalRecord.ValueOrder"/>): the
+    /// leaf that is told need not have the prepare.
+    /// </summary>
+    [Id(11)] public BatchValueOrder? ValueOrder { get; init; }
+}

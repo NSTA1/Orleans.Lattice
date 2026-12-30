@@ -20,9 +20,9 @@ public sealed class PreparedBucketSweepOriginalStampTests
 {
     private static readonly HybridLogicalClock P = new() { WallClockTicks = 638_000_000_000_000_000, Counter = 2 };
 
-    private sealed record Run(bool Called, bool CarriedStamp, HybridLogicalClock Stamp, Dictionary<string, bool>? Deletes, string? Origin);
+    private sealed record Run(bool Called, bool CarriedStamp, HybridLogicalClock Stamp, Dictionary<string, bool>? Deletes, string? Origin, BatchValueOrder? Order);
 
-    private static async Task<Run> SweepCommittedSnapshotAsync(bool carryOriginalStamps, bool stampIsOriginal, bool isDelete = false, string? origin = null, bool isChange = false)
+    private static async Task<Run> SweepCommittedSnapshotAsync(bool carryOriginalStamps, bool stampIsOriginal, bool isDelete = false, string? origin = null, bool isChange = false, BatchValueOrder? order = null)
     {
         var tx = Guid.NewGuid();
         var leafId = GrainId.Create("leaf", "sweep-source");
@@ -42,6 +42,7 @@ public sealed class PreparedBucketSweepOriginalStampTests
                 OriginClusterId = origin,
                 Mode = isChange ? LatticeMergeMode.PnCounter : LatticeMergeMode.LwwRegister,
                 Delta = isChange ? [1] : null,
+                ValueOrder = order,
             },
         });
         leaf.GetNextSiblingAsync().Returns((GrainId?)null);
@@ -58,6 +59,7 @@ public sealed class PreparedBucketSweepOriginalStampTests
         HybridLogicalClock stamp = default;
         Dictionary<string, bool>? deletes = null;
         string? sentAs = null;
+        BatchValueOrder? sentOrder = null;
         var target = Substitute.For<IShardRootGrain>();
         target.AppendTxTerminalAsync(tx, true, Arg.Any<IReadOnlyDictionary<string, byte[]>?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>())
             .Returns(_ =>
@@ -66,6 +68,7 @@ public sealed class PreparedBucketSweepOriginalStampTests
                 carried = LatticeOriginalPrepareStampContext.TryGetStamp("k", out stamp);
                 deletes = LatticeTerminalDeleteContext.Current;
                 sentAs = LatticeOriginContext.Current;
+                sentOrder = LatticeValueOrderContext.Of("k");
                 return Task.FromResult<WalRecord?>(null);
             });
 
@@ -73,7 +76,7 @@ public sealed class PreparedBucketSweepOriginalStampTests
             factory, "tree", leafId, target, [0], 1, new PreparedBucketSweepProgress(), carryOriginalStamps);
 
         Assert.That(LatticeOriginalPrepareStampContext.HasStamps, Is.False, "the carrier must not leak past the call");
-        return new Run(called, carried, stamp, deletes, sentAs);
+        return new Run(called, carried, stamp, deletes, sentAs, sentOrder);
     }
 
     [Test]
@@ -119,6 +122,32 @@ public sealed class PreparedBucketSweepOriginalStampTests
         Assert.That(run.CarriedStamp, Is.EqualTo(kind != "change"));
         Assert.That(run.Stamp, Is.EqualTo(kind == "change" ? default : P));
         Assert.That(run.Origin, Is.EqualTo("elsewhere"));
+    }
+
+    /// <summary>Issue #7131: the target need not have the prepare that says by which order the value counts.</summary>
+    [TestCase(1)]
+    [TestCase(null)]
+    public async Task The_terminal_says_the_order_of_a_value_that_its_prepare_says(int? order)
+    {
+        var run = await SweepCommittedSnapshotAsync(carryOriginalStamps: true, stampIsOriginal: true, order: (BatchValueOrder?)order);
+
+        Assert.That(run.Called, Is.True);
+        Assert.That(run.Order, Is.EqualTo((BatchValueOrder?)order));
+        Assert.That(LatticeValueOrderContext.Of("k"), Is.Null, "it must not leak past the call");
+    }
+
+    /// <summary>The same for a batch that is still open: its prepare is written again on the target.</summary>
+    [Test]
+    public async Task The_replayed_prepare_says_the_order_of_a_value_that_its_original_says()
+    {
+        BatchValueOrder? sent = null;
+        var target = Substitute.For<IShardRootGrain>();
+        target.SetAsync("k", Arg.Any<byte[]>()).Returns(_ => { sent = LatticeValueOrderContext.Of("k"); return Task.CompletedTask; });
+
+        await PreparedBucketSweep.ReplayPreparedSnapshotAsync(
+            target, new() { TransactionId = Guid.NewGuid(), Key = "k", Value = [1], Timestamp = P, ValueOrder = BatchValueOrder.ByPrepares }, "tree");
+
+        Assert.That(sent, Is.EqualTo(BatchValueOrder.ByPrepares));
     }
 
     /// <summary>Issue #6990: the terminal's values cannot carry a delete.</summary>
