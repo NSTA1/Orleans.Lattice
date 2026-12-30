@@ -17,11 +17,11 @@ public partial class BPlusLeafGrainTests
     /// Of two more nothing can be said by the copy, so the change counts: n is prepared on this leaf itself, and the copy is from a clock ahead; l was prepared
     /// on the old shard after the copy was read, and has overtaken it.
     /// o can also come last: what the write or delete has replaced does not come back with it.
-    /// k is another such one, which ends here too. R opens the leaf again from a snapshot: what it knew of its rows is gone.
+    /// k is another such one, which ends here too. K is the same, but its end brings the value, so that the log has the row with both. R opens the leaf again from a snapshot: what it knew of its rows is gone.
     /// </summary>
     private static readonly string[] OrdersOfAnEndAndACopy = ["pCE", "pEC", "EC", "opCE", "opEC", "oEC", "pCrE", "pECr", "pCEr", "ECr", "pCEE", "pECE", "pCwE", "pEwC", "pbEC", "pbCE", "bEC",
         "pCxEr", "pCExr", "ECxr", "pCxE", "pbxCE", "pbxCrE", "pxCE", "pbCrE", "bpxCE", "nCE", "nCrE", "lCE", "lCrE", "lEC", "opxoEC", "opxoECr", "opxoCE",
-        "pEkC", "pkEC", "pEkCr", "ClEw", "ClEwr", "pERC", "pERCr", "ERC", "oERC", "pRCE", "pCEo", "pECo", "CEo", "pCEoR", "pCERo", "pCwEo"];
+        "pEkC", "pkEC", "pEkCr", "ClEw", "ClEwr", "pERC", "pERCr", "ERC", "oERC", "pRCE", "pCEo", "pECo", "CEo", "pCEoR", "pCERo", "pCwEo", "EKC", "pEKC", "KEC", "EKCr"];
 
     [Test]
     public Task A_copy_says_whether_a_batchs_change_was_there_before_what_it_brings(
@@ -72,6 +72,9 @@ public partial class BPlusLeafGrainTests
                     await PassOnAsync(other, 32, Later(at, 4));
                     await it.CommitAsync(other);
                     break;
+                case 'K':
+                    await EndAsync(it, other, (GCounterState(("r32", 32)), GCounterDeltaBytes("r32", 32)), stamp: Later(at, 4));
+                    break;
                 case 'R':
                     await it.PadAsync();
                     await StoreSnapshotAsync(it);
@@ -107,7 +110,7 @@ public partial class BPlusLeafGrainTests
         // the old amount and a change after an opening.
         var isUnderAChangeMadeHere = order.StartsWith("opxoE", StringComparison.Ordinal);
         // What is not said is taken for open: an old amount too many, not a confirmed one lost. But a delete or value that is newer has replaced the change then.
-        var sum = (isWrittenAgain ? 16 : isDelete ? 0 : 8) + (wasThen == "decided" && !isUnderAChangeMadeHere && !order.Contains('n') && (!order.Contains('l') || isWrittenAgain) ? 0 : 2) + (order.Contains('b') || order.Contains('k') ? 32 : 0) + (order.Contains('x') ? 64 : 0)
+        var sum = (isWrittenAgain ? 16 : isDelete ? 0 : 8) + (wasThen == "decided" && !isUnderAChangeMadeHere && !order.Contains('n') && (!order.Contains('l') || isWrittenAgain) ? 0 : 2) + (order.Contains('b') || order.Contains('k') || order.Contains('K') ? 32 : 0) + (order.Contains('x') ? 64 : 0)
             + (order.StartsWith("opxo", StringComparison.Ordinal) || (order == "oERC" && wasThen != "decided") ? 1 : 0);
         int? expected = sum == 0 ? null : sum;
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
@@ -140,6 +143,22 @@ public partial class BPlusLeafGrainTests
             await CopyBatch.SendAsync(copied, int.MaxValue, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: !isResize));
         }
     });
+
+    /// <summary>
+    /// A joined row that names the open batches replaces all others if it is a copy. The row that a batch's own end leaves in the log names them too, and
+    /// replaces nothing.
+    /// </summary>
+    [Test]
+    public void Only_a_joined_copy_that_names_the_open_batches_counts_as_a_plain_write([Values] bool isCopy, [Values] bool names)
+    {
+        var logged = new LatticeMutation
+        {
+            TreeId = MaterialiserTreeId, Kind = MutationKind.Set, Key = "k", Value = [1], JoinedAs = LatticeMergeMode.GCounter,
+            IsMerge = isCopy, IsBackstop = !isCopy, DeleteScope = names ? new() { OpenBatches = [Guid.NewGuid()] } : null,
+        };
+
+        Assert.That(BPlusLeafGrain.IsPlainWrite(logged), Is.EqualTo(isCopy && names));
+    }
 
     /// <summary>
     /// A leaf divides while a batch's change is open, and the change ends on the new leaf. Then a shard move brings an older row of the key with an amount
