@@ -132,6 +132,15 @@ under-approximations are stated so that they are not mistaken for coverage:
   much as any other path, so it is not a merge defect; the module's two
   contributions are distinct, as an OR-Set's dots or two replicas' counts are.
   Production symbols: `LatticeStagedCrdtWrite`.
+- **A delete or a plain write beside the batch.** The key's value only grows here. In production the key can
+  be deleted, or written as a plain value, while the saga is open or just before its end arrives. Then a
+  copy lacks the staged contribution for one of two reasons: it was removed with all that was older, or
+  the copy was read before the saga ended. No stamp tells the two apart, so the source names the sagas that are
+  open on the key (`LwwEntry.OpenChanges`), and the destination settles the older ones that are not named and
+  puts back what it had added since (#7131). No model has this, neither the late end nor the late copy.
+  Pinned by `BPlusLeafGrainTests.A_copy_says_whether_a_batchs_change_was_there_before_what_it_brings`,
+  in 1,260 orders.
+  Production symbols: `LwwEntry.OpenChanges`, `BPlusLeafGrain.MergeManyAsync`.
 - **Last-writer-wins keys.** Every non-CRDT path is `ShardOwnership`'s, which a
   merge outside the join scope keeps
   (`ResizeMirrorCrdtAndBulkIntegrationTests.A_merge_outside_the_mirror_keeps_last_writer_wins_for_a_CRDT_row`).

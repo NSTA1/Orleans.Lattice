@@ -15,6 +15,9 @@ internal sealed partial class BPlusLeafGrain
 
     private static readonly Guid[] NoOpenChanges = [];
 
+    /// <summary>Whether a copy can meet a batch's change here at all: decided without looking at the rows, since nearly none does.</summary>
+    private bool MayMeetChanges(in SplitTransferScope.Notes notes) => HoldsPrepares || _endedSinceCopy is { Count: > 0 } || notes.OpenChanges is { Count: > 0 };
+
     /// <summary>What a copy of <paramref name="key"/> says (see <see cref="LwwEntry.OpenChanges"/>). Call in the turn that reads the row.</summary>
     private Guid[]? OpenChangesToName(string key)
     {
