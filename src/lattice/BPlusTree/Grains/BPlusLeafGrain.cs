@@ -5628,6 +5628,11 @@ internal sealed partial class BPlusLeafGrain(
         // imports that lose to an authoritative foreground commit on
         // the destination - those skipped entries are not appended to
         // the WAL because they are not committed.
+        //
+        // A leaf that has opened since does not know by itself which batches have ended here.
+        if (notes.OpenChanges is not { Count: 0 } && (isCrossShardMigration || LatticeCrdtJoinMergeContext.Current))
+            await EnsureTerminalWitnessHydratedAsync();
+
         var writer = ResolveCommitLogWriter();
         var treeId = state.State.TreeId ?? string.Empty;
         var shardIndex = state.State.ShardIndex ?? 0;
