@@ -136,6 +136,56 @@ public partial class BPlusLeafGrainTests
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected), how);
     });
 
+    /// <summary>
+    /// A write lands here while a copy is being logged whose stamp is ahead of this leaf's clock. It came later, whether the copy replaces the row
+    /// or leaves it as it is.
+    /// </summary>
+    [Test]
+    public Task What_is_written_while_a_copy_from_a_clock_ahead_is_logged_counts(
+        [Values("made anew", "stays", "taken as it is")] string row, [Values] bool isDelete, [Values] bool isPlainWrite, [Values] bool isResize, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        if (row == "stays" && !isDelete)
+            Assert.Ignore("only a delete can leave the row");
+        var (it, at) = await LeafOfANewShardAsync(undeclared: true, aheadBy: 0);
+        var (open, ended) = (Guid.NewGuid(), Guid.NewGuid());
+        var kept = 0;
+        if (row != "taken as it is")
+        {
+            await PassOnChangeOfPeerAsync(it, ended, Later(at, -2), 8);
+            await EndOfPeersBatchAsync(it, ended);
+        }
+
+        if (row == "stays")
+        {
+            await PassOnChangeOfPeerAsync(it, open, Later(at, -1), 2);
+            await it.WriteAsync(it.Key, 64);
+            kept = 72;
+        }
+
+        var stamp = Later(at, 60);
+        var copied = isDelete ? LwwValue<byte[]>.Tombstone(stamp) : LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 7), stamp);
+        TaskCompletionSource held = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        it.Leaf.Writer!.HoldReplies = held;
+        using var join = isResize ? LatticeCrdtJoinMergeContext.BeginScope() : null;
+        var copy = CopyBatch.SendAsync(
+            new LwwEntry(it.Key, copied) { DeletedUpTo = isDelete ? null : stamp, OpenChanges = row == "stays" ? [ended] : [] },
+            rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: !isResize));
+        it.Leaf.Writer.HoldReplies = null;
+        Assert.That(copy.IsCompleted, Is.False, "precondition: the copy is being logged");
+        var write = isPlainWrite ? it.Leaf.Grain.SetAsync(it.Key, await PlainAsync(LatticeMergeMode.GCounter, 16)) : it.WriteAsync(it.Key, 16);
+        await Task.WhenAny(write, Task.Delay(50));
+        held.SetResult();
+        await copy;
+        await write;
+        if (row == "stays")
+            await EndOfPeersBatchAsync(it, open);
+
+        var expected = 16 + (isPlainWrite ? 0 : kept + (isDelete ? 0 : 7));
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        await it.PadAsync();
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected), how);
+    });
+
     private static async Task ReadAgainAsync(DeletedBatchLeaf it)
     {
         for (var partition = it.Leaf.Wal.Length - 1; partition >= 0; partition--)
