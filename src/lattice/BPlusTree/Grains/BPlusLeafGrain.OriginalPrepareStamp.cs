@@ -322,8 +322,10 @@ internal sealed partial class BPlusLeafGrain
         if (!carried && strandedPrepared is null)
             return null;
 
+        // Where a change counts as the whole value it brings, that goes by the prepare's stamp as any value does.
         Dictionary<string, (byte[] Delta, LatticeMergeMode Mode)>? deltaBucket = null;
-        _pendingTxDeltas?.TryGetValue(transactionId, out deltaBucket);
+        if (!HoldsWholeValuesOnly)
+            _pendingTxDeltas?.TryGetValue(transactionId, out deltaBucket);
 
         Dictionary<string, HybridLogicalClock>? stamps = null;
         foreach (var kvp in missingKeys)

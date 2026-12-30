@@ -1,6 +1,7 @@
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
@@ -129,6 +130,79 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(await ReadCounterAsync(pair.Born.Grain, KeyHandedOn), Is.EqualTo(isEnabledAtTheEnd ? 100 : 102));
     }
+
+    /// <summary>
+    /// The change is older than a write or a delete made since, so its end leaves the row alone, whichever cluster it is from. The leaf that a division gave the key to was only told of the batch, and its
+    /// snapshot is from before the end. It must not wait for the batch any more after it has opened again.
+    /// </summary>
+    // b a batch with a change of 2 on the 8 before, t a write of 4, d a delete, D the leaf divides, S snapshots, | all leaves stop and open again, B the batch ends.
+    [Test]
+    public Task A_key_can_be_read_after_a_batch_that_left_its_newer_row_alone(
+        [Values("btDS|B", "bdDS|B", "bDS|tB", "bDS|dB", "bDtS|B", "bDdS|B", "bDS|Bt", "bDtB", "btDB", "bD|tB", "btD|B")] string order, [Values] bool isTheirs) => OneTurnAtATimeAsync(async () =>
+    {
+        const string key = "q50";
+        var isKept = false;
+        using var none = LatticeOriginContext.With(null);
+        var shard = new StoryShard(maxLeafKeys: 6, LatticeMergeMode.LwwRegister) { RowInterval = static () => TimeSpan.Zero, OnSave = () => isKept ? LeafSnapshotSaveOutcome.Kept : LeafSnapshotSaveOutcome.Declined };
+        await shard.OpenRootAsync();
+        await shard.Root.SetAsync("a10", [1]);
+        await shard.Root.SetAsync("z20", [1]);
+        await shard.Root.SetAsync(key, GCounterState(("h", 8)));
+        var batch = new StoryBatch(2) { Values = { [key] = GCounterState(("h", 8), ("r2", 2)) }, Changes = { [key] = (GCounterDeltaBytes("r2", 2), LatticeMergeMode.GCounter) } };
+        foreach (var step in order)
+        {
+            switch (step)
+            {
+                case 'b':
+                    using (LatticeOriginContext.With(isTheirs ? "west" : null))
+                    using (isTheirs ? LatticeHlcOverrideContext.With(HybridLogicalClock.Tick(await ClockAsync())) : null)
+                        Assert.That(await shard.PrepareAsync(batch), Is.True);
+                    break;
+                case 't': await shard.Root.SetAsync(key, GCounterState(("t", 4))); break;
+                case 'd': await shard.Root.DeleteAsync(key); break;
+                case '|': await OpenAsync(); break;
+                case 'D':
+                    for (var filler = 0; shard.Leaves.Count == 1; filler++)
+                        await shard.Root.SetAsync($"a{filler:D2}", [1]);
+                    break;
+                case 'S':
+                    isKept = true;
+                    foreach (var leaf in shard.Leaves.Values.ToArray())
+                        await leaf.Grain.CaptureSnapshotAsync();
+                    isKept = false;
+                    break;
+                case 'B':
+                    await shard.DecideAsync(batch, committed: true);
+                    if (!isTheirs)
+                    {
+                        await shard.EndAsync(batch, logs: true);
+                        break;
+                    }
+
+                    using (LatticeOriginContext.With("west"))
+                    using (LatticeHlcOverrideContext.With(HybridLogicalClock.Tick(await ClockAsync())))
+                        await shard.Root.AppendTxTerminalAsync(batch.Id, committed: true, committedValues: null, CancellationToken.None);
+                    break;
+            }
+        }
+
+        for (var opened = 0; opened < 3; opened++)
+        {
+            Assert.That(await shard.Root.GetAsync(key), Is.EqualTo(order.Contains('t') ? GCounterState(("t", 4)) : null), $"opened {opened} times since");
+            await OpenAsync();
+        }
+
+        async Task<HybridLogicalClock> ClockAsync() => await shard.LeafOf((await shard.Root.GetLeafIdForKeyAsync(key))!.Value).Grain.GetClockAsync();
+
+        async Task OpenAsync()
+        {
+            foreach (var leaf in shard.Leaves.Values.ToArray())
+            {
+                leaf.Crash();
+                await shard.ReopenAsync(leaf);
+            }
+        }
+    });
 
     /// <summary>The other cluster has the tree enabled when the batch ends there, and may have got the key on a leaf without the prepare.</summary>
     [Test]

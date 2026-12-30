@@ -3748,7 +3748,8 @@ internal sealed partial class BPlusLeafGrain
     /// is older than an open delete of the batch and has a newer stamp all the same (issue #7162), or that the batch will change for what lies in it (issue #7131).
     /// </summary>
     private bool HasTakenIn(string key, HybridLogicalClock rowStamp, Guid batch) =>
-        ShadowMarkerStamp(key, batch) is { } preparedAt && !HoldsOnlyWhatIsBelow(key, preparedAt) && !ChangesNewerRow(batch, key)
+        IsRowOverWholeValueOf(batch, key, rowStamp)
+        || ShadowMarkerStamp(key, batch) is { } preparedAt && !HoldsOnlyWhatIsBelow(key, preparedAt) && !ChangesNewerRow(batch, key)
         && ShadowedMigrationReadGuard.RowIncorporatesMarkedPrepare(rowStamp, preparedAt);
 
     /// <summary>

@@ -28,6 +28,20 @@ internal sealed partial class BPlusLeafGrain
             (_endsOfWholeValues ??= []).Add(end.TransactionId);
     }
 
+    /// <summary>The registry has the decision, and the leaf ends the batch before the log's end of it says anything: what the tree declares now counts.</summary>
+    private void NoteEndAheadOfTheLog(Guid batch)
+    {
+        if (HoldsWholeValuesOnly && _pendingTxDeltas?.ContainsKey(batch) == true)
+            (_endsOfWholeValues ??= []).Add(batch);
+    }
+
+    /// <summary>
+    /// Whether the row is newer than the whole value of a change that this leaf was only told of. The batch leaves such a row alone, whether or not its end has come,
+    /// so no read waits for it. The marker of a change has no stamp of its own.
+    /// </summary>
+    private bool IsRowOverWholeValueOf(Guid batch, string key, HybridLogicalClock rowStamp) =>
+        HoldsWholeValuesOnly && _preparesOpenElsewhere?.TryGetValue((batch, key), out var told) == true && !told.Deletes && rowStamp >= told.At;
+
     /// <summary>
     /// Drops the <paramref name="changes"/> of the <paramref name="batch"/> that ends now, if they count as whole values, which leaves those. Returns their
     /// keys. Of an end that is read from the log it is known already.

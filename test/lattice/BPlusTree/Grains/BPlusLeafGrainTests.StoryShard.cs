@@ -228,10 +228,12 @@ public partial class BPlusLeafGrainTests
             };
             var context = Substitute.For<IGrainContext>();
             context.GrainId.Returns(GrainId.Create("shard", $"{MaterialiserTreeId}/0"));
-            context.ActivationServices.Returns(new ServiceCollection()
+            var services = new ServiceCollection()
                 .AddSingleton<ICommitLogWriter>(Terminals)
-                .AddSingleton(Serialization.GetRequiredService<DeepCopier>())
-                .BuildServiceProvider());
+                .AddSingleton(Serialization.GetRequiredService<DeepCopier>());
+            if (_declared is { } declared)
+                services.AddSingleton<ILatticeMergeModeResolver>(new FixedMergeModeResolver(declared));
+            context.ActivationServices.Returns(services.BuildServiceProvider());
             var factory = Substitute.For<IGrainFactory>();
             var options = TestOptionsResolver.Create(new LatticeOptions { WalPartitions = Wal.Length }, _maxLeafKeys, maxInternalChildren: 4, shardCount: 1, factory: factory);
             Connect(factory);
