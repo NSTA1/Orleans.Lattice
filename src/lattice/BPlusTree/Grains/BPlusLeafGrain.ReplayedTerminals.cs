@@ -180,7 +180,8 @@ internal sealed partial class BPlusLeafGrain
         Guid transactionId, string key, Primitives.LwwValue<byte[]> value)
     {
         value = AsHandedOn(transactionId, key, value);
-        var delta = _pendingTxDeltas is not null
+        // The end is handed on without its mark. So a change that counts as a whole value goes as one.
+        var delta = _pendingTxDeltas is not null && _endsOfWholeValues?.Contains(transactionId) != true
             && _pendingTxDeltas.TryGetValue(transactionId, out var deltas)
             && deltas.TryGetValue(key, out var item) ? item : default;
         var batch = _pendingTxBatches is not null
@@ -269,7 +270,11 @@ internal sealed partial class BPlusLeafGrain
             });
         }
         if (records.Count == 0)
+        {
+            // Each key has the value already or something newer. A marker left behind would refuse every read of it.
+            ClearSagaShadow(transactionId, preparedMutations.Select(static mutation => mutation.Key));
             return;
+        }
 
         records.Add(new WalRecord
         {
