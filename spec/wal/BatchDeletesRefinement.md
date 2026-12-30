@@ -25,8 +25,8 @@ depend on that order: a deleted value came back, or a confirmed delete did nothi
   is not added again once a delete has removed it (#7044, `BatchDeleteCatchUpForgetsWhatIsSettled`). Nor is one that was in the
   row another leaf gave it: the row does not name its changes, but their prepares stand below its own record
   (`BatchDeleteGivenRowIsNotPlaced`).
-- An opening applies the older ends before it has read all. The change then gets a stamp just above its own prepare and row, not
-  above the clock (`BatchDeleteEarlyEndGoesAboveTheClock`). It waits if a delete that its prepare does not name lies over it
+- An opening applies the older ends before it has read all. The change then gets a stamp just above its own prepare, the row and a delete
+  under that, not above the clock (`BatchDeleteEarlyEndGoesAboveTheClock`). A running leaf and a new one that is told of the end do the same. It waits if a delete that its prepare does not name lies over it
   (`BatchDeleteEarlyEndDoesNotWait`). The row that an older change left in the log is passed over once the batch that
   deletes it has been applied (`BatchDeleteRemovedChangeComesBack`).
 
@@ -106,6 +106,14 @@ found by a stress run of the whole cluster, since the first version of the modul
   batch does not raise it is checked by test. The mutation `BatchDeleteEarlyEndGoesAboveTheClock` shows what a raised stamp does.
   Pinned by `BPlusLeafGrainTests.A_delete_removes_an_older_change_whose_batch_has_another_key_with_later_changes`.
   Production symbols: `BPlusLeafGrain.ApplyTxCommit`.
+- **The stamp of a running leaf.** `End(b)` still puts a change above the leaf's clock, as v10.6.0 does. The row can then be newer than the prepare
+  of a batch that came after the change, which is what the note is for. This build stamps a change just above its own prepare, the row and a delete
+  under that, wherever it is applied, so its row stays below every later prepare by itself. That needs room below each prepare. While a leaf's clock is ahead of the wall clock, stamps would
+  differ in the counter only, so a prepare begins the next tick of the wall clock then. A prepare of v10.6.0 or of another cluster has the stamp it came with, and no such
+  room: there, and for a row that v10.6.0 has written, the note and the names of the ended batches decide as before.
+  Pinned by `BPlusLeafGrainTests.A_plain_value_that_moves_replaces_what_the_new_leaf_reads` and
+  `BPlusLeafGrainTests.A_leaf_that_cannot_name_all_that_an_open_batch_needs_says_nothing_of_that_partition`.
+  Production symbols: `BPlusLeafGrain.StampOfChange`, `BPlusLeafGrain.AdvanceClockOrOverride`.
 - **Snapshots of a shard.** An offline snapshot and the frozen baseline fold the log with the same rules in a second place, and
   look at the ends they have read instead of asking.
   Pinned by `BPlusLeafGrainTests.A_batchs_delete_removes_an_older_change_although_a_write_hides_it`.
@@ -131,12 +139,13 @@ found by a stress run of the whole cluster, since the first version of the modul
   Pinned by `BPlusLeafGrainTests.An_increase_stays_replaced_by_a_batchs_plain_value_although_its_end_has_to_wait` and
   `BPlusLeafGrainTests.A_plain_value_stays_over_an_older_change_whose_batch_has_another_key_with_later_changes`.
   Production symbols: `BPlusLeafGrain.CancelWaitingChangesBelowValuesOf`.
-- **Three batches on one key.** `End(b)` may put a value above a row that an older change has given a newer stamp. The value then has a newer stamp than
+- **Three batches on one key.** A value or delete that ends after a change which was made since its prepare goes above that row. It then has a newer stamp than
   the prepare of a third batch that came after it and is still open. The leaf notes that the row lies below that prepare, with the stamp of the value's
-  own, when it stores the row and when it reads it from the log. A new leaf that has staged none of the three needs the note most: the one that
-  staged them keeps a list as well. The model has two batches.
+  own. The record of the row does not say it. So if the leaf opens between the ends of two batches that both replace what was changed beside them, the
+  second has no effect. On v10.6.0 it has none either, except if it is a delete. If a change, a value or delete, and a value are prepared in this order and the
+  one in the middle ends last, the older change stays on the newer value. The model has two batches.
   Pinned by `BPlusLeafGrainTests.A_plain_value_that_moves_replaces_what_the_new_leaf_reads`.
-  Production symbols: `BPlusLeafGrain.LaterOpenAbove`, `BPlusLeafGrain.LaterOpenAboveLogged`, `SnapshotProjectionFolder.LaterOpenAbove`.
+  Production symbols: `BPlusLeafGrain.LaterOpenAbove`, `SnapshotProjectionFolder.LaterOpenAbove`.
 - **Batches over several shards.** Each shard logs an end, in a partition of its own, and a leaf reads them all. The model has one
   end for a batch. The leaf goes by its own shard's, which alone stands where the leaf heard of it (#7190). If that is not in the log
   any more, the time of another shard's end tells whether a plain value came after it. That is so only for a change that was prepared before the

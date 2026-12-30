@@ -1,6 +1,7 @@
 using System.Text;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.Replication.Tests.Chaos;
+using Orleans.Lattice.Testing;
 
 namespace Orleans.Lattice.Replication.Tests;
 
@@ -73,6 +74,65 @@ public sealed class AtomicDeleteReplicaIntegrationTests
             Assert.That(atSource, Is.Null, "at the source");
             Assert.That(atReplica, Is.Null, "at the replica");
         });
+    }
+
+    /// <summary>
+    /// A batch adds to a counter and another one, prepared later, deletes it. The leaf divides, and the first one ends on the new leaf. That leaf logs
+    /// the row it makes of it. A replica goes by the stamps, so that row's has to be older than the delete's (issue #7131).
+    /// </summary>
+    [Test]
+    public async Task A_replica_deletes_what_an_older_batch_has_added_on_a_new_leaf()
+    {
+        await using var fixture = new ProductionShipperFixture(TreeName);
+        await fixture.InitializeAsync();
+        var (source, replica) = (fixture.ClientOf(0).GetGrain<ILattice>(TreeName), fixture.ClientOf(1).GetGrain<ILattice>(TreeName));
+        var eight = new PnCounter();
+        eight.Increment("before", 8);
+        await source.SetAsync("m", CrdtShape.ForPnCounter().SerializeState(eight));
+        await source.SetAsync("z", Bytes("old"));
+        await ArrivesAsync(replica, "z", "old");
+        var (sourceLeaf, replicaLeaf) = (await LeafAsync(fixture, 0), await LeafAsync(fixture, 1));
+
+        TaskCompletionSource[] reached = [new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously)];
+        TaskCompletionSource[] release = [new(TaskCreationOptions.RunContinuationsAsynchronously), new(TaskCreationOptions.RunContinuationsAsynchronously)];
+        var prepared = -1;
+        fixture.BeforeOutgoingCall = (site, context) =>
+        {
+            if (site != fixture.ClusterIds[0] || context.InterfaceMethod?.Name != "RegisterExternalDecisionAuthorityAsync" || Interlocked.Increment(ref prepared) is var nth && nth > 1)
+                return Task.CompletedTask;
+            reached[nth].TrySetResult();
+            return release[nth].Task;
+        };
+        var client = fixture.ClientOf(0);
+        var add = client.BeginAtomicWrite($"add-{Guid.NewGuid():N}").ForTree(TreeName).Set(await source.PnCounter("m").StageIncrementAsync("batch", 2)).CommitAsync();
+        try
+        {
+            Assert.That(await Task.WhenAny(reached[0].Task, add, Task.Delay(Limit)), Is.SameAs(reached[0].Task), "precondition: the change is prepared");
+            var delete = client.BeginAtomicWrite($"delete-{Guid.NewGuid():N}").ForTree(TreeName).Delete("m").CommitAsync();
+            Assert.That(await Task.WhenAny(reached[1].Task, delete, Task.Delay(Limit)), Is.SameAs(reached[1].Task), "precondition: the delete is prepared");
+            for (var i = 0; i < 40; i++)
+                await source.SetAsync($"a-{i:D2}", Bytes("filler"));
+            await ArrivesAsync(replica, "a-39", "filler");
+            Assert.That(await LeafAsync(fixture, 0), Is.Not.EqualTo(sourceLeaf), "precondition: the source's leaf divided");
+            Assert.That(await LeafAsync(fixture, 1), Is.Not.EqualTo(replicaLeaf), "precondition: the replica's leaf divided");
+
+            release[0].TrySetResult();
+            await add.WaitAsync(Limit);
+            Assert.That(((PnCounter)CrdtShape.ForPnCounter().DeserializeState((await source.GetAsync("m"))!)).Value, Is.EqualTo(10), "precondition: the change has ended");
+            release[1].TrySetResult();
+            await delete.WaitAsync(Limit);
+        }
+        finally
+        {
+            release[0].TrySetResult();
+            release[1].TrySetResult();
+        }
+
+        await TestPoll.UntilAsync(async () => await source.GetAsync("m") is null && await replica.GetAsync("m") is null, "both have deleted it", timeout: Limit);
+        // Nothing of either batch comes after what is written now.
+        await source.SetAsync("zz", Bytes("last"));
+        await ArrivesAsync(replica, "zz", "last");
+        Assert.That((await source.GetAsync("m"), await replica.GetAsync("m")), Is.EqualTo(((byte[]?)null, (byte[]?)null)));
     }
 
     private static byte[] Bytes(string value) => Encoding.UTF8.GetBytes(value);

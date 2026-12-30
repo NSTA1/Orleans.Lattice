@@ -12,22 +12,33 @@ public partial class BPlusLeafGrainTests
 {
     /// <summary>
     /// The key is x, and y another one that moves with it. a adds to x. P and Q write a plain value to x, R deletes it, A adds to it, all in a batch
-    /// that ends at once. C is A over two shards, of which only the other one has logged the end. b opens such a change of x, v, w and u such a value, and x such a delete; B, V, W, U and X end them.
-    /// O opens a batch on y that stays open. o opens every leaf, s after the first has stored a snapshot, D divides the last leaf, and E so that x moves again. In the end the whole log is
-    /// read as a backup reads it, also if the moved rows name nothing and if all is as v10.6.0 logs it.
+    /// that ends at once. C is A over two shards, of which only the other one has logged the end. b, f and g open such a change of x, v, w and u such a value, x and y such a delete, and z one of another cluster whose clock is behind; B, F, G, V, W, U, X, Y and Z end them.
+    /// O opens a batch on y that stays open. o opens every leaf, s after the first has stored a snapshot, T makes every leaf store one, and S has it read its log again too, D divides the last leaf, and E so that x moves again. An order with = is told in trees that declare their kind too, although it has two batches that replace x. With - the last of the batches
+    /// has no effect, as documented for a change that comes beside two of them and an opening between their ends. That is so on v10.6.0 too, except
+    /// that a batch's delete counts there, which is not told here. With ! the order is told in trees without a declared kind only. d deletes x, h begins such a delete and H ends it, r deletes a range around x, and c
+    /// cleans up what is deleted. In the end the whole log is read as a backup reads it, also if the moved rows name nothing and if all is as v10.6.0 logs it.
     /// </summary>
     [Test]
     public Task A_plain_value_that_moves_replaces_what_the_new_leaf_reads(
-        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool isDeclared, [Values(0, 1)] int partition, [Values(0, 1)] int openIn) => OneTurnAtATimeAsync(async () =>
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool isDeclared, [Values(0, 1)] int partition, [Values(0, 1)] int openIn, [Values] bool isAhead) => OneTurnAtATimeAsync(async () =>
     {
         List<string> wrong = [];
         foreach (var story in new[] { "APOoQoDo", "APOoQoaDo", "APOoQoDao", "APOoQoDDo", "APOoRoDo", "APOoAoDo", "APOoQsDo", "APoQoDo", "APOQoDo", "aPOoQoDo", "AQD", "aQD", "aAQD", "AQDa", "AQaD",
             "bBvVD", "bvVBD", "AbvVBD", "bvVDB", "CQD", "ACQD", "CQbDB",
             "bvwBVW", "bvwDBVW", "bvxDBVX", "bDvwBVW", "bDvxBVX", "bvDwBVW", "bvDxBVX", "bvwBVDW", "bvxBVDX", "bvwDBVWo", "bvxDBVXo", "bvwDBVoWo", "bvxDBoVXo", "bvwDoBVWo",
-            "bvwDBVEWo", "bvxDBVEXo", "bvwDEBVWoo", "bvwDBEVWo", "AbvwDBVWo", "bvwuDBVWUo", "bvwDVBWo" })
+            "bvwDBVEWo", "bvxDBVEXo", "bvwDEBVWoo", "bvwDBEVWo", "AbvwDBVWo", "bvwuDBVWUo", "bvwDVBWo",
+            "AbdvBDVo", "AbdvBDV", "AbdavBDVo", "AbdvBaDo", "AbdvBDao", "AbdvBaDEo", "bdvBDVo", "AbdvBDEVo", "AbdvBDEV", "AbdvBDoEVo", "AbdvBDEoVo",
+            "AbdvBDVSo", "AbdvBDSVo", "AbdvBDVSoS", "AbdvBDEVSo", "AbdvBVSo", "AbdvBDVTo", "AbdvBDEVTo", "AbdvBDTVo", "AbdvBDVToo", "AbdvBDVToS", "AbdvBDVE", "AbdvBDVEo", "bdvBDVE",
+            "ADbdvBEVo", "ADbdvBEVSo", "ADbdvBEVTo",
+            "bxwBXW", "bxwDBXW", "bxwBXDW", "bDxwBXW", "bxwBXWo", "bxwBXoW", "bxwBXoWo", "bxwDBXoWo", "bxwBXDWo", "bxwBXDoWo", "bxwDBXEWo", "bxwBXWS", "bxwBXTWo", "AbxwaBXWo", "bxwBXWaDo",
+            "bvVwBDW", "bvwVBDW", "vbwVBDW", "vbwBVDW", "bvVwBDWo", "bvwVBDWo", "vbwVBDWo", "vbwBVDWo", "bvVxBDXo", "bvxVBDXo", "vbxVBDXo", "vbxBVDXo", "vbwBVoW", "vbwBVW", "vbwBVDoWo", "vbwBVDEWo", "vbwBVTWo", "vbwBVDToWo", "vbwBVoTWo", "AbdvBDVETo", "bwvWBV", "bwvWBoV", "bwvWBDV", "bxvXBV", "bxvXBoV", "bxvXBDV", "bwxWBoX", "bwxWBDX", "vbwWVB", "vbwWVoB", "vbwWVDB", "vbwWVDBo", "xbwWXB", "AvVboDB", "AQboDB", "AvVbToDB", "AQbDBo", "AQboDBo", "AQboDBa", "AQboDaB", "AQoDa", "AQbToDBTo", "vbwBVDSoWo", "vbwBVDEToWo", "vbwBVDTEoWo", "AbdvBDVTE", "AbdvBDVTEo", "AbdvBDVTEoS", "vbwBVDTE", "bvwBVWTDEo", "bvwDWoVBo", "bvwDoWVBo", "bvwDWVoBo", "bvwDWVBo", "vbwDWoVBo", "bvwDWEoVBo", "bvwDWEoBo", "vbwDWoEBo", "bvwDVoWEBo", "vwaVW", "vwbVoBW", "vwbVBoW", "vwbVoWB", "vaVwoW",
+            "vwaVoW-", "vwaVoWo-", "vwaVDoWo-", "vwxaVoWo-", "xvaXoVo-", "AvwaVoWo-", "vwbBVoWo-", "=vxDXV", "=vxDXVo", "=vxDEXV", "=vxDEXVo", "=xvDEVXo", "=xvDVXo", "=xvDEVX", "=avxDXVo", "=avxDEXVo", "=avxDEXV", "=vzZV", "=vzDZV", "=vzDZVo", "=vzDVZo", "=vzDEZVo", "=vzDZEVo", "=vxDEEXVo", "=vxDXEVo", "=bxyDBSoXY", "=bxyDBSoYX", "=bxyDBSXY", "=bxyDBXY", "=bxDBSoX", "=bxvDBXV", "=bxvDBXVo", "=bxvDoBXV", "=bxvDBoXV", "=bxvDBXoV", "=AbxvDBXV", "=AbxvDBXVo", "=bxvDEBXVo", "=bxvDBXEVo", "=bxyDBSXYo", "=bxyDBSoXYo", "=bxyDBSoYXo", "=byxDBSoXYo", "=AbxyDBSoXYo", "=bxyDBXYo", "=bvxDBXV", "=bvxDBXVo", "=AbvxDBXVo", "bxvDBSoVX", "bxuDBSoXU", "AbxvdBXV", "AbxvdBXVo", "AbxvdBXVD", "AbxvdBXVDo", "AbxvBdXV", "AbxvBXdV", "AbxvBXdVo", "AbxvBXdVD", "AbxvdBXVS", "AbxvdDBXV", "AbxvdDBXVo", "bxvdBXV", "bxvdBXVo", "AbxwvdBXWV",
+            "bvBV", "!bvDBV", "!bvBDV", "bvBoV", "bvDBoV", "abvBV", "bfvBFV", "bfvFBV", "bfxBFX", "!bfvBFDV", "!bfvDBFV", "bfxDBFX", "bfxDBFXo", "bfgvBFGV", "bfgxBFGX", "!bfgvDBFGV", "bfgxDBFGXo", "bfgxBFGDX", "bfgvBFGoV", "bfgxDBFGEXo", "bfwvBFWV", "bfxvBFXV", "bfxvDBFXVo", "bfgxvBFGXV", "bfgxvDBFGXVo", "bafvBFV", "bavBV", "baxBX", "baxDBX", "bfavBFV", "=bfxDBFX", "=bfgxDBFGXo", "=bfxvDBFXVo", "=baxDBX",
+            "bwvWBV", "bwvWBoV", "bwvDWBV", "bwvWDBVo", "bvwDWoB", "bxvXBV", "bxvDXBoV", "xyaXoY", "xyaXoYo", "xyaXDoYo", "!vbBVoDE", "!vbBVoDEo", "!DbhvVBHo", "!bhDvVBHo", "!bhvVBHoD", "!vhbDVoBH", "!vhbVDBoH", "!DvhbVoBH", "!vDhbVBoH", "brB", "brBo", "brDB", "brDBo", "bDrB", "brBSo", "brBDo", "brBTo", "brvBV", "!brvDBVo", "bfrBFo", "abrB", "abrBo", "abrDB", "abrBDo", "abrBSo", "abrvBVo", "=abdcB", "=abdcBo", "=abdcDB", "=abdcDBo", "=abdcBDo", "=abdcBSo", "=abdcBTo", "abdcvBV", "abdcvDBVo", "=abrcB", "=abrcBo", "=abrcDBo", "=abrcBDo", "=abrcBSo",
+            "baB", "baBo", "baDB", "baDBo", "baBDo", "abaBo", "=badB", "=badBo", "=badaBo", "=badDBo", "bavBVo" })
         {
             // Where a tree declares its kind, the open leaf adds a change whose end only the other shard has logged on top until it opens again.
-            if (isDeclared && story.IndexOfAny(['C', 'd', 'w', 'x']) >= 0)
+            if (isDeclared && (story.StartsWith('!') || (story.IndexOfAny(['C', 'd', 'w', 'x', 'y']) >= 0 && !story.StartsWith('='))))
                 continue;
             if (await TellAsync(story) is { } fault)
                 wrong.Add(fault);
@@ -42,16 +53,26 @@ public partial class BPlusLeafGrainTests
             var (x, y) = (KeyIn('q', partition), KeyIn('m', openIn));
             var (amount, filler) = (1, 0);
             int? want = null;
+            var (order, replacedAt, deletedAt, changes) = (0, 0, 0, new List<(int Order, int Amount)>());
+            Dictionary<char, int> prepared = [];
+            int? under = null;
             Dictionary<char, StoryBatch> open = [];
-            await FillAsync("a10");
+            // From the first write on the leaf's clock is ahead then, and all its stamps are one step of the counter apart.
+            using (isAhead ? LatticeHlcOverrideContext.With(new() { WallClockTicks = DateTimeOffset.UtcNow.AddMinutes(10).Ticks }) : null)
+                await FillAsync("a10");
             await FillAsync("z20");
-            foreach (var step in story)
+            var withoutEffect = story.EndsWith('-') ? story.LastIndexOfAny(['V', 'W', 'X']) : -1;
+            var at = -1;
+            TaskCompletionSource? onItsWay = null;
+            Task? deletion = null;
+            foreach (var step in story.Trim('-', '=', '!'))
             {
+                at++;
                 switch (step)
                 {
                     case 'a':
                         await shard.Root.ApplyCrdtDeltaAsync(x, mode, Change(amount));
-                        want = (want ?? 0) + amount;
+                        Add(++order, amount);
                         break;
                     case 'P' or 'Q' or 'R' or 'A' or 'O':
                         var batch = new StoryBatch(amount);
@@ -66,16 +87,22 @@ public partial class BPlusLeafGrainTests
                             break;
                         await shard.DecideAsync(batch, committed: true);
                         await shard.EndAsync(batch, logs: true);
-                        want = step switch { 'R' => null, 'A' => (want ?? 0) + amount, _ => amount };
+                        if (step == 'A')
+                            Add(++order, amount);
+                        else
+                            Replace(++order, step == 'R' ? null : amount);
                         break;
-                    case 'C' or 'b' or 'v' or 'w' or 'x' or 'u':
+                    case 'C' or 'b' or 'f' or 'g' or 'v' or 'w' or 'x' or 'y' or 'z' or 'u':
                         var later = open[step] = new StoryBatch(amount);
-                        later.Values[x] = step == 'x' ? [] : await PlainAsync(mode, amount);
-                        if (step == 'x')
+                        prepared[step] = step == 'z' ? 0 : ++order;
+                        later.Values[x] = step is 'x' or 'y' or 'z' ? [] : await PlainAsync(mode, amount);
+                        if (step is 'x' or 'y' or 'z')
                             later.Deletes.Add(x);
-                        if (step is 'C' or 'b')
+                        if (step is 'C' or 'b' or 'f' or 'g')
                             later.Changes[x] = (Change(amount), mode);
-                        Assert.That(await shard.PrepareAsync(later), Is.True);
+                        using (step == 'z' ? LatticeOriginContext.With("west") : null)
+                        using (step == 'z' ? LatticeHlcOverrideContext.With(new() { WallClockTicks = DateTimeOffset.UtcNow.AddMinutes(-1).Ticks }) : null)
+                            Assert.That(await shard.PrepareAsync(later), Is.True);
                         if (step != 'C')
                             break;
                         await shard.DecideAsync(later, committed: true);
@@ -84,21 +111,59 @@ public partial class BPlusLeafGrainTests
                             TreeId = MaterialiserTreeId, Op = MutationKind.TxCommit, Key = "1", ShardIndex = 1, TransactionId = later.Id, AtomicShardCount = 2,
                             Timestamp = HybridLogicalClock.Tick(await shard.LeafOf((await shard.Root.GetLeafIdForKeyAsync(x))!.Value).Grain.GetClockAsync()),
                         });
-                        want = (want ?? 0) + amount;
+                        Add(prepared[step], amount);
                         break;
-                    case 'B' or 'V' or 'W' or 'X' or 'U':
+                    case 'B' or 'F' or 'G' or 'V' or 'W' or 'X' or 'Y' or 'Z' or 'U':
                         var ends = open[char.ToLowerInvariant(step)];
                         await shard.DecideAsync(ends, committed: true);
-                        await shard.EndAsync(ends, logs: true);
-                        want = step switch { 'X' => null, 'B' => (want ?? 0) + Decode(ends.Values[x]), _ => Decode(ends.Values[x]) };
+                        using (step == 'Z' ? LatticeOriginContext.With("west") : null)
+                            await shard.EndAsync(ends, logs: true);
+                        if (step is 'B' or 'F' or 'G')
+                            Add(prepared[char.ToLowerInvariant(step)], Decode(ends.Values[x]));
+                        else if (at != withoutEffect)
+                            Replace(prepared[char.ToLowerInvariant(step)], step is 'X' or 'Y' or 'Z' ? null : Decode(ends.Values[x]));
                         break;
                     case 'd':
                         await shard.Root.DeleteAsync(x);
-                        want = null;
+                        // One of a key that is not there leaves nothing.
+                        order++;
+                        if (want is not null)
+                            Replace(order, null, isBatch: false);
+                        break;
+                    case 'r':
+                        await shard.DeleteRangeAsync("q", "r");
+                        order++;
+                        if (want is not null)
+                            Replace(order, null, isBatch: false);
+                        break;
+                    case 'h':
+                        var leafNow = shard.LeafOf((await shard.Root.GetLeafIdForKeyAsync(x))!.Value);
+                        onItsWay = leafNow.Writer!.HoldAppends = new();
+                        deletion = shard.Root.DeleteAsync(x);
+                        leafNow.Writer.HoldAppends = null;
+                        order++;
+                        break;
+                    case 'H':
+                        // Whatever ended while the delete was on its way to the log counts after it.
+                        onItsWay!.SetResult();
+                        await deletion!;
+                        break;
+                    case 'c':
+                        foreach (var leaf in shard.Leaves.Values.ToArray())
+                            await leaf.Grain.CompactTombstonesAsync(TimeSpan.Zero);
                         break;
                     case 'D' or 'E':
                         for (var leaves = shard.Leaves.Count; shard.Leaves.Count == leaves; filler++)
                             await FillAsync($"{(leaves == 1 ? 'a' : step == 'E' ? 'n' : 'r')}{filler:D2}");
+                        break;
+                    case 'S' or 'T':
+                        foreach (var leaf in shard.Leaves.Values.ToArray())
+                        {
+                            await leaf.Grain.CaptureSnapshotAsync();
+                            if (step == 'S')
+                                await leaf.Grain.DriveStarvedCheckpointAsync();
+                        }
+
                         break;
                     default:
                         if (step == 's')
@@ -125,7 +190,7 @@ public partial class BPlusLeafGrainTests
             if (Backup() is var stored && stored != want)
                 return $"{story}: expected {want}, was {stored} in a backup";
             // v10.6.0 leaves the row of a counter that a new leaf logs above a later value, too.
-            if (story.IndexOfAny(['w', 'x']) >= 0)
+            if (story.IndexOfAny(['w', 'x', 'z']) >= 0 || !story.Contains('D'))
                 return null;
             foreach (var log in shard.Wal)
                 log.Rewrite(static one => one is { IsMigrated: true, IsPrepared: false } ? one with { KnowsDeletes = false, BuildsOnDelete = null, DeleteScope = null, JoinedAs = null } : one);
@@ -140,6 +205,30 @@ public partial class BPlusLeafGrainTests
             if (Backup() is var old && old != want)
                 return $"{story}: expected {want}, was {old} in a backup, of a log as v10.6.0 writes it";
             return null;
+
+            // A change counts on top of whatever has ended before it, unless that is a batch's delete that was prepared after it. What was prepared after it and ends later replaces it.
+            void Add(int at, int by)
+            {
+                if (at < deletedAt)
+                    return;
+                changes.Add((at, by));
+                want = (under ?? 0) + changes.Sum(static change => change.Amount);
+            }
+
+            void Replace(int at, int? value, bool isBatch = true)
+            {
+                deletedAt = value is null && isBatch ? Math.Max(at, deletedAt) : deletedAt;
+                changes.RemoveAll(change => change.Order < at && isBatch);
+                if (at < replacedAt)
+                {
+                    want = under is null && changes.Count == 0 ? null : (under ?? 0) + changes.Sum(static change => change.Amount);
+                    return;
+                }
+
+                (replacedAt, under) = (at, value);
+                changes.RemoveAll(change => change.Order < at);
+                want = under is null && changes.Count == 0 ? null : (under ?? 0) + changes.Sum(static change => change.Amount);
+            }
 
             int? Backup() => FoldOf(shard.Wal, x, isDeclared ? "here" : null) is { } value ? Decode(value) : null;
 

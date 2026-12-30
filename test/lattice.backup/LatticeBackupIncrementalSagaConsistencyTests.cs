@@ -413,6 +413,7 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
         private static volatile string? s_failPrepareOn;
         private static volatile Hold? s_decision;
         private static volatile Hold? s_terminals;
+        private static Hold? s_prepared;
         private static (string Method, Func<Task> Action)? s_before;
 
         /// <summary>Runs <paramref name="action"/> once, before the next capture takes its decision gate.</summary>
@@ -430,11 +431,15 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
 
         internal static Hold HoldDecision() => s_decision = new Hold();
 
+        /// <summary>Parks the next batch of a coordinator once all of it is prepared, and before it is decided.</summary>
+        internal static Hold HoldNextPrepared() => s_prepared = new Hold();
+
         internal static Hold HoldTerminals() => s_terminals = new Hold();
 
         internal static void Reset()
         {
             s_failPrepareOn = null;
+            Interlocked.Exchange(ref s_prepared, null)?.Release.TrySetResult();
             s_before = null;
             foreach (var hold in s_prepareHolds.Values) hold.Release.TrySetResult();
             s_prepareHolds.Clear();
@@ -472,6 +477,12 @@ public sealed partial class LatticeBackupIncrementalSagaConsistencyTests
             {
                 terminals.Entered.TrySetResult();
                 await terminals.Release.Task;
+            }
+
+            if (method == nameof(ITxRegistryGrain.RegisterExternalDecisionAuthorityAsync) && Interlocked.Exchange(ref s_prepared, null) is { } prepared)
+            {
+                prepared.Entered.TrySetResult();
+                await prepared.Release.Task;
             }
 
             if (method == nameof(ITxRegistryGrain.MarkCommittedAsync) && s_decision is { } decision)

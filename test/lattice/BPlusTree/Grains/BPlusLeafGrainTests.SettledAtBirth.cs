@@ -555,7 +555,9 @@ public partial class BPlusLeafGrainTests
     /// <summary>
     /// Changes that were prepared before a batch that is still open are confirmed first, more of them than the new leaf's row has room for. With one too many the birth names none
     /// of them, and says nothing of that partition of the log. A silo of v10.6.0 that writes the new leaf's row drops all of it. The batch's value counts
-    /// in each case (issue #7131).
+    /// in each case (issue #7131). The prepares have the stamps that a leaf of v10.6.0 gives them while its clock is ahead, one step apart. The changes end in
+    /// the opposite order, so the second end brings the row above the open prepare. The change that ended first needs no name. With the stamps of this build none needs one,
+    /// so the case of a plain value has none.
     /// </summary>
     [Test]
     public Task A_leaf_that_cannot_name_all_that_an_open_batch_needs_says_nothing_of_that_partition(
@@ -571,21 +573,26 @@ public partial class BPlusLeafGrainTests
         await RunAsync(await PrepareAsync("first", 1), commits: true);
         var room = BPlusLeafGrain.MaxSettledChangeBytesAtBirth / (36 + (sizeof(char) * key.Length));
         List<StoryBatch> older = [];
-        for (var i = 0; i < (fits ? room : room + 1); i++)
-            older.Add(await PrepareAsync($"r{i}", 1));
+        for (var i = 0; i < (fits ? room : room + 1) + 1; i++)
+        {
+            using (StampOfV1060Leaf(isDelete, i))
+                older.Add(await PrepareAsync($"r{i}", 1));
+        }
+
         var waits = new StoryBatch(99);
         waits.Values[key] = isDelete ? [] : GCounterState(("waits", 1_000));
         if (isDelete)
             waits.Deletes.Add(key);
-        Assert.That(await shard.PrepareAsync(waits), Is.True);
+        using (StampOfV1060Leaf(isDelete, older.Count))
+            Assert.That(await shard.PrepareAsync(waits), Is.True);
         await DivideAsync("a0");
-        foreach (var change in older)
+        foreach (var change in older.AsEnumerable().Reverse())
             await RunAsync(change, commits: true);
         await DivideAsync("m0");
 
         var newest = shard.LeafOf((await shard.Root.GetLeafIdForKeyAsync(key))!.Value);
-        Assert.That(newest.Row.BatchesOpenAtBirth!.Count(static named => named.HasEnded), Is.EqualTo(fits ? room : 0));
-        Assert.That(newest.Row.SettledAtBirth![1 - EndsPartition], fits ? Is.GreaterThanOrEqualTo(0) : Is.EqualTo(-1));
+        Assert.That(newest.Row.BatchesOpenAtBirth!.Count(static named => named.HasEnded), Is.EqualTo(isDelete && fits ? room : 0));
+        Assert.That(newest.Row.SettledAtBirth![1 - EndsPartition], fits || !isDelete ? Is.GreaterThanOrEqualTo(0) : Is.EqualTo(-1));
         shard.Trim(EndsPartition);
         if (names.EndsWith("writes the row"))
             (newest.Row.BatchesOpenAtBirth, newest.Row.SettledAtBirth, newest.Row.SettledChangesAtBirth) = (null, null, null);
@@ -646,14 +653,15 @@ public partial class BPlusLeafGrainTests
             await shard.Root.SetAsync(other, [1]);
         await shard.Root.SetAsync(key, GCounterState(("first", 1)));
         await DivideAsync("a0");
-        var count = BPlusLeafGrain.MaxSettledChangesInSnapshot + (fits ? 0 : 1);
+        var count = BPlusLeafGrain.MaxSettledChangesInSnapshot + (fits ? 0 : 1) + 1;
         List<StoryBatch> older = [];
         for (var i = 1; i <= count; i++)
         {
             var change = new StoryBatch(i);
             change.Changes[key] = (GCounterDeltaBytes("older", i), LatticeMergeMode.GCounter);
             change.Values[key] = GCounterState(("older", i));
-            Assert.That(await shard.PrepareAsync(change), Is.True);
+            using (StampOfV1060Leaf(isDelete, i))
+                Assert.That(await shard.PrepareAsync(change), Is.True);
             older.Add(change);
         }
 
@@ -661,15 +669,16 @@ public partial class BPlusLeafGrainTests
         waits.Values[key] = isDelete ? [] : GCounterState(("waits", 5_000));
         if (isDelete)
             waits.Deletes.Add(key);
-        Assert.That(await shard.PrepareAsync(waits), Is.True);
-        foreach (var change in older)
+        using (StampOfV1060Leaf(isDelete, count + 1))
+            Assert.That(await shard.PrepareAsync(waits), Is.True);
+        foreach (var change in older.AsEnumerable().Reverse())
             await EndAsync(change, committed: true);
 
         var born = await LeafAsync();
         await born.Grain.CaptureSnapshotAsync();
         refuses = true;
-        Assert.That(born.Stored!.SettledChangesInRows!.Count(named => named.Key == key), Is.EqualTo(fits ? count : 1));
-        Assert.That(born.Stored.SettledChangesInRows!.Any(static named => named.Batch == Guid.Empty), Is.EqualTo(!fits));
+        Assert.That((born.Stored!.SettledChangesInRows ?? []).Count(named => named.Key == key), Is.EqualTo(!isDelete ? 0 : fits ? count - 1 : 1));
+        Assert.That((born.Stored.SettledChangesInRows ?? []).Any(static named => named.Batch == Guid.Empty), Is.EqualTo(isDelete && !fits));
         // Then the leaf reads none of the prepares when it opens, and has the names alone.
         if (movesOn)
             await born.Grain.DriveStarvedCheckpointAsync();
@@ -679,7 +688,7 @@ public partial class BPlusLeafGrainTests
         // Not even as many as the snapshot can name fit into a birth.
         var newest = await LeafAsync();
         Assert.That(newest.Row.BatchesOpenAtBirth!.Count(static named => named.HasEnded), Is.Zero);
-        Assert.That(newest.Row.SettledAtBirth?[1 - EndsPartition] ?? -1, Is.EqualTo(-1));
+        Assert.That(newest.Row.SettledAtBirth?[1 - EndsPartition] ?? -1, isDelete ? Is.EqualTo(-1) : Is.GreaterThanOrEqualTo(0));
         shard.Trim(EndsPartition);
         newest.Crash();
         await shard.ReopenAsync(newest);
@@ -707,6 +716,13 @@ public partial class BPlusLeafGrainTests
             Assert.That(await LeafAsync(), Is.Not.SameAs(from), "precondition: the key moved");
         }
     });
+
+    /// <summary>
+    /// Stamps one step apart, as a leaf of v10.6.0 gives them to prepares while its clock is ahead of the wall clock. Only a delete keeps its mark with a stamp from outside,
+    /// so what a plain value waits for has the stamps of this build.
+    /// </summary>
+    private static IDisposable? StampOfV1060Leaf(bool isDelete, int number) => isDelete
+        ? LatticeHlcOverrideContext.With(new() { WallClockTicks = DateTimeOffset.UtcNow.UtcDateTime.Date.AddDays(1).Ticks, Counter = number }) : null;
 
     /// <summary>
     /// Which prepares a leaf passes over that knows up to where all batches but the named ones were settled at its birth: only a

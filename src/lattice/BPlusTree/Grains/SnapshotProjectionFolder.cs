@@ -276,20 +276,11 @@ internal sealed class SnapshotProjectionFolder(
     private RowBelowOpenDelete? OpenDeleteAboveLogged(in LatticeMutation logged) =>
         (logged.IsBackstop || logged.KnowsDeletes) && _pendingTx.TryGetValue(logged.TransactionId, out var prepared)
         && prepared.TryGetValue(logged.Key, out var change) && !change.IsTombstone
+        && (logged.IsBackstop || logged.JoinedAs is null or LatticeMergeMode.LwwRegister || _pendingTxDeltas.GetValueOrDefault(logged.TransactionId)?.ContainsKey(logged.Key) == true)
             ? OpenDeleteAbove(logged.Key, change, _preparesOfOtherShards.Contains((logged.TransactionId, logged.Key)), NamedBy(logged.TransactionId, logged.Key))
             : null;
 
-    /// <summary>As on the live leaf: for a batch's plain value that was logged under a new stamp.</summary>
-    private RowBelowOpenDelete? LaterOpenAboveLogged(in LatticeMutation logged)
-    {
-        var (batch, key) = (logged.TransactionId, logged.Key);
-        if (logged is not { IsRowLeftByCommit: true, IsTombstone: false, JoinedAs: null } || ReplicatesToOthers || _pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(key) == true
-            || _pendingTx.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) != true || prepared.IsTombstone || prepared.Timestamp >= logged.Timestamp
-            || _entries[key].Timestamp > logged.Timestamp)
-            return null;
-        return LaterOpenAbove(key, prepared.Timestamp);
-    }
-
+    /// <summary>As on the live leaf: for a batch's plain value that goes above a newer row.</summary>
     private RowBelowOpenDelete? LaterOpenAbove(string key, HybridLogicalClock preparedAt)
     {
         HybridLogicalClock? oldest = null;
@@ -427,7 +418,8 @@ internal sealed class SnapshotProjectionFolder(
                 }
                 else if ((mutation.JoinedAs is LatticeMergeMode.LwwRegister ? GetMode(mutation.Key) : mutation.JoinedAs) is { } joinedAs)
                 {
-                    DropWhatWasDeletedUnder(mutation);
+                    // A leaf that has opened need not know that the plain value under the change replaced a counter. The batch's prepare names it.
+                    DropWhatWasDeletedUnder(mutation is { IsBackstop: true, BuildsOnDelete: null } ? mutation with { BuildsOnDelete = NamedBy(mutation.TransactionId, mutation.Key) } : mutation);
                     var below = OpenDeleteAboveLogged(mutation);
                     var isJoined = TryBuildJoined(mutation, joinedAs, out var copied);
                     if (below is null && _rowsBelowOpenDeletes.TryGetValue(mutation.Key, out var known)
@@ -451,8 +443,6 @@ internal sealed class SnapshotProjectionFolder(
                     else if (mutation is { IsTombstone: false, BuildsOnDelete: not null })
                         DropWhatWasDeletedUnder(mutation);
                     StorePlainValue(mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone));
-                    if (LaterOpenAboveLogged(mutation) is { } later)
-                        _rowsBelowOpenDeletes[mutation.Key] = later;
                 }
 
                 // The row has the change of this batch. Its end can stand behind another batch's value that replaces it.

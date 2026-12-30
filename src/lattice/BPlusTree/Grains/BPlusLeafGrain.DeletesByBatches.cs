@@ -224,13 +224,6 @@ internal sealed partial class BPlusLeafGrain
         return oldest is { } above ? new(above, preparedAt) : null;
     }
 
-    /// <summary>The same for such a row that is read from the log, if the batch's prepare was read too.</summary>
-    private RowBelowOpenDelete? LaterOpenAboveLogged(in LatticeMutation logged) =>
-        logged is { IsRowLeftByCommit: true, IsTombstone: false, JoinedAs: null } && !ReplicatesToOthers && !IsCrdtChange(logged.TransactionId, logged.Key)
-        && _pendingTx?.GetValueOrDefault(logged.TransactionId)?.TryGetValue(logged.Key, out var prepared) == true && !prepared.IsTombstone && prepared.Timestamp < logged.Timestamp
-        && !(Cache.TryPeekRow(logged.Key, out var row, out _) && row.Timestamp > logged.Timestamp)
-            ? LaterOpenAbove(logged.Key, prepared.Timestamp) : null;
-
     /// <summary>Whether a batch is open here, or on the leaf that some of the keys came from.</summary>
     private bool KnowsOpenBatches => _pendingTx is { Count: > 0 } || _preparesOpenElsewhere is { Count: > 0 } || _shadowMarkerStamps is { Count: > 0 };
 
@@ -326,6 +319,9 @@ internal sealed partial class BPlusLeafGrain
     private RowBelowOpenDelete? OpenDeleteAboveLogged(in LatticeMutation logged)
     {
         if (logged.TransactionId == Guid.Empty || !(logged.IsBackstop || logged.KnowsDeletes))
+            return null;
+        // The row of a batch's value or delete with what was changed beside it. That can be newer than what the batch is older than.
+        if (logged is { IsBackstop: false, JoinedAs: not null and not LatticeMergeMode.LwwRegister } && !IsCrdtChange(logged.TransactionId, logged.Key))
             return null;
         if (_pendingTx?.GetValueOrDefault(logged.TransactionId)?.TryGetValue(logged.Key, out var prepared) == true)
             return prepared.IsTombstone ? null : OpenDeleteAbove(logged.Key, prepared, IsPrepareOfOtherShards(logged.TransactionId, logged.Key),

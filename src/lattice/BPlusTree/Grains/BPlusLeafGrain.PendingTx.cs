@@ -800,31 +800,9 @@ internal sealed partial class BPlusLeafGrain
                     // would let StoreEntry's LWW merge discard the join when
                     // the leaf's current value (e.g. this site's own
                     // foreground staged write) carries a higher HLC, stranding
-                    // the two clusters at divergent values. Re-stamp with an
-                    // HLC strictly past the max of the prepared source stamp,
-                    // the existing entry's stamp, and the leaf clock so the
-                    // join always lands. A replay leaves the clock out: it has
-                    // gone past later deletes by then (issue #7162).
-                    var dominateBase = kvp.Value.Timestamp;
-                    if (Cache.TryGetRow(kvp.Key, out var existingCrdt)
-                        && existingCrdt.Timestamp.CompareTo(dominateBase) > 0)
-                    {
-                        dominateBase = existingCrdt.Timestamp;
-                    }
-                    if (!replayStamping && state.State.Clock.CompareTo(dominateBase) > 0)
-                    {
-                        dominateBase = state.State.Clock;
-                    }
-                    // An opening may not have read the delete that the change names. It wins by its stamp later (issue #7174).
-                    if (DeleteNamed(deletesNamed, kvp.Key) is { } named && named > dominateBase)
-                    {
-                        dominateBase = named;
-                    }
-                    var foldStamp = new Orleans.Lattice.HybridLogicalClock
-                    {
-                        WallClockTicks = dominateBase.WallClockTicks,
-                        Counter = dominateBase.Counter + 1,
-                    };
+                    // the two clusters at divergent values. So it is stamped
+                    // above both.
+                    var foldStamp = StampOfChange(kvp.Key, kvp.Value.Timestamp, replayStamping ? null : state.State.Clock);
                     above = OpenDeleteAbove(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true, DeleteNamed(deletesNamed, kvp.Key));
                     var folded = FoldPreparedCrdtDelta(kvp.Key, dm.Delta, dm.Mode, foldStamp);
                     toStore = kvp.Value with { Value = folded, Timestamp = foldStamp };
@@ -987,7 +965,7 @@ internal sealed partial class BPlusLeafGrain
                 {
                     DropWhatThePrepareWasMadeOn(kvp.Key, DeleteNamed(deletesNamed, kvp.Key));
                     var above = OpenDeleteAbove(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true, DeleteNamed(deletesNamed, kvp.Key));
-                    var foldStamp = StampOf(kvp.Key, kvp.Value.Timestamp);
+                    var foldStamp = StampOfChange(kvp.Key, kvp.Value.Timestamp, replayStamping ? null : terminalStamp);
                     var over = OpenBatchesOver(kvp.Key, kvp.Value.Timestamp, kvp.Value.OriginClusterId);
                     var foldedFg = FoldPreparedCrdtDelta(kvp.Key, dmFg.Delta, dmFg.Mode, foldStamp);
                     StoreEntry(kvp.Key, kvp.Value with { Value = foldedFg, Timestamp = foldStamp });
@@ -1186,6 +1164,26 @@ internal sealed partial class BPlusLeafGrain
         }
 
         return AddChange(shape, delta, isLive ? existing.Value : null);
+    }
+
+    /// <summary>
+    /// The stamp of a row once a batch's change is added to it: just above the change's prepare, the row, and the newest delete that the leaf knows under it. A
+    /// running leaf, an opening and a new leaf that is told of the end all give the same. Never the leaf's clock: that can be ahead of a delete or value that
+    /// was prepared after the change and is still open, or that comes from another shard or cluster, and the row would stand above it (issue #7131).
+    /// <paramref name="now"/> is the time of the end, <see langword="null"/> in an opening: a row that was cleaned up before is noted under the change.
+    /// </summary>
+    private HybridLogicalClock StampOfChange(string key, HybridLogicalClock preparedAt, HybridLogicalClock? now)
+    {
+        Cache.TryPeekRow(key, out var row, out _);
+        if (row.IsTombstone || row.Timestamp == default)
+        {
+            DeleteUnder(key, row, default);
+            if (row.Timestamp == default)
+                NoteRemovedUnder(key, now ?? TreeShardConsolidationGrain.JustAbove(preparedAt));
+        }
+
+        var newest = row.Timestamp > preparedAt ? row.Timestamp : preparedAt;
+        return TreeShardConsolidationGrain.JustAbove(NotedDeleteUnder(key) is { } delete && delete > newest ? delete : newest);
     }
 
     /// <summary>Adds <paramref name="delta"/> to <paramref name="state"/>, or to nothing. Changes nothing on the leaf.</summary>
@@ -3104,6 +3102,10 @@ internal sealed partial class BPlusLeafGrain
                 // Only a later write can have put such a value there.
                 if (joins && IsOverAnotherValue(kvp.Key, backstopMode))
                     continue;
+                // A plain value, which is one that comes without a change, does not come back over a delete that is newer than its prepare.
+                if (joins && !changes.TryGet(kvp.Key, out _) && missingStamps?.TryGetValue(kvp.Key, out var valueAt) == true
+                    && Cache.TryPeekRow(kvp.Key, out var deleted, out _) && deleted.IsTombstone && deleted.Timestamp >= valueAt)
+                    continue;
                 var installed = isDelete ? null : kvp.Value;
                 LwwValue<byte[]> joinedWith = default;
                 HybridLogicalClock? buildsOnDelete = null;
@@ -3119,6 +3121,8 @@ internal sealed partial class BPlusLeafGrain
                     // The change is added to a plain value that a later batch wrote, and its record names the value as any other change does.
                     NotePlainValueUnder(kvp.Key, joinedWith);
                     buildsOnDelete = DeleteUnder(kvp.Key, joinedWith, keyStamp);
+                    if (preparedAt is { } made)
+                        keyStamp = StampOfChange(kvp.Key, made, keyStamp);
                     // Neither the change nor a join can overwrite a later write, so no original stamp
                     // applies; it is stored at the fresh stamp, which strictly
                     // dominates the row it already contains (StoreEntry is LWW).

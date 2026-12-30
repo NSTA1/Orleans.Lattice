@@ -693,7 +693,7 @@ internal sealed partial class BPlusLeafGrain(
     /// <see cref="Orleans.Lattice.Primitives.LwwValue{T}"/>. When
     /// <see cref="LatticeHlcOverrideContext.Current"/> is <see langword="null"/>
     /// (the foreground-caller default), the local clock advances via
-    /// <see cref="HybridLogicalClock.Tick"/> and the same value is
+    /// <see cref="HybridLogicalClock.Tick"/>, for a prepare always to a new tick of the wall clock, and the same value is
     /// returned. When an override is present (the cross-cluster atomic
     /// apply path), the local clock advances via
     /// <see cref="HybridLogicalClock.Merge"/> so subsequent foreground
@@ -712,8 +712,13 @@ internal sealed partial class BPlusLeafGrain(
             return sourceHlc;
         }
 
-        state.State.Clock = HybridLogicalClock.Tick(state.State.Clock);
-        return state.State.Clock;
+        var stamp = HybridLogicalClock.Tick(state.State.Clock);
+        // A change of an older batch that ends later goes just above its own prepare and the row (StampOfChange), and has to stay below this prepare. While the
+        // clock is ahead of the wall clock, stamps would differ in the counter only and leave no room for that. So a prepare begins the next tick then.
+        if (LatticePreparedContext.Current && stamp.WallClockTicks == state.State.Clock.WallClockTicks)
+            stamp = new() { WallClockTicks = stamp.WallClockTicks + 1 };
+        state.State.Clock = stamp;
+        return stamp;
     }
 
     /// <inheritdoc />

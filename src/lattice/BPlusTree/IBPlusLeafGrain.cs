@@ -1083,6 +1083,7 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     /// Returns a <see cref="StateDelta"/> containing all entries whose timestamp is
     /// newer than what <paramref name="sinceVersion"/> has seen.
     /// Returns an empty delta if the caller is already up to date.
+    /// All callers pass an empty version. Another one can pass over an atomic batch's write that ended since: it has the stamp of its prepare, or a change one just above that.
     /// </summary>
     Task<StateDelta> GetDeltaSinceAsync(VersionVector sinceVersion);
 
