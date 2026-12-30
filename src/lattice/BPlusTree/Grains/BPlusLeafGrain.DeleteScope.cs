@@ -283,7 +283,8 @@ internal sealed partial class BPlusLeafGrain
         HashSet<Guid>? batches = null;
         foreach (var (batch, _) in _pendingTx ?? [])
         {
-            if (_pendingTxDeltas?.GetValueOrDefault(batch)?.Keys.Any(key => keys.Contains(key) && !IsSettledChangeReadAgain(batch, key, out _)) == true)
+            if (_pendingTxDeltas?.GetValueOrDefault(batch)?.Keys.Any(key => keys.Contains(key) && !IsSettledChangeReadAgain(batch, key, out _)
+                && _settledByCopiesBeingLogged?.Contains((batch, key)) != true) == true)
                 (batches ??= []).Add(batch);
         }
 

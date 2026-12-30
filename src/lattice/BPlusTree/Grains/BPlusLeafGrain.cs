@@ -5803,9 +5803,6 @@ internal sealed partial class BPlusLeafGrain(
                 toStore = joined;
                 joinedAs = joinedMode;
                 (joinedModes ??= new(StringComparer.Ordinal))[key] = joinedMode;
-                // What is written while the copy is logged comes after it.
-                if (joined.Timestamp > state.State.Clock)
-                    state.State.Clock = joined.Timestamp;
             }
             else if (isCrossShardMigration
                 && Cache.TryGetRow(key, out existing)
@@ -5843,6 +5840,9 @@ internal sealed partial class BPlusLeafGrain(
 
             if (toStore.Timestamp > maxIncoming)
                 maxIncoming = toStore.Timestamp;
+            // What is written while the copy is logged comes after it.
+            if (joinCrdt && toStore.Timestamp > state.State.Clock)
+                state.State.Clock = toStore.Timestamp;
             if (accepted is not null)
             {
                 accepted.Add(new KeyValuePair<string, LwwValue<byte[]>>(key, toStore));
@@ -5853,7 +5853,10 @@ internal sealed partial class BPlusLeafGrain(
             if (joinCrdt && (anew is not null || ((toStore.IsTombstone || buildsOnDelete == toStore.Timestamp || settled is not null) && HasOpenChangeOf(key))))
                 (overOpenChanges ??= []).Add(NoteDeleteBeingLogged(key, endExclusive: null));
             foreach (var batch in settled ?? [])
+            {
                 (settledElsewhere ??= []).Add((batch, key));
+                (_settledByCopiesBeingLogged ??= []).Add((batch, key));
+            }
 
             if (walEntries is not null && !isRangeDelete)
             {
@@ -5953,6 +5956,7 @@ internal sealed partial class BPlusLeafGrain(
 
             // The rows are stored below with no await between.
             overOpenChanges?.ForEach(static copy => copy.Dispose());
+            settledElsewhere?.ForEach(settled => _settledByCopiesBeingLogged!.Remove(settled));
         }
 
         // step 2 (apply) - per-key LWW merge into the projection. On
