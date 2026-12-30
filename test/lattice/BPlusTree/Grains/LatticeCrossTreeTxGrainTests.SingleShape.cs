@@ -70,6 +70,23 @@ public partial class LatticeCrossTreeTxGrainTests
     }
 
     [Test]
+    public void CommitAsync_names_the_wrong_kind_before_the_schema_sees_the_batch()
+    {
+        // A schema that refuses a value can store it as a dead letter. A batch that may not start leaves none.
+        var schema = Substitute.For<ILatticeWriteInterceptor>();
+        schema.OnWriteAsync(default, default).ReturnsForAnyArgs<ValueTask<LatticeWriteDecision>>(static _ => throw new FormatException("breaks the schema"));
+        var services = DeclaringServices();
+        services.GetService(typeof(ILatticeWriteInterceptor)).Returns(schema);
+        var (grain, _, _, _) = CreateGrain(["none-other", "PnCounter"], activationServices: services);
+
+        Assert.ThrowsAsync<LatticeReplicationModeMismatchException>(() => grain.CommitAsync([Holding("none-other", "plain"), Holding("PnCounter", "plain")]));
+        Assert.That(schema.ReceivedCalls().Where(static call => call.GetMethodInfo().Name == nameof(ILatticeWriteInterceptor.OnWriteAsync)), Is.Empty);
+
+        // The schema does refuse the value once the kinds are right.
+        Assert.ThrowsAsync<FormatException>(() => grain.CommitAsync([Holding("none-other", "plain")]));
+    }
+
+    [Test]
     public async Task CommitAsync_does_not_refuse_a_batch_that_has_started()
     {
         // It was let in before the tree was declared, or by a silo of an older build. Its writes may be staged already.
