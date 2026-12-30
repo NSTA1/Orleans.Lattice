@@ -9,7 +9,7 @@ or map is added to the row when its batch ends, and the row has one stamp for al
 everything itself has notes of the order. One that was given the row, by a division or in a snapshot, has the
 stamp alone (`BPlusLeafGrain.GoesAboveRow`). It takes the row for older than an open value or delete if the stamp is.
 
-One rule therefore gives the stamp, on the running leaf, on a new leaf and in an opening: **just above the change's own prepare, the row,
+One rule therefore gives the stamp, on the running leaf, on a new leaf and in an opening (`BPlusLeafGrain.StampOfChange`): **just above the change's own prepare, the row,
 and the newest delete or plain value known under it.**
 
 - Above its prepare, or a delete that was prepared before it lies over it (`ChangeStampGoesByTheRowAlone`).
@@ -49,15 +49,15 @@ place, every change and every plain value that made the row newer than the open 
 
 | Spec action | Protocol step | Code counterpart | Detector |
 |-------------|---------------|------------------|----------|
-| `Prepare(kind)` | A batch prepares a change, a plain value or a delete, at the next tick. | The prepared write in `BPlusLeafGrain.SetAsync`, `BPlusLeafGrain.ApplyCrdtDeltaAsync` or `BPlusLeafGrain.CommitDeleteAsync`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_keeps_its_place_in_the_order_when_the_leaf_divides_before_the_ends`. |
+| `Prepare(kind)` | A batch prepares a change, a plain value or a delete, at the next tick. | The prepared write in `BPlusLeafGrain.SetAsync`, `BPlusLeafGrain.ApplyCrdtDeltaAsync` or `BPlusLeafGrain.CommitDeleteAsync`, with its stamp from `BPlusLeafGrain.AdvanceClockOrOverride`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_keeps_its_place_in_the_order_when_the_leaf_divides_before_the_ends`. |
 | `Abort(b)` | A batch is aborted, and the leaf drops its prepare. | `BPlusLeafGrain.ApplyTxAbort`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_on_a_new_leaf_is_not_hidden_by_an_aborted_one_before_it`. |
-| `End(b)` | A batch is confirmed and its end reaches the leaf. | `BPlusLeafGrain.ApplyTxTerminalAsync` and `BPlusLeafGrain.ApplyTxCommit`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_keeps_its_place_in_the_order_when_the_leaf_divides_before_the_ends` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events`. |
+| `End(b)` | A batch is confirmed and its end reaches the leaf. | `BPlusLeafGrain.ApplyTxTerminalAsync` and `BPlusLeafGrain.ApplyTxCommit`, with `BPlusLeafGrain.StampOfChange`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_keeps_its_place_in_the_order_when_the_leaf_divides_before_the_ends` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events`. |
 | `Add` | A change without a batch. | `BPlusLeafGrain.ApplyCrdtDeltaAsync`. | Yes: `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events`. |
 | `Overwrite(kind)` | A plain write or a delete without a batch. Its record names the changes that are open. | `BPlusLeafGrain.SetAsync`, and `BPlusLeafGrain.ScopeOfDelete` for the names. | Yes: `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events`. |
 | `CleanUp` | The row of a deleted key is removed, and the leaf keeps the stamp of the delete. | `BPlusLeafGrain.CompactTombstonesAndNextSiblingAsync` with `BPlusLeafGrain.NoteDeleteUnder`. | Yes: `BPlusLeafGrainTests.A_copied_row_that_was_cleaned_up_does_not_let_a_batchs_older_value_back`. |
 | `Move` | The key moves to a new leaf, with its row and the names of the open batches. | `BPlusLeafGrain.CompleteSplitAsync` and `BPlusLeafGrain.MergeEntriesAsync`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_keeps_its_place_in_the_order_when_the_leaf_divides_before_the_ends` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_when_its_leaf_divides_at_any_point`. |
 | `Save` | A snapshot is stored. | The capture of a `LeafSnapshotBlob`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_or_value_counts_although_the_leaf_opens_from_a_snapshot_of_the_time_between`. |
-| `Reopen` | The leaf stops, reads its snapshot and the log, and applies the ends in any order. | `BPlusLeafGrain.SelfTerminaliseResolvedPreparesAsync` and `BPlusLeafGrain.ApplyTxCommit`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_or_value_counts_although_the_leaf_opens_from_a_snapshot_of_the_time_between` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events`. |
+| `Reopen` | The leaf stops, reads its snapshot and the log, and applies the ends in any order. | `BPlusLeafGrain.SelfTerminaliseResolvedPreparesAsync` and `BPlusLeafGrain.ApplyTxCommit`, with `BPlusLeafGrain.StampOfChange`. | Yes: `BPlusLeafGrainTests.A_batchs_delete_or_value_counts_although_the_leaf_opens_from_a_snapshot_of_the_time_between` and `BPlusLeafGrainTests.A_counter_holds_what_was_added_since_a_batch_deleted_it_in_any_order_of_events`. |
 | `Stutter` | Terminal self-loop so a finished run is not reported as a deadlock. | Not applicable: a modelling device with no production step. | Not applicable |
 
 ## Property mapping
@@ -84,7 +84,7 @@ place, every change and every plain value that made the row newer than the open 
   `BPlusLeafGrain.InItsPlace`.
 - **Stamps of others.** Every stamp of the model is the leaf's own. A write from another cluster brings its stamp with it, and a batch that a leaf
   of v10.6.0 prepared has no room below it. Two such prepares can be one step apart, and the first change to end can then reach the later prepare.
-  Production symbols: `HybridLogicalClock.Tick`.
+  Production symbols: `BPlusLeafGrain.AdvanceClockOrOverride`, `HybridLogicalClock.Tick`.
 - **The time between the decision and the end.** In the model a batch is confirmed as its end reaches the leaf.
   [`WalBatchDeletes`](BatchDeletesRefinement.md) has the time between, and an opening that asks the registry.
   Production symbols: `BPlusLeafGrain.ApplyDecidedBatchesAsync`.

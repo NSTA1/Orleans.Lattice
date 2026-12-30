@@ -8,5 +8,5 @@ SUMMARY: a direct change replaces what was added before it
 --- FIND
 !.row = Added(@, Next1, clock + 1)]
 --- REPLACE
-!.row = Added([NoRow EXCEPT !.under = @.under], Next1, clock + 1)]
+!.row = Added([NoRow EXCEPT !.under = leaf.row.under], Next1, clock + 1)]
 --- END
