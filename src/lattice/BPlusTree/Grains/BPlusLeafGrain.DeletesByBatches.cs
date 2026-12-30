@@ -169,7 +169,7 @@ internal sealed partial class BPlusLeafGrain
         foreach (var batch in _batchesByKey.Of(key) ?? [])
         {
             if (_pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var value) == true && !value.IsTombstone && !IsCrdtChange(batch, key)
-                && (IsPrepareStampOriginal(batch, key) || (!ShipsOrdinaryChanges && value.OriginClusterId is { Length: > 0 }))
+                && (IsPrepareStampOriginal(batch, key) || (!ShipsOrdinaryChanges && value.OriginClusterId is { Length: > 0 } cluster && cluster != LocalOrigin))
                 && !IsBelowDeleteInRow(key, value.Timestamp))
                 yield return value;
         }

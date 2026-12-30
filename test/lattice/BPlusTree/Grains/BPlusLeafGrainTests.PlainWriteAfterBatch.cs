@@ -115,15 +115,16 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
-    /// A batch of this cluster, on the leaf that staged it, in a tree that declares no kind. The leaf's clock is ahead of the silo's, or level with it. What
+    /// A batch of this cluster, on the leaf that staged it, in a tree that declares no kind or is replicated as plain values. The leaf's clock is ahead of the silo's, or level with it. What
     /// is written after the end replaces the change, and what is written before the end counts below it.
     /// </summary>
     [Test]
     public async Task A_change_of_this_clusters_batch_counts_on_what_was_written_before_its_end_only(
-        [Values(0, 10, 60)] int aheadBy, [Values("a delete", "a plain write")] string write, [Values] bool isBeforeTheEnd, [Values] bool endBringsAStamp, [Values(0, 1)] int readLast,
+        [Values(0, 10, 60)] int aheadBy, [Values("a delete", "a plain write")] string write, [Values] bool isBeforeTheEnd, [Values] bool endBringsAStamp, [Values] bool isReplicated, [Values(0, 1)] int readLast,
         [Values("open", "opens from the log", "opens from a snapshot that claims less", "opens from a snapshot", "is rebuilt", "online snapshot", "is folded")] string how)
     {
-        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
+        var it = isReplicated ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { ReplicatedIn = "west" }
+            : new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
         await it.OpenAsync();
         await it.WriteAsync(it.Key, 32);
         if (aheadBy > 0)

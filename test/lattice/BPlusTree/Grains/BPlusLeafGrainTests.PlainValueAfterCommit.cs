@@ -13,10 +13,11 @@ public partial class BPlusLeafGrainTests
 {
     private const int HeldBefore = 1;
 
-    private static async Task<(DeletedBatchLeaf It, Guid Adds)> CounterWithADecidedChangeAsync(int readLast = 0, bool replicates = false, bool isDecided = true)
+    private static async Task<(DeletedBatchLeaf It, Guid Adds)> CounterWithADecidedChangeAsync(int readLast = 0, bool replicates = false, bool isDecided = true, bool replicatesPlainValues = false)
     {
         var it = replicates
             ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { ClusterId = "here" }
+            : replicatesPlainValues ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { ReplicatedIn = "here" }
             : new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
         await it.OpenAsync();
         await it.WriteAsync(it.Key, HeldBefore);
@@ -49,10 +50,10 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task A_batchs_plain_value_replaces_a_change_whose_batch_was_decided_before_it_was_prepared(
         [Values] bool isRolledBack, [Values] bool endsBeforeTheFirst, [Values("", "end comes twice", "registry has forgotten it")] string then,
-        [Values] bool inOneCall, [Values(0, 1)] int readLast,
+        [Values] bool inOneCall, [Values] bool replicatesPlainValues, [Values(0, 1)] int readLast,
         [Values("open", "opens from the log", "opens from a snapshot", "opens from a snapshot that claims less", "online snapshot")] string how)
     {
-        var (it, adds) = await CounterWithADecidedChangeAsync(readLast);
+        var (it, adds) = await CounterWithADecidedChangeAsync(readLast, replicatesPlainValues: replicatesPlainValues);
         var replaces = Guid.NewGuid();
         if (inOneCall)
             await StageManyWholeCountersAsync(it, replaces, it.Key, DeferredWorkKey(1, 30));
@@ -81,9 +82,9 @@ public partial class BPlusLeafGrainTests
     /// <summary>It was not decided yet when the value was prepared, so it still counts.</summary>
     [Test]
     public async Task A_change_that_was_still_open_counts_on_top_of_another_batchs_plain_value(
-        [Values("open", "opens from the log", "online snapshot")] string how)
+        [Values] bool replicatesPlainValues, [Values("open", "opens from the log", "online snapshot")] string how)
     {
-        var (it, adds) = await CounterWithADecidedChangeAsync(isDecided: false);
+        var (it, adds) = await CounterWithADecidedChangeAsync(isDecided: false, replicatesPlainValues: replicatesPlainValues);
         var replaces = Guid.NewGuid();
         await StageWholeCounterAsync(it, replaces, PlainAfterwards);
         await it.CommitAsync(replaces);

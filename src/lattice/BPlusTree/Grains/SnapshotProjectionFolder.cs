@@ -310,7 +310,13 @@ internal sealed class SnapshotProjectionFolder(
     private bool ShipsOrdinaryChanges => IsCrdtTree && !string.IsNullOrEmpty(_localOrigin);
 
     private bool KeepsItsStamp(Guid txId, string key, in LwwValue<byte[]> prepared) =>
-        _stampedHere.Contains((txId, key)) || prepared.OriginClusterId is { Length: > 0 };
+        _stampedHere.Contains((txId, key)) || IsTheirs(prepared);
+
+    /// <summary>
+    /// Whether another cluster has written the value. A record of this cluster loses its id when it is taken in (<see cref="LatticeRowOrigin"/>); what a
+    /// leaf hands over need not have.
+    /// </summary>
+    private bool IsTheirs(in LwwValue<byte[]> value) => value.OriginClusterId is { Length: > 0 } cluster && cluster != _localOrigin;
 
     private bool IsBelowDeleteInRow(string key, HybridLogicalClock stamp) =>
         (_deletesUnderRows.TryGetValue(key, out var under) && under >= stamp)
@@ -873,8 +879,8 @@ internal sealed class SnapshotProjectionFolder(
         var changes = _pendingTxDeltas.GetValueOrDefault(txId);
         foreach (var (key, value) in prepared)
         {
-            if (value.OriginClusterId is { Length: > 0 } theirs && !IsCrdtTree && changes?.ContainsKey(key) == true
-                && _entries.TryGetValue(key, out var written) && written.OriginClusterId == theirs && endedAt < written.Timestamp
+            if (IsTheirs(value) && !IsCrdtTree && changes?.ContainsKey(key) == true
+                && _entries.TryGetValue(key, out var written) && written.OriginClusterId == value.OriginClusterId && endedAt < written.Timestamp
                 && (written.IsTombstone || HasReplacedWhatIsOlder(key, written)))
             {
                 changes.Remove(key);
