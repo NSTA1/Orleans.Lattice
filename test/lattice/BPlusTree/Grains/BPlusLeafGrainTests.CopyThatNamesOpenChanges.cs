@@ -16,11 +16,11 @@ public partial class BPlusLeafGrainTests
     /// and ends here. x is a change made on this leaf, which has the key by then: it stays whatever copy still comes.
     /// Of two more nothing can be said by the copy, so the change counts: n is prepared on this leaf itself, and the copy is from a clock ahead; l was prepared
     /// on the old shard after the copy was read, and has overtaken it.
-    /// k is another such one, which ends here too. R opens the leaf again: what it knew of its rows is gone.
+    /// k is another such one, which ends here too. R opens the leaf again from a snapshot: what it knew of its rows is gone.
     /// </summary>
     private static readonly string[] OrdersOfAnEndAndACopy = ["pCE", "pEC", "EC", "opCE", "opEC", "oEC", "pCrE", "pECr", "pCEr", "ECr", "pCEE", "pECE", "pCwE", "pEwC", "pbEC", "pbCE", "bEC",
         "pCxEr", "pCExr", "ECxr", "pCxE", "pbxCE", "pbxCrE", "pxCE", "pbCrE", "bpxCE", "nCE", "nCrE", "lCE", "lCrE", "lEC", "opxoEC", "opxoECr", "opxoCE",
-        "pEkC", "pkEC", "pEkCr", "ClEw", "ClEwr", "pERC", "pERCr", "pRCE"];
+        "pEkC", "pkEC", "pEkCr", "ClEw", "ClEwr", "pERC", "pERCr", "ERC", "oERC", "pRCE"];
 
     [Test]
     public Task A_copy_says_whether_a_batchs_change_was_there_before_what_it_brings(
@@ -70,6 +70,10 @@ public partial class BPlusLeafGrainTests
                     break;
                 case 'R':
                     await it.PadAsync();
+                    await StoreSnapshotAsync(it);
+                    // Nothing is open after the end, so the snapshot has all there is and can claim it. The opening does not see the end again.
+                    if (order.IndexOf('E') < order.IndexOf('R'))
+                        it.Leaf.Stored!.SnapshotOffset = (it.Leaf.Stored.SnapshotOffsetsByPartition = [.. it.Leaf.Wal.Select(static wal => wal.NewestOffset)])[0];
                     it.Leaf.Crash();
                     await it.Leaf.ActivateAsync();
                     break;
@@ -95,11 +99,12 @@ public partial class BPlusLeafGrainTests
             }
         }
 
-        // Such a row holds the old amount and the change made here in one, and nothing takes them apart. What is old in it stays.
+        // Such a row holds the old amount and the change made here in one, and nothing takes them apart. What is old in it stays. So it is with
+        // the old amount and a change after an opening.
         var isUnderAChangeMadeHere = order.StartsWith("opxoE", StringComparison.Ordinal);
         // What is not said is taken for open: an old amount too many, not a confirmed one lost. But a delete or value that is newer has replaced the change then.
         var sum = (isWrittenAgain ? 16 : isDelete ? 0 : 8) + (wasThen == "decided" && !isUnderAChangeMadeHere && !order.Contains('n') && (!order.Contains('l') || isWrittenAgain) ? 0 : 2) + (order.Contains('b') || order.Contains('k') ? 32 : 0) + (order.Contains('x') ? 64 : 0)
-            + (order.StartsWith("opxo", StringComparison.Ordinal) ? 1 : 0);
+            + (order.StartsWith("opxo", StringComparison.Ordinal) || (order == "oERC" && wasThen != "decided") ? 1 : 0);
         int? expected = sum == 0 ? null : sum;
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
         await ReadAgainAsync(it);
@@ -129,6 +134,52 @@ public partial class BPlusLeafGrainTests
             if (isResize && value is null)
                 copied = [.. copied, new LwwEntry(it.Key + "x", row) { OpenChanges = open is null ? null : [] }];
             await CopyBatch.SendAsync(copied, int.MaxValue, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: !isResize));
+        }
+    });
+
+    /// <summary>
+    /// A leaf divides while a batch's change is open, and the change ends on the new leaf. Then a shard move brings an older row of the key with an amount
+    /// that this shard has not. The new leaf's row came from the division and not from that shard: the amount is added.
+    /// </summary>
+    [Test]
+    public Task An_older_copy_is_joined_with_a_row_that_a_division_gave(
+        [Values] bool existed, [Values] bool saysWhatIsOpen, [Values] bool isDeclared, [Values] bool opensBefore, [Values(0, 1)] int partition) => OneTurnAtATimeAsync(async () =>
+    {
+        const LatticeMergeMode mode = LatticeMergeMode.GCounter;
+        var older = Later(HybridLogicalClock.Tick(default), -60);
+        var shard = new StoryShard(maxLeafKeys: 6, isDeclared ? LatticeMergeMode.LwwRegister : null) { RowInterval = static () => TimeSpan.Zero };
+        await shard.OpenRootAsync();
+        var key = Enumerable.Range(10, 90).Select(static i => $"q{i}").First(key => WalPartitionHash.Compute(key, 2) == partition);
+        await shard.Root.SetAsync("a10", [1]);
+        await shard.Root.SetAsync("z20", [1]);
+        if (existed)
+            await shard.Root.SetAsync(key, await PlainAsync(mode, 8));
+        var batch = new StoryBatch(4) { Values = { [key] = await PlainAsync(mode, 4) }, Changes = { [key] = (GCounterDeltaBytes("r4", 4), mode) } };
+        Assert.That(await shard.PrepareAsync(batch), Is.True);
+        for (var filler = 0; shard.Leaves.Count == 1; filler++)
+            await shard.Root.SetAsync($"a{filler:D2}", [1]);
+        await shard.DecideAsync(batch, committed: true);
+        await shard.EndAsync(batch, logs: true);
+        if (opensBefore)
+            await OpenAsync();
+
+        var copied = new LwwEntry(key, LwwValue<byte[]>.Create(GCounterState(("other", 128)), older), mode) { DeletedUpTo = existed ? default(HybridLogicalClock) : null, OpenChanges = saysWhatIsOpen ? [] : null };
+        await CopyBatch.SendAsync(copied, rows => shard.Root.MergeManyAsync(rows, isCrossShardMigration: true));
+
+        var expected = 132 + (existed ? 8 : 0);
+        Assert.That(await ReadAsync(), Is.EqualTo(expected), "the open leaf");
+        await OpenAsync();
+        Assert.That(await ReadAsync(), Is.EqualTo(expected), "after it opened again");
+
+        async Task<int?> ReadAsync() => await shard.Root.GetAsync(key) is { } value ? CounterLeaf(mode, undeclared: true).Decode(value) : null;
+
+        async Task OpenAsync()
+        {
+            foreach (var leaf in shard.Leaves.Values.ToArray())
+            {
+                leaf.Crash();
+                await shard.ReopenAsync(leaf);
+            }
         }
     });
 

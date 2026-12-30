@@ -16,7 +16,8 @@ internal sealed partial class BPlusLeafGrain
     private static readonly Guid[] NoOpenChanges = [];
 
     /// <summary>Whether a copy can meet a batch's change here at all: decided without looking at the rows, since nearly none does.</summary>
-    private bool MayMeetChanges(in SplitTransferScope.Notes notes) => HoldsPrepares || _endedSinceCopy is { Count: > 0 } || notes.OpenChanges is { Count: > 0 };
+    private bool MayMeetChanges(in SplitTransferScope.Notes notes) => HoldsPrepares || _endedSinceCopy is { Count: > 0 } || notes.OpenChanges is { Count: > 0 }
+        || (notes.OpenChanges is null && _terminalWitness is { Count: > 0 });
 
     /// <summary>What a copy of <paramref name="key"/> says (see <see cref="LwwEntry.OpenChanges"/>). Call in the turn that reads the row.</summary>
     private Guid[]? OpenChangesToName(string key)
@@ -142,12 +143,14 @@ internal sealed partial class BPlusLeafGrain
     private bool IsCopyWithEndedChanges(string key, in LwwValue<byte[]> row) =>
         IsStillACopy(row) || (_endedSinceCopy?.TryGetValue(key, out var known) == true && known.Row == row.Timestamp);
 
+    /// <summary>Whether one of the named batches has ended here, or any at all if the copy of a counter, set or map does not say. The witness has to be loaded.</summary>
     private bool IsAnyOverHere(string key, Guid[]? named) =>
-        named?.Any(batch => _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true && IsTerminalWitnessed(batch, key)) == true;
+        (named ?? (IsCrdtRow(key) ? _terminalWitness?.Keys.AsEnumerable() : null) ?? []).Any(batch => _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true && IsTerminalWitnessed(batch, key));
 
     /// <summary>
-    /// Whether the row of <paramref name="key"/> stands on a newer copy than <paramref name="copy"/>, or on this one with changes that all still count, so that
-    /// the copy has nothing to add. Only if it is known what the row holds, and changes have ended here since.
+    /// Whether the row of <paramref name="key"/> stands on this very <paramref name="copy"/>, with changes that all still count, so that
+    /// the copy has nothing to add. Only if it is known what the row holds, and changes have ended here since. An older copy is joined as any other: the row
+    /// can have come from a leaf that divided, and then it does not stand on what that copy brings.
     /// </summary>
     private bool HasNothingToAdd(string key, in LwwValue<byte[]> held, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes)
     {
@@ -157,7 +160,7 @@ internal sealed partial class BPlusLeafGrain
             return copy.IsTombstone && !held.IsTombstone && held.Timestamp != default && IsAnyOverHere(key, named);
         if (known.Changes.Length == 0 || known.Copy == default)
             return false;
-        return copy.Timestamp < known.Copy || (copy.Timestamp == known.Copy && (named is null || known.Changes.All(change => named.Contains(change.Batch))));
+        return copy.Timestamp == known.Copy && (named is null || known.Changes.All(change => named.Contains(change.Batch)));
     }
 
     /// <summary>
