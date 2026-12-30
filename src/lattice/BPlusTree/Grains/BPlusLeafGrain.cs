@@ -5752,14 +5752,13 @@ internal sealed partial class BPlusLeafGrain(
             if (joinedAs is not null && !under.IsTombstone
                 && (isTold ? !StandsOn(incoming.Timestamp, notes.DeleteUnder(key), buildsOnDelete) : IsBelowDeleteUnder(key, incoming.Timestamp)))
                 continue;
-            // Or this one's row is a plain value that was written here and has replaced all that is older.
-            if (joinCrdt && !IsCrdtTree && incoming.Timestamp < under.Timestamp && HasReplacedWhatIsOlder(key, under))
-                continue;
             // Or all of this one's row was deleted where the copy comes from. Not a plain value that was
             // written here after the move: it is the newer one, whatever its stamp says.
             var isOutdated = isTold && !under.IsTombstone && (under.IsMigrated || IsCrdtRow(key)) && !StandsOn(under.Timestamp, ownDelete, buildsOnDelete);
             var settled = joinCrdt ? SettledWhereItComesFrom(key, incoming, notes) : null;
-            var stays = joinCrdt && HasNothingToAdd(key, under, incoming, notes, withEnds);
+            // A plain value that was written here has replaced all that is older, in a tree that does not declare its kind. The copy says no more than what is over.
+            var isPlainHere = joinCrdt && !IsCrdtTree && incoming.Timestamp < under.Timestamp && HasReplacedWhatIsOlder(key, under);
+            var stays = joinCrdt && (isPlainHere || HasNothingToAdd(key, under, incoming, notes, withEnds));
             // As a copied delete that is older than what was written here.
             stays |= settled is not null && incoming.IsTombstone && !under.IsTombstone && under.Timestamp != default
                 && (under.Timestamp > incoming.Timestamp || (isCrossShardMigration && !under.IsMigrated && !IsKeyMovedAway(key)))
@@ -5784,9 +5783,10 @@ internal sealed partial class BPlusLeafGrain(
             {
                 // Logged once more, above the copy: the record says which batches are over, and an opening reads their ends after it.
                 toStore = under with { Timestamp = TreeShardConsolidationGrain.JustAbove(under.Timestamp > incoming.Timestamp ? under.Timestamp : incoming.Timestamp) };
-                joinedAs = Cache.GetMergeMode(key) ?? ResolveMergeMode();
-                buildsOnDelete = ownDelete;
-                (joinedModes ??= new(StringComparer.Ordinal))[key] = joinedAs.Value;
+                joinedAs = isPlainHere ? null : Cache.GetMergeMode(key) ?? ResolveMergeMode();
+                buildsOnDelete = isPlainHere ? null : ownDelete;
+                if (joinedAs is { } kindOfRow)
+                    (joinedModes ??= new(StringComparer.Ordinal))[key] = kindOfRow;
             }
             else if (anew is { } made)
             {
