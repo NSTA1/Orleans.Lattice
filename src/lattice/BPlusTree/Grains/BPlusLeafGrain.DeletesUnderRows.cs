@@ -127,6 +127,59 @@ internal sealed partial class BPlusLeafGrain
             NoteDeleteUnder(key, value.Timestamp);
     }
 
+    /// <summary>
+    /// Whether another cluster's plain <paramref name="row"/> is what the changes in this leaf's row were made on. A region is filled by an import while
+    /// batches of the other cluster arrive already, and a change can come before the row that it was made on. The two are no rivals then, although the
+    /// change is newer: both count. Not if this leaf knows something under its row that is as new as that one: the changes stand on that.
+    /// </summary>
+    /// <remarks>Only where a tree is declared to hold plain values. One that is declared as a CRDT joins what it gets in any case.</remarks>
+    private bool WereChangesMadeOn(string key, in LwwValue<byte[]> row) =>
+        !row.IsTombstone && row.OriginClusterId is { Length: > 0 } cluster && cluster != LocalOrigin && row.Value is { Length: > 0 }
+        && Cache.GetMergeMode(key) is { } kind && kind != LatticeMergeMode.LwwRegister
+        && Cache.TryPeekRow(key, out var own, out _) && !own.IsTombstone && row.Timestamp <= own.Timestamp && !(NotedDeleteUnder(key) >= row.Timestamp)
+        && IsStateOf(ResolveCrdtShapeRegistry().TryGet(LogicalTreeId(state.State.TreeId!), kind), row.Value);
+
+    private bool BringsWhatChangesWereMadeOn(Dictionary<string, LwwValue<byte[]>> rows)
+    {
+        if (DeclaredMergeMode() is not LatticeMergeMode.LwwRegister)
+            return false;
+        foreach (var (key, row) in rows)
+        {
+            if (WereChangesMadeOn(key, row))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Stores an imported row once it is logged: as <paramref name="value"/>, which holds this leaf's changes too if they were <paramref name="sent"/>'s, and
+    /// what has been added to the row meanwhile. The log has that before the import then, where it would replace what it was made on. So the joined row has to be
+    /// logged too, with <see cref="LogRowsLeftByCommitsAsync"/>.
+    /// </summary>
+    private void StoreImported(string key, LwwValue<byte[]> value, in LwwValue<byte[]> sent, ref Dictionary<string, LwwValue<byte[]>>? stranded, ref HybridLogicalClock newest)
+    {
+        var isJoined = value.Timestamp != sent.Timestamp;
+        var isNew = false;
+        if (WereChangesMadeOn(key, sent) && Cache.TryGetRow(key, out var row)
+            && TryJoinMigratedCrdtRow(key, row, sent, told: null, knowsDeletes: true, out var joined, out _))
+        {
+            isNew = !joined.Value.AsSpan().SequenceEqual(value.Value);
+            (value, isJoined) = (joined, true);
+            if (joined.Timestamp > newest)
+                newest = joined.Timestamp;
+        }
+
+        var kind = isJoined ? Cache.GetMergeMode(key) : null;
+        StoreAdmittedEntry(key, value, ref stranded, isMerge: true);
+        if (kind is not { } mode || !Cache.TryPeekRow(key, out var now, out _) || now.Timestamp != value.Timestamp)
+            return;
+        Cache.SetMergeMode(key, mode);
+        NoteDeleteUnder(key, sent.Timestamp);
+        if (isNew)
+            (_rowsToTell ??= []).Add(RowLeftByCommit(key, now, mode, sent.Timestamp));
+    }
+
     /// <summary>Whether the CRDT row of <paramref name="key"/> lives on a delete that is newer than <paramref name="stamp"/>.</summary>
     private bool IsBelowDeleteUnder(string key, HybridLogicalClock stamp) =>
         _deletesUnderRows?.TryGetValue(key, out var delete) == true && stamp < delete;

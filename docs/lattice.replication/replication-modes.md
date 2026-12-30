@@ -185,9 +185,9 @@ methods. The other clusters add such changes to what they hold
 ([#7094](https://github.com/NSTA1/Orleans.Lattice/issues/7094)). Up to v10.6.0 they
 took them as plain values, so of two changes made at the same time only one stayed.
 Keep to one writing cluster for each key here too. All clusters then hold the same,
-also if you overwrite or delete the key right after the batch. They can still differ
-if you do that while the batch is running, or if two clusters write the key at the same
-time. Once everything has arrived, write or delete the key again: all of them then hold the same.
+also if you overwrite or delete the key right after the batch, or if batches run while a
+new region is being filled. They can still differ if you overwrite or delete the key
+while the batch is running, or if two clusters write the key at the same time. Once everything has arrived, write or delete the key again: all of them then hold the same.
 
 ## How the mode is resolved at commit time
 

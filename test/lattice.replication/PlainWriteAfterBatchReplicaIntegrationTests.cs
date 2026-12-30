@@ -176,6 +176,74 @@ public sealed class PlainWriteAfterBatchReplicaIntegrationTests
         await HoldAsync(source, replica, [.. keys.Select(static key => (key.Key, key.Then switch { "delete" => (long?)null, "write" => 100, _ => 102 }))], "after the move");
     }
 
+    /// <summary>
+    /// A region is created anew and filled with an import, while batches of the other cluster change the same counters. The change can come before the row
+    /// that it was made on, and the imported row can hold it already.
+    /// </summary>
+    [Test]
+    public async Task A_region_that_is_filled_while_batches_run_holds_what_the_other_one_holds([Values(1, 50)] int importWaitsAt)
+    {
+        await using var fixture = new ProductionShipperFixture(TreeName);
+        await fixture.InitializeAsync();
+        var (source, replica) = (fixture.ClientOf(0).GetGrain<ILattice>(TreeName), fixture.ClientOf(1).GetGrain<ILattice>(TreeName));
+        var hundred = new PnCounter();
+        hundred.Increment("plain", 100);
+        var plain = CrdtShape.ForPnCounter().SerializeState(hundred);
+        var keys = Enumerable.Range(0, 100).Select(static i => $"m-{i:D3}").ToArray();
+        var shipped = new System.Collections.Concurrent.ConcurrentDictionary<string, bool>();
+        fixture.TransportOf(0).OnBatchObserved = batch =>
+        {
+            foreach (var record in batch)
+                shipped[record.Key ?? ""] = true;
+        };
+        fixture.TransportOf(0).LosesWhatArrives = true;
+        await Task.WhenAll(keys.Select(key => source.SetAsync(key, plain)));
+        await UntilAsync(() => Task.FromResult(keys.All(shipped.ContainsKey)), "precondition: every row is shipped");
+        await Task.Delay(TimeSpan.FromSeconds(1));
+        fixture.TransportOf(0).OnBatchObserved = null;
+        fixture.TransportOf(0).LosesWhatArrives = false;
+        foreach (var key in keys)
+            Assert.That(await replica.GetAsync(key), Is.Null, "precondition: the new region has nothing");
+
+        var waits = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        fixture.BeforeImportedItem = place =>
+        {
+            if (place == importWaitsAt)
+                waits.TrySetResult();
+            return place >= importWaitsAt ? release.Task : Task.CompletedTask;
+        };
+        var added = new int[keys.Length];
+        try
+        {
+            var coordinator = new LatticeBootstrapCoordinator(fixture.ClientOf(1));
+            await coordinator.BootstrapAsync(TreeName, fixture.ClusterIds[0]);
+            Assert.That(await Task.WhenAny(waits.Task, Task.Delay(Limit)), Is.SameAs(waits.Task), "precondition: the import waits");
+            for (var i = 0; i < 40; i++)
+            {
+                var batch = fixture.ClientOf(0).BeginAtomicWrite($"add-{Guid.NewGuid():N}").ForTree(TreeName);
+                foreach (var chosen in new[] { i, i + 20, (i * 7) % 60 }.Distinct())
+                {
+                    batch = batch.Set(await source.PnCounter(keys[chosen]).StageIncrementAsync($"batch-{i}", 2));
+                    added[chosen] += 2;
+                }
+
+                Assert.That(await batch.CommitAsync().WaitAsync(Limit), Is.EqualTo(CrossTreeAtomicWriteOutcome.Committed));
+            }
+
+            await source.SetAsync("z", plain);
+            await ArrivesAsync(replica, "z");
+            release.TrySetResult();
+            await UntilAsync(async () => (await coordinator.GetStatusAsync(TreeName)).Phase == LatticeBootstrapState.LiveIncremental, "precondition: the import ends");
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await HoldAsync(source, replica, [.. keys.Select((key, i) => (key, (long?)100 + added[i]))], "after the import");
+    }
+
     /// <summary>The keys are shipped from several partitions of the log, so the last ones can arrive a little later. A difference that stays is the fault.</summary>
     private static async Task HoldAsync(ILattice source, ILattice replica, (string Key, long? Holds)[] keys, string when)
     {
@@ -208,12 +276,14 @@ public sealed class PlainWriteAfterBatchReplicaIntegrationTests
     private static async Task<GrainId?> LeafAsync(ProductionShipperFixture fixture, int site) =>
         await fixture.ClientOf(site).GetGrain<IShardRootGrain>($"{TreeName}/0").GetLeafIdForKeyAsync("m-add");
 
-    private static async Task ArrivesAsync(ILattice tree, string key)
+    private static Task ArrivesAsync(ILattice tree, string key) => UntilAsync(async () => await tree.GetAsync(key) is not null, $"precondition: {key} arrives");
+
+    private static async Task UntilAsync(Func<Task<bool>> isSo, string what)
     {
         var deadline = DateTime.UtcNow + Limit;
-        while (await tree.GetAsync(key) is null)
+        while (!await isSo())
         {
-            Assert.That(DateTime.UtcNow, Is.LessThan(deadline), $"precondition: {key} arrives");
+            Assert.That(DateTime.UtcNow, Is.LessThan(deadline), what);
             await Task.Delay(50);
         }
     }

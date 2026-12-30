@@ -5551,6 +5551,7 @@ internal sealed partial class BPlusLeafGrain(
         }
 
         var (stranded, mergeAppended) = await MergeIntoStateAsync(entries, isCrossShardMigration, routing, notes);
+        await LogRowsLeftByCommitsAsync();
 
         SplitResult? splitResult = null;
         var mergeOptions = await GetOptionsAsync();
@@ -5702,7 +5703,7 @@ internal sealed partial class BPlusLeafGrain(
                 ? ArrayPool<WalRecord>.Shared.Rent(entries.Count)
                 : new WalRecord[entries.Count];
         }
-        if (joinCrdt && entries.Count > 0)
+        if (entries.Count > 0 && (joinCrdt || BringsWhatChangesWereMadeOn(entries)))
             accepted = new List<KeyValuePair<string, LwwValue<byte[]>>>(entries.Count);
 
         try
@@ -5782,6 +5783,7 @@ internal sealed partial class BPlusLeafGrain(
 
             if (isCrossShardMigration && joinedAs is not null && !isTold && under.Timestamp == default)
                 NoteWhatWasPassedOver(key, incoming.Timestamp);
+            var isMadeOn = !joinCrdt && accepted is not null && WereChangesMadeOn(key, incoming);
             if (stays)
             {
                 // Logged once more, above the copy: the record says which batches are over, and an opening reads their ends after it.
@@ -5801,11 +5803,13 @@ internal sealed partial class BPlusLeafGrain(
                 if (!toStore.IsTombstone)
                     buildsOnDelete = kindOfAnew is LatticeMergeMode.LwwRegister ? toStore.Timestamp : replaces;
             }
-            else if (joinCrdt
+            else if ((joinCrdt || isMadeOn)
                 && !isOutdated
                 && Cache.TryGetRow(key, out var existing)
-                && TryJoinMigratedCrdtRow(key, existing, incoming, told, isTold, out var joined, out var joinedMode))
+                && TryJoinMigratedCrdtRow(key, existing, incoming, told, isTold || isMadeOn, out var joined, out var joinedMode))
             {
+                if (isMadeOn)
+                    buildsOnDelete = incoming.Timestamp;
                 // Issue #4613: a CRDT key whose copy here took its own
                 // contribution (the saga terminal's fold, a backstop, a direct
                 // apply after the swap) is joined with the imported state, never
@@ -5890,14 +5894,14 @@ internal sealed partial class BPlusLeafGrain(
                     IsMigrated = toStore.IsMigrated,
                     JoinedAs = joinedAs,
                     BuildsOnDelete = buildsOnDelete,
-                    KnowsDeletes = isTold || anew is not null || stays,
+                    KnowsDeletes = isTold || isMadeOn || anew is not null || stays,
                     // A batch's change is in the counter that a copied delete removes, or another cluster's delete or plain write. An opening
                     // reads the batch's end after it. So it is with a copied plain value that names its own stamp: it replaced the counter.
                     // It does so whatever is here, for this leaf can hold that value already, or not have read the changes yet.
                     // And a copy that says what is open where it comes from says it of all that is older than what it stands on.
                     DeleteScope = settled is not null || anew is not null || (joinCrdt && joinedAs is LatticeMergeMode.LwwRegister && buildsOnDelete == toStore.Timestamp)
                         || (isTold && buildsOnDelete is not null && NamedOpen(key, notes) is not null)
-                        || ((joinCrdt ? toStore.IsTombstone : !string.IsNullOrEmpty(toStore.OriginClusterId))
+                        || ((joinCrdt ? toStore.IsTombstone : !isMadeOn && !string.IsNullOrEmpty(toStore.OriginClusterId))
                             && under is { IsTombstone: false } && under.Timestamp != default && IsCrdtRow(key))
                         ? WithNamedOpen(ScopeOfDelete(key, toStore.Timestamp, settled), key, notes) : null,
                 };
@@ -5990,6 +5994,13 @@ internal sealed partial class BPlusLeafGrain(
                     // that has landed since removed the copy too, whatever came after it.
                     var (key, value) = accepted[i];
                     var sent = entries[key].Timestamp;
+                    if (!joinCrdt)
+                    {
+                        StoreImported(key, value, entries[key], ref stranded, ref maxIncoming);
+                        appliedAny = true;
+                        continue;
+                    }
+
                     var isTold = !value.IsTombstone && notes.KnowsDeletesUnder(key, sent);
                     var (known, named) = (NotedDeleteUnder(key), joinedWith![i].Delete);
                     if (Cache.TryPeekRow(key, out var row, out _) && row.Timestamp != joinedWith![i].Found
@@ -6017,7 +6028,7 @@ internal sealed partial class BPlusLeafGrain(
                         NoteCopyBesideOpenChanges(key, now.Timestamp, sent, isTheCopy, lacking?.GetValueOrDefault(key) ?? [], notes);
                     NoteRowBelowOpenDelete(key, below);
                     appliedAny = true;
-                    if (value.IsTombstone || !joinCrdt || !Cache.TryPeekRow(key, out row, out _) || row.IsTombstone)
+                    if (value.IsTombstone || !Cache.TryPeekRow(key, out row, out _) || row.IsTombstone)
                         continue;
 
                     // StoreEntry evicts a key's recorded merge mode; a joined row is
@@ -6040,9 +6051,14 @@ internal sealed partial class BPlusLeafGrain(
         }
         else
         {
+            var takesPlainWrites = DeclaredMergeMode() is LatticeMergeMode.LwwRegister;
             foreach (var (key, incoming) in entries)
             {
-                StoreAdmittedEntry(key, incoming, ref stranded, isMerge: true);
+                // The changes have come while the row was logged.
+                if (takesPlainWrites && WereChangesMadeOn(key, incoming))
+                    StoreImported(key, incoming, incoming, ref stranded, ref maxIncoming);
+                else
+                    StoreAdmittedEntry(key, incoming, ref stranded, isMerge: true);
                 appliedAny = true;
             }
         }

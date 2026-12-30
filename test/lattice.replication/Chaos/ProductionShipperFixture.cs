@@ -332,6 +332,9 @@ internal sealed class ProductionShipperFixture : IAsyncDisposable
     /// </summary>
     internal Func<string, IOutgoingGrainCallContext, Task>? BeforeOutgoingCall { get; set; }
 
+    /// <summary>Is awaited before a site gets the next item of another site's export, with the item's place in it.</summary>
+    internal Func<int, Task>? BeforeImportedItem { get; set; }
+
     private sealed class OutgoingCallHook(IOptions<ClusterOptions> cluster) : IOutgoingGrainCallFilter
     {
         public async Task Invoke(IOutgoingGrainCallContext context)
@@ -390,7 +393,7 @@ internal sealed class ProductionShipperFixture : IAsyncDisposable
                     var localClusterId = sp.GetRequiredService<IOptions<ClusterOptions>>().Value.ClusterId;
                     var fixture = FixtureRegistry.GetByCluster(localClusterId)
                         ?? throw new InvalidOperationException($"No fixture registered for cluster {localClusterId}.");
-                    return new LoopbackSnapshotTransport(fixture.InnerRegistry, localClusterId);
+                    return new LoopbackSnapshotTransport(fixture.InnerRegistry, localClusterId, place => fixture.BeforeImportedItem?.Invoke(place) ?? Task.CompletedTask);
                 });
             });
         }
@@ -562,6 +565,9 @@ internal sealed class LoopbackReplicationTransport : IReplicationTransport
     /// </summary>
     public Action<IReadOnlyList<WalRecord>>? OnBatchObserved { get; set; }
 
+    /// <summary>The peer confirms what arrives and does not keep it, like a region that is created anew once its peers have shipped to it.</summary>
+    public bool LosesWhatArrives { get; set; }
+
     public void IsolateSite(string peerClusterId)
     {
         _partitionGenerations.AddOrUpdate(peerClusterId, 1, static (_, generation) => generation + 1);
@@ -635,6 +641,8 @@ internal sealed class LoopbackReplicationTransport : IReplicationTransport
         }
 
         OnBatchObserved?.Invoke(decoded);
+        if (LosesWhatArrives)
+            return new ReplicationAck { Accepted = true, HighestAppliedHlc = decoded.Max(static record => record.Timestamp) };
 
         if (await ReplicationReseedResponder.RefusesStragglerAsync(
                 peerClient, batch.TreeName, batch.OriginClusterId, decoded, NullLogger.Instance).ConfigureAwait(false))

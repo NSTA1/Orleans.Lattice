@@ -17,7 +17,10 @@ namespace Orleans.Lattice.Replication.Tests.Chaos;
 /// delivered after it. Both raise <see cref="IOException"/>, which the
 /// bootstrap retries as a transient fault.
 /// </remarks>
-internal sealed class LoopbackSnapshotTransport(LoopbackTransportRegistry registry, string localClusterId)
+/// <param name="registry">The sites and the edges between them.</param>
+/// <param name="localClusterId">The site that imports.</param>
+/// <param name="beforeItem">Is awaited before each item of an export is delivered, with its place in the export.</param>
+internal sealed class LoopbackSnapshotTransport(LoopbackTransportRegistry registry, string localClusterId, Func<int, Task>? beforeItem = null)
     : IRemoteSnapshotItemTransport
 {
     /// <inheritdoc />
@@ -57,11 +60,14 @@ internal sealed class LoopbackSnapshotTransport(LoopbackTransportRegistry regist
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         var (service, generation) = Open(sourceClusterId);
+        var place = 0;
         await foreach (var item in service
             .RequestSnapshotItemsAsync(treeName, sourceClusterId, fromAsOfHlc, cancellationToken)
             .WithCancellation(cancellationToken)
             .ConfigureAwait(false))
         {
+            if (beforeItem is not null)
+                await beforeItem(place++).ConfigureAwait(false);
             EnsureUncut(sourceClusterId, generation);
             yield return item;
         }

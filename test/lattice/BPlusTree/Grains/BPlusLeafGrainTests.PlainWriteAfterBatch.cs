@@ -159,6 +159,106 @@ public partial class BPlusLeafGrainTests
         }
     }
 
+    /// <summary>
+    /// A region is filled from another one while that one's batches arrive already. The row that a batch's change was made on comes after the change then. It
+    /// is not a rival of the change, so both count, once each if the row was read after a batch had ended. A row that something newer has replaced here does
+    /// not come back with an import.
+    /// </summary>
+    [Test]
+    public async Task An_import_that_brings_what_a_change_was_made_on_keeps_both(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode,
+        [Values("nothing", "the same row", "a newer plain write", "a newer delete", "the row, and a newer plain write", "the row, and a newer delete")] string knows,
+        [Values("no change", "one change", "one change, and has its stamp", "one of two changes")] string holds, [Values("no", "from the log", "from a snapshot")] string opensBeforeTheImport, [Values(0, 1)] int readLast,
+        [Values("open", "opens from the log", "opens from a snapshot that claims less", "opens from a snapshot", "is rebuilt", "online snapshot", "is folded")] string how)
+    {
+        var it = new DeletedBatchLeaf(mode, false, 1, readLast) { ReplicatedIn = "west" };
+        await it.OpenAsync();
+        if (knows is "the same row" || knows.StartsWith("the row"))
+            await ImportAsync(0, 32);
+        if (knows.EndsWith("plain write"))
+            await ImportAsync(1, 8);
+        else if (knows.EndsWith("delete"))
+            await ImportAsync(1);
+        var isOnTheRow = knows is "nothing" or "the same row";
+        if (!isOnTheRow && holds != "no change")
+            Assert.Ignore("A row that something has replaced does not hold a later change.");
+
+        int[] changes = holds == "one of two changes" ? [1, 2] : [1];
+        foreach (var amount in changes)
+        {
+            var batch = Guid.NewGuid();
+            await TheirsAsync(2 * amount, async () =>
+            {
+                using var kind = LatticeStagedKindContext.With(it.Key, mode);
+                await it.PrepareAsync(batch, amount);
+            });
+            await EndTheirsAsync(it, batch, 2 * amount + 1);
+        }
+
+        if (opensBeforeTheImport != "no")
+            await ReadAfterAsync(it, opensBeforeTheImport == "from the log" ? "opens from the log" : "opens from a snapshot", it.Key);
+
+        // A row that holds a change has a stamp from after its batch's end.
+        if (holds == "no change")
+            await ImportAsync(0, 32);
+        else if (holds == "one change, and has its stamp")
+            await ImportRowAsync(it, mode, TheirClock(2) with { Counter = 1 }, 32, 1);
+        else
+            await ImportAsync(3, 32, 1);
+
+        await it.PadAsync();
+        var expected = (isOnTheRow ? 32 : knows.EndsWith("plain write") ? 8 : 0) + changes.Sum();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        Assert.That(await ReadTheirsAsync(it, how), Is.EqualTo(expected));
+
+        Task ImportAsync(int step, params int[] amounts) => ImportRowAsync(it, mode, TheirClock(step), amounts);
+    }
+
+    /// <summary>As above, but the batch arrives while the leaf waits for the log: for the row to be written, or for the answer that it has been.</summary>
+    [Test]
+    public async Task A_change_that_arrives_while_an_import_is_logged_counts_on_the_imported_row(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool hasLanded, [Values] bool isPreparedBefore, [Values(0, 1)] int readLast,
+        [Values("open", "opens from the log", "opens from a snapshot that claims less", "opens from a snapshot", "is rebuilt", "online snapshot", "is folded")] string how)
+    {
+        var it = new DeletedBatchLeaf(mode, false, 1, readLast) { ReplicatedIn = "west" };
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        if (isPreparedBefore)
+            await PrepareAsync();
+        var held = new TaskCompletionSource();
+        (it.Leaf.Writer!.HoldReplies, it.Leaf.Writer.HoldAppends) = (hasLanded ? held : null, hasLanded ? null : held);
+        var import = ImportRowAsync(it, mode, TheirClock(0), 32);
+        (it.Leaf.Writer.HoldReplies, it.Leaf.Writer.HoldAppends) = (null, null);
+        Assert.That(import.IsCompleted, Is.False);
+        if (!isPreparedBefore)
+            await PrepareAsync();
+        var end = EndTheirsAsync(it, batch, 3);
+        await Task.WhenAny(end, Task.Delay(20));
+        held.SetResult();
+        await Task.WhenAll(import, end);
+
+        await it.PadAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(33), "the open leaf");
+        Assert.That(await ReadTheirsAsync(it, how), Is.EqualTo(33));
+
+        Task PrepareAsync() => TheirsAsync(2, async () =>
+        {
+            using var kind = LatticeStagedKindContext.With(it.Key, mode);
+            await it.PrepareAsync(batch, 1);
+        });
+    }
+
+    /// <summary>Another cluster's row arrives as an import brings it: a counter or set that holds <paramref name="amounts"/>, or a delete if there are none.</summary>
+    private static Task ImportRowAsync(DeletedBatchLeaf it, LatticeMergeMode mode, HybridLogicalClock stamp, params int[] amounts)
+    {
+        var shape = mode == LatticeMergeMode.GCounter ? CrdtShape.ForGCounter() : CrdtShape.ForOrSet();
+        var state = shape.CreateEmpty();
+        foreach (var amount in amounts)
+            shape.MergeDelta(state, shape.DeserializeDelta(mode == LatticeMergeMode.GCounter ? GCounterDeltaBytes($"r{amount}", amount) : SingleAddOrSetDelta($"{amount}")));
+        var row = amounts.Length == 0 ? LwwValue<byte[]>.Tombstone(stamp) : LwwValue<byte[]>.Create(shape.SerializeState(state), stamp);
+        return it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = row with { OriginClusterId = "east" } }, isCrossShardMigration: false);
+    }
+
     private static readonly long s_theirStart = DateTimeOffset.UtcNow.AddMinutes(-1).UtcTicks;
 
     /// <summary>The other cluster's clock. What it stamps arrives here late.</summary>
