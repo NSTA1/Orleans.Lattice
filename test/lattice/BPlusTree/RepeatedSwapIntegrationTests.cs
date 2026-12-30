@@ -103,6 +103,7 @@ public sealed class RepeatedSwapIntegrationTests
     /// <summary>
     /// A frozen shard takes no write, but the end of a batch that it had prepared. Its clock was ahead when it did,
     /// and by the end the slot is with its second new owner, which has written the keys since (issue #7067).
+    /// This has never been wrong: it holds the case, and is no proof of the rule for copies of other shards.
     /// </summary>
     [Test]
     public async Task A_batch_that_ends_on_a_frozen_shard_leaves_what_a_later_owner_wrote([Values] bool decidedBeforeTheSplit)

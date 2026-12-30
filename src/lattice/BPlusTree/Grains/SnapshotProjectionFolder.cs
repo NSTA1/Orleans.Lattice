@@ -746,7 +746,10 @@ internal sealed class SnapshotProjectionFolder(
         && !(_entries.TryGetValue(key, out var row) && row.IsMigrated && GetMode(key) is not null
             && HoldsUntoldCopy(key, row));
 
-    /// <summary>As on the live leaf (issue #7067): a copy that another shard logged says nothing about a row of this one.</summary>
+    /// <summary>
+    /// As on the live leaf (issue #7067): a copy that another shard logged says nothing about a row of this one.
+    /// No copy is logged as a change, so the leaf need not ask for that.
+    /// </summary>
     private bool IsOverOwnRow(in LatticeMutation record) =>
         record.IsMerge && _entries.ContainsKey(record.Key) && IsOutOfReach(record, record.Key);
 
