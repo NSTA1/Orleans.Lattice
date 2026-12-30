@@ -5890,13 +5890,14 @@ internal sealed partial class BPlusLeafGrain(
                     BuildsOnDelete = buildsOnDelete,
                     KnowsDeletes = isTold || anew is not null || stays,
                     // A batch's change is in the counter that a copied delete removes, or another cluster's delete or plain write. An opening
-                    // reads the batch's end after it. So it is with a copied plain value that names its own stamp: it replaced the counter.
+                    // reads the batch's end after it, also if another batch's plain value had replaced the counter before.
+                    // So it is with a copied plain value that names its own stamp: it replaced the counter.
                     // It does so whatever is here, for this leaf can hold that value already, or not have read the changes yet.
                     // And a copy that says what is open where it comes from says it of all that is older than what it stands on.
                     DeleteScope = settled is not null || anew is not null || (joinCrdt && joinedAs is LatticeMergeMode.LwwRegister && buildsOnDelete == toStore.Timestamp)
                         || (isTold && buildsOnDelete is not null && NamedOpen(key, notes) is not null)
                         || ((joinCrdt ? toStore.IsTombstone : !string.IsNullOrEmpty(toStore.OriginClusterId))
-                            && under is { IsTombstone: false } && under.Timestamp != default && IsCrdtRow(key))
+                            && under is { IsTombstone: false } && under.Timestamp != default && (IsCrdtRow(key) || Cache.HasReplacedCrdtRow(key)))
                         ? WithNamedOpen(ScopeOfDelete(key, toStore.Timestamp, settled), key, notes) : null,
                 };
             }
