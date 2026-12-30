@@ -45,6 +45,18 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The same in a tree that declares a counter. The source passes the change on without its stamp, and the copy gives it one of its own. It ends before the
+    /// key is deleted, and its end is read after the delete.
+    /// </summary>
+    [Test]
+    public Task A_change_that_the_copy_has_stamped_does_not_come_back_after_a_delete(
+        [Values("vcpqu|fegd>", "cv|gufp>qed", "cpq|egd>", "cp|qedg>")] string order, [Values] bool isResize, [Values("m", "m11k")] string key) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, key, isResize, LatticeMergeMode.GCounter);
+        await StaysAsync(from, to, key, null, opens: true);
+    });
+
+    /// <summary>
     /// The tree declares a counter, and the source passes the change on as it is prepared. The value of a newer batch ends first and the change after it, and
     /// only then the row is copied. An opening finds the change in the copied row, and must not store what is left of it, its whole value, above that row.
     /// </summary>
@@ -86,7 +98,7 @@ public partial class BPlusLeafGrainTests
     private static async Task StaysAsync(StoryShard from, StoryShard to, string key, long? expected, bool opens)
     {
         Assert.That((await AmountAsync(from, key), await AmountAsync(to, key)), Is.EqualTo((expected, expected)), "at once: the source and the copy");
-        Assert.That(FoldOf(to.Wal, key, clusterId: null) is { } folded ? ((GCounter)CrdtShape.ForGCounter().DeserializeState(folded)).Value : (long?)null, Is.EqualTo(expected), "a backup of the copy's whole log");
+        Assert.That(FoldOf(to.Wal, key, clusterId: "here") is { } folded ? ((GCounter)CrdtShape.ForGCounter().DeserializeState(folded)).Value : (long?)null, Is.EqualTo(expected), "a backup of the copy's whole log");
         for (var i = 0; i < 2 && opens; i++)
         {
             Crash(from, to);

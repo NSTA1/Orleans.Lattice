@@ -391,7 +391,7 @@ internal sealed class SnapshotProjectionFolder(
         // Not before: a copy is judged by the row it finds.
         if (isRow && mutation.IsMigrated)
             _copiedRows.Add(mutation.Key);
-        if (offset >= 0 && CarriedPrepareRecord.Is(mutation))
+        if (offset >= 0 && CarriedPrepareRecord.Is(mutation with { OriginClusterId = LatticeRowOrigin.FromRecord(mutation.OriginClusterId, _localOrigin) }))
             NoteCarriedPrepare(mutation.TransactionId, mutation.Key, new(mutation.ShardIndex, partition, offset));
     }
 
@@ -405,7 +405,8 @@ internal sealed class SnapshotProjectionFolder(
             case MutationKind.Set:
                 if (mutation.IsPrepared)
                 {
-                    AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone), mutation.Delta, mutation.ChangeKind, mutation.PrepareStampOriginal && !mutation.IsMigrated);
+                    AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone), mutation.Delta, mutation.ChangeKind,
+                        !mutation.IsMigrated && (mutation.PrepareStampOriginal || (mutation is { Delta: not null, ChangeKind: not LatticeMergeMode.LwwRegister } && LatticeRowOrigin.FromRecord(mutation.OriginClusterId, _localOrigin) is null)));
                     if (mutation is { BuildsOnDelete: { } named, Delta: not null })
                         _valuesUnderPrepares[(mutation.TransactionId, mutation.Key)] = named;
                 }

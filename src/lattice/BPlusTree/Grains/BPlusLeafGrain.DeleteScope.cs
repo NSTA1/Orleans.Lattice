@@ -374,10 +374,17 @@ internal sealed partial class BPlusLeafGrain
     /// after it. Of those the delete recorded which it had found.
     /// </remarks>
     private bool WasSettledBefore(in LatticeMutation delete, Guid batch, string key, in LwwValue<byte[]> prepared) =>
-        prepared.Timestamp < delete.Timestamp && ((!prepared.IsMigrated && IsPrepareStampOriginal(batch, key)) || WasTakenInBefore(delete, batch, key))
+        prepared.Timestamp < delete.Timestamp && (WasStampedHere(batch, key, prepared) || WasTakenInBefore(delete, batch, key))
         && delete.DeleteScope!.Covers(delete, key) && DeclaresKey(key)
         && (!IsOtherShards(delete) || IsPrepareOfOtherShards(batch, key))
         && !(IsCrdtChange(batch, key) && delete.DeleteScope.OpenBatches?.AsSpan().Contains(batch) == true);
+
+    /// <summary>
+    /// Whether this leaf gave the prepare its stamp. A tree that declares a counter, set or map passes a change on without its stamp, so that a copy or a
+    /// new shard gives it one of its own, and the record does not say that it is the original one (issue #7131).
+    /// </summary>
+    private bool WasStampedHere(Guid batch, string key, in LwwValue<byte[]> prepared) =>
+        !prepared.IsMigrated && (IsPrepareStampOriginal(batch, key) || (IsCrdtChange(batch, key) && string.IsNullOrEmpty(prepared.OriginClusterId)));
 
     private bool IsCrdtChange(Guid batch, string key) =>
         _pendingTxDeltas?.TryGetValue(batch, out var deltas) == true && deltas.ContainsKey(key);
