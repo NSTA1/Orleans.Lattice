@@ -6,7 +6,7 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// <summary>
 /// A copy that another shard logs late (issues #7067 and #7131), in every order with what happens on this shard: its own copy
 /// comes, the late record is logged, the leaf opens, and it changes the key itself, directly or in a batch that is committed
-/// or aborted. A small model says what is right.
+/// or aborted. <see cref="LateStoryModel"/> says what is right.
 /// </summary>
 /// <remarks>
 /// C own copy (2), L the late record, O the leaf opens from its log, S it stores a snapshot and opens from that, W it changes the key,
@@ -14,50 +14,6 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// </remarks>
 public partial class BPlusLeafGrainTests
 {
-    /// <summary>What the leaf knows of the key. A stamp is a number: the copy has 0, and what the shard does itself has 10 and more.</summary>
-    private sealed class LateCopyModel(string change, bool lateIsValue, int lateAt)
-    {
-        private int? _value;
-        private int? _under;
-        private bool _isOnDelete;
-        private bool _isLate;
-        private bool _isOwn;
-
-        internal int? Value => _value;
-
-        internal void Copy()
-        {
-            if (_isLate)
-                _under = 2;
-            else if (!_isOwn)
-                _value = 2;
-            else if (change == "adds" && !_isOnDelete)
-                _value += 2;
-        }
-
-        internal bool IsLateDelete => _isLate && !lateIsValue;
-
-        internal bool HasNothing => _value is null;
-
-        /// <summary>The late record is newer than the copy. It says nothing about what this shard has done itself.</summary>
-        internal void Late()
-        {
-            if (_isOwn || _isLate)
-                return;
-            (_under, _value, _isLate) = (_value, lateIsValue ? 9 : null, true);
-        }
-
-        /// <summary>Who has read the late record stamps above it, and an increase <paramref name="names"/> the delete then.</summary>
-        internal void Change(int stamp, bool names)
-        {
-            if (_isLate && stamp < lateAt)
-                _value = _under;
-            _isOnDelete = names;
-            _value = change switch { "writes" => 3, "deletes" => null, _ => (_value ?? 0) + 3 };
-            (_isLate, _isOwn) = (false, true);
-        }
-    }
-
     private static IEnumerable<string> LateCopyOrders()
     {
         foreach (var opens in new[] { "O", "S", "" })
@@ -93,97 +49,29 @@ public partial class BPlusLeafGrainTests
             if (!isThere && how == FinalWaysToRead[0])
                 continue;
 
-            // Not judged here: an increase that is newer than a late delete it has not read. v10.6.0 leaves 3 of a direct one and 5 of a batch.
-            if (change == "adds" && isThere && !isAhead && steps.IndexOf('a') < 0 && !HasReadLateBefore(steps))
-                continue;
             played++;
             string shown;
-            var right = RightInOrder(steps, how, change, lateIsValue, isAhead);
+            var model = new LateStoryModel(change, lateIsValue, isAhead ? 1000 : 1);
+            foreach (var step in steps)
+                model.Take(step);
+            if (how != FinalWaysToRead[0])
+                model.Open(fromTheRowHere: how != "opens from the log");
+            var right = Shown(model.Shown);
             try
             {
-                shown = $"{await PlayLateCopyAsync(steps, how, what, lateIsValue, isAhead)}";
+                shown = Shown(await PlayLateCopyAsync(steps, how, what, lateIsValue, isAhead));
             }
             catch (Exception ex) when (ex is not SuccessException)
             {
                 shown = $"{ex.GetType().Name} {ex.Message.Split('\n')[0]}";
             }
 
-            // A batch's increase from a clock that is behind, if the leaf opens a second time: the state it had stored while it opened first has the late
-            // delete, but not the copy that this replaced. v10.6.0 loses the increase as well, at the first opening.
-            var isSecondOpening = change == "adds" && isAhead && how == "opens from the log" && steps.Contains('e') && steps.IndexOfAny(['O', 'S']) >= 0;
-            if (shown != $"{right}" && !(isSecondOpening && right == 5 && shown == "3"))
-                wrong.Add($"{steps}, {how}: {(shown == "" ? "nothing" : shown)} for {(right is null ? "nothing" : right)}");
+            if (shown != right)
+                wrong.Add($"{steps}, {how}: {shown} for {right}");
         }
 
         Assert.That(played, Is.GreaterThan(100), "the orders were played");
         Assert.That(wrong, Is.Empty, $"{wrong.Count} of {played}: {string.Join(" | ", wrong.Take(40))}");
-    }
-
-    private static bool HasReadLateBefore(string steps)
-    {
-        var opened = steps.IndexOfAny(['O', 'S']);
-        return opened >= 0 && steps.IndexOf('L') < opened && opened < steps.IndexOfAny(['W', 'p']);
-    }
-
-    private static int? RightInOrder(string steps, string how, string change, bool lateIsValue, bool isAhead)
-    {
-        var lateAt = isAhead ? 1000 : 1;
-        var log = new List<(char What, int Stamp, bool Names)>();
-        var clock = 10;
-        var live = new LateCopyModel(change, lateIsValue, lateAt);
-        var preparedAt = 0;
-        var named = false;
-        foreach (var step in steps)
-        {
-            var stamp = step switch { 'W' or 'p' => ++clock, 'e' => preparedAt, _ => 0 };
-            if (step == 'p')
-                (preparedAt, named) = (stamp, live.IsLateDelete);
-            if (step is 'O' or 'S')
-            {
-                if (step == 'O')
-                    live = Read();
-                else if (log.Exists(static r => r.What == 'L'))
-                    live.Late();
-                if (log.Exists(static r => r.What == 'L'))
-                    clock = Math.Max(clock, lateAt);
-                continue;
-            }
-
-            // There is nothing to delete, and nothing is logged.
-            if (step == 'W' && change == "deletes" && live.HasNothing)
-                continue;
-            var names = step == 'W' ? live.IsLateDelete : named;
-            log.Add((step, stamp, names));
-            if (step != 'L')
-                Apply(live, step, stamp, names);
-        }
-
-        if (how == "running")
-            return live.Value;
-        if (how == "opens from the log")
-            return Read().Value;
-        // It has read its own changes, and then the late record.
-        if (log.Exists(static r => r.What == 'L'))
-            live.Late();
-        return live.Value;
-
-        LateCopyModel Read()
-        {
-            var read = new LateCopyModel(change, lateIsValue, lateAt);
-            foreach (var (what, stamp, names) in log)
-                Apply(read, what, stamp, names);
-            return read;
-        }
-
-        static void Apply(LateCopyModel to, char what, int stamp, bool names)
-        {
-            if (what == 'C')
-                to.Copy();
-            else if (what == 'L')
-                to.Late();
-            else if (what is 'W' or 'e')
-                to.Change(stamp, names);
-        }
     }
 
     private static async Task<int?> PlayLateCopyAsync(string steps, string how, string what, bool lateIsValue, bool isAhead)

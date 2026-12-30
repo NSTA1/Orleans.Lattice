@@ -1599,15 +1599,14 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
-        if (IsOverOwnRow(mutation) && !IsCrdtRow(mutation.Key))
+        if (IsOverOwnRow(mutation) || IsUnderNewerDelete(mutation))
         {
             AdvanceProjectionClock(mutation.Timestamp);
             NoteBackstopRead(mutation);
             return;
         }
 
-        if (mutation.IsMerge && IsOtherShards(mutation) && !IsCrdtRow(mutation.Key))
-            NoteCopyReplacedBy(mutation);
+        NoteCopyReplacedBy(mutation);
 
         if (IsPlainWrite(mutation))
         {
@@ -1629,7 +1628,7 @@ internal sealed partial class BPlusLeafGrain
             ExpiresAtTicks = mutation.ExpiresAtTicks,
             OriginClusterId = RowOrigin(mutation.OriginClusterId),
             VectorClock = mutation.VectorClock,
-            IsMigrated = mutation.IsMigrated,
+            IsMigrated = LeavesACopy(mutation),
         };
         DropWhatWasDeletedUnder(mutation);
         // A copy that found no row to join does not know the kind of value; the row does.
@@ -1767,7 +1766,7 @@ internal sealed partial class BPlusLeafGrain
             ExpiresAtTicks = 0,
             OriginClusterId = RowOrigin(mutation.OriginClusterId),
             VectorClock = mutation.VectorClock,
-            IsMigrated = mutation.IsMigrated,
+            IsMigrated = LeavesACopy(mutation),
         };
         if (mutation.DeleteScope?.Covers(mutation, mutation.Key) != false && !IsOverOwnRow(mutation))
         {
