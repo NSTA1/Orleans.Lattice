@@ -1659,7 +1659,9 @@ internal sealed partial class BPlusLeafGrain
         }
 
         var note = mutation is { IsTombstone: false, JoinedAs: { } and not LatticeMergeMode.LwwRegister } ? OpenDeleteAboveLogged(mutation) : null;
+        var onDelete = OpenBatchesOverRowOf(mutation, out var begun);
         MergeIntoProjection(mutation.Key, mutation.IsMerge ? incoming : SettledAgainstDeletes(mutation.Key, incoming));
+        NoteChangeBeside(onDelete, mutation.Key, begun.Delta, begun.Mode, expiresAtTicks: null);
         NoteRowBelowOpenDelete(mutation.Key, note);
         // Without the kind, the next copy of the row would be joined with it as with a plain value, and deleted.
         if (!meetsValue && mutation is { JoinedAs: { } told and not LatticeMergeMode.LwwRegister }

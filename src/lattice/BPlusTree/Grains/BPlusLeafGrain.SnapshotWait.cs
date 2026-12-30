@@ -57,7 +57,7 @@ internal sealed partial class BPlusLeafGrain
             return false;
         foreach (var beside in _changesBeside.Values)
         {
-            if (beside is { IsGivenUp: false, Changes.Count: > 0 })
+            if (beside is { IsGivenUp: false } and ({ Changes.Count: > 0 } or { LaterUnder: not null, HoldsOlder: true }))
                 return true;
         }
 

@@ -146,7 +146,7 @@ internal sealed partial class BPlusLeafGrain
             }
         }
 
-        return stamps?.ToArray();
+        return WithinLimit(stamps);
 
         HybridLogicalClock? StampAtBirth(string key, Guid batch) =>
             Array.Find(state.State.BatchesOpenAtBirth ?? [], open => open.Key == key && open.Batch == batch).PreparedAt;
@@ -179,8 +179,17 @@ internal sealed partial class BPlusLeafGrain
                 (open ??= []).Add(Described(key, batch, stamps?.TryGetValue(key, out var preparedAt) == true ? preparedAt : null));
         }
 
-        return open?.ToArray();
+        return WithinLimit(open);
     }
+
+    private static BatchOpenElsewhere[]? WithinLimit(List<BatchOpenElsewhere>? named)
+    {
+        var left = MaxSettledChangeBytesAtBirth;
+        return named?.ConvertAll(one => one.Stays is { } stays && (left -= stays.Value?.Length ?? 0) < 0 ? one with { Stays = null, OnRow = null } : one).ToArray();
+    }
+
+    /// <summary>This cluster's open batches that delete a key or write it as a plain value, and whose prepare only the leaf the key came from has, with its stamp.</summary>
+    private Dictionary<(Guid Batch, string Key), HybridLogicalClock>? _replacementsOpenElsewhere;
 
     private void AdoptBatchesOpenElsewhere(Dictionary<string, Guid[]>? batches, BatchOpenElsewhere[]? stamps)
     {
@@ -190,7 +199,7 @@ internal sealed partial class BPlusLeafGrain
                 AddOpenElsewhere(key, batch);
         }
 
-        foreach (var (key, batch, preparedAt, deletedAt, changedAt, hasEnded) in stamps ?? [])
+        foreach (var (key, batch, preparedAt, deletedAt, changedAt, hasEnded, replacesAt, stays, onRow) in stamps ?? [])
         {
             if (hasEnded)
                 continue;
@@ -198,6 +207,11 @@ internal sealed partial class BPlusLeafGrain
                 (_preparesOpenElsewhere ??= [])[(batch, key)] = (at, deletedAt is not null);
             if (preparedAt is { } stamp && _openElsewhere?.TryGetValue(key, out var open) == true && open.Contains(batch))
                 RecordShadowMarkerStamp(key, batch, stamp);
+            if (replacesAt is not { } prepared)
+                continue;
+            (_replacementsOpenElsewhere ??= [])[(batch, key)] = prepared;
+            if (stays is { } under && onRow is { } row)
+                (_changesBeside ??= [])[(batch, key)] = new(batch, prepared) { LaterUnder = under, HoldsOlder = true, Row = new(row, ToldOnly, 0, null) };
         }
     }
 
@@ -234,6 +248,12 @@ internal sealed partial class BPlusLeafGrain
         {
             if (open.Batch == batch)
                 _preparesOpenElsewhere!.Remove(open);
+        }
+
+        foreach (var open in _replacementsOpenElsewhere?.Keys ?? Enumerable.Empty<(Guid Batch, string Key)>())
+        {
+            if (open.Batch == batch)
+                _replacementsOpenElsewhere!.Remove(open);
         }
 
         KeepOpenAtBirth(open => open.Batch != batch || HasValueToLog(batch, open.Key));
@@ -283,6 +303,7 @@ internal sealed partial class BPlusLeafGrain
         if (_openElsewhere?.TryGetValue(key, out var batches) == true && batches.Remove(batch) && batches.Count == 0)
             _openElsewhere.Remove(key);
         _preparesOpenElsewhere?.Remove((batch, key));
+        _replacementsOpenElsewhere?.Remove((batch, key));
     }
 
     private void ForgetCarriedPreparesOf(Guid batch)

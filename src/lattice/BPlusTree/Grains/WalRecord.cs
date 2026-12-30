@@ -552,7 +552,8 @@ public readonly record struct WalRecord
     /// <summary>
     /// What the leaf that wrote this delete knew of open batches (issue #7006). See
     /// <see cref="DeleteScope"/>. A plain write has one only if it found an open batch's change of its key, or a newer
-    /// CRDT row (issue #7173). <see langword="null"/> on every other record, and on what an older build wrote. An older
+    /// CRDT row (issue #7173). The row that a batch's CRDT change has left (<see cref="IsRowLeftByCommit"/>, or a backstop) names those that delete the key or write it
+    /// plain and are still open (issue #7131). <see langword="null"/> on every other record, and on what an older build wrote. An older
     /// decoder skips it.
     /// </summary>
     [Id(33)]

@@ -191,22 +191,45 @@ internal sealed partial class BPlusLeafGrain
         if ((beside is null && !GoesAboveRow(key, value)) || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone)
             return;
 
-        var later = ListsOfLaterBatches(key, value.Timestamp);
+        RaiseValue(batch, key, value, value.Timestamp, row, beside);
+    }
+
+    /// <summary>
+    /// A batch ends that was prepared, <paramref name="at"/>, before the plain value under the row. An older change has ended after that and lies on it.
+    /// It goes, and the value stands again, with what was changed beside the batch.
+    /// </summary>
+    private void TakeOlderChangesOut(Guid batch, string key, HybridLogicalClock at, ChangesBeside beside)
+    {
+        if (!Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || beside.LaterUnder is not { } under)
+            return;
+        if (under.IsTombstone)
+            DeleteWhatCameBefore(key, under, isOtherShards: false, beside);
+        else
+            RaiseValue(batch, key, under, at, row, beside);
+    }
+
+    private void RaiseValue(Guid batch, string key, in LwwValue<byte[]> value, HybridLogicalClock preparedAt, in LwwValue<byte[]> row, ChangesBeside? beside)
+    {
+        var later = ListsOfLaterBatches(key, preparedAt);
         var raised = value with { Timestamp = TreeShardConsolidationGrain.JustAbove(row.Timestamp) };
-        var scope = ScopeOfPlainWrite(key, raised.Timestamp, isNewest: true);
         StoreEntry(key, raised);
         AdvanceProjectionClock(raised.Timestamp);
         PublishVersionAdvance(raised.Timestamp);
         if (_replayBarrierSatisfied)
-            (_rowsToTell ??= []).Add(RowLeftByCommit(key, raised, LatticeMergeMode.LwwRegister, delete: null) with { TransactionId = batch, DeleteScope = scope });
+            TellValue(batch, key, raised);
         else
-            (_rowsRaisedByOpening ??= new(StringComparer.Ordinal))[key] = (batch, raised.Timestamp, scope);
+            (_rowsRaisedByOpening ??= new(StringComparer.Ordinal))[key] = (batch, raised.Timestamp, ScopeOfPlainWrite(key, raised.Timestamp, isNewest: true));
         if (beside is not null)
             AddChangesAgain(key, beside, row);
         if (beside is not { Changes.Count: > 0 })
             NoteRowBelowOpenDelete(key, LaterOpenAbove(key, value.Timestamp));
         FollowRow(later, key, raised.Timestamp);
+        BeginAnewForEarlierBatches(key, preparedAt, raised, beside);
     }
+
+    /// <summary>Has the row logged that a batch's plain value has left, with the batches that are open still. What has ended is replaced.</summary>
+    private void TellValue(Guid batch, string key, in LwwValue<byte[]> value) =>
+        (_rowsToTell ??= []).Add(RowLeftByCommit(key, value, LatticeMergeMode.LwwRegister, delete: null) with { TransactionId = batch, DeleteScope = ScopeOfPlainWrite(key, value.Timestamp, isNewest: true) });
 
     /// <summary>
     /// The note for a row that is a batch's plain value under a newer stamp than its prepare had, <paramref name="preparedAt"/>: a batch that was prepared
@@ -240,7 +263,10 @@ internal sealed partial class BPlusLeafGrain
         if (_pendingTx?.TryGetValue(batch, out var prepared) == true && prepared.TryGetValue(key, out var value)
             && (string.IsNullOrEmpty(value.OriginClusterId) || value.IsTombstone || DeleteNamedBy(batch, key) is not null) && (value.IsTombstone || IsCrdtChange(batch, key)))
             known = (value.Timestamp, value.IsTombstone);
-        return new(key, batch, preparedAt, known is { Deletes: true } delete ? delete.At : null, known is { Deletes: false } change ? change.At : null);
+        var replaces = OpenReplacementsOf(key)?.Find(open => open.Batch == batch).Prepared ?? default;
+        HybridLogicalClock? replacesAt = replaces.Timestamp != default && string.IsNullOrEmpty(replaces.OriginClusterId) ? replaces.Timestamp : null;
+        var stays = replacesAt is null ? null : WhatStaysAfter(key, batch, replaces);
+        return new(key, batch, preparedAt, known is { Deletes: true } delete ? delete.At : null, known is { Deletes: false } change ? change.At : null, ReplacesAt: replacesAt, Stays: stays?.Row, OnRow: stays?.On);
     }
 
     /// <summary>The deletes of <paramref name="key"/> by batches that have not ended here.</summary>
@@ -269,9 +295,16 @@ internal sealed partial class BPlusLeafGrain
         {
             if (await StatusBeforeDeleteAsync(batch, key) != TxStatus.Committed || !DeclaresKey(key))
                 continue;
+            var beside = ChangesMadeBeside(batch, key, delete);
+            if (beside is { LaterUnder: not null })
+            {
+                TakeOlderChangesOut(batch, key, delete.Timestamp, beside);
+                beside = null;
+            }
+
             if (!IsRowAtOrAboveOriginalStamp(key, delete.Timestamp))
                 StoreAtOriginalStamp(key, delete);
-            DeleteWhatCameBefore(key, delete, isOtherShards: false);
+            DeleteWhatCameBefore(key, delete, isOtherShards: false, beside);
         }
 
         await LogRowsLeftByCommitsAsync();
@@ -348,8 +381,8 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// Whether the tree is replicated: the cluster has an id, and the tree declares a kind. A tree that declares none is shipped to nobody, as the
     /// sender asks the same resolver. A batch's plain value does not go above a newer row in a replicated tree. The other clusters
-    /// get the batch's value and the older change with other stamps, in most orders the value stays below there, and the clusters would
-    /// hold different values for good.
+    /// can have the row with another stamp, and hold different values for good. It does not have to for an older batch's change, which
+    /// stays below it in all clusters (<see cref="StampOfChange"/>).
     /// </summary>
     /// <remarks>
     /// A tree that was enrolled at run time declares none until a silo that starts has read the settings, or while its clusters disagree about the

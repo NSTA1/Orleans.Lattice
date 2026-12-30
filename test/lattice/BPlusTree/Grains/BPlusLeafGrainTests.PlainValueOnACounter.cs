@@ -257,7 +257,7 @@ public partial class BPlusLeafGrainTests
 
         var want = order switch { "change first" => 4, "value first" => 5, _ => undeclared ? 12 : 9 };
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(want));
-        Assert.That(it.Leaf.Writer!.Appended.Count(static record => record.IsRowLeftByCommit && record.JoinedAs is null), Is.EqualTo(undeclared && order == "changed in between" ? 1 : 0),
+        Assert.That(it.Leaf.Writer!.Appended.Count(static record => record.IsRowLeftByCommit && record.JoinedAs is null), Is.EqualTo(undeclared && order != "value first" ? 1 : 0),
             "for this cluster's leaves only: the feed has the value from the prepare");
         Assert.That(await FoldFromStartAsync(it), Is.EqualTo(want), "folded from the start");
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(want));
@@ -349,7 +349,7 @@ public partial class BPlusLeafGrainTests
         }
     }
 
-    /// <summary>The value has its place by its prepare, so its end logs no row, and a log that does not answer keeps it from nothing.</summary>
+    /// <summary>The leaf stops before the row it left is in the log.</summary>
     [Test]
     public async Task A_batchs_value_above_an_older_change_is_there_without_the_row_in_the_log()
     {
@@ -357,7 +357,7 @@ public partial class BPlusLeafGrainTests
         await it.CommitAsync(change);
         var refused = it.Leaf.Writer!.HoldAppends = new();
         refused.SetException(new TimeoutException("no answer from the log"));
-        await it.CommitAsync(value);
+        Assert.That(async () => await it.CommitAsync(value), Throws.InstanceOf<TimeoutException>());
         it.Leaf.Writer.HoldAppends = null;
 
         it.Leaf.Crash();

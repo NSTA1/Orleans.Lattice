@@ -718,6 +718,46 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A counter is changed beside a batch that writes it as a plain value, and then the key moves. The new leaf's birth says what stays when the batch ends, up to a
+    /// limit for all keys together. One that does not fit keeps what it has, and the value is lost as in v10.6.0, unless the leaf
+    /// opens before that and finds all of it in the log (issue #7131).
+    /// </summary>
+    [Test]
+    public Task A_new_leaf_is_told_what_stays_once_a_batch_ends_as_far_as_it_fits([Values(0, 1, 2)] int fitting, [Values] bool opens) => OneTurnAtATimeAsync(async () =>
+    {
+        var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1) };
+        await shard.OpenRootAsync();
+        foreach (var other in new[] { "b10", "z20", "z21" })
+            await shard.Root.SetAsync(other, [1]);
+        string[] keys = ["m1", "m2"];
+        var padding = new string('x', BPlusLeafGrain.MaxSettledChangeBytesAtBirth / (fitting + 1));
+        var batch = new StoryBatch(1);
+        foreach (var key in keys)
+            batch.Values[key] = GCounterState(($"value{padding}", 4));
+        Assert.That(await shard.PrepareAsync(batch), Is.True);
+        foreach (var key in keys)
+            await shard.Root.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes("beside", 2));
+        for (var i = 0; i < 9 && shard.Leaves.Count == 1; i++)
+            await shard.Root.SetAsync($"a{i}", [1]);
+        var born = shard.LeafOf((await shard.Root.GetLeafIdForKeyAsync("m1"))!.Value);
+        Assert.That(born.Row.BatchesOpenAtBirth!.Count(static open => open.Stays is not null), Is.EqualTo(fitting));
+
+        if (opens)
+        {
+            born.Crash();
+            await shard.ReopenAsync(born);
+        }
+
+        await shard.DecideAsync(batch, committed: true);
+        await shard.EndAsync(batch, logs: true);
+        List<int?> read = [];
+        foreach (var key in keys)
+            read.Add((int?)((GCounter)CrdtShape.ForGCounter().DeserializeState((await shard.Root.GetAsync(key))!)).Value);
+        var right = opens ? 2 : fitting;
+        Assert.That(read, Is.EquivalentTo(Enumerable.Repeat<int?>(6, right).Concat(Enumerable.Repeat<int?>(2, 2 - right))));
+    });
+
+    /// <summary>
     /// Stamps one step apart, as a leaf of v10.6.0 gives them to prepares while its clock is ahead of the wall clock. Only a delete keeps its mark with a stamp from outside,
     /// so what a plain value waits for has the stamps of this build.
     /// </summary>

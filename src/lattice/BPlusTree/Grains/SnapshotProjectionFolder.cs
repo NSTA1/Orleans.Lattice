@@ -934,7 +934,8 @@ internal sealed class SnapshotProjectionFolder(
                 // The change is added to whatever the row holds now, so the sum has to win over it
                 // even where the row is newer than the prepare, as on the live leaf.
                 var folded = FoldPreparedCrdtDelta(key, dm.Delta, dm.Mode);
-                var stamp = _entries.TryGetValue(key, out var row) && row.Timestamp >= value.Timestamp
+                var isOnValue = _entries.TryGetValue(key, out var row) && HasReplacedWhatIsOlder(key, row);
+                var stamp = row.Timestamp >= value.Timestamp
                     ? row.Timestamp with { Counter = row.Timestamp.Counter + 1 }
                     : value.Timestamp;
                 var above = OpenDeleteAbove(key, value, isOtherShards, NamedBy(txId, key));
@@ -944,6 +945,12 @@ internal sealed class SnapshotProjectionFolder(
                 RecordMode(key, dm.Mode);
                 if (above is { } note)
                     _rowsBelowOpenDeletes[key] = note;
+                NoteChangeOn(key, row, isOnValue, stamp, new(value, NamedBy(txId, key), dm.Delta, dm.Mode));
+            }
+            else if (_stampedHere.Contains((txId, key)) && TakesOlderChangesOut(key, value))
+            {
+                if (value.IsTombstone)
+                    CancelChangesBeforeBatchDelete(key, value, isOtherShards);
             }
             else
             {
@@ -957,6 +964,47 @@ internal sealed class SnapshotProjectionFolder(
 
             _valuesUnderPrepares.Remove((txId, key));
         }
+    }
+
+    /// <summary>A change that has ended, with its prepare and the delete or plain value that it names.</summary>
+    private readonly record struct EndedChange(LwwValue<byte[]> Prepared, HybridLogicalClock? Named, byte[] Delta, LatticeMergeMode Mode);
+
+    // The changes that ended on a later plain value, and the row they left.
+    private readonly Dictionary<string, (LwwValue<byte[]> Under, HybridLogicalClock Row, List<EndedChange> Changes)> _changesOnLater = [];
+
+    private void NoteChangeOn(string key, in LwwValue<byte[]> before, bool isValue, HybridLogicalClock left, in EndedChange change)
+    {
+        if (!_changesOnLater.TryGetValue(key, out var known) || known.Row != before.Timestamp)
+        {
+            if (!isValue || before.Timestamp < change.Prepared.Timestamp)
+                return;
+            known = (before, default, []);
+        }
+
+        known.Changes.Add(change);
+        _changesOnLater[key] = known with { Row = left };
+    }
+
+    /// <summary>
+    /// As on the live leaf: a batch ends that was prepared before the plain value under the row. An older change that lies on that goes, and what
+    /// was prepared after the batch stays.
+    /// </summary>
+    private bool TakesOlderChangesOut(string key, LwwValue<byte[]> ends)
+    {
+        if (ReplicatesToOthers || !_changesOnLater.TryGetValue(key, out var known) || !_entries.TryGetValue(key, out var row) || row.Timestamp != known.Row
+            || known.Under.Timestamp < ends.Timestamp || known.Changes.RemoveAll(change => BPlusLeafGrain.IsBeforeBatchDelete(change.Named, change.Prepared, ends)) == 0)
+            return false;
+        var stamp = TreeShardConsolidationGrain.JustAbove(row.Timestamp);
+        StorePlainValue(key, known.Under with { Timestamp = stamp });
+        foreach (var (_, _, delta, mode) in known.Changes)
+        {
+            stamp = TreeShardConsolidationGrain.JustAbove(stamp);
+            MergeIntoEntries(key, row with { Value = FoldPreparedCrdtDelta(key, delta, mode), Timestamp = stamp });
+            RecordMode(key, mode);
+        }
+
+        _changesOnLater[key] = known with { Row = stamp };
+        return true;
     }
 
     /// <summary>
