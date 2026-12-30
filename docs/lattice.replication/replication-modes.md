@@ -186,7 +186,8 @@ have arrived everywhere, and delete the key once more.
 
 While the clusters are connected and both run this version, they end with the same value. But that
 can be too high if the key was changed between the delete's staging and the batch's commit: the
-delete then removes nothing, as before. Delete the key once more in that case too.
+delete then removes nothing, as before. The old value stays, also after a restart, until you delete
+the key once more.
 
 The clusters can also differ if the key is changed in the moment between the batch's commit
 and the message of it to the leaf. The moment lasts milliseconds. If the silo stops just then,

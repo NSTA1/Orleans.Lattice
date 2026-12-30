@@ -1286,4 +1286,44 @@ public partial class BPlusLeafGrainTests
         /// <summary>A batch's delete that was prepared later has been confirmed.</summary>
         internal bool IsDeleted { get; set; }
     }
+
+    /// <summary>
+    /// The key has 8 from a batch, a batch deletes it, and another batch adds 2 in between and ends first. In a tree that declares its kind the delete finds a
+    /// newer row and removes nothing, as in v10.6.0 (issue #7192). An opening says the same: else a cluster whose silo has stopped would differ from the
+    /// other one for good. In a tree that declares nothing the delete removes the 8.
+    /// </summary>
+    // g and b prepare the changes, v the delete, i adds 4 at once; a capital is the batch's end.
+    [TestCase("gGvbBV", 10, 2)]
+    [TestCase("gvGbBV", 10, 2)]
+    [TestCase("gvbGBV", 10, 2)]
+    [TestCase("igGvbBV", 14, 2)]
+    [TestCase("giGvbBV", 14, 2)]
+    [TestCase("gGvV", null, null)]
+    [TestCase("gvVG", null, null)]
+    public async Task What_a_batchs_delete_leaves_is_the_same_after_every_opening(string order, int? declared, int? undeclared)
+    {
+        foreach (var isDeclared in new[] { true, false })
+        {
+            foreach (var how in new[] { "stays open", "opens from the log", "opens from a snapshot", "online snapshot" })
+            {
+                var it = isDeclared ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { ClusterId = "here" }
+                    : new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+                await it.OpenAsync();
+                var batches = "gbv".ToDictionary(static name => name, static _ => Guid.NewGuid());
+                foreach (var step in order)
+                {
+                    switch (step)
+                    {
+                        case 'i': await it.WriteAsync(it.Key, 4); break;
+                        case 'g': await StageOnAsync(it.Leaf.Grain, batches[step], 8, it.Key); break;
+                        case 'b': await StageOnAsync(it.Leaf.Grain, batches[step], 2, it.Key); break;
+                        case 'v': await StageOnAsync(it.Leaf.Grain, batches[step], null, it.Key); break;
+                        default: await it.CommitAsync(batches[char.ToLowerInvariant(step)]); break;
+                    }
+                }
+
+                Assert.That(how == "stays open" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(isDeclared ? declared : undeclared), $"declared: {isDeclared}, {how}");
+            }
+        }
+    }
 }

@@ -526,19 +526,19 @@ internal sealed partial class BPlusLeafGrain
     /// Call before an opening applies the end of <paramref name="batch"/>. A change that was prepared before the delete of a
     /// batch that is committed too never counts, but the ends come in any order, and a write in between can hide from the row
     /// that the delete was applied before it. Asks only if a delete that was prepared later is open here, and its commit is not among
-    /// those read from the log: the registry forgets a batch in time, and may not answer. In a tree that declares its kind, what was changed
-    /// beside the open delete keeps the row from it, so then the change counts as it did on the running leaf.
+    /// those read from the log: the registry forgets a batch in time, and may not answer. Not in a tree that declares its kind: there the delete goes by the row
+    /// it meets, as on the running leaf and in v10.6.0, and the ends are applied in the order of the log.
     /// </summary>
     private async Task CancelChangesBeforeDecidedDeletesAsync(Guid batch)
     {
-        if (_pendingTxDeltas?.TryGetValue(batch, out var changes) != true || _pendingTx?.TryGetValue(batch, out var prepared) != true)
+        if (MayBeReplicated || _pendingTxDeltas?.TryGetValue(batch, out var changes) != true || _pendingTx?.TryGetValue(batch, out var prepared) != true)
             return;
         foreach (var key in changes!.Keys.ToArray())
         {
             if (!prepared!.TryGetValue(key, out var change))
                 continue;
             foreach (var open in OpenRemovalsOf(key).Where(open => IsBeforeBatchDelete(batch, key, change, open.Prepared)
-                && (IsPrepareOfOtherShards(batch, key) || !open.IsOtherShards) && (!MayBeReplicated || !HoldsChangeBeside(key, open.Prepared.Timestamp))).ToArray())
+                && (IsPrepareOfOtherShards(batch, key) || !open.IsOtherShards)).ToArray())
             {
                 TxStatus status;
                 try
@@ -561,14 +561,6 @@ internal sealed partial class BPlusLeafGrain
             }
         }
     }
-
-    /// <summary>
-    /// Whether the row holds a change that was made while the batch with this <paramref name="delete"/> was open. One that was
-    /// made after its commit names the delete. A plain value is no change: it has replaced the delete, and all that came before that.
-    /// </summary>
-    private bool HoldsChangeBeside(string key, HybridLogicalClock delete) =>
-        Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && row.Timestamp > delete && !(NotedDeleteUnder(key) >= delete)
-        && !HasReplacedWhatIsOlder(key, row) && !HoldsOnlyWhatIsBelow(key, delete) && !HoldsUntoldCopy(key, row);
 
     /// <summary>Whether a batch's change of <paramref name="key"/> is not to be shown, because a delete or value that was prepared after it is decided too.</summary>
     private bool IsDeletedByDecidedBatch(Guid changing, string key, in LwwValue<byte[]> change, TxDecisionView view)
