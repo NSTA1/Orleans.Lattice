@@ -1,0 +1,11 @@
+# Pairs with NothingOldComesBack.
+MODULE: ChangeStampLeavesOlderChangesOpen
+TARGET: NothingOldComesBack
+CLASS: Invariant
+SUMMARY: the end of a value or delete leaves the older open changes, and they are added to it later
+
+--- FIND
+{h \in held \ {b} : Kind(h) # "change" \/ At(h) > At(b)}
+--- REPLACE
+held \ {b}
+--- END

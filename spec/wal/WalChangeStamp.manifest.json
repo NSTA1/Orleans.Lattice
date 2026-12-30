@@ -1,0 +1,23 @@
+{
+  "mutations": "change-stamp-mutations",
+  "refinement": "ChangeStampRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 4,
+    "properties": 0,
+    "actions": 10,
+    "mutations": 19,
+    "behaviourRows": 12,
+    "distinctStates": 91967
+  },
+  "variants": {
+    "ThreeBatches": {
+      "distinctStates": 2500830
+    },
+    "TwoDirectCalls": {
+      "distinctStates": 959330
+    }
+  }
+}

@@ -1,0 +1,12 @@
+# Pairs with NothingIsLost.
+MODULE: ChangeStampOverwriteNamesNothing
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: Overwrite
+SUMMARY: the record of a direct write or delete does not name the open changes, and an opening drops them
+
+--- FIND
+{h \in leaf.held : Kind(h) = "change"}))
+--- REPLACE
+{}))
+--- END

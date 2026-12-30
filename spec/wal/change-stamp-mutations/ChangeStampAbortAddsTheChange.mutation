@@ -1,0 +1,12 @@
+# Pairs with NothingOldComesBack.
+MODULE: ChangeStampAbortAddsTheChange
+TARGET: NothingOldComesBack
+CLASS: Invariant
+PERTURBS: Abort
+SUMMARY: an aborted change is added to the row
+
+--- FIND
+    /\ leaf' = [leaf EXCEPT !.held = @ \ {b}]
+--- REPLACE
+    /\ leaf' = [leaf EXCEPT !.held = @ \ {b}, !.row = IF Kind(b) = "change" THEN Added(@, b, Stamp(@, b)) ELSE @]
+--- END

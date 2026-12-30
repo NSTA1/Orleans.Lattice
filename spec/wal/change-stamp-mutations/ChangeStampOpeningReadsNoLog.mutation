@@ -1,0 +1,12 @@
+# Pairs with NothingIsLost.
+MODULE: ChangeStampOpeningReadsNoLog
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: Reopen
+SUMMARY: a leaf opens from its snapshot and does not read its log
+
+--- FIND
+    /\ leaf' \in Openings
+--- REPLACE
+    /\ leaf' \in Settled([stored EXCEPT !.held = {h \in @ : call[h].ended # -1}])
+--- END

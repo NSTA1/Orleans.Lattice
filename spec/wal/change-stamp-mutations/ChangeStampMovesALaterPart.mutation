@@ -1,0 +1,13 @@
+# Pairs with NothingIsLost.
+MODULE: ChangeStampMovesALaterPart
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: Move
+SUMMARY: the key moves with a change in its row that came after an open value or delete
+
+--- FIND
+    /\ moves < MaxMoves
+    /\ StampTellsAll
+--- REPLACE
+    /\ moves < MaxMoves
+--- END

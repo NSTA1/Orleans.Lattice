@@ -1,0 +1,12 @@
+# Pairs with NothingIsLost.
+MODULE: ChangeStampRoomLiesAboveThePrepare
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: Prepare
+SUMMARY: the room is above a prepare, where a direct change before the next one uses it up
+
+--- FIND
+at |-> NextTick(clock), ended |-> 0]
+--- REPLACE
+at |-> clock + 1, ended |-> 0]
+--- END

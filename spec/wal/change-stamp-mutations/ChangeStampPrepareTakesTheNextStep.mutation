@@ -1,0 +1,18 @@
+# Pairs with NothingIsLost.
+MODULE: ChangeStampPrepareTakesTheNextStep
+TARGET: NothingIsLost
+CLASS: Invariant
+PERTURBS: Prepare
+SUMMARY: a prepare stands one step above the last stamp, and the end of an older change reaches it
+
+--- FIND
+at |-> NextTick(clock), ended |-> 0]
+--- REPLACE
+at |-> clock + 1, ended |-> 0]
+--- END
+
+--- FIND
+    /\ clock' = NextTick(clock)
+--- REPLACE
+    /\ clock' = clock + 1
+--- END
