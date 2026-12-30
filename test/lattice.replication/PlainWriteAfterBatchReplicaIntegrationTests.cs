@@ -198,8 +198,7 @@ public sealed class PlainWriteAfterBatchReplicaIntegrationTests
         };
         fixture.TransportOf(0).LosesWhatArrives = true;
         await Task.WhenAll(keys.Select(key => source.SetAsync(key, plain)));
-        await UntilAsync(() => Task.FromResult(keys.All(shipped.ContainsKey)), "precondition: every row is shipped");
-        await Task.Delay(TimeSpan.FromSeconds(1));
+        await TestPoll.UntilAsync(() => keys.All(shipped.ContainsKey), "every row is shipped", Limit);
         fixture.TransportOf(0).OnBatchObserved = null;
         fixture.TransportOf(0).LosesWhatArrives = false;
         foreach (var key in keys)
@@ -234,7 +233,7 @@ public sealed class PlainWriteAfterBatchReplicaIntegrationTests
             await source.SetAsync("z", plain);
             await ArrivesAsync(replica, "z");
             release.TrySetResult();
-            await UntilAsync(async () => (await coordinator.GetStatusAsync(TreeName)).Phase == LatticeBootstrapState.LiveIncremental, "precondition: the import ends");
+            await TestPoll.UntilAsync(async () => (await coordinator.GetStatusAsync(TreeName)).Phase == LatticeBootstrapState.LiveIncremental, "the import ends", Limit);
         }
         finally
         {
@@ -276,15 +275,6 @@ public sealed class PlainWriteAfterBatchReplicaIntegrationTests
     private static async Task<GrainId?> LeafAsync(ProductionShipperFixture fixture, int site) =>
         await fixture.ClientOf(site).GetGrain<IShardRootGrain>($"{TreeName}/0").GetLeafIdForKeyAsync("m-add");
 
-    private static Task ArrivesAsync(ILattice tree, string key) => UntilAsync(async () => await tree.GetAsync(key) is not null, $"precondition: {key} arrives");
-
-    private static async Task UntilAsync(Func<Task<bool>> isSo, string what)
-    {
-        var deadline = DateTime.UtcNow + Limit;
-        while (!await isSo())
-        {
-            Assert.That(DateTime.UtcNow, Is.LessThan(deadline), what);
-            await Task.Delay(50);
-        }
-    }
+    private static Task ArrivesAsync(ILattice tree, string key) =>
+        TestPoll.UntilAsync(async () => await tree.GetAsync(key) is not null, $"{key} arrives", Limit);
 }

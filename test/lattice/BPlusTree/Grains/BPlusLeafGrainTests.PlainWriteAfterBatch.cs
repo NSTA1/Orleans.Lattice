@@ -214,11 +214,53 @@ public partial class BPlusLeafGrainTests
         Task ImportAsync(int step, params int[] amounts) => ImportRowAsync(it, mode, TheirClock(step), amounts);
     }
 
+    /// <summary>
+    /// The leaf was opened from a snapshot of v10.6.0, which does not say that a plain write is under the row. An older row that arrives once more was replaced by
+    /// that write, and does not come back.
+    /// </summary>
+    [Test]
+    public async Task An_older_import_does_not_join_a_row_of_which_the_leaf_does_not_know_what_it_stands_on(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool snapshotSaysNothing, [Values(0, 1)] int readLast,
+        [Values("open", "opens from the log", "opens from a snapshot that claims less", "opens from a snapshot", "is rebuilt", "online snapshot", "is folded")] string how)
+    {
+        var it = new DeletedBatchLeaf(mode, false, 1, readLast) { ReplicatedIn = "west" };
+        await it.OpenAsync();
+        await ImportRowAsync(it, mode, TheirClock(0), 32);
+        await ChangeAsync(1, 1);
+        await ImportRowAsync(it, mode, TheirClock(3), 8);
+        await ChangeAsync(2, 4);
+        await it.PadAsync();
+        await StoreSnapshotAsync(it);
+        var stored = it.Leaf.Stored!;
+        Assert.That(stored.DeletesUnderRows, Is.Not.Empty, "precondition: this version says what is under the row");
+        if (snapshotSaysNothing)
+            (stored.DeletesUnderRows, stored.DeletesUnknownUpTo) = (null, null);
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+
+        await ImportRowAsync(it, mode, TheirClock(2), 32, 1);
+
+        await it.PadAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(10), "the open leaf");
+        Assert.That(await ReadTheirsAsync(it, how), Is.EqualTo(10));
+
+        async Task ChangeAsync(int amount, int step)
+        {
+            var batch = Guid.NewGuid();
+            await TheirsAsync(step, async () =>
+            {
+                using var kind = LatticeStagedKindContext.With(it.Key, mode);
+                await it.PrepareAsync(batch, amount);
+            });
+            await EndTheirsAsync(it, batch, step + 1);
+        }
+    }
+
     /// <summary>As above, but the batch arrives while the leaf waits for the log: for the row to be written, or for the answer that it has been.</summary>
     [Test]
-    public async Task A_change_that_arrives_while_an_import_is_logged_counts_on_the_imported_row(
+    public Task A_change_that_arrives_while_an_import_is_logged_counts_on_the_imported_row(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool hasLanded, [Values] bool isPreparedBefore, [Values(0, 1)] int readLast,
-        [Values("open", "opens from the log", "opens from a snapshot that claims less", "opens from a snapshot", "is rebuilt", "online snapshot", "is folded")] string how)
+        [Values("open", "opens from the log", "opens from a snapshot that claims less", "opens from a snapshot", "is rebuilt", "online snapshot", "is folded")] string how) => OneTurnAtATimeAsync(async () =>
     {
         var it = new DeletedBatchLeaf(mode, false, 1, readLast) { ReplicatedIn = "west" };
         await it.OpenAsync();
@@ -233,7 +275,7 @@ public partial class BPlusLeafGrainTests
         if (!isPreparedBefore)
             await PrepareAsync();
         var end = EndTheirsAsync(it, batch, 3);
-        await Task.WhenAny(end, Task.Delay(20));
+        Assert.That(await Task.WhenAny(end, Task.Delay(100)) == end, Is.EqualTo(!isPreparedBefore), "the end waits for a row of a key that its batch had already prepared");
         held.SetResult();
         await Task.WhenAll(import, end);
 
@@ -246,7 +288,7 @@ public partial class BPlusLeafGrainTests
             using var kind = LatticeStagedKindContext.With(it.Key, mode);
             await it.PrepareAsync(batch, 1);
         });
-    }
+    });
 
     /// <summary>Another cluster's row arrives as an import brings it: a counter or set that holds <paramref name="amounts"/>, or a delete if there are none.</summary>
     private static Task ImportRowAsync(DeletedBatchLeaf it, LatticeMergeMode mode, HybridLogicalClock stamp, params int[] amounts)

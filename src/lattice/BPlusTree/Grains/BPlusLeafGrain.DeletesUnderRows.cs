@@ -130,13 +130,15 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// Whether another cluster's plain <paramref name="row"/> is what the changes in this leaf's row were made on. A region is filled by an import while
     /// batches of the other cluster arrive already, and a change can come before the row that it was made on. The two are no rivals then, although the
-    /// change is newer: both count. Not if this leaf knows something under its row that is as new as that one: the changes stand on that.
+    /// change is newer: both count. Not if this leaf knows something under its row that is as new as that one: the changes stand on that. Nor if it cannot
+    /// know, as after a snapshot of v10.6.0: such a row is not one of a region that is being filled.
     /// </summary>
     /// <remarks>Only where a tree is declared to hold plain values. One that is declared as a CRDT joins what it gets in any case.</remarks>
     private bool WereChangesMadeOn(string key, in LwwValue<byte[]> row) =>
         !row.IsTombstone && row.OriginClusterId is { Length: > 0 } cluster && cluster != LocalOrigin && row.Value is { Length: > 0 }
         && Cache.GetMergeMode(key) is { } kind && kind != LatticeMergeMode.LwwRegister
-        && Cache.TryPeekRow(key, out var own, out _) && !own.IsTombstone && row.Timestamp <= own.Timestamp && !(NotedDeleteUnder(key) >= row.Timestamp)
+        && Cache.TryPeekRow(key, out var own, out _) && !own.IsTombstone && row.Timestamp <= own.Timestamp && own.Timestamp > _deletesUnknownUpTo
+        && !(NotedDeleteUnder(key) >= row.Timestamp)
         && IsStateOf(ResolveCrdtShapeRegistry().TryGet(LogicalTreeId(state.State.TreeId!), kind), row.Value);
 
     private bool BringsWhatChangesWereMadeOn(Dictionary<string, LwwValue<byte[]>> rows)
