@@ -605,6 +605,8 @@ public partial class BPlusLeafGrainTests
         if (way == "a copy with the row's stamp that adds something")
             kept.Remove(16);
         Assert.That(kept.Where(amount => (before & amount) == 0), Is.Empty, "precondition: before the batch ends");
+        // The row is older than the batch as long as nobody has changed the key beside it. So is all that a copy with the row's stamp brings, and it goes with the row.
+        var isCopyOlder = way == "a shard's copy with the row's stamp that adds something" && !changedBefore && kept.Remove(16);
         await it.CommitAsync(replaces);
         await CheckAsync("the open leaf");
         if (!opensLater)
@@ -618,6 +620,7 @@ public partial class BPlusLeafGrainTests
         {
             var now = await it.ReadAsync(it.Key) ?? 0;
             Assert.That(kept.Where(amount => (now & amount) == 0), Is.Empty, $"{when}: lost, of {before} there is {now}");
+            Assert.That(isCopyOlder ? now & (16 | OldAmount) : 0, Is.Zero, $"{when}: replaced, and still in {now}");
             Assert.That(isDeletedBeside ? now & (BesideAmount | OldAmount) & ~kept.Sum() : 0, Is.Zero, $"{when}: deleted, and back in {now}");
         }
 

@@ -487,9 +487,9 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
-    /// A batch has prepared an increase of a counter, and a plain value replaces the counter. The batch ends after it, so the increase counts.
-    /// Then another batch writes a plain value, which replaces both. An opening with many batches to read lets the first batch's end wait, and
-    /// must not add the increase to the second value.
+    /// A batch has prepared an increase of a counter, and a plain value replaces the counter. Then another batch writes a plain value. It was prepared after
+    /// the increase, so it replaces that too, whichever ends first. An opening with many batches to read lets the first batch's end wait, and must not add the increase
+    /// to the second value.
     /// </summary>
     [Test]
     public async Task An_increase_stays_replaced_by_a_batchs_plain_value_although_its_end_has_to_wait(
@@ -517,7 +517,7 @@ public partial class BPlusLeafGrainTests
             await it.CommitAsync(a);
         await it.GoOnAsync(batchesAfter);
         await it.PadAsync();
-        var expected = increaseEndsLast ? 9 : 8;
+        const int expected = 8;
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
         if (how == "is rebuilt")
             await RebuildAsync(it);

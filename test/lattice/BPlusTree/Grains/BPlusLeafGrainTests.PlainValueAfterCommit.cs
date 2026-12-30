@@ -247,10 +247,11 @@ public partial class BPlusLeafGrainTests
         Assert.That(RowsLoggedFor(it, adds), Is.Empty);
     }
 
+    /// <summary>In a tree where a batch's value goes by the ends. Where it goes by the prepares no row has to be logged for that.</summary>
     [Test]
     public async Task A_leaf_keeps_no_more_changes_ahead_of_their_ends_than_it_may()
     {
-        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { ClusterId = string.Empty };
         await it.OpenAsync();
         for (var i = 0; i <= BPlusLeafGrain.MaxBatchesAheadOfTheirEnd; i++)
         {
