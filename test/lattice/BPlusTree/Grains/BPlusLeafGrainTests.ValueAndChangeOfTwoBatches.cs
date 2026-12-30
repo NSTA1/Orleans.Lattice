@@ -72,7 +72,7 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
-    /// In a cluster that replicates, a batch's plain value is lost if another batch's change ends first. A second end, as after a lost answer or on the
+    /// In a cluster that replicates, a batch's plain value is lost if another batch's change that was prepared later ends first. A second end, as after a lost answer or on the
     /// way to a new leaf, still adds it, as in v10.6.0, if the value had nothing to replace. If it had, the old amount would be back with it. So the leaf
     /// passes the second end over then. A row that has expired counts as an old amount too.
     /// </summary>
@@ -95,7 +95,7 @@ public partial class BPlusLeafGrainTests
             }
 
             var lost = await ReadAsync();
-            Assert.That(lost, Is.EqualTo(before.Contains("amount") ? 3 : before.Contains("stays") ? 1 : 2), $"precondition: the value is lost ({before})");
+            Assert.That(lost, Is.EqualTo(before.Contains("amount") ? 3 : before.Contains("stays") ? 1 : before.Contains("prepare") ? 4 : 2), $"precondition: the value is lost, unless the change was prepared first ({before})");
             for (var filler = 0; divides && shard.Leaves.Count == 1; filler++)
                 await shard.Root.ApplyCrdtDeltaAsync($"a{filler:D2}", mode, ChangeBy(mode, 1));
             if (opens)
@@ -109,9 +109,8 @@ public partial class BPlusLeafGrainTests
 
             await OpenAllLeavesAsync(shard);
             read.Add(await ReadAsync());
-            // An opening can put the value where it belongs, above a change that was prepared before it.
             var right = before.Contains("amount") || before.Contains("prepare") ? lost : lost + 4;
-            if (read.Exists(held => held != right && !(held == 4 && before.Contains("prepare"))))
+            if (read.Exists(held => held != right))
                 wrong.Add($"{before}: {string.Join(", ", read)} and not {right}");
 
             async Task<int?> ReadAsync() => await ReadAmountAsync(shard, x, mode);

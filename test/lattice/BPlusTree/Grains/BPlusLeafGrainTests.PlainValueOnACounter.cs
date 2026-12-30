@@ -139,13 +139,7 @@ public partial class BPlusLeafGrainTests
                 wrong.Add($"{story}: {fault}");
         }
 
-        // The value of the second batch is lost in a tree that replicates (issue #7175). An opening from the log finds it, unless the key has changed since.
-        string[] known = undeclared || how != "opens from the log" ? [] :
-        [
-            "12(): expected 1,1 open 1,1 after 2,2", "12()c: expected 17,1 open 17,1 after 17,2",
-            "12(c): expected 9,1 open 9,1 after 9,2", "12p(): expected 5,1 open 5,1 after 5,2",
-        ];
-        Assert.That(wrong, Is.EqualTo(known), string.Join('\n', wrong));
+        Assert.That(wrong, Is.Empty, string.Join('\n', wrong));
     }
 
     /// <summary>The plain value comes while the batch's change is on its way to the log. The batch ends later, so its change counts.</summary>
@@ -247,8 +241,7 @@ public partial class BPlusLeafGrainTests
     /// <summary>
     /// One batch changes the key and another writes it plain, and the change was prepared first (issue #7175). The plain value
     /// replaces what has ended before it. A change that is made after its prepare is added to it (issue #7182), but where the tree declares
-    /// its kind the row stays as it is. A tree that declares its kind replicates, so there a change that ended first makes the value lose, as in
-    /// <see cref="A_batchs_value_does_not_go_above_an_older_change_where_clusters_replicate"/>.
+    /// its kind the row stays as it is.
     /// </summary>
     [Test]
     public async Task Two_batches_on_a_counter_count_in_the_order_of_their_ends(
@@ -262,14 +255,12 @@ public partial class BPlusLeafGrainTests
         await it.CommitAsync(order == "value first" ? change : value);
         await it.PadAsync();
 
-        var want = order switch { "change first" => undeclared ? 4 : 1, "value first" => 5, _ => undeclared ? 12 : 9 };
+        var want = order switch { "change first" => 4, "value first" => 5, _ => undeclared ? 12 : 9 };
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(want));
-        Assert.That(it.Leaf.Writer!.Appended.Count(static record => record.IsRowLeftByCommit && record.JoinedAs is null), Is.EqualTo(undeclared && order != "value first" ? 1 : 0),
+        Assert.That(it.Leaf.Writer!.Appended.Count(static record => record.IsRowLeftByCommit && record.JoinedAs is null), Is.EqualTo(undeclared && order == "changed in between" ? 1 : 0),
             "for this cluster's leaves only: the feed has the value from the prepare");
-        // The log still has the lost value, so whoever reads all of it finds it.
-        var inTheLog = order == "change first" ? 4 : want;
-        Assert.That(await FoldFromStartAsync(it), Is.EqualTo(inTheLog), "folded from the start");
-        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(how == "opens from the log" ? inTheLog : want));
+        Assert.That(await FoldFromStartAsync(it), Is.EqualTo(want), "folded from the start");
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(want));
     }
 
     /// <summary>
@@ -302,11 +293,11 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>
     /// The two batches of <see cref="Two_batches_on_a_counter_count_in_the_order_of_their_ends"/> in a cluster that replicates, and as the
-    /// other cluster gets them (1 the change is prepared, 2 the value, ( the change ends, ) the value ends). The change gets a newer stamp
-    /// there, so the value stays below it. It does the same in its own cluster, or the two would differ for good.
+    /// other cluster gets them (1 the change is prepared, 2 the value, ( the change ends, ) the value ends). The change ends with a stamp just above
+    /// its prepare in both, so the value replaces it. With the time of the end, as before issue #7131, the value stayed below it and was lost.
     /// </summary>
     [Test]
-    public async Task A_batchs_value_does_not_go_above_an_older_change_where_clusters_replicate(
+    public async Task A_batchs_value_replaces_an_older_change_where_clusters_replicate(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool hadAmount, [Values("12()", "1(2)", "12)(")] string there)
     {
         var (own, other) = (New("east"), New("west"));
@@ -324,7 +315,7 @@ public partial class BPlusLeafGrainTests
         await PlayAsync(own, there == "12)(" ? there : "12()", isTheirs: false);
         await PlayAsync(other, there, isTheirs: true);
 
-        var want = there == "12)(" ? 5 : hadAmount ? 9 : 1;
+        var want = there == "12)(" ? 5 : 4;
         Assert.That((await own.ReadAsync(own.Key), await other.ReadAsync(other.Key)), Is.EqualTo(((int?)want, (int?)want)));
 
         DeletedBatchLeaf New(string cluster) => new(mode, false, 1, 0) { ReplicatedIn = cluster };
@@ -358,7 +349,7 @@ public partial class BPlusLeafGrainTests
         }
     }
 
-    /// <summary>The leaf stops before the row it left is in the log.</summary>
+    /// <summary>The value has its place by its prepare, so its end logs no row, and a log that does not answer keeps it from nothing.</summary>
     [Test]
     public async Task A_batchs_value_above_an_older_change_is_there_without_the_row_in_the_log()
     {
@@ -366,7 +357,7 @@ public partial class BPlusLeafGrainTests
         await it.CommitAsync(change);
         var refused = it.Leaf.Writer!.HoldAppends = new();
         refused.SetException(new TimeoutException("no answer from the log"));
-        Assert.That(async () => await it.CommitAsync(value), Throws.InstanceOf<TimeoutException>());
+        await it.CommitAsync(value);
         it.Leaf.Writer.HoldAppends = null;
 
         it.Leaf.Crash();

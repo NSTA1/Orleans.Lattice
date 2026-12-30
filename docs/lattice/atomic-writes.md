@@ -175,8 +175,9 @@ counter, set or map is changed there while a batch deletes it or writes it as a 
 
 - The key keeps what it had before, with the other change, and a plain value of the batch is
   lost, although the batch is confirmed. If another batch had prepared its change first and
-  ends first, the plain value replaces that change, except while a silo of an older version
-  holds the key.
+  ends first, the plain value replaces that change. In a cluster that still runs an older
+  version the value is lost, as it was before, and the two clusters differ until the key is
+  written again.
 - If the leaf hears of the commit twice, for example after a lost answer, it can add such a
   lost value after all. It does so only if the value had nothing to replace. Otherwise the
   value stays lost, because the old amount would count with it.
