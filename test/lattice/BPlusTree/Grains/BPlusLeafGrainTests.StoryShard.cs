@@ -111,7 +111,7 @@ public partial class BPlusLeafGrainTests
         internal bool WasCut { get; private set; }
 
         /// <summary>What was decided about batches, and what of it is forgotten once <see cref="Clock"/> has gone on.</summary>
-        internal TxRegistryGrain Registry { get; }
+        internal TxRegistryGrain Registry { get; init; }
         private readonly TxRegistryGrain _otherRegistry;
         internal ManualTimeProvider Clock { get; } = new(DateTimeOffset.UtcNow);
         internal Func<LeafSnapshotSaveOutcome> OnSave { get; init; } = static () => LeafSnapshotSaveOutcome.Kept;

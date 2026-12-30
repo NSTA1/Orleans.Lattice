@@ -64,7 +64,8 @@ public partial class BPlusLeafGrainTests
     /// <summary>Two shard roots, the real sweep, and a real page of rows. What is written directly after the sweep is passed on by a resize, and goes to the new shard after a move.</summary>
     private static async Task<(StoryShard From, StoryShard To)> CopyBesideBatchesAsync(string order, string key, bool isResize, bool opensBeforeDelete = false)
     {
-        var (from, to) = (new StoryShard(maxLeafKeys: 64), new StoryShard(maxLeafKeys: 64));
+        var from = new StoryShard(maxLeafKeys: 64);
+        var to = new StoryShard(maxLeafKeys: 64) { Registry = from.Registry };
         foreach (var shard in new[] { from, to })
         {
             await shard.OpenRootAsync();
@@ -86,7 +87,6 @@ public partial class BPlusLeafGrainTests
                     break;
                 case 'q' or 'u':
                     await from.DecideAsync(batches[step], committed: true);
-                    await to.DecideAsync(batches[step], committed: true);
                     break;
                 case 'e' or 'f':
                     await from.EndAsync(batches[step], logs: true);
