@@ -384,7 +384,12 @@ overdue rule checked here, which is the added premise.
   clock refines the reading. The core therefore admits every overdue
   schedule production can take and checks the share cap on each, but proves
   nothing about how long a timer drive waits. No property depends on timer
-  progress; the floor holder's progress comes from sweeps. A stall drive that
+  progress; the floor holder's progress comes from sweeps. A timer's drive
+  begins with its consistent cut and asks the gate only if it then has to read
+  the log. One that the cut settles is no dispatch here: it takes no permit,
+  reads no log and leaves no deferral, and a pin that rises only lifts the
+  floor. Pinned by
+  `BPlusLeafGrainTests.A_drive_that_its_cut_settles_does_not_wait_for_the_gate`. A stall drive that
   yields to shedding still stores what the leaf already holds, its row, its
   snapshot and its pin. The model has no such step on a timer's turn: it takes
   no permit and reads no log, and a pin that rises only lifts the floor.

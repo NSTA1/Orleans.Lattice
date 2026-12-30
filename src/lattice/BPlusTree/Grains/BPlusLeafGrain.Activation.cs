@@ -3222,11 +3222,12 @@ internal sealed partial class BPlusLeafGrain
     /// together - do not come back together. A drive that is admitted resets it.
     /// </para>
     /// <para>
-    /// Shed storage (#6913). Before it reads, the drive asks the estate load gate
+    /// Shed storage (#6913). Once its cut has not settled it, and before it reads
+    /// the log, the drive asks the estate load gate
     /// whether the storage it would touch is shedding
     /// (<see cref="TryAdmitCoverageLagDrive"/>). A deferred drive yields exactly as
     /// one that steps aside for queued replays does
-    /// (<see cref="YieldCoverageLagDriveToShedding"/>): no permit, no storage call,
+    /// (<see cref="YieldCoverageLagDriveToShedding"/>): no permit, no read of the log,
     /// and the drive stays owed. An overdue one runs, and is still admitted to the
     /// GC share like any other.
     /// </para>
@@ -3274,25 +3275,6 @@ internal sealed partial class BPlusLeafGrain
                 }
 
                 StandDownRetiredTreeLeaf();
-                return;
-            }
-
-            // #6913: storage the drive would touch is shedding, so it yields as it does to
-            // queued replays (#5851, BH3), before the cut or the replay takes a permit or
-            // reads; the finally re-arms an owed catch-up (N1). Not where the leaf may lack an
-            // acknowledged write (#6979): it would answer without it for as long as it yields.
-            if (!string.Equals(arm, OwedReadArm, StringComparison.Ordinal)
-                && !TryAdmitCoverageLagDrive(partitionCount, arm, out shedding))
-            {
-                YieldCoverageLagDriveToShedding(arm);
-                await LinkDivisionDespiteSheddingAsync();
-                if (string.Equals(arm, StalledDriveArm, StringComparison.Ordinal))
-                    await BankOnFullPassAsync(await GetOptionsAsync(), partitionCount, _stalledPassLiveAdvanced, CancellationToken.None);
-                if (armCensus is not null)
-                {
-                    AwaitDiagnostics.Count(string.Concat(armCensus, ".shed-deferred"));
-                }
-
                 return;
             }
 
@@ -3411,9 +3393,31 @@ internal sealed partial class BPlusLeafGrain
                 }
 
                 cappedCatchUp = true;
-                if (AwaitDiagnostics.Enabled)
-                    AwaitDiagnostics.Count("leaf.drive.catch-up.capped");
             }
+
+            // #6913: from here on the drive reads the log. While storage it would touch sheds, it
+            // yields as it does to queued replays (#5851, BH3), before it takes a permit; the
+            // finally re-arms an owed catch-up (N1). The cut above asks no gate: it reads no log,
+            // and most leaves are behind only by what others have logged, which it passes. Nor
+            // does a leaf that may lack an acknowledged write (#6979): it would answer without it
+            // for as long as it yields.
+            if (!string.Equals(arm, OwedReadArm, StringComparison.Ordinal)
+                && !TryAdmitCoverageLagDrive(partitionCount, arm, out shedding))
+            {
+                YieldCoverageLagDriveToShedding(arm);
+                await LinkDivisionDespiteSheddingAsync();
+                if (string.Equals(arm, StalledDriveArm, StringComparison.Ordinal))
+                    await BankOnFullPassAsync(await GetOptionsAsync(), partitionCount, _stalledPassLiveAdvanced || cut == CutAdvanceOutcome.CatchUp, CancellationToken.None);
+                if (armCensus is not null)
+                {
+                    AwaitDiagnostics.Count(string.Concat(armCensus, ".shed-deferred"));
+                }
+
+                return;
+            }
+
+            if (cappedCatchUp && AwaitDiagnostics.Enabled)
+                AwaitDiagnostics.Count("leaf.drive.catch-up.capped");
 
             try
             {

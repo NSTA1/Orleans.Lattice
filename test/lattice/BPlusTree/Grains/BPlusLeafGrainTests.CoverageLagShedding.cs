@@ -12,8 +12,8 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
 /// <summary>
 /// Epic #6907, item #6913: the coverage-lag timer's drives yield to estate load shedding
-/// exactly as they yield to queued replays (#5851, BH3). A drive whose storage sheds takes
-/// no replay permit and makes no storage call, stays owed (N1) and resident, and is
+/// exactly as they yield to queued replays (#5851, BH3). A drive that would read the log of a
+/// storage that sheds takes no replay permit, stays owed (N1) and resident, and is
 /// offered again on the next stall check; one deferred for the maximum deferral runs; and
 /// the deactivation persist, coverage capture and pin publish never ask the gate.
 /// </summary>
@@ -472,7 +472,7 @@ public partial class BPlusLeafGrainTests
         var grain = new BPlusLeafGrain(
             context, state, factory, optionsResolver, TestMutationObservers.NoObservers(), TestOriginClusterIdResolver.Default());
 
-        await grain.DispatchTimerDriveAsync(1, BPlusLeafGrain.StalledDriveArm, cutFirst: true);
+        await grain.DispatchTimerDriveAsync(1, BPlusLeafGrain.StalledDriveArm);
 
         Assert.Multiple(() =>
         {

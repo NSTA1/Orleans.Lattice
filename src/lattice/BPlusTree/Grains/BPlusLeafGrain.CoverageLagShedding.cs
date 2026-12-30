@@ -9,8 +9,8 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// The stall, fast-stall, starved and reported-bound catch-up drives are most of the
 /// background replay traffic a resident estate makes, and until now they stepped aside
 /// only for replays queued on the gate (#5851, BH3). Each drive now also asks the estate
-/// load gate (<see cref="IEstateLoadGate"/>) whether the storage it would touch is
-/// shedding. A drive the gate defers is treated exactly as one that yields to queued
+/// load gate (<see cref="IEstateLoadGate"/>), before it reads the log, whether the storage
+/// it would touch is shedding. A drive the gate defers is treated exactly as one that yields to queued
 /// replays: it takes no replay permit and reads nothing, its owed catch-up stays
 /// owed and its residency hold renews (<see cref="NoteOwedCatchUpDriveDenied"/>), the
 /// reported-bound catch-up is re-armed (N1), and the stall evidence is not spent, so the
@@ -36,12 +36,16 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// cannot restart its deferral age.
 /// </para>
 /// <para>
-/// <b>Never deferred.</b> Only the coverage-lag timer's drives consult the gate. The
+/// <b>Never deferred.</b> Only the coverage-lag timer's drives consult the gate, and only
+/// for a read of the log. The consistent cut a drive begins with
+/// (<see cref="TryAdvanceCheckpointFromCutAsync"/>) reads none, and settles most drives: a
+/// leaf is mostly behind what other leaves have logged. Such a drive stores its new position
+/// and is over. When it waited for the gate as well, the leaves stood still while the log
+/// went on, and the next opening of each read all of it (issue #7131). The
 /// tick's own bank step, the deactivation checkpoint persist, coverage capture, pin
 /// publish and activation replays do not. A full pass that finds the leaf stalled ends
 /// before its bank step, because the drive stores what it has read. So a stall drive the
-/// gate defers takes that step itself, from what the leaf already holds: put off as well,
-/// the snapshot fell behind by all that was logged meanwhile, and the next opening read it.
+/// gate defers takes that step itself, from what the leaf already holds.
 /// Nor does the link of a division whose report was
 /// lost: the capture a drive ends in makes it, so a deferred drive makes it itself
 /// (issue #7072). Nor does the read a leaf owes above the head it opened at: until then it
