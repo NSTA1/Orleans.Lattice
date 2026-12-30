@@ -143,21 +143,43 @@ internal sealed partial class BPlusLeafGrain
     private bool IsCopyWithEndedChanges(string key, in LwwValue<byte[]> row) =>
         IsStillACopy(row) || (_endedSinceCopy?.TryGetValue(key, out var known) == true && known.Row == row.Timestamp);
 
-    /// <summary>Whether one of the named batches has ended here, or any at all if the copy of a counter, set or map does not say. The witness has to be loaded.</summary>
-    private bool IsAnyOverHere(string key, Guid[]? named) =>
-        (named ?? (IsCrdtRow(key) ? _terminalWitness?.Keys.AsEnumerable() : null) ?? []).Any(batch => _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true && IsTerminalWitnessed(batch, key));
+    /// <summary>
+    /// The keys of a copy that says nothing on which a batch has ended here. The record of ended batches is gone through once for the whole copy: it keeps a
+    /// batch until the registry has forgotten it, a minute or two, and has no other limit. It has to be loaded.
+    /// </summary>
+    private HashSet<string>? KeysWithEnds(Dictionary<string, LwwValue<byte[]>> copied)
+    {
+        HashSet<string>? ended = null;
+        foreach (var (batch, (keys, _)) in _terminalWitness ?? [])
+        {
+            foreach (var key in keys)
+            {
+                if (copied.ContainsKey(key) && _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true)
+                    (ended ??= new(StringComparer.Ordinal)).Add(key);
+            }
+        }
+
+        return ended;
+    }
+
+    /// <summary>Whether one of the named batches has ended here, or any at all if the copy of a counter, set or map does not say.</summary>
+    private bool IsAnyOverHere(string key, Guid[]? named, HashSet<string>? withEnds) => named is null
+        ? withEnds?.Contains(key) == true && IsCrdtRow(key)
+        : named.Any(batch => _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true && IsTerminalWitnessed(batch, key));
 
     /// <summary>
     /// Whether the row of <paramref name="key"/> stands on this very <paramref name="copy"/>, with changes that all still count, so that
     /// the copy has nothing to add. Only if it is known what the row holds, and changes have ended here since. An older copy is joined as any other: the row
     /// can have come from a leaf that divided, and then it does not stand on what that copy brings.
+    /// What a write or delete has replaced since the older copy was read does not come back with it: the caller has passed over every copy that is older than
+    /// what this leaf's row stands on (StandsOn, or IsBelowDeleteUnder for a copy that does not say).
     /// </summary>
-    private bool HasNothingToAdd(string key, in LwwValue<byte[]> held, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes)
+    private bool HasNothingToAdd(string key, in LwwValue<byte[]> held, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes, HashSet<string>? withEnds)
     {
         var named = NamedOpen(key, notes);
         // A delete cannot be joined with a row that may hold what it does not know of, so that row stays as it is.
         if (_endedSinceCopy?.TryGetValue(key, out var known) != true || known.Row != held.Timestamp)
-            return copy.IsTombstone && !held.IsTombstone && held.Timestamp != default && IsAnyOverHere(key, named);
+            return copy.IsTombstone && !held.IsTombstone && held.Timestamp != default && IsAnyOverHere(key, named, withEnds);
         if (known.Changes.Length == 0 || known.Copy == default)
             return false;
         return copy.Timestamp == known.Copy && (named is null || known.Changes.All(change => named.Contains(change.Batch)));
@@ -171,7 +193,7 @@ internal sealed partial class BPlusLeafGrain
     /// the new one: the log names it like a delete, so that an opening drops the old row too.
     /// </summary>
     private LwwValue<byte[]>? MadeAnewFrom(
-        string key, in LwwValue<byte[]> held, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes, ref bool isOutdated, out EndedChange[] kept, out LatticeMergeMode kind,
+        string key, in LwwValue<byte[]> held, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes, HashSet<string>? withEnds, ref bool isOutdated, out EndedChange[] kept, out LatticeMergeMode kind,
         out HybridLogicalClock replaces)
     {
         var (named, copiedAt, removed) = (NamedOpen(key, notes), copy.Timestamp, RemovedUpTo(key, copy, notes));
@@ -181,7 +203,7 @@ internal sealed partial class BPlusLeafGrain
         if (_endedSinceCopy?.TryGetValue(key, out var ended) != true || ended.Row != held.Timestamp || copy.Timestamp < ended.Copy)
         {
             // It is not known what the row holds. A batch that is open there and over here may be in it.
-            isOutdated &= !IsAnyOverHere(key, named);
+            isOutdated = isOutdated && !IsAnyOverHere(key, named, withEnds);
             return null;
         }
 

@@ -16,11 +16,12 @@ public partial class BPlusLeafGrainTests
     /// and ends here. x is a change made on this leaf, which has the key by then: it stays whatever copy still comes.
     /// Of two more nothing can be said by the copy, so the change counts: n is prepared on this leaf itself, and the copy is from a clock ahead; l was prepared
     /// on the old shard after the copy was read, and has overtaken it.
+    /// o can also come last: what the write or delete has replaced does not come back with it.
     /// k is another such one, which ends here too. R opens the leaf again from a snapshot: what it knew of its rows is gone.
     /// </summary>
     private static readonly string[] OrdersOfAnEndAndACopy = ["pCE", "pEC", "EC", "opCE", "opEC", "oEC", "pCrE", "pECr", "pCEr", "ECr", "pCEE", "pECE", "pCwE", "pEwC", "pbEC", "pbCE", "bEC",
         "pCxEr", "pCExr", "ECxr", "pCxE", "pbxCE", "pbxCrE", "pxCE", "pbCrE", "bpxCE", "nCE", "nCrE", "lCE", "lCrE", "lEC", "opxoEC", "opxoECr", "opxoCE",
-        "pEkC", "pkEC", "pEkCr", "ClEw", "ClEwr", "pERC", "pERCr", "ERC", "oERC", "pRCE"];
+        "pEkC", "pkEC", "pEkCr", "ClEw", "ClEwr", "pERC", "pERCr", "ERC", "oERC", "pRCE", "pCEo", "pECo", "CEo", "pCEoR", "pCERo", "pCwEo"];
 
     [Test]
     public Task A_copy_says_whether_a_batchs_change_was_there_before_what_it_brings(
@@ -62,6 +63,9 @@ public partial class BPlusLeafGrainTests
                     await it.CommitAsync(batch);
                     break;
                 case 'E':
+                    // A shard names every batch that is open to the new one, also one whose prepare it does not pass on.
+                    if (order.StartsWith("CE", StringComparison.Ordinal) && wasThen != "decided")
+                        await it.Leaf.Grain.MarkSagaShadowAsync(batch, [it.Key]);
                     await EndAsync(it, batch, (GCounterState(("p1", 1), ("r2", 2)), GCounterDeltaBytes("r2", 2)), stamp: Later(at, 1));
                     break;
                 case 'k':
