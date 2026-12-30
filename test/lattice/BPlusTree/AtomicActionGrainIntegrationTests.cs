@@ -111,6 +111,28 @@ public sealed class AtomicActionGrainIntegrationTests
         Assert.That(await Tree().GetAsync("tw-restore/y"), Is.Null);
     }
 
+    /// <summary>
+    /// The undo writes back what the tree held, as a plain value, which a caller may not put into such a tree (issue #7192).
+    /// If it were refused as well, the action could never be undone.
+    /// </summary>
+    [Test]
+    public async Task ExecuteAsync_undoes_a_delete_in_a_tree_that_is_declared_for_counters()
+    {
+        var tree = _cluster.GrainFactory.GetGrain<ILattice>(AtomicActionClusterFixture.CounterTreeId);
+        await tree.PnCounter("undone").IncrementAsync("r", 8);
+        var plan = new AtomicActionPlanBuilder()
+            .TreeWrite(AtomicActionClusterFixture.CounterTreeId, w => w.Delete("undone"))
+            .Step(AtomicActionClusterFixture.FailForwardHandler)
+            .Build();
+
+        var outcome = await Saga("aa-undo-counter").ExecuteAsync(plan);
+
+        Assert.That((outcome.Status, outcome.FailedStepIndex), Is.EqualTo((AtomicActionStatus.Compensated, (int?)1)));
+        Assert.That(await tree.PnCounter("undone").ValueAsync(), Is.EqualTo(8));
+        Assert.ThrowsAsync<LatticeReplicationModeMismatchException>(() => Saga("aa-refused").ExecuteAsync(
+            new AtomicActionPlanBuilder().TreeWrite(AtomicActionClusterFixture.CounterTreeId, w => w.Upsert("undone", [1])).Build()));
+    }
+
     [Test]
     public void ExecuteAsync_compensation_fault_parks_and_throws()
     {

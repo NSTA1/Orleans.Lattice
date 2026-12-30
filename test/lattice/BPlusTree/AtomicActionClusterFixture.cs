@@ -1,6 +1,8 @@
 using System.Text;
+using Microsoft.Extensions.DependencyInjection;
 using Orleans.Hosting;
 using Orleans.Lattice;
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.TestingHost;
 using Orleans.Lattice.Tests.Fakes;
 
@@ -20,6 +22,9 @@ public sealed class AtomicActionClusterFixture
 {
     /// <summary>The Lattice tree id the fixture's handlers and tree-write steps target.</summary>
     public const string TreeId = "aa-int-tree";
+
+    /// <summary>A tree that is declared for replication as a counter tree.</summary>
+    public const string CounterTreeId = "aa-int-counters";
 
     /// <summary>A custom handler that writes a commit marker on forward and a rollback marker on compensate.</summary>
     public const string MarkHandler = "test.mark";
@@ -60,11 +65,17 @@ public sealed class AtomicActionClusterFixture
     /// <summary>Encodes a mark-handler args payload (a UTF-8 tree key).</summary>
     public static byte[] EncodeKey(string key) => Encoding.UTF8.GetBytes(key);
 
+    private sealed class DeclaringResolver : ILatticeMergeModeResolver
+    {
+        public LatticeMergeMode? Resolve(string treeId) => treeId == CounterTreeId ? LatticeMergeMode.PnCounter : null;
+    }
+
     private sealed class SiloConfigurator : ISiloConfigurator
     {
         public void Configure(ISiloBuilder siloBuilder)
         {
             siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
+            siloBuilder.Services.AddSingleton<ILatticeMergeModeResolver, DeclaringResolver>();
             siloBuilder.UseInMemoryReminderService();
             siloBuilder.AddLatticeAtomicAction(handlers => handlers
                 .AddHandler(

@@ -46,6 +46,29 @@ public partial class LatticeCrossTreeTxGrainTests
         Assert.That(await grain.CommitAsync([Holding(tree, "delete")]), Is.EqualTo(CrossTreeAtomicWriteOutcome.Committed), "the operationId stays free");
     }
 
+    // The accessors are the ones that a caller has. The message may not send him to a method that is not there.
+    [TestCase(LatticeMergeMode.OrSet, typeof(OrSetAccessor))]
+    [TestCase(LatticeMergeMode.PnCounter, typeof(PnCounterAccessor))]
+    [TestCase(LatticeMergeMode.VersionVector, typeof(VersionVectorAccessor))]
+    [TestCase(LatticeMergeMode.MvRegister, typeof(MvRegisterAccessor<>))]
+    [TestCase(LatticeMergeMode.OrMap, typeof(OrMapAccessor<,>))]
+    [TestCase(LatticeMergeMode.Sequence, typeof(RgaAccessor<>))]
+    [TestCase(LatticeMergeMode.OrFlag, typeof(OrFlagAccessor))]
+    [TestCase(LatticeMergeMode.RwFlag, typeof(RwFlagAccessor))]
+    [TestCase(LatticeMergeMode.GCounter, typeof(GCounterAccessor))]
+    [TestCase(LatticeMergeMode.GSet, typeof(GSetAccessor))]
+    [TestCase(LatticeMergeMode.RwSet, typeof(RwSetAccessor))]
+    [TestCase(LatticeMergeMode.MaxRegister, typeof(MaxRegisterAccessor<>))]
+    [TestCase(LatticeMergeMode.MinRegister, typeof(MinRegisterAccessor<>))]
+    public void Refusal_names_the_accessor_and_Stage_methods_only_where_it_has_some(LatticeMergeMode declared, Type accessor)
+    {
+        var message = SingleShapeRule.PlainWrite("t", declared, "k").Message;
+        var hasStage = accessor.GetMethods().Any(static method => method.Name.StartsWith("Stage", StringComparison.Ordinal));
+
+        Assert.That(message, Does.Contain($"ILattice.{declared}").And.Contain(hasStage ? "Stage*" : "outside the batch"));
+        Assert.That(message.Contains("Stage*", StringComparison.Ordinal), Is.EqualTo(hasStage));
+    }
+
     [Test]
     public async Task CommitAsync_does_not_refuse_a_batch_that_has_started()
     {

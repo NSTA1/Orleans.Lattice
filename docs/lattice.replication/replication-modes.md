@@ -163,6 +163,10 @@ It throws `LatticeReplicationModeMismatchException` for
 - a staged change of another mode than the declared one, also in a tree declared as
   `LwwRegister`.
 
+The accessors of `RwSet`, `OrMap`, `MaxRegister` and `MinRegister` have no `Stage*` methods. In a
+tree declared as one of these, make the change with the accessor, outside the batch; a batch can
+only delete there.
+
 A batch that has started is never refused. Up to v10.6.0 batches were not checked
 ([#7192](https://github.com/NSTA1/Orleans.Lattice/issues/7192)). So a batch can still break the
 rule if a silo of that version took it in, or if it was open when the tree was enabled for

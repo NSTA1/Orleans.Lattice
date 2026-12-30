@@ -65,7 +65,9 @@ internal static class SingleShapeRule
                 + "DeleteAsync, DeleteRangeAsync, BulkLoadAsync) are rejected because they would ship bytes "
                 + "the receiver cannot decode under the declared shape. Use the CRDT accessor, "
             : $"The atomic write holds a plain value for key '{key}' and was refused before anything was written. "
-                + "Use the CRDT accessor (its Stage* methods where the change belongs in an atomic batch), ")
+                + (HasStageMethods(declared)
+                    ? "Use the CRDT accessor (its Stage* methods where the change belongs in an atomic batch), "
+                    : "Use the CRDT accessor, outside the batch: a batch can only delete in such a tree, "))
         + "or declare the tree as LwwRegister if it holds plain values. See "
         + "docs/lattice.replication/replication-modes.md.",
         treeId, declared, LatticeMergeMode.LwwRegister);
@@ -80,6 +82,9 @@ internal static class SingleShapeRule
             : $"Author values with the matching accessor (ILattice.{CrdtAccessorHint(declared)}). ")
         + "See docs/lattice.replication/replication-modes.md.",
         treeId, declared, attempted);
+
+    private static bool HasStageMethods(LatticeMergeMode mode) =>
+        mode is not (LatticeMergeMode.RwSet or LatticeMergeMode.OrMap or LatticeMergeMode.MaxRegister or LatticeMergeMode.MinRegister);
 
     // As in LatticeGrain: what another cluster wrote comes in under its name and is of the declared kind already.
     private static LatticeMergeMode? DeclaredMode(IServiceProvider services, string treeId) =>
@@ -108,6 +113,9 @@ internal static class SingleShapeRule
         LatticeMergeMode.OrMap => "OrMap<TKey, TValue>(key)",
         LatticeMergeMode.Sequence => "Sequence<T>(key)",
         LatticeMergeMode.GSet => "GSet(key)",
+        LatticeMergeMode.GCounter => "GCounter(key)",
+        LatticeMergeMode.MaxRegister => "MaxRegister<T>(key, orderKeySelector)",
+        LatticeMergeMode.MinRegister => "MinRegister<T>(key, orderKeySelector)",
         _ => "the matching CRDT accessor",
     };
 }
