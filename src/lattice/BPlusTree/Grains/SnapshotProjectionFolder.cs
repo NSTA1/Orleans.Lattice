@@ -207,8 +207,9 @@ internal sealed class SnapshotProjectionFolder(
         && string.IsNullOrEmpty(row.OriginClusterId) && !row.IsMigrated && !_copiedRows.Contains(key) && !HoldsUntoldCopy(key, row) && !_rowsOfOtherShards.Contains(key)
         && !(_unplacedChanges.TryGetValue(key, out var unplaced) && unplaced >= delete);
 
+    /// <summary>A change that names no delete says <see cref="HybridLogicalClock.Zero"/>: nothing had been deleted then, so nothing is hidden.</summary>
     private bool HidesLateChangeInAnyOrder(string key, HybridLogicalClock delete) =>
-        HidesLateChange(key, delete) && MayHaveBeenCleanedUp?.Invoke(delete) != true;
+        delete != HybridLogicalClock.Zero && HidesLateChange(key, delete) && MayHaveBeenCleanedUp?.Invoke(delete) != true;
 
     private void RemoveRow(string key)
     {
