@@ -577,8 +577,10 @@ public partial class BPlusLeafGrainTests
         waits.Values[key] = isDelete ? [] : GCounterState(("waits", 1_000));
         if (isDelete)
             waits.Deletes.Add(key);
-        Assert.That(await shard.PrepareAsync(waits), Is.True);
         await DivideAsync("a0");
+        // The new leaf writes the key itself. The rows that the older changes leave are above the open batch then.
+        await shard.LeafOf((await shard.Root.GetLeafIdForKeyAsync(key))!.Value).Grain.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes("own", 1));
+        Assert.That(await shard.PrepareAsync(waits), Is.True);
         foreach (var change in older)
             await RunAsync(change, commits: true);
         await DivideAsync("m0");
@@ -594,7 +596,7 @@ public partial class BPlusLeafGrainTests
         for (var openings = 0; openings < 3; openings++)
         {
             await OpenAsync();
-            Assert.That(Held(await shard.Root.GetAsync(key), "known counter"), Is.EqualTo(!commits ? $"{older.Count + 1}" : isDelete ? null : "1000"), $"after {openings + 1} openings");
+            Assert.That(Held(await shard.Root.GetAsync(key), "known counter"), Is.EqualTo(!commits ? $"{older.Count + 2}" : isDelete ? null : "1000"), $"after {openings + 1} openings");
         }
 
         async Task<StoryBatch> PrepareAsync(string name, int amount)
