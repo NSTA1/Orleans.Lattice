@@ -51,34 +51,30 @@ internal sealed partial class BPlusLeafGrain
         // A batch can still be aborted, and has done nothing then.
         if (record.IsPrepared)
             _preparesOfOtherShards?.Remove((record.TransactionId, record.Key));
-        else if (record.IsMerge && _copiesReplacedByOthers?.TryGetValue(record.Key, out var copy) == true
-            && Cache.TryPeekRow(record.Key, out var late, out _) && record.Timestamp < late.Timestamp)
-        {
-            // Another copy, and the late one is newer than that too. The row stays the other shard's.
-            _appliesOtherShardsRecord = true;
-            if (record.Timestamp > copy.Row.Timestamp)
-                _copiesReplacedByOthers[record.Key] = (new() { Value = record.IsTombstone ? null : record.Value, Timestamp = record.Timestamp, IsTombstone = record.Kind == MutationKind.Delete || record.IsTombstone,
-                    ExpiresAtTicks = record.ExpiresAtTicks, OriginClusterId = RowOrigin(record.OriginClusterId), VectorClock = record.VectorClock, IsMigrated = record.IsMigrated }, null);
-        }
-        else
-        {
-            EndWhatIsOtherShards(record.Key);
-        }
+        else if (!(record is { IsMerge: true, IsBackstop: false, IsRowLeftByCommit: false } && IsBelowLateCopy(record.Key, record.IsMigrated, record.Timestamp)))
+            EndWhatIsOtherShards(record.Key, record.Timestamp, isPlain: !record.IsMerge && record is { Delta: null, JoinedAs: null });
     }
 
-    /// <summary>This shard has written or deleted <paramref name="key"/> itself: what was known only from another shard ends.</summary>
-    private void EndWhatIsOtherShards(string key)
+    /// <summary>
+    /// This shard has written, changed or deleted <paramref name="key"/> itself with this <paramref name="stamp"/>: what was known only from
+    /// another shard ends. Who has read the other's late copy stamps above it, and what is done then goes on top of it. A
+    /// stamp below says that the leaf knew nothing of it, and its own copy is what the caller saw.
+    /// </summary>
+    private void EndWhatIsOtherShards(string key, HybridLogicalClock stamp, bool isPlain)
     {
         if (_rowsOfOtherShards?.Remove(key) != true)
             return;
+        var isBelow = Cache.TryPeekRow(key, out var late, out _) && stamp < late.Timestamp;
         if (_copiesReplacedByOthers?.Remove(key, out var copy) == true)
         {
+            if (!isBelow)
+                return;
             RemoveEntry(key);
             StoreEntry(key, copy.Row);
             if (copy.Mode is { } mode)
                 Cache.SetMergeMode(key, mode);
         }
-        else if (Cache.TryPeekRow(key, out var row, out _) && row.IsTombstone)
+        else if (late.IsTombstone || (isPlain && isBelow))
         {
             RemoveEntry(key);
         }
@@ -89,10 +85,10 @@ internal sealed partial class BPlusLeafGrain
     {
         if (_rowsOfOtherShards is not { Count: > 0 } || _pendingTx?.TryGetValue(batch, out var prepared) != true)
             return;
-        foreach (var key in prepared!.Keys)
+        foreach (var (key, value) in prepared!)
         {
             if (!IsPrepareOfOtherShards(batch, key))
-                EndWhatIsOtherShards(key);
+                EndWhatIsOtherShards(key, value.Timestamp, isPlain: !IsCrdtChange(batch, key));
         }
     }
 
@@ -117,11 +113,31 @@ internal sealed partial class BPlusLeafGrain
         (_rowsOfOtherShards ??= []).Add(key);
     }
 
-    /// <summary>Call before a row is stored.</summary>
-    private void NoteWhoseRow(string key)
+    /// <summary>
+    /// Whether the row is another shard's single copy that is newer than a copy of this shard with this <paramref name="stamp"/>. The newer of the two
+    /// counts, whichever was logged first. What a range delete left is no copy: one that follows was sent after it. If the leaf started with the
+    /// tombstone it does not know, and the older copy that came was refused by the open leaf.
+    /// </summary>
+    private bool IsBelowLateCopy(string key, bool isMigrated, HybridLogicalClock stamp) =>
+        isMigrated && _rowsOfOtherShards?.Contains(key) == true && Cache.TryPeekRow(key, out var late, out _) && stamp < late.Timestamp && late.IsMigrated
+        && !(late.IsTombstone && _rangeDeletesOfOthers?.TryGetValue(key, out var at) == true && at == late.Timestamp);
+
+    /// <summary>The stamps of the range deletes of other shards that this activation has read and applied to rows of theirs.</summary>
+    private Dictionary<string, HybridLogicalClock>? _rangeDeletesOfOthers;
+
+    /// <summary>Call before a <paramref name="row"/> is stored.</summary>
+    private void NoteWhoseRow(string key, in LwwValue<byte[]> row)
     {
         if (!_appliesOtherShardsRecord)
         {
+            if (IsBelowLateCopy(key, row.IsMigrated, row.Timestamp))
+            {
+                // The row stays the other shard's.
+                if (_copiesReplacedByOthers?.TryGetValue(key, out var copy) != true || copy.Row.Timestamp < row.Timestamp)
+                    (_copiesReplacedByOthers ??= [])[key] = (row, null);
+                return;
+            }
+
             _rowsOfOtherShards?.Remove(key);
             _copiesReplacedByOthers?.Remove(key);
         }

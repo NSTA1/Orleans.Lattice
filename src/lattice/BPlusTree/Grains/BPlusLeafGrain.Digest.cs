@@ -112,7 +112,7 @@ internal sealed partial class BPlusLeafGrain
     private LwwValue<byte[]> StoreEntry(string key, in LwwValue<byte[]> incoming)
     {
         if (_appliesOtherShardsRecord || _rowsOfOtherShards is not null)
-            NoteWhoseRow(key);
+            NoteWhoseRow(key, incoming);
         if (_rowsBelowOpenDeletes is not null && !(Cache.TryPeekRow(key, out var held, out _) && held.Timestamp >= incoming.Timestamp))
             _rowsBelowOpenDeletes.Remove(key);
         NoteOlderMayBeUnderValues(key, incoming.Timestamp, incoming.OriginClusterId);

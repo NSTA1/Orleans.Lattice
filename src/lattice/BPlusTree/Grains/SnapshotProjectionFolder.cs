@@ -405,12 +405,21 @@ internal sealed class SnapshotProjectionFolder(
         // Not before: a copy is judged by the row it finds.
         if (isRow && mutation.IsMigrated && !isOver)
             _copiedRows.Add(mutation.Key);
+        else if (mutation is { Kind: MutationKind.Delete, IsPrepared: false, IsMigrated: true } or { Kind: MutationKind.Set, IsTombstone: true, IsPrepared: false, IsMigrated: true })
+            _copiedDeletes[mutation.Key] = mutation.Timestamp;
         if (offset >= 0 && CarriedPrepareRecord.Is(mutation with { OriginClusterId = LatticeRowOrigin.FromRecord(mutation.OriginClusterId, _localOrigin) }))
             NoteCarriedPrepare(mutation.TransactionId, mutation.Key, new(mutation.ShardIndex, partition, offset));
     }
 
     // The rows whose newest record is a copy. The folded row itself does not say so.
     private readonly HashSet<string> _copiedRows = new(StringComparer.Ordinal);
+
+    // The stamps of the single deletes that were copied. A tombstone with another stamp was not.
+    private readonly Dictionary<string, HybridLogicalClock> _copiedDeletes = new(StringComparer.Ordinal);
+
+    private bool IsStillACopy(string key, in LwwValue<byte[]> row) =>
+        row.IsMigrated || row.Timestamp == default
+        || (row.IsTombstone ? _copiedDeletes.TryGetValue(key, out var at) && at == row.Timestamp : _copiedRows.Contains(key));
 
     private void ApplyKind(in LatticeMutation mutation)
     {
@@ -765,37 +774,42 @@ internal sealed class SnapshotProjectionFolder(
         }
 
         // Another copy, and the late one is newer than that too. The row stays the other shard's.
-        if (record.IsMerge && _copiesReplacedByOthers.TryGetValue(key, out var held) && _entries.TryGetValue(key, out var late) && record.Timestamp < late.Timestamp)
+        if (record is { IsMerge: true, IsMigrated: true, IsBackstop: false, IsRowLeftByCommit: false } && _rowsOfOtherShards.Contains(key) && _entries.TryGetValue(key, out var late) && IsStillACopy(key, late) && record.Timestamp < late.Timestamp)
         {
-            if (record.Timestamp > held.Row.Timestamp)
+            if (!_copiesReplacedByOthers.TryGetValue(key, out var held) || record.Timestamp > held.Row.Timestamp)
                 _copiesReplacedByOthers[key] = (BuildLww(record, isTombstone: record.Kind == MutationKind.Delete || record.IsTombstone), null);
             return;
         }
 
-        EndWhatIsOtherShards(key);
+        EndWhatIsOtherShards(key, record.Timestamp, isPlain: !record.IsMerge && record is { Delta: null, JoinedAs: null });
     }
 
     private void EndWhatIsOtherShards(Guid batch)
     {
-        foreach (var key in _pendingTx.GetValueOrDefault(batch)?.Keys ?? Enumerable.Empty<string>())
+        if (_rowsOfOtherShards.Count == 0 || !_pendingTx.TryGetValue(batch, out var prepared))
+            return;
+        foreach (var (key, value) in prepared)
         {
             if (!_preparesOfOtherShards.Contains((batch, key)))
-                EndWhatIsOtherShards(key);
+                EndWhatIsOtherShards(key, value.Timestamp, isPlain: _pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(key) != true);
         }
     }
 
-    private void EndWhatIsOtherShards(string key)
+    private void EndWhatIsOtherShards(string key, HybridLogicalClock stamp, bool isPlain)
     {
         if (!_rowsOfOtherShards.Remove(key))
             return;
+        var isBelow = _entries.TryGetValue(key, out var late) && stamp < late.Timestamp;
         if (_copiesReplacedByOthers.Remove(key, out var copy))
         {
-            _entries[key] = copy.Row;
+            if (!isBelow)
+                return;
             _modes.Remove(key);
+            _entries[key] = copy.Row;
             if (copy.Mode is { } mode)
                 RecordMode(key, mode);
         }
-        else if (_entries.TryGetValue(key, out var row) && row.IsTombstone)
+        else if (late.IsTombstone || (isPlain && isBelow))
         {
             _entries.Remove(key);
         }
@@ -827,8 +841,7 @@ internal sealed class SnapshotProjectionFolder(
     /// No copy is logged as a change, so the leaf need not ask for that.
     /// </summary>
     private bool IsOverOwnRow(in LatticeMutation record) =>
-        record.IsMerge && _entries.TryGetValue(record.Key, out var row) && !(row.IsMigrated || row.Timestamp == default || _copiedRows.Contains(record.Key))
-        && IsOutOfReach(record, record.Key);
+        record.IsMerge && _entries.TryGetValue(record.Key, out var row) && !IsStillACopy(record.Key, row) && IsOutOfReach(record, record.Key);
 
     private void ApplyDeleteRange(in LatticeMutation mutation)
     {
