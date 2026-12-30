@@ -302,12 +302,13 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>
     /// The two batches of <see cref="Two_batches_on_a_counter_count_in_the_order_of_their_ends"/> in a cluster that replicates, and as the
-    /// other cluster gets them (1 the change is prepared, 2 the value, ( the change ends, ) the value ends). The change gets a newer stamp
-    /// there, so the value stays below it. It does the same in its own cluster, or the two would differ for good.
+    /// other cluster gets them (1 the change is prepared, 2 the value, ( the change ends, ) the value ends). In a tree that is declared as a CRDT the
+    /// change can get a newer stamp there, so the value stays below it. It does the same in its own cluster, or the two would differ for good. In a tree
+    /// of plain values only batches make changes, and the value goes above in both.
     /// </summary>
     [Test]
-    public async Task A_batchs_value_does_not_go_above_an_older_change_where_clusters_replicate(
-        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool hadAmount, [Values("12()", "1(2)", "12)(")] string there)
+    public async Task A_batchs_value_goes_above_an_older_change_in_both_clusters_or_in_none(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool isPlainTree, [Values] bool hadAmount, [Values("12()", "1(2)", "12)(")] string there)
     {
         var (own, other) = (New("east"), New("west"));
         await own.OpenAsync();
@@ -324,10 +325,10 @@ public partial class BPlusLeafGrainTests
         await PlayAsync(own, there == "12)(" ? there : "12()", isTheirs: false);
         await PlayAsync(other, there, isTheirs: true);
 
-        var want = there == "12)(" ? 5 : hadAmount ? 9 : 1;
+        var want = there == "12)(" ? 5 : isPlainTree ? 4 : hadAmount ? 9 : 1;
         Assert.That((await own.ReadAsync(own.Key), await other.ReadAsync(other.Key)), Is.EqualTo(((int?)want, (int?)want)));
 
-        DeletedBatchLeaf New(string cluster) => new(mode, false, 1, 0) { ReplicatedIn = cluster };
+        DeletedBatchLeaf New(string cluster) => isPlainTree ? new(mode, false, 1, 0) { ReplicatedIn = cluster } : new(mode, false, 1, 0) { ClusterId = cluster };
 
         async Task PlayAsync(DeletedBatchLeaf it, string steps, bool isTheirs)
         {

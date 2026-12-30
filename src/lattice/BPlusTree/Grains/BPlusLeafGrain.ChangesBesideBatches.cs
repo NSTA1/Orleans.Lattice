@@ -61,7 +61,7 @@ internal sealed partial class BPlusLeafGrain
 
     private Dictionary<(Guid Batch, string Key), ChangesBeside>? _changesBeside;
 
-    /// <summary>Whether another cluster may have a part in this tree. Only one that declares its kind is replicated (<see cref="ReplicatesToOthers"/>).</summary>
+    /// <summary>Whether another cluster may have a part in this tree. Only one that declares its kind is replicated (<see cref="ShipsOrdinaryChanges"/>).</summary>
     private bool MayBeReplicated => DeclaredMergeMode() is not null;
 
     /// <summary>

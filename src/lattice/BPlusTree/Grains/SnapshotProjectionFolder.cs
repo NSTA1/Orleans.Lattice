@@ -255,7 +255,7 @@ internal sealed class SnapshotProjectionFolder(
 
     /// <summary>As on the live leaf (issue #7175): such a value goes above a row that holds only what was prepared before it.</summary>
     private bool IsMarkedPlainValue(Guid txId, string key) =>
-        !ReplicatesToOthers && _stampedHere.Contains((txId, key)) && _pendingTxDeltas.GetValueOrDefault(txId)?.ContainsKey(key) != true;
+        !ShipsOrdinaryChanges && KeepsItsStamp(txId, key, _pendingTx[txId][key]) && _pendingTxDeltas.GetValueOrDefault(txId)?.ContainsKey(key) != true;
 
     private RowBelowOpenDelete? OpenDeleteAbove(string key, in LwwValue<byte[]> change, bool isOtherShards, HybridLogicalClock? named = null)
     {
@@ -299,10 +299,18 @@ internal sealed class SnapshotProjectionFolder(
     /// <summary>As on the live leaf. A value that a newer delete or value under the row has removed does not.</summary>
     private bool GoesAboveRow(Guid txId, string key, in LwwValue<byte[]> prepared) =>
         HoldsOnlyWhatIsBelow(key, prepared.Timestamp)
-        && (prepared.IsTombstone || (!ReplicatesToOthers && _stampedHere.Contains((txId, key)) && !IsBelowDeleteInRow(key, prepared.Timestamp)));
+        && (prepared.IsTombstone || (!ShipsOrdinaryChanges && KeepsItsStamp(txId, key, prepared) && !IsBelowDeleteInRow(key, prepared.Timestamp)));
 
-    /// <summary>As on the live leaf, whether the tree is replicated. The caller says it, as only it can ask for the kind that the tree declares.</summary>
-    internal bool ReplicatesToOthers { get; init; }
+    /// <summary>The kind of value the tree declares. <see langword="null"/> if it declares none.</summary>
+    internal LatticeMergeMode? DeclaredKind { get; init; }
+
+    private bool IsCrdtTree => DeclaredKind is { } kind && kind != LatticeMergeMode.LwwRegister;
+
+    /// <summary>As on the live leaf.</summary>
+    private bool ShipsOrdinaryChanges => IsCrdtTree && !string.IsNullOrEmpty(_localOrigin);
+
+    private bool KeepsItsStamp(Guid txId, string key, in LwwValue<byte[]> prepared) =>
+        _stampedHere.Contains((txId, key)) || prepared.OriginClusterId is { Length: > 0 };
 
     private bool IsBelowDeleteInRow(string key, HybridLogicalClock stamp) =>
         (_deletesUnderRows.TryGetValue(key, out var under) && under >= stamp)
@@ -865,6 +873,14 @@ internal sealed class SnapshotProjectionFolder(
         var changes = _pendingTxDeltas.GetValueOrDefault(txId);
         foreach (var (key, value) in prepared)
         {
+            if (value.OriginClusterId is { Length: > 0 } theirs && !IsCrdtTree && changes?.ContainsKey(key) == true
+                && _entries.TryGetValue(key, out var written) && written.OriginClusterId == theirs && endedAt < written.Timestamp
+                && (written.IsTombstone || HasReplacedWhatIsOlder(key, written)))
+            {
+                changes.Remove(key);
+                continue;
+            }
+
             if (value.IsTombstone || !string.IsNullOrEmpty(value.OriginClusterId))
                 continue;
             if (changes?.ContainsKey(key) != true)

@@ -104,9 +104,9 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Whether a prepare may replace such a change at all. Decided without an allocation: nearly none does. Never where the tree
-    /// is replicated (<see cref="ReplicatesToOthers"/>).
+    /// is replicated (<see cref="ShipsOrdinaryChanges"/>).
     /// </summary>
-    private bool MayReplaceDecidedChange => (_pendingTxDeltas is { Count: > 0 } || _changesAheadOfTheirEnd is { Count: > 0 }) && !ReplicatesToOthers;
+    private bool MayReplaceDecidedChange => (_pendingTxDeltas is { Count: > 0 } || _changesAheadOfTheirEnd is { Count: > 0 }) && !ShipsOrdinaryChanges;
 
     internal const int MaxBatchesAheadOfTheirEnd = 1_000;
 
@@ -160,15 +160,16 @@ internal sealed partial class BPlusLeafGrain
     private bool IsReplacedByOpenBatch(string key) => KnowsOpenBatches && (OpenDeletesOf(key).Any() || OpenValuesOf(key).Any());
 
     /// <summary>
-    /// The plain values that open batches write to <paramref name="key"/> (issue #7175). Only marked prepares: the others get
-    /// their stamp when the batch ends. A change that was prepared before such a value and ends after it still counts.
+    /// The plain values that open batches write to <paramref name="key"/> (issue #7175). Only prepares that keep their stamp, as another
+    /// cluster's always do: the others get theirs when the batch ends. A change that was prepared before such a value and ends after it still counts.
     /// One that a later delete has removed is none: its batch may have ended before that, and an opening reads the end last.
     /// </summary>
     private IEnumerable<LwwValue<byte[]>> OpenValuesOf(string key)
     {
         foreach (var batch in _batchesByKey.Of(key) ?? [])
         {
-            if (_pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var value) == true && !value.IsTombstone && !IsCrdtChange(batch, key) && IsPrepareStampOriginal(batch, key)
+            if (_pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var value) == true && !value.IsTombstone && !IsCrdtChange(batch, key)
+                && (IsPrepareStampOriginal(batch, key) || (!ShipsOrdinaryChanges && value.OriginClusterId is { Length: > 0 }))
                 && !IsBelowDeleteInRow(key, value.Timestamp))
                 yield return value;
         }
@@ -304,9 +305,9 @@ internal sealed partial class BPlusLeafGrain
             return null;
         var staged = change;
         var later = OpenDeletesOf(key).Where(open => IsBeforeBatchDelete(named, staged, open.Delete) && (isOtherShards || !open.IsOtherShards)).Select(static open => open.Delete.Timestamp);
-        if (!ReplicatesToOthers)
+        if (!ShipsOrdinaryChanges)
             later = later.Concat(OpenValuesOf(key).Where(value => IsBeforeBatchDelete(named, staged, value)).Select(static value => value.Timestamp));
-        later = later.Concat(ReplacementsBeingLogged(key).Where(open => (open.Value.IsTombstone || !ReplicatesToOthers) && IsBeforeBatchDelete(named, staged, open.Value))
+        later = later.Concat(ReplacementsBeingLogged(key).Where(open => (open.Value.IsTombstone || !ShipsOrdinaryChanges) && IsBeforeBatchDelete(named, staged, open.Value))
             .Select(static open => open.Value.Timestamp));
         // An opening can have the note from its snapshot and not have read that delete yet.
         if (known is { Delete: var noted } && change.Timestamp < noted && (named is { } at ? at < noted : string.IsNullOrEmpty(change.OriginClusterId)))
@@ -343,19 +344,19 @@ internal sealed partial class BPlusLeafGrain
     /// if a delete, or another value, that is newer lies under the row. Nor does the whole value of a change that was removed.
     /// </summary>
     private bool GoesAboveRow(string key, in LwwValue<byte[]> prepared) =>
-        HoldsOnlyWhatIsBelow(key, prepared.Timestamp) && (prepared.IsTombstone || (!ReplicatesToOthers && !IsBelowDeleteInRow(key, prepared.Timestamp)));
+        HoldsOnlyWhatIsBelow(key, prepared.Timestamp) && (prepared.IsTombstone || (!ShipsOrdinaryChanges && !IsBelowDeleteInRow(key, prepared.Timestamp)));
 
     /// <summary>
-    /// Whether the tree is replicated: the cluster has an id, and the tree declares a kind. A tree that declares none is shipped to nobody, as the
-    /// sender asks the same resolver. A batch's plain value does not go above a newer row in a replicated tree. The other clusters
-    /// get the batch's value and the older change with other stamps, in most orders the value stays below there, and the clusters would
-    /// hold different values for good.
+    /// Whether other clusters get CRDT changes of this tree that no batch made: the cluster has an id, and the tree declares a CRDT. A batch's plain
+    /// value does not go above a newer row then, as those changes can have another stamp there, and the clusters would hold different
+    /// values for good. A tree that declares no kind is shipped to nobody, as the sender asks the same resolver. In one that is declared to hold
+    /// plain values only a batch can change a CRDT, and its prepares have the same stamp everywhere.
     /// </summary>
     /// <remarks>
     /// A tree that was enrolled at run time declares none until a silo that starts has read the settings, or while its clusters disagree about the
     /// kind. What the leaf decides then can make the clusters differ, as in v10.6.0 whenever a leaf opened.
     /// </remarks>
-    private bool ReplicatesToOthers => LocalOrigin is { Length: > 0 } && DeclaredMergeMode() is not null;
+    private bool ShipsOrdinaryChanges => LocalOrigin is { Length: > 0 } && IsCrdtTree;
 
     /// <summary>Whether the row is a delete that is not older than <paramref name="stamp"/>, or stands on one.</summary>
     private bool IsBelowDeleteInRow(string key, HybridLogicalClock stamp) =>
@@ -380,7 +381,7 @@ internal sealed partial class BPlusLeafGrain
         if (!addsNothing || !KnowsOpenBatches || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone)
             return null;
         HybridLogicalClock? oldest = null;
-        foreach (var open in OpenDeletesOf(key).Select(static open => open.Delete.Timestamp).Concat(ReplicatesToOthers ? [] : OpenValuesOf(key).Select(static value => value.Timestamp)))
+        foreach (var open in OpenDeletesOf(key).Select(static open => open.Delete.Timestamp).Concat(ShipsOrdinaryChanges ? [] : OpenValuesOf(key).Select(static value => value.Timestamp)))
         {
             if (row.Timestamp < open && open < stamp && !(oldest <= open))
                 oldest = open;

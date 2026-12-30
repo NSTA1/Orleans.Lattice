@@ -200,12 +200,13 @@ public sealed class SnapshotLeafGrainReplayAndLifecycleTests
 
     /// <summary>
     /// A batch changes a counter and a later one writes it plain. The change ends first, and the leaf logs the row that it leaves under a new stamp, as it does
-    /// once the key has moved. In a replicated tree the value stays below that row, as on the leaf. A cluster's id alone does not make a tree replicated.
+    /// once the key has moved. In a replicated tree that is declared as a CRDT the value stays below that row, as on the leaf.
     /// </summary>
     [TestCase(null, null, 4)]
     [TestCase("east", null, 4)]
-    [TestCase("east", LatticeMergeMode.LwwRegister, 1)]
-    public async Task A_legacy_replay_keeps_a_batchs_value_below_an_older_change_only_in_a_replicated_tree(string? clusterId, LatticeMergeMode? declared, int want)
+    [TestCase("east", LatticeMergeMode.LwwRegister, 4)]
+    [TestCase("east", LatticeMergeMode.GCounter, 1)]
+    public async Task A_legacy_replay_keeps_a_batchs_value_below_an_older_change_only_in_a_tree_that_ships_ordinary_changes(string? clusterId, LatticeMergeMode? declared, int want)
     {
         var harness = CreateHarness(clusterId: clusterId, declared: declared);
         var (change, value) = (Guid.NewGuid(), Guid.NewGuid());

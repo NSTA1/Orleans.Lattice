@@ -814,6 +814,8 @@ internal sealed partial class BPlusLeafGrain
                     NotePassedOnPlainValue(kvp.Key, toStore);
                 if (kvp.Value.IsTombstone)
                     DeleteWhatCameBefore(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true);
+                else if (deltaBucket?.ContainsKey(kvp.Key) != true)
+                    StoreAboveWhatCameBefore(transactionId, kvp.Key, kvp.Value, beside: null);
                 if (deltaBucket is not null && deltaBucket.TryGetValue(kvp.Key, out var dmMode))
                 {
                     NoteRowBelowOpenDelete(kvp.Key, above);
@@ -2688,6 +2690,9 @@ internal sealed partial class BPlusLeafGrain
         _changesAheadOfTheirEnd?.Remove(transactionId);
         if (committed)
             await AwaitDeletesUnderCommitAsync(transactionId, committedValues);
+        // Another cluster's end brings its own stamp along.
+        if (committed && LatticeHlcOverrideContext.Current is { } endedAt)
+            CancelTheirChangesReplacedAfterEnd(transactionId, endedAt);
         var changes = committed ? DeliveredChanges.OfThisCall() : default;
         if (BringsChangeItHasNotStaged(transactionId, committedValues, changes))
             await EnsureTerminalWitnessHydratedAsync();
@@ -3140,6 +3145,10 @@ internal sealed partial class BPlusLeafGrain
                         above = OpenDeleteAbove(kvp.Key, new() { Timestamp = at, OriginClusterId = origin }, isOtherShards: false, HybridLogicalClock.Zero);
                     NoteOlderMayBeUnderValues(kvp.Key, preparedAt ?? default, origin);
                     Cache.TryGetRow(kvp.Key, out joinedWith);
+                    if (!IsCrdtTree && origin is { Length: > 0 } && origin != LocalOrigin
+                        && LatticeHlcOverrideContext.Current is { } end && WasReplacedAfterTheirEnd(kvp.Key, joinedWith, origin, end))
+                        continue;
+
                     // The change is added to a plain value that a later batch wrote, and its record names the value as any other change does.
                     NotePlainValueUnder(kvp.Key, joinedWith);
                     buildsOnDelete = DeleteUnder(kvp.Key, joinedWith, keyStamp);

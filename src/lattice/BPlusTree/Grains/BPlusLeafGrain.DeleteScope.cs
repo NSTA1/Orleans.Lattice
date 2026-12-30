@@ -638,6 +638,7 @@ internal sealed partial class BPlusLeafGrain
         if (end.Kind != MutationKind.TxCommit || end.Timestamp == default || _pendingTx?.TryGetValue(end.TransactionId, out var prepared) != true)
             return;
         var (batch, endedAt) = (end.TransactionId, end.Timestamp);
+        CancelTheirChangesReplacedAfterEnd(batch, endedAt);
         var isCopy = IsOtherShardsCopyOfEnd(end);
         foreach (var (key, value) in prepared!)
         {
@@ -661,6 +662,25 @@ internal sealed partial class BPlusLeafGrain
                 CancelChange(batch, key);
         }
     }
+
+    /// <summary>
+    /// The same for the changes of another cluster's batch, in a tree that takes plain writes: one that this cluster made after its batch had ended
+    /// <paramref name="endedAt"/> can be here before the end. Both stamps are from its clock. This cluster's own changes are left alone.
+    /// </summary>
+    private void CancelTheirChangesReplacedAfterEnd(Guid batch, HybridLogicalClock endedAt)
+    {
+        if (_pendingTxDeltas?.ContainsKey(batch) != true || IsCrdtTree || _pendingTx?.TryGetValue(batch, out var prepared) != true)
+            return;
+        foreach (var (key, value) in prepared!)
+        {
+            if (value.OriginClusterId is { Length: > 0 } theirs && theirs != LocalOrigin && IsCrdtChange(batch, key)
+                && Cache.TryPeekRow(key, out var row, out _) && WasReplacedAfterTheirEnd(key, row, theirs, endedAt))
+                CancelChange(batch, key);
+        }
+    }
+
+    private bool WasReplacedAfterTheirEnd(string key, in LwwValue<byte[]> row, string cluster, HybridLogicalClock endedAt) =>
+        row.OriginClusterId == cluster && endedAt < row.Timestamp && (row.IsTombstone || HasReplacedWhatIsOlder(key, row));
 
     /// <summary>
     /// The copies of ends in the partition that is applied while it is read, until this shard's own end of the batch is read there.

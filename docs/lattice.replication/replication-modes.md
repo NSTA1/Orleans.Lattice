@@ -180,12 +180,14 @@ for this: a bootstrap adds the old amount once more instead of replacing it.
 difference. A mismatch alone does not prove one. The automatic repair does not correct it, so
 write the value again all the same.
 
-The same goes for a tree that is declared as `LwwRegister` and gets CRDT changes
-through the `Stage*` methods. The other clusters add such changes to what they hold
+A tree that is declared as `LwwRegister` can get CRDT changes through the `Stage*`
+methods. The other clusters add such changes to what they hold
 ([#7094](https://github.com/NSTA1/Orleans.Lattice/issues/7094)). Up to v10.6.0 they
 took them as plain values, so of two changes made at the same time only one stayed.
-But a `DeleteAsync` or `SetAsync` of such a key can meet a change that is still on its
-way, and then the clusters differ in the same way.
+Keep to one writing cluster for each key here too. All clusters then hold the same,
+also if you overwrite or delete the key right after the batch. They can still differ
+if you do that while the batch is running, or if two clusters write the key at the same
+time. Once everything has arrived, write or delete the key again: all of them then hold the same.
 
 ## How the mode is resolved at commit time
 

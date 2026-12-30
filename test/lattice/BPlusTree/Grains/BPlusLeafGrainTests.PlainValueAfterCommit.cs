@@ -16,7 +16,7 @@ public partial class BPlusLeafGrainTests
     private static async Task<(DeletedBatchLeaf It, Guid Adds)> CounterWithADecidedChangeAsync(int readLast = 0, bool replicates = false, bool isDecided = true)
     {
         var it = replicates
-            ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { ReplicatedIn = "here" }
+            ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { ClusterId = "here" }
             : new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
         await it.OpenAsync();
         await it.WriteAsync(it.Key, HeldBefore);
@@ -137,7 +137,7 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>The other clusters could not do the same, and would hold another value.</summary>
     [Test]
-    public async Task A_batchs_plain_value_changes_nothing_that_came_before_it_where_the_cluster_replicates()
+    public async Task A_batchs_plain_value_changes_nothing_that_came_before_it_where_ordinary_changes_are_shipped()
     {
         var (it, adds) = await CounterWithADecidedChangeAsync(replicates: true);
         it.Leaf.Registry.ClearReceivedCalls();

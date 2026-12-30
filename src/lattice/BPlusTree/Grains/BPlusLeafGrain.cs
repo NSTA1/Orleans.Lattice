@@ -1438,6 +1438,7 @@ internal sealed partial class BPlusLeafGrain(
         using var beingLogged = isPrepared
             ? BeginLoggingPrepare(key, replaces: stampOriginal && LatticeAtomicBatchContext.ChangeOf(key) is null ? new() { Timestamp = stamp, OriginClusterId = LatticeOriginContext.Current } : null)
             : null;
+        using var overTheirs = isPrepared ? null : BeginLoggingOverTheirChange(key);
         HybridLogicalClock? deleteUnder = isPrepared && LatticeAtomicBatchContext.ChangeOf(key) is not null ? DeleteUnderPrepare(key) ?? HybridLogicalClock.Zero : null;
         var named = isPrepared && deleteUnder is null ? NamedByPlainPrepare(key, stampCarried) : deleteUnder;
         if (!isPrepared)
@@ -1539,6 +1540,7 @@ internal sealed partial class BPlusLeafGrain(
         {
             Dictionary<string, LwwValue<byte[]>>? stranded = null;
             StoreAdmittedEntry(key, newEntry, ref stranded);
+            overTheirs?.Dispose();
             // Foreground commit constructs a fresh LwwValue with the
             // default IsMigrated=false, so StoreEntry's merge clears
             // any stale migration provenance from a prior migrated
@@ -2120,6 +2122,7 @@ internal sealed partial class BPlusLeafGrain(
         // or prepared bucket, once the append has landed (issue #6975).
         var highStamp = stamps[count - 1];
         using var beingLogged = isPrepared ? BeginLoggingPrepare(null, entries, records: walEntries) : null;
+        using var overTheirs = isPrepared ? null : BeginLoggingOverTheirChanges(entries);
         if (!isPrepared)
         {
             PublishVersionAdvance(highStamp);
@@ -2217,6 +2220,7 @@ internal sealed partial class BPlusLeafGrain(
             {
                 StoreAdmittedEntry(entries[i].Key, values[i], ref stranded);
             }
+            overTheirs?.Dispose();
             if (IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
             {
                 splitResult = await SplitOrRequestBatchCompletionAsync(options);
@@ -2490,7 +2494,7 @@ internal sealed partial class BPlusLeafGrain(
         if (!isPrepared && IsNewerChangeBeingLogged(key, stamp))
             return new LeafDeleteResult { Split = recovered };
         using var beingLogged = isPrepared ? BeginLoggingPrepare(key, replaces: LwwValue<byte[]>.Tombstone(stamp) with { OriginClusterId = LatticeOriginContext.Current }) : null;
-        using var deleteBeingLogged = isPrepared ? null : BeginLoggingDelete(key, endExclusive: null);
+        using var deleteBeingLogged = isPrepared ? null : BeginLoggingDelete(key, endExclusive: null) ?? BeginLoggingOverTheirChange(key);
         var deletesCrdt = deleteBeingLogged is not null && IsCrdtRow(key);
         var scope = isPrepared ? null : ScopeOfDelete(key, stamp, confirmedElsewhere);
         // Prepared deletes route to the pending-tx map and skip the
@@ -5644,6 +5648,7 @@ internal sealed partial class BPlusLeafGrain(
         Dictionary<string, LwwValue<byte[]>>? stranded = null;
         Dictionary<string, LatticeMergeMode>? joinedModes = null;
         // Copied deletes and plain values that find a batch's change open: its end waits for them, as for a delete of this leaf's own.
+        // So does another cluster's for what comes from a cluster, in a tree that takes plain writes.
         List<DeleteBeingLogged>? overOpenChanges = null;
         List<(Guid Batch, string Key)>? settledElsewhere = null;
         // The changes that ended here and that a copy lacks: they are in the row it leaves.
@@ -5856,7 +5861,7 @@ internal sealed partial class BPlusLeafGrain(
             }
 
             // Beside a row that is made anew nothing may land: it would be taken for a part of the old one.
-            if (joinCrdt && (anew is not null || ((toStore.IsTombstone || buildsOnDelete == toStore.Timestamp || settled is not null) && HasOpenChangeOf(key))))
+            if (joinCrdt ? anew is not null || ((toStore.IsTombstone || buildsOnDelete == toStore.Timestamp || settled is not null) && HasOpenChangeOf(key)) : HasTheirOpenChangeOf(key) && !IsCrdtTree)
                 (overOpenChanges ??= []).Add(NoteDeleteBeingLogged(key, endExclusive: null));
             foreach (var batch in settled ?? [])
             {

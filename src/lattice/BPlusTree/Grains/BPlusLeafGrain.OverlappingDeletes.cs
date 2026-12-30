@@ -37,13 +37,13 @@ internal sealed partial class BPlusLeafGrain
     private HybridLogicalClock _newestDelete;
 
     /// <summary>A delete from its stamp until it is applied or has failed.</summary>
-    private sealed class DeleteBeingLogged(BPlusLeafGrain leaf, string start, string? endExclusive) : IDisposable
+    private sealed class DeleteBeingLogged(BPlusLeafGrain leaf, string start, string? endExclusive, HashSet<string>? keys = null) : IDisposable
     {
         private TaskCompletionSource? _ended;
 
         internal Task Ended => (_ended ??= new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
 
-        internal bool Reaches(string key) => endExclusive is null
+        internal bool Reaches(string key) => keys is not null ? keys.Contains(key) : endExclusive is null
             ? key == start
             : string.CompareOrdinal(key, start) >= 0 && string.CompareOrdinal(key, endExclusive) < 0;
 
@@ -65,9 +65,44 @@ internal sealed partial class BPlusLeafGrain
         return NoteDeleteBeingLogged(start, endExclusive);
     }
 
-    private DeleteBeingLogged NoteDeleteBeingLogged(string start, string? endExclusive)
+    /// <summary>
+    /// The same for a plain write or a delete that finds another cluster's change open, in a tree that takes plain writes. The change gets no stamp above
+    /// this leaf's clock there, so the write would remove it if the batch ended now, and an opening would keep it.
+    /// </summary>
+    private DeleteBeingLogged? BeginLoggingOverTheirChange(string key) =>
+        HasTheirOpenChangeOf(key) && !IsCrdtTree ? NoteDeleteBeingLogged(key, endExclusive: null) : null;
+
+    /// <summary>The same for several keys.</summary>
+    private DeleteBeingLogged? BeginLoggingOverTheirChanges(List<KeyValuePair<string, byte[]>> entries)
     {
-        var delete = new DeleteBeingLogged(this, start, endExclusive);
+        if (_pendingTxDeltas is not { Count: > 0 } || IsCrdtTree)
+            return null;
+        HashSet<string>? keys = null;
+        foreach (var (key, _) in entries)
+        {
+            if (HasTheirOpenChangeOf(key))
+                (keys ??= new(StringComparer.Ordinal)).Add(key);
+        }
+
+        return keys is null ? null : NoteDeleteBeingLogged(string.Empty, endExclusive: null, keys);
+    }
+
+    private bool HasTheirOpenChangeOf(string key)
+    {
+        if (_pendingTxDeltas is not { Count: > 0 } || _batchesByKey.Of(key) is not { } batches)
+            return false;
+        foreach (var batch in batches)
+        {
+            if (IsCrdtChange(batch, key) && _pendingTx?.GetValueOrDefault(batch)?.GetValueOrDefault(key).OriginClusterId is { Length: > 0 })
+                return true;
+        }
+
+        return false;
+    }
+
+    private DeleteBeingLogged NoteDeleteBeingLogged(string start, string? endExclusive, HashSet<string>? keys = null)
+    {
+        var delete = new DeleteBeingLogged(this, start, endExclusive, keys);
         (_deletesBeingLogged ??= []).Add(delete);
         return delete;
     }

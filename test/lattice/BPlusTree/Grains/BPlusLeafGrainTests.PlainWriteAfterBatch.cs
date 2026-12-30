@@ -1,0 +1,194 @@
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+public partial class BPlusLeafGrainTests
+{
+    /// <summary>
+    /// A tree is replicated as plain values, and another cluster's batch has added to a counter in it (issue #7094). What that cluster did to the key
+    /// after the batch had ended replaces the counter here too: although this leaf's clock is ahead of both, and whichever of them gets here first.
+    /// </summary>
+    [Test]
+    public Task What_the_other_cluster_does_after_its_batch_replaces_the_batchs_change(
+        [Values("a delete", "a plain write")] string then, [Values("last", "before the batch's end", "while the batch's end is applied")] string arrives,
+        [Values] bool hasValueBetween, [Values(0, 1)] int readLast,
+        [Values("open", "opens from the log", "opens from a snapshot that claims less", "opens from a snapshot", "is rebuilt", "online snapshot", "is folded")] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { ReplicatedIn = "west" };
+        await it.OpenAsync();
+        var (change, value) = (Guid.NewGuid(), Guid.NewGuid());
+        await TheirsAsync(1, () => StageOnAsync(it.Leaf.Grain, change, 1, it.Key));
+        if (arrives == "last")
+            await EndTheirsAsync(it, change, 2);
+        if (hasValueBetween)
+        {
+            await TheirsAsync(3, () => PrepareAsync(it.Leaf.Grain, value, GCounterState(("r16", 16)), it.Key));
+            await EndTheirsAsync(it, value, 4);
+        }
+
+        var write = then == "a delete" ? LwwValue<byte[]>.Tombstone(TheirClock(5)) : LwwValue<byte[]>.Create(GCounterState(("r8", 8)), TheirClock(5));
+        var held = new TaskCompletionSource();
+        if (arrives == "while the batch's end is applied")
+            it.Leaf.Writer!.HoldAppends = held;
+        var writing = it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = write with { OriginClusterId = "east" } }, isCrossShardMigration: false);
+        it.Leaf.Writer!.HoldAppends = null;
+        Assert.That(writing.IsCompleted, Is.EqualTo(arrives != "while the batch's end is applied"), "precondition: the write is being logged");
+        var ending = arrives == "last" ? Task.CompletedTask : EndTheirsAsync(it, change, 2);
+        held.SetResult();
+        await writing;
+        await ending;
+
+        await it.PadAsync();
+        var expected = then == "a delete" ? 0 : 8;
+        Assert.That(await it.ReadAsync(it.Key) ?? 0, Is.EqualTo(expected), "the open leaf");
+        Assert.That(await ReadTheirsAsync(it, how) ?? 0, Is.EqualTo(expected));
+    });
+
+    /// <summary>
+    /// The same tree, and the other cluster's batch writes a plain value after another batch had prepared its change. The value replaces the change if that ended
+    /// first, as it does in the cluster that wrote both. A change that ended later counts on the value.
+    /// </summary>
+    [Test]
+    public async Task The_other_clusters_batch_value_replaces_a_change_that_was_prepared_before_it(
+        [Values] bool changeEndsFirst, [Values] bool hadAmount, [Values(0, 1)] int readLast,
+        [Values("open", "opens from the log", "opens from a snapshot that claims less", "opens from a snapshot", "is rebuilt", "online snapshot", "is folded")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { ReplicatedIn = "west" };
+        await it.OpenAsync();
+        if (hadAmount)
+            await TheyHadAsync(it, 32);
+
+        var (change, value) = (Guid.NewGuid(), Guid.NewGuid());
+        await TheirsAsync(1, () => StageOnAsync(it.Leaf.Grain, change, 1, it.Key));
+        await TheirsAsync(2, () => PrepareAsync(it.Leaf.Grain, value, GCounterState(("r16", 16)), it.Key));
+        await EndTheirsAsync(it, changeEndsFirst ? change : value, 3);
+        await EndTheirsAsync(it, changeEndsFirst ? value : change, 4);
+
+        await it.PadAsync();
+        var expected = changeEndsFirst ? 16 : 17;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        Assert.That(await ReadTheirsAsync(it, how), Is.EqualTo(expected));
+    }
+
+    /// <summary>
+    /// The other cluster's batch ends while a plain write or a delete that its change does not come under is still being logged: one of this cluster, or one
+    /// that the other cluster made while its batch was open. The end waits, or the open leaf would lose the change and an opening would find it.
+    /// </summary>
+    [Test]
+    public Task A_change_of_another_cluster_that_ends_while_a_write_is_logged_is_the_same_after_an_opening(
+        [Values("a delete", "a plain write", "several plain writes")] string write, [Values] bool writeIsTheirs, [Values] bool hadAmount, [Values(0, 1)] int readLast,
+        [Values("open", "opens from the log", "opens from a snapshot that claims less", "opens from a snapshot", "is rebuilt", "online snapshot", "is folded")] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        if (writeIsTheirs && write.StartsWith("several"))
+            Assert.Ignore("They come in one by one.");
+        if (write == "a delete" && !writeIsTheirs && !hadAmount)
+            Assert.Ignore("A delete that finds nothing is not logged.");
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { ReplicatedIn = "west" };
+        await it.OpenAsync();
+        if (hadAmount)
+            await TheyHadAsync(it, 32);
+        var change = Guid.NewGuid();
+        await TheirsAsync(1, () => StageOnAsync(it.Leaf.Grain, change, 1, it.Key));
+
+        var held = it.Leaf.Writer!.HoldAppends = new();
+        var plain = GCounterState(("r8", 8));
+        var row = write == "a delete" ? LwwValue<byte[]>.Tombstone(TheirClock(2)) : LwwValue<byte[]>.Create(plain, TheirClock(2));
+        Task writing = (writeIsTheirs, write) switch
+        {
+            (true, _) => it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = row with { OriginClusterId = "east" } }, isCrossShardMigration: false),
+            (_, "a delete") => it.Leaf.Grain.DeleteAsync(it.Key),
+            (_, "a plain write") => it.Leaf.Grain.SetAsync(it.Key, plain),
+            _ => it.Leaf.Grain.SetManyAsync([new(it.Neighbour, plain), new(it.Key, plain)]),
+        };
+        it.Leaf.Writer.HoldAppends = null;
+        Assert.That(writing.IsCompleted, Is.False, "precondition: the write is being logged");
+        var ending = EndTheirsAsync(it, change, 3);
+        held.SetResult();
+        await writing;
+        await ending;
+
+        await it.PadAsync();
+        var open = await it.ReadAsync(it.Key);
+        Assert.That(open, Is.EqualTo(write == "a delete" ? 1 : 9), "the open leaf");
+        Assert.That(await ReadTheirsAsync(it, how), Is.EqualTo(open));
+    });
+
+    /// <summary>
+    /// A batch of this cluster, on the leaf that staged it, in a tree that declares no kind. The leaf's clock is ahead of the silo's, or level with it. What
+    /// is written after the end replaces the change, and what is written before the end counts below it.
+    /// </summary>
+    [Test]
+    public async Task A_change_of_this_clusters_batch_counts_on_what_was_written_before_its_end_only(
+        [Values(0, 10, 60)] int aheadBy, [Values("a delete", "a plain write")] string write, [Values] bool isBeforeTheEnd, [Values] bool endBringsAStamp, [Values(0, 1)] int readLast,
+        [Values("open", "opens from the log", "opens from a snapshot that claims less", "opens from a snapshot", "is rebuilt", "online snapshot", "is folded")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 32);
+        if (aheadBy > 0)
+        {
+            var clock = await it.Leaf.Grain.GetClockAsync();
+            using var ahead = LatticeHlcOverrideContext.With(clock with { WallClockTicks = clock.WallClockTicks + TimeSpan.FromSeconds(aheadBy).Ticks });
+            await it.WriteAsync(it.Neighbour, 2);
+        }
+
+        var change = Guid.NewGuid();
+        await StageOnAsync(it.Leaf.Grain, change, 1, it.Key);
+        // A move can pass an end on with the stamp it had.
+        var endedAt = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        if (isBeforeTheEnd)
+            await WriteAsync();
+        using (LatticeHlcOverrideContext.With(endBringsAStamp ? endedAt : null))
+            await it.CommitAsync(change);
+        if (!isBeforeTheEnd)
+            await WriteAsync();
+
+        await it.PadAsync();
+        var expected = (write == "a delete" ? 0 : 8) + (isBeforeTheEnd ? 1 : 0);
+        Assert.That(await it.ReadAsync(it.Key) ?? 0, Is.EqualTo(expected), "the open leaf");
+        Assert.That(await ReadTheirsAsync(it, how) ?? 0, Is.EqualTo(expected));
+
+        async Task WriteAsync()
+        {
+            if (write == "a delete")
+                await it.Leaf.Grain.DeleteAsync(it.Key);
+            else
+                await it.Leaf.Grain.SetAsync(it.Key, GCounterState(("r8", 8)));
+        }
+    }
+
+    private static readonly long s_theirStart = DateTimeOffset.UtcNow.AddMinutes(-1).UtcTicks;
+
+    /// <summary>The other cluster's clock. What it stamps arrives here late.</summary>
+    private static HybridLogicalClock TheirClock(int step) => new() { WallClockTicks = s_theirStart + step * TimeSpan.TicksPerSecond };
+
+    private static async Task TheirsAsync(int step, Func<Task> work)
+    {
+        using var origin = LatticeOriginContext.With("east");
+        using var stamp = LatticeHlcOverrideContext.With(TheirClock(step));
+        await work();
+    }
+
+    private static Task TheyHadAsync(DeletedBatchLeaf it, int amount) => it.Leaf.Grain.MergeManyAsync(
+        new() { [it.Key] = LwwValue<byte[]>.Create(GCounterState(($"r{amount}", amount)), TheirClock(0)) with { OriginClusterId = "east" } }, isCrossShardMigration: false);
+
+    private static Task EndTheirsAsync(DeletedBatchLeaf it, Guid batch, int step)
+    {
+        it.Decide(batch);
+        it.Leaf.Wal[0].GrowTo(Math.Max(1, it.Leaf.Wal[0].NewestOffset + 1), _ => BuildTerminal(batch, committed: true) with { Timestamp = TheirClock(step), OriginClusterId = "east" });
+        return TheirsAsync(step, () => it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true));
+    }
+
+    private static async Task<int?> ReadTheirsAsync(DeletedBatchLeaf it, string how)
+    {
+        if (how == "is rebuilt")
+            await RebuildAsync(it);
+        return how switch
+        {
+            "open" or "is rebuilt" => await it.ReadAsync(it.Key),
+            "is folded" => await FoldFromStartAsync(it),
+            _ => await ReadAfterAsync(it, how, it.Key),
+        };
+    }
+}
