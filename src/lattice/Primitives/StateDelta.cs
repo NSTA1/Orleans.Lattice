@@ -83,6 +83,12 @@ internal sealed record StateDelta
     /// <summary>The kind of CRDT value the tree is declared for, or <see langword="null"/>.</summary>
     [Id(10)] public LatticeMergeMode? TreeKind { get; init; }
 
+    /// <summary>
+    /// As <see cref="LwwEntry.OpenChanges"/>, for the rows that have an open change. A row that is missing has none, and there are none at all if
+    /// this is empty. <see langword="null"/> from a build that does not say.
+    /// </summary>
+    [Id(11)] public Dictionary<string, Guid[]?>? OpenChanges { get; init; }
+
     /// <summary><c>true</c> if there were no changes to send.</summary>
     public bool IsEmpty => Entries.Count == 0;
 }

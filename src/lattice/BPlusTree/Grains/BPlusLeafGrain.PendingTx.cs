@@ -805,6 +805,8 @@ internal sealed partial class BPlusLeafGrain
                     var foldStamp = StampOfChange(kvp.Key, kvp.Value.Timestamp, replayStamping ? null : state.State.Clock);
                     above = OpenDeleteAbove(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true, DeleteNamed(deletesNamed, kvp.Key));
                     var folded = FoldPreparedCrdtDelta(kvp.Key, dm.Delta, dm.Mode, foldStamp);
+                    if (kvp.Value.IsMigrated)
+                        NoteEndedSinceCopy(kvp.Key, new(transactionId, kvp.Value.Timestamp, dm.Delta, dm.Mode), Cache.TryPeekRow(kvp.Key, out var before, out _) ? before : default, foldStamp);
                     toStore = kvp.Value with { Value = folded, Timestamp = foldStamp };
                 }
                 StoreEntry(kvp.Key, toStore);
@@ -970,6 +972,8 @@ internal sealed partial class BPlusLeafGrain
                     var foldStamp = StampOfChange(kvp.Key, kvp.Value.Timestamp, replayStamping ? null : terminalStamp);
                     var over = OpenBatchesOver(kvp.Key, kvp.Value.Timestamp, kvp.Value.OriginClusterId);
                     var foldedFg = FoldPreparedCrdtDelta(kvp.Key, dmFg.Delta, dmFg.Mode, foldStamp);
+                    if (kvp.Value.IsMigrated)
+                        NoteEndedSinceCopy(kvp.Key, new(transactionId, kvp.Value.Timestamp, dmFg.Delta, dmFg.Mode), Cache.TryPeekRow(kvp.Key, out var beforeIt, out _) ? beforeIt : default, foldStamp);
                     StoreEntry(kvp.Key, kvp.Value with { Value = foldedFg, Timestamp = foldStamp });
                     NoteRowBelowOpenDelete(kvp.Key, above);
                     // CRDT commit: record the per-key merge mode after StoreEntry
@@ -3127,9 +3131,10 @@ internal sealed partial class BPlusLeafGrain
                 LwwValue<byte[]> joinedWith = default;
                 HybridLogicalClock? buildsOnDelete = null;
                 RowBelowOpenDelete? above = null;
+                HybridLogicalClock? preparedWhen = null;
                 if (joins)
                 {
-                    HybridLogicalClock? preparedAt = missingStamps?.TryGetValue(kvp.Key, out var known) == true ? known
+                    var preparedAt = preparedWhen = missingStamps?.TryGetValue(kvp.Key, out var known) == true ? known
                         : _preparesOpenElsewhere?.TryGetValue((transactionId, kvp.Key), out var told) == true ? told.At : null;
                     if (preparedAt is { } at)
                         above = OpenDeleteAbove(kvp.Key, new() { Timestamp = at, OriginClusterId = origin }, isOtherShards: false, HybridLogicalClock.Zero);
@@ -3264,6 +3269,8 @@ internal sealed partial class BPlusLeafGrain
                     Cache.SetMergeMode(kvp.Key, backstopMode);
                     NoteRowBelowOpenDelete(kvp.Key, above);
                     NoteBroughtChangeSettled(transactionId, kvp.Key, backstopOffset);
+                    if (preparedWhen is { } then && string.IsNullOrEmpty(origin) && changes.TryGet(kvp.Key, out var brought))
+                        NoteEndedSinceCopy(kvp.Key, new(transactionId, then, brought.Delta, backstopMode), joinedWith, keyStamp);
                 }
                 else
                 {

@@ -35,6 +35,7 @@ internal static class SplitTransferScope
     /// <param name="TreeKind">The kind the whole tree is declared for, if it is.</param>
     /// <param name="CopiesUnderRows">The newest copy from another shard in each CRDT row that holds one, by the stamp it was sent with (issue #7088).</param>
     /// <param name="StandOnlyOn">For each row that holds a copy which stands on an older delete than <paramref name="DeletesUnderRows"/> says: that delete (issue #7033).</param>
+    /// <param name="OpenChanges">For copies to another shard or tree: <see cref="LwwEntry.OpenChanges"/> of the rows that have an open change or do not say. <see langword="null"/> if none says.</param>
     /// <param name="DividesOn">The rows came in a merge of more than a leaf holds, so the new leaf divides until it is within its limit (issue #6997).</param>
     internal readonly record struct Notes(
         Dictionary<string, HybridLogicalClock>? DeletesUnderRows,
@@ -43,7 +44,8 @@ internal static class SplitTransferScope
         LatticeMergeMode? TreeKind = null,
         Dictionary<string, HybridLogicalClock>? CopiesUnderRows = null,
         Dictionary<string, HybridLogicalClock>? StandOnlyOn = null,
-        bool DividesOn = false)
+        bool DividesOn = false,
+        Dictionary<string, Guid[]?>? OpenChanges = null)
     {
         /// <summary>The kind of CRDT value <paramref name="key"/> holds; <see langword="null"/> for a plain value and when the donor did not say.</summary>
         internal LatticeMergeMode? KindOf(string key) =>
@@ -59,6 +61,7 @@ internal static class SplitTransferScope
             Kinds = Pick(Kinds, rows),
             CopiesUnderRows = Pick(CopiesUnderRows, rows),
             StandOnlyOn = Pick(StandOnlyOn, rows),
+            OpenChanges = OpenChanges is null ? null : Pick(OpenChanges, rows) ?? [],
         };
 
         private static Dictionary<string, T>? Pick<T>(Dictionary<string, T>? of, Dictionary<string, LwwValue<byte[]>> rows)

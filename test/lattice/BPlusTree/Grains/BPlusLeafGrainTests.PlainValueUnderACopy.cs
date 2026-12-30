@@ -69,7 +69,7 @@ public partial class BPlusLeafGrainTests
     /// </summary>
     [Test]
     public async Task A_plain_value_that_came_replaces_what_the_old_shard_had_logged_before(
-        [Values("copied", "passed on, copied", "passed on", "passed on by a peer", "passed on by a peer, changed")] string comes, [Values] bool isEndLoggedLast, [Values(0, 1)] int readLast, [ValueSource(nameof(WaysToReadTheLog))] string how)
+        [Values("copied", "changed, copied", "its end, changed, copied", "passed on, copied", "passed on", "passed on by a peer", "passed on by a peer, changed")] string comes, [Values] bool isEndLoggedLast, [Values(0, 1)] int readLast, [ValueSource(nameof(WaysToReadTheLog))] string how)
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 1, readLast) { Undeclared = true };
         await it.OpenAsync();
@@ -106,8 +106,21 @@ public partial class BPlusLeafGrainTests
             await it.CommitAsync(batch);
         }
 
-        if (comes.EndsWith("copied"))
+        if (comes.StartsWith("its end"))
+            await EndAsync(it, older, (await PlainAsync(LatticeMergeMode.GCounter, 3), GCounterDeltaBytes("p3", 3)), stamp: at);
+        if (comes.EndsWith("changed, copied"))
+        {
+            // The old shard has added a change to the value since.
+            var changed = LwwValue<byte[]>.Create(GCounterState(("p8", 8), ("a", 16)), Later(at, 3));
+            await CopyBatch.SendAsync(new LwwEntry(it.Key, changed, LatticeMergeMode.GCounter) { DeletedUpTo = row.Timestamp, OpenChanges = [] },
+                rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+            expected += 16;
+        }
+        else if (comes.EndsWith("copied"))
+        {
             await CopyFromOldShardAsync(it, row, deletedUpTo: row.Timestamp);
+        }
+
         if (isEndLoggedLast)
             Log(it.Leaf, 0, end);
         if (comes.EndsWith("changed"))
@@ -118,6 +131,9 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
         await it.PadAsync();
+        // A backup cannot compare the end that is logged last with the peer's value, whose stamp is of another clock.
+        if (comes != "passed on by a peer" || !isEndLoggedLast)
+            Assert.That(it.Decode(FoldOf(it.Leaf.Wal, it.Key, clusterId: null)!), Is.EqualTo(expected), "a backup of the whole log");
         if (how != "reads on")
             Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected));
         if (how == "online snapshot")
