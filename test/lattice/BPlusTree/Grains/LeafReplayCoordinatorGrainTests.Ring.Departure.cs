@@ -10,8 +10,8 @@ public partial class LeafReplayCoordinatorGrainTests
         // Issue #6007, D2. A starvation drive gives up a slice read at its
         // deadline and leaves; while another caller still waits on the fill, the
         // fill must carry on, cache its page and serve that caller, so the
-        // departures cost no storage read. A fill every waiter has left is
-        // cancelled instead (issue #6695, Ring.Abandon).
+        // departures cost no storage read. A fill every waiter has left runs on
+        // only until its aging bound (issues #6695 and #7131, Ring.Abandon).
         var (grain, log) = RingGrain();
         for (var i = 0; i < 5; i++)
             log.Append(i, "k" + i, (byte)i);

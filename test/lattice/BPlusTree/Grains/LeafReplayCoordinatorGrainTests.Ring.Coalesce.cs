@@ -113,6 +113,7 @@ public partial class LeafReplayCoordinatorGrainTests
         for (var i = 0; i < 10; i++)
             log.Append(i, "k" + i, 1);
         log.HangingReads = 1;
+        grain.PageFillAgingBound = TimeSpan.FromMilliseconds(200);
 
         using var owner = new CancellationTokenSource();
         using var joiner = new CancellationTokenSource();

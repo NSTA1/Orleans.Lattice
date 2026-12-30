@@ -116,6 +116,11 @@ internal sealed class LeafReplayCoordinatorGrain(
     /// <summary>How long a request joins a fill already reading its next page before issuing its own (condition A-e).</summary>
     internal static readonly TimeSpan ReplayPageFillAgingBound = TimeSpan.FromSeconds(30);
 
+    /// <summary><see cref="ReplayPageFillAgingBound"/>, settable for tests.</summary>
+    internal TimeSpan PageFillAgingBound { get; set; } = ReplayPageFillAgingBound;
+
+    private long PageFillAgingTicks => (long)(PageFillAgingBound.TotalSeconds * Stopwatch.Frequency);
+
     private ReplayPageRing? _ring;
 
     /// <summary>The ring, or <see langword="null"/> when the page cache is disabled.</summary>
@@ -697,7 +702,7 @@ internal sealed class LeafReplayCoordinatorGrain(
         ReplayPageRing ring, long fromExclusive, long toInclusive, int budget, CancellationToken cancellationToken)
     {
         var now = Stopwatch.GetTimestamp();
-        var agingTicks = (long)(ReplayPageFillAgingBound.TotalSeconds * Stopwatch.Frequency);
+        var agingTicks = PageFillAgingTicks;
         var epoch = ring.Epoch;
 
         // Issue #6806: after a failover many cold leaves replay one partition from
@@ -707,7 +712,16 @@ internal sealed class LeafReplayCoordinatorGrain(
         var fill = ring.JoinFill(fromExclusive, now, agingTicks);
         if (fill is null && ring.JoinCoveringFill(fromExclusive, now, agingTicks) is { } covering)
         {
-            var shared = await AwaitFillAsync(ring, covering, cancellationToken);
+            ReplayPage? shared;
+            try
+            {
+                shared = await AwaitFillAsync(ring, covering, cancellationToken);
+            }
+            catch (Exception) when (covering.WasLeft && !cancellationToken.IsCancellationRequested)
+            {
+                return ring.Epoch != epoch ? (null, true) : await FillOrJoinAsync(ring, fromExclusive, toInclusive, budget, cancellationToken);
+            }
+
             if (ring.Epoch != epoch)
                 return (null, true);
 
@@ -724,9 +738,21 @@ internal sealed class LeafReplayCoordinatorGrain(
             fill = ring.JoinFill(fromExclusive, now, agingTicks);
         }
 
+        var joined = fill is not null;
         fill ??= ring.StartFill(fromExclusive, token => FillAsync(ring, fromExclusive, toInclusive, budget, token), now, toInclusive, budget);
 
-        var page = await AwaitFillAsync(ring, fill, cancellationToken);
+        ReplayPage? page;
+        try
+        {
+            page = await AwaitFillAsync(ring, fill, cancellationToken);
+        }
+        catch (Exception) when (joined && fill.WasLeft && !cancellationToken.IsCancellationRequested)
+        {
+            // Issue #7131: a read others had given up on was joined and did not end well, or
+            // was cancelled at its bound. Its fault is not this request's: it reads for itself.
+            return ring.Epoch != epoch ? (null, true) : await FillOrJoinAsync(ring, fromExclusive, toInclusive, budget, cancellationToken);
+        }
+
         if (ring.Epoch != epoch)
             return (null, true);
 
@@ -743,9 +769,10 @@ internal sealed class LeafReplayCoordinatorGrain(
 
     /// <summary>
     /// Waits on <paramref name="fill"/> and leaves it under its own key; a wait the
-    /// caller abandons cancels the fill once nobody else waits on it (issue #6695).
+    /// caller abandons, with nobody else waiting, lets the fill run only to its aging
+    /// bound (issues #6695 and #7131).
     /// </summary>
-    private static async Task<ReplayPage?> AwaitFillAsync(ReplayPageRing ring, ReplayPageRing.Fill fill, CancellationToken cancellationToken)
+    private async Task<ReplayPage?> AwaitFillAsync(ReplayPageRing ring, ReplayPageRing.Fill fill, CancellationToken cancellationToken)
     {
         var abandoned = false;
         try
@@ -759,7 +786,7 @@ internal sealed class LeafReplayCoordinatorGrain(
         }
         finally
         {
-            ring.LeaveFill(fill.FromExclusive, fill, abandoned);
+            ring.LeaveFill(fill.FromExclusive, fill, abandoned, Stopwatch.GetTimestamp(), PageFillAgingTicks);
         }
     }
 

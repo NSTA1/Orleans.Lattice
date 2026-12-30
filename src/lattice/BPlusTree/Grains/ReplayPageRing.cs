@@ -240,11 +240,13 @@ internal sealed class ReplayPageRing
     /// <summary>
     /// Ends one waiter's wait on <paramref name="fill"/>. A finished fill is
     /// forgotten. A waiter that <paramref name="abandoned"/> its wait - its own
-    /// token was cancelled - and was the last one left cancels the fill and
-    /// forgets it, so no later request joins a read nobody is waiting on and that
-    /// may never end (issue #6695).
+    /// token was cancelled - and was the last one left leaves the fill running until
+    /// it is <paramref name="agingBoundTicks"/> old (issue #7131). On slow storage the
+    /// next request asks for the same page at once, and it joins the read rather than
+    /// starting it over. At that age the read is cancelled, joined again or not, so no
+    /// request waits for long on one that may never end (issue #6695).
     /// </summary>
-    public void LeaveFill(long fromExclusive, Fill fill, bool abandoned)
+    public void LeaveFill(long fromExclusive, Fill fill, bool abandoned, long now, long agingBoundTicks)
     {
         ArgumentNullException.ThrowIfNull(fill);
         fill.Waiters--;
@@ -254,11 +256,35 @@ internal sealed class ReplayPageRing
             return;
         }
 
-        if (abandoned && fill.Waiters <= 0)
+        if (!abandoned || fill.Waiters > 0 || fill.WasLeft)
+            return;
+
+        fill.WasLeft = true;
+        var left = agingBoundTicks - (now - fill.StartedAt);
+        if (left <= 0)
         {
             Forget(fromExclusive, fill);
             fill.Cancellation.Cancel();
+            return;
         }
+
+        fill.Cancellation.CancelAfter(TimeSpan.FromSeconds((double)left / Stopwatch.Frequency));
+        _ = ForgetOnceDoneAsync(fromExclusive, fill);
+    }
+
+    /// <summary>Forgets a fill that may end with nobody waiting on it, and observes its fault.</summary>
+    private async Task ForgetOnceDoneAsync(long fromExclusive, Fill fill)
+    {
+        try
+        {
+            await fill.Task;
+        }
+        catch
+        {
+            // Its read logged the fault.
+        }
+
+        Forget(fromExclusive, fill);
     }
 
     private void Forget(long fromExclusive, Fill fill)
@@ -291,7 +317,13 @@ internal sealed class ReplayPageRing
         /// <summary>The most entries the fill reads.</summary>
         public int Budget { get; init; }
 
-        /// <summary>Cancels the read once every waiter has abandoned it.</summary>
+        /// <summary>
+        /// Whether every waiter had abandoned the read at some time, so that it is cancelled at
+        /// the aging bound. A request that joined it later then reads the page itself.
+        /// </summary>
+        internal bool WasLeft { get; set; }
+
+        /// <summary>Cancels the read at the aging bound once every waiter has abandoned it.</summary>
         internal CancellationTokenSource Cancellation { get; } = new();
 
         /// <summary>The requests still waiting on the read.</summary>
@@ -520,8 +552,9 @@ internal sealed class ReplayPageRing
     /// two reads of the partition incarnation: a reset that lands while the
     /// page is read changes it, and the page is then discarded and the ring
     /// reset (condition I2). Runs on no caller's token, because several
-    /// requests may be waiting on it, but on one the fill owns: it is cancelled
-    /// once every request waiting on the fill has abandoned it (issue #6695).
+    /// requests may be waiting on it, but on one the fill owns: once every request
+    /// waiting on the fill has abandoned it, it is cancelled at the aging bound
+    /// (issues #6695 and #7131).
     /// </summary>
     /// <param name="readIncarnation">
     /// Reads the partition incarnation in place of <paramref name="reader"/>, so the
