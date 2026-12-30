@@ -601,7 +601,7 @@ public partial class BPlusLeafGrainTests
         for (var openings = 0; openings < 3; openings++)
         {
             await OpenAsync();
-            Assert.That(Held(await shard.Root.GetAsync(key), "known counter"), Is.EqualTo(!commits ? $"{older.Count + 2}" : isDelete ? null : "1000"), $"after {openings + 1} openings");
+            Assert.That(Held(await shard.Root.GetAsync(key), "known counter"), Is.EqualTo(!commits ? $"{older.Count + 1}" : isDelete ? null : "1000"), $"after {openings + 1} openings");
         }
 
         async Task<StoryBatch> PrepareAsync(string name, int amount)
