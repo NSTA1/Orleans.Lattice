@@ -390,14 +390,15 @@ internal sealed class ProductionShipperFixture : IAsyncDisposable
                     return transport;
                 });
 
+                services.AddSingleton<IReplicationDigestProbeTransport>(sp =>
+                    new LoopbackDigestProbeTransport(FixtureRegistry.GetByCluster(sp.GetRequiredService<IOptions<ClusterOptions>>().Value.ClusterId)!));
+
                 // A receiver's bootstrap - a re-seed after a source lineage
                 // change included - pulls its export from the source site's
                 // own snapshot service over the same partitionable edge.
                 // Without a transport the bootstrap falls back to the local
                 // ISnapshotProvider and re-seeds a peer from its own copy.
-                services.AddSingleton<IReplicationDigestProbeTransport>(sp =>
-                new LoopbackDigestProbeTransport(FixtureRegistry.GetByCluster(sp.GetRequiredService<IOptions<ClusterOptions>>().Value.ClusterId)!));
-            services.AddSingleton<IRemoteSnapshotTransport>(sp =>
+                services.AddSingleton<IRemoteSnapshotTransport>(sp =>
                 {
                     var localClusterId = sp.GetRequiredService<IOptions<ClusterOptions>>().Value.ClusterId;
                     var fixture = FixtureRegistry.GetByCluster(localClusterId)

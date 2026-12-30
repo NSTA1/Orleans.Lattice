@@ -899,7 +899,7 @@ public partial class BPlusLeafGrainTests
 
         if (story is "a batch is open" or "both")
             await StageAsync(open, 2);
-        // A late one was made before the change had got its stamp here, and leaves the row alone.
+        // A late one was made before the change had got its stamp here. A delete leaves the row alone then, and a value goes under the change, as in the other cluster.
         if (!isLate)
             stamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
         var removal = by == "a plain write" ? LwwValue<byte[]>.Create(GCounterState(("r8", 8)), stamp) : LwwValue<byte[]>.Tombstone(stamp);
@@ -916,7 +916,7 @@ public partial class BPlusLeafGrainTests
         }
 
         await it.PadAsync();
-        var expected = (isLate && story != "a batch is open" ? 1 : by == "a plain write" ? 8 : 0) + (story is "a batch is open" or "both" ? 2 : 0) + (story.EndsWith("follows") ? 4 : 0);
+        var expected = (isLate && story != "a batch is open" ? 1 : 0) + (by == "a plain write" ? 8 : 0) + (story is "a batch is open" or "both" ? 2 : 0) + (story.EndsWith("follows") ? 4 : 0);
         Assert.That(await it.ReadAsync(it.Key) ?? 0, Is.EqualTo(expected), "the open leaf");
         if (how == "is rebuilt")
             await RebuildAsync(it);
