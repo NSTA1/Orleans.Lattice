@@ -66,12 +66,20 @@ internal sealed partial class BPlusLeafGrain
         NamedOpen(key, notes) is not { Length: > 0 } named ? scope : scope with { OpenBatches = [.. (scope.OpenBatches ?? []).Union(named)] };
 
     /// <summary>
+    /// Whether a copied value stands for all that is older. One that says nothing at all is from a silo of v10.6.0. There a batch's change in a tree that declares no
+    /// kind is a plain value: a newer row holds it already, or replaces it on that shard too, also if the batch ends later.
+    /// </summary>
+    private bool IsWhole(in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes) => notes.DeletesUnknownUpTo is null && !IsCrdtTree && !copy.IsTombstone;
+
+    /// <summary>
     /// The batches this leaf has open on <paramref name="key"/> that were settled where <paramref name="copy"/> comes from: another shard passed their
     /// prepares on, they are older than what the copy says was deleted or written, and the copy does not name them.
     /// </summary>
     private List<Guid>? SettledWhereItComesFrom(string key, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes)
     {
-        if (NamedOpen(key, notes) is not { } named || _batchesByKey.Of(key) is not { } batches || RemovedUpTo(key, copy, notes) is not { } removed)
+        var isWhole = IsWhole(copy, notes);
+        if ((isWhole ? NoOpenChanges : NamedOpen(key, notes)) is not { } named || _batchesByKey.Of(key) is not { } batches
+            || (isWhole ? copy.Timestamp : RemovedUpTo(key, copy, notes)) is not { } removed)
             return null;
 
         List<Guid>? settled = null;
@@ -217,8 +225,9 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// Makes the row of <paramref name="key"/> anew from <paramref name="copy"/>, if the one that is here is that of an older copy with changes that ended
     /// here since, and some of them were removed where the copy comes from. Kept are those of the batches the copy names, which it lacks, and those it cannot
-    /// know yet. A copy that names nothing keeps them all: an old amount too many, not a confirmed one lost. A delete that names nothing removes all that is
-    /// older, as in v10.6.0: nearly always the batch had ended before it, and the key must not come back. <paramref name="isOutdated"/> says that the
+    /// know yet. A copy that does not say it for this key keeps them all, as it can lack an open one: an old amount too many, not a confirmed one lost. A delete, and
+    /// a copy of an older build, which says it for no key, keep those that are newer than what was deleted or written: the others had nearly always ended before,
+    /// and a deleted or replaced amount must not come back. <paramref name="isOutdated"/> says that the
     /// row is older than what the copy stands on, and is cleared if the two are to be joined. <paramref name="replaces"/> is above the row that is here and below
     /// the new one: the log names it like a delete, so that an opening drops the old row too.
     /// </summary>
@@ -226,18 +235,22 @@ internal sealed partial class BPlusLeafGrain
         string key, in LwwValue<byte[]> held, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes, HashSet<string>? withEnds, ref bool isOutdated, out EndedChange[] kept, out LatticeMergeMode kind,
         out HybridLogicalClock replaces)
     {
-        var (named, copiedAt, isDelete, removed) = (NamedOpen(key, notes), copy.Timestamp, copy.IsTombstone, RemovedUpTo(key, copy, notes));
+        var (named, copiedAt, keepsAll) = (NamedOpen(key, notes), copy.Timestamp, notes.OpenChanges is not null && !copy.IsTombstone);
+        var isWhole = IsWhole(copy, notes);
+        var removed = isWhole ? copiedAt : RemovedUpTo(key, copy, notes);
         (kept, kind, replaces) = ([], LatticeMergeMode.LwwRegister, default);
         if (held.Timestamp == default || held.IsTombstone)
             return null;
         if (_endedSinceCopy?.TryGetValue(key, out var ended) != true || ended.Row != held.Timestamp || copy.Timestamp < ended.Copy.Stamp)
         {
+            if (isWhole && copiedAt > held.Timestamp && IsStillACopy(held))
+                return copy;
             // It is not known what the row holds. A batch that is open there and over here may be in it.
-            isOutdated = isOutdated && !IsAnyOverHere(key, named, withEnds);
+            isOutdated = isOutdated && (notes.OpenChanges is null || !IsAnyOverHere(key, named, withEnds));
             return null;
         }
 
-        kept = Array.FindAll(ended.Changes, change => (named is null ? !isDelete : named.Contains(change.Batch)) || change.PreparedAt >= copiedAt);
+        kept = Array.FindAll(ended.Changes, change => (named is null ? keepsAll || !(change.PreparedAt < removed) : named.Contains(change.Batch)) || change.PreparedAt >= copiedAt);
         var remaining = kept;
         if (!isOutdated && !(copy.IsTombstone && kept.Length > 0) && !ended.Changes.Any(change => change.PreparedAt < removed && !remaining.Contains(change)))
             return null;

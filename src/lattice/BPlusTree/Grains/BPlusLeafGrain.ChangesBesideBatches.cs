@@ -425,7 +425,7 @@ internal sealed partial class BPlusLeafGrain
                 NoteDeleteUnder(key, row.Timestamp);
             var stamp = TreeShardConsolidationGrain.JustAbove(row.Timestamp);
             var folded = withIt(row.IsTombstone ? null : row.Value, stamp);
-            StoreEntry(key, last with { Value = folded, Timestamp = stamp, ExpiresAtTicks = expiresAtTicks is { } expiry ? Math.Max(expiry, row.ExpiresAtTicks) : 0, IsMigrated = false });
+            StoreEntry(key, last with { Value = folded, Timestamp = stamp, ExpiresAtTicks = expiresAtTicks is { } expiry ? Math.Max(expiry, row.ExpiresAtTicks) : 0 });
             Cache.SetMergeMode(key, mode);
             AdvanceProjectionClock(stamp);
             PublishVersionAdvance(stamp);

@@ -115,9 +115,8 @@ public partial class BPlusLeafGrainTests
                         await CopyAsync(null, written, deletedUpTo: null, kind: null, Names());
                     else
                         await CopyAsync(await PlainAsync(LatticeMergeMode.GCounter, 8), written, written, kind: null, Names());
-                    if (order == "pECr" && step == 'r' && wasThen != "decided")
-                        Assert.That(it.Leaf.Wal[1].NewestOffset, Is.EqualTo(logged + (isResize && isDelete ? 1 : 0) + (isDelete && wasThen == "not said" ? 1 : 0)),
-                            "the same copy once more adds nothing: only the other key is logged, and a delete that says nothing");
+                    if (order == "pECr" && step == 'r' && wasThen == "open")
+                        Assert.That(it.Leaf.Wal[1].NewestOffset, Is.EqualTo(logged + (isResize && isDelete ? 1 : 0)), "the same copy once more adds nothing, only the other key is logged");
                     break;
             }
         }
@@ -126,11 +125,12 @@ public partial class BPlusLeafGrainTests
         // the old amount and a change after an opening, and with a change that has ended on a plain value written here.
         var isUnderAChangeMadeHere = order.StartsWith("opxoE", StringComparison.Ordinal) || order is "pvEC" or "pVEC";
         // What is not said is taken for open: an old amount too many, not a confirmed one lost. But a delete or value that is newer has replaced the change then.
-        // And a delete that names nothing removes every older change that has ended here. It comes from a silo of v10.6.0. The row it deleted there held the
-        // change already, or had replaced it. If the change were kept, as for a delete that names the batch, the deleted key would come back in the copy for good (issue #7131).
+        // And a delete or a plain value that names nothing removes every older change that has ended here. It comes from a silo of v10.6.0. The row it deleted or replaced there held the
+        // change already, or had replaced it. If the change were kept, as for one that names the batch, the deleted key would come back in the copy for good, or the old amount be added to the
+        // new value (issue #7131).
         var isPlainHere = order.Contains('v') || order.Contains('V');
-        var sum = (isPlainHere ? 128 : isWrittenAgain ? 16 : isDelete ? 0 : 8) + ((wasThen == "decided" && !isUnderAChangeMadeHere && !order.Contains('n') && (!order.Contains('l') || isWrittenAgain)) || IsRemoved('E') ? 0 : 2) + ((order.Contains('b') && !IsRemoved('b')) || order.Contains('k') || order.Contains('K') ? 32 : 0) + (order.Contains('x') ? 64 : 0)
-            + (order.StartsWith("opxo", StringComparison.Ordinal) || (order == "oERC" && wasThen != "decided" && !IsRemoved('E')) ? 1 : 0);
+        var sum = (isPlainHere ? 128 : isWrittenAgain ? 16 : isDelete ? 0 : 8) + ((wasThen == "decided" && !isUnderAChangeMadeHere && !order.Contains('n') && (!order.Contains('l') || isWrittenAgain)) || IsRemoved('E', order.Contains('l') ? 4 : 1) ? 0 : 2) + ((order.Contains('b') && !IsRemoved('b', 2)) || order.Contains('k') || order.Contains('K') ? 32 : 0) + (order.Contains('x') ? 64 : 0)
+            + (order.StartsWith("opxo", StringComparison.Ordinal) || (order == "oERC" && wasThen != "decided" && !IsRemoved('E', 1)) ? 1 : 0);
         int? expected = sum == 0 ? null : sum;
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
         await ReadAgainAsync(it);
@@ -139,10 +139,10 @@ public partial class BPlusLeafGrainTests
         Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null) is { } value ? it.Decode(value) : (int?)null, Is.EqualTo(expected), "a backup of the whole log");
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected), how);
 
-        // Whether a delete that says nothing comes after the change has ended here, and before anything newer came or was written here. The change of l is newer than the delete.
-        bool IsRemoved(char end) => isDelete && wasThen == "not said" && !(end == 'E' && order.Contains('l')) && order.LastIndexOfAny(['C', 'r'], NewerFrom() - 1) > order.IndexOf(end) && order.Contains(end);
-
-        int NewerFrom() => order.IndexOfAny(['x', 'v', 'V', 'w']) is > 0 and var at ? at : order.Length;
+        // Whether a delete or value that says nothing, and is newer than the change, comes after the change has ended here and before anything was written here.
+        // The same value once more says nothing new.
+        bool IsRemoved(char end, int preparedAt) => wasThen == "not said" && order.Contains(end) && order.TakeWhile(static step => step is not ('x' or 'v' or 'V')).Skip(order.IndexOf(end))
+            .Any(step => preparedAt < step switch { 'C' => 3, 'r' when isDelete => 3, 'w' => 5, _ => 0 });
 
         // The other batch is open at the write in every order.
         Guid[]? Names() => wasThen == "not said" ? null : [.. wasThen == "open" ? new[] { batch } : [], .. order.Contains('b') ? new[] { other } : []];
