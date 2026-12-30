@@ -37,7 +37,7 @@ internal static class SplitTransferScope
     /// <param name="StandOnlyOn">For each row that holds a copy which stands on an older delete than <paramref name="DeletesUnderRows"/> says: that delete (issue #7033).</param>
     /// <param name="OpenChanges">For copies to another shard or tree: <see cref="LwwEntry.OpenChanges"/> of the rows that have an open change or do not say. <see langword="null"/> if none says.</param>
     /// <param name="OpenChangesPreparedAt">When each of them was prepared, for the rows that say it.</param>
-    /// <param name="Silent">The rows that say nothing, beside others that do (<see cref="RowNotes"/>). Not sent.</param>
+    /// <param name="Silent">The rows that say nothing, beside others that do (<see cref="RowNotes"/>): a leaf of v10.6.0 has sent them.</param>
     /// <param name="Untold">Those that do not say what they stand on. Not sent.</param>
     /// <param name="DividesOn">The rows came in a merge of more than a leaf holds, so the new leaf divides until it is within its limit (issue #6997).</param>
     internal readonly record struct Notes(
@@ -73,6 +73,7 @@ internal static class SplitTransferScope
             StandOnlyOn = Pick(StandOnlyOn, rows),
             OpenChanges = OpenChanges is null ? null : Pick(OpenChanges, rows) ?? [],
             OpenChangesPreparedAt = Pick(OpenChangesPreparedAt, rows),
+            Silent = Silent?.Where(rows.ContainsKey).ToHashSet(StringComparer.Ordinal),
         };
 
         private static Dictionary<string, T>? Pick<T>(Dictionary<string, T>? of, Dictionary<string, LwwValue<byte[]>> rows)

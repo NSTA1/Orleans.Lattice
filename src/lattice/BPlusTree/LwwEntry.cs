@@ -87,7 +87,8 @@ internal readonly record struct LwwEntry
     [Id(9)] public Guid[]? OpenChanges { get; init; }
 
     /// <summary>
-    /// When the <see cref="OpenChanges"/> were prepared, one by one: a delete or value of a batch that was prepared later removes them. <see langword="null"/> when the leaf does not say.
+    /// When the <see cref="OpenChanges"/> were prepared, one by one: a delete or value of a batch that was prepared later removes them. Empty if none is open, or if it is not known
+    /// which. <see langword="null"/> from a leaf of v10.6.0: one of this build always says something of its rows.
     /// </summary>
     [Id(10)] public HybridLogicalClock[]? OpenChangesPreparedAt { get; init; }
 
@@ -105,6 +106,7 @@ internal readonly record struct LwwEntry
         IsTombstone = lww.IsTombstone;
         ExpiresAtTicks = lww.ExpiresAtTicks;
         OriginClusterId = lww.OriginClusterId;
+        OpenChangesPreparedAt = [];
         // Egress copy: this entry is an [Immutable] carrier handed to a caller,
         // so sharing the stored frontier would give that caller a live handle on
         // the grain's durable state (and, co-located, Orleans elides the copy

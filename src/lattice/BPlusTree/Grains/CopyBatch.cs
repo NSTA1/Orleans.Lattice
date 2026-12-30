@@ -21,6 +21,7 @@ internal sealed class CopyBatch(int capacity)
     private Dictionary<string, Guid[]?>? _openChanges;
     private Dictionary<string, HybridLogicalClock[]>? _openChangesPreparedAt;
     private bool _saysWhatIsOpen;
+    private HashSet<string>? _silent;
     private long _noteBytes;
 
     internal Dictionary<string, LwwValue<byte[]>> Rows { get; } = new(capacity, StringComparer.Ordinal);
@@ -32,6 +33,7 @@ internal sealed class CopyBatch(int capacity)
     internal void Add(string key, in LwwValue<byte[]> row, StateDelta page)
     {
         _treeKind ??= page.TreeKind;
+        AddSilence(key, page.DeletesUnknownUpTo is null);
         AddOpenChanges(key, page.OpenChanges is not { } open ? null : open.TryGetValue(key, out var named) ? named : [], page.OpenChanges is not null, page.OpenChangesPreparedAt?.GetValueOrDefault(key));
         Add(key, row, page.DeletesUnknownUpTo, page.DeletesUnderRows?.TryGetValue(key, out var delete) == true ? delete : null,
             page.Kinds?.TryGetValue(key, out var kind) == true ? kind : null);
@@ -39,10 +41,20 @@ internal sealed class CopyBatch(int capacity)
 
     internal void Add(in LwwEntry entry)
     {
+        AddSilence(entry.Key, entry is { OpenChanges: null, OpenChangesPreparedAt: null, DeletedUpTo: null });
         AddOpenChanges(entry.Key, entry.OpenChanges, entry.OpenChanges is not null, entry.OpenChangesPreparedAt);
         // With what it says itself: the row may pass a silo that drops what goes beside it.
         Add(entry.Key, entry.ToLwwValue() with { VectorClock = entry.VectorClock }, entry.DeletedUpTo is null ? null : default(HybridLogicalClock),
             entry.DeletedUpTo is { } delete && delete != default ? delete : null, entry.MergeMode);
+    }
+
+    /// <summary>A leaf of v10.6.0 says nothing of its rows. That is passed on, as from a coordinator of v10.6.0: "not known" would mean something else.</summary>
+    private void AddSilence(string key, bool isSilent)
+    {
+        if (!isSilent)
+            _silent?.Remove(key);
+        else if ((_silent ??= new(StringComparer.Ordinal)).Add(key))
+            _noteBytes += LeafEntryCache.EntryBytes(key, null);
     }
 
     /// <summary>
@@ -82,8 +94,8 @@ internal sealed class CopyBatch(int capacity)
         if (row.IsTombstone)
             return;
 
-        // A leaf of an older build says nothing, so nothing is known of its row.
-        if ((unknownUpTo is not { } said || row.Timestamp <= said) && row.Timestamp > _deletesUnknownUpTo)
+        // A leaf of v10.6.0 says nothing, and then its row is named as silent. That must not hide what is known of the others.
+        if (_silent?.Contains(key) != true && (unknownUpTo is not { } said || row.Timestamp <= said) && row.Timestamp > _deletesUnknownUpTo)
             _deletesUnknownUpTo = row.Timestamp;
         if (delete is { } under)
         {
@@ -138,13 +150,13 @@ internal sealed class CopyBatch(int capacity)
     {
         await SendLastAsync(merge);
         Rows.Clear();
-        (_deletes, _kinds, _treeKind, _deletesUnknownUpTo, _openChanges, _openChangesPreparedAt, _saysWhatIsOpen, _noteBytes) = (null, null, null, default, null, null, false, 0);
+        (_deletes, _kinds, _treeKind, _deletesUnknownUpTo, _openChanges, _openChangesPreparedAt, _saysWhatIsOpen, _silent, _noteBytes) = (null, null, null, default, null, null, false, null, 0);
     }
 
     /// <summary>Sends the rows with their notes, and leaves it as it is.</summary>
     private Task SendLastAsync(Func<Dictionary<string, LwwValue<byte[]>>, Task> merge) =>
         RunAsync(() => merge(Rows), new(_deletes, _deletesUnknownUpTo, _kinds, _treeKind, OpenChanges: _saysWhatIsOpen ? _openChanges ?? [] : null,
-            OpenChangesPreparedAt: _openChangesPreparedAt is { Count: > 0 } ? _openChangesPreparedAt : null));
+            Silent: _silent is { Count: > 0 } ? _silent : null, OpenChangesPreparedAt: _openChangesPreparedAt is { Count: > 0 } ? _openChangesPreparedAt : null));
 
     private static readonly AsyncLocal<SplitTransferScope.Notes> Held = new();
 
@@ -233,7 +245,8 @@ internal sealed class CopyBatch(int capacity)
             RequestContext.Get(LatticeEventConstants.CopyKindsRequestContextKey) as Dictionary<string, LatticeMergeMode>,
             RequestContext.Get(LatticeEventConstants.CopyTreeKindRequestContextKey) as LatticeMergeMode?,
             OpenChanges: RequestContext.Get(LatticeEventConstants.CopyOpenChangesRequestContextKey) as Dictionary<string, Guid[]?>,
-            OpenChangesPreparedAt: RequestContext.Get(LatticeEventConstants.CopyOpenChangesPreparedAtRequestContextKey) as Dictionary<string, HybridLogicalClock[]>);
+            OpenChangesPreparedAt: RequestContext.Get(LatticeEventConstants.CopyOpenChangesPreparedAtRequestContextKey) as Dictionary<string, HybridLogicalClock[]>,
+            Silent: (RequestContext.Get(LatticeEventConstants.CopySilentRowsRequestContextKey) as string[])?.ToHashSet(StringComparer.Ordinal));
         Set(default);
         return notes;
     }
@@ -246,6 +259,7 @@ internal sealed class CopyBatch(int capacity)
         Set(LatticeEventConstants.CopyTreeKindRequestContextKey, notes.TreeKind);
         Set(LatticeEventConstants.CopyOpenChangesRequestContextKey, notes.OpenChanges);
         Set(LatticeEventConstants.CopyOpenChangesPreparedAtRequestContextKey, notes.OpenChangesPreparedAt);
+        Set(LatticeEventConstants.CopySilentRowsRequestContextKey, notes.Silent?.ToArray());
     }
 
     private static void Set(string key, object? value)

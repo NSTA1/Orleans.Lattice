@@ -96,14 +96,14 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
-    /// The copied rows do not say which batches are open, as those of a silo of v10.6.0 during a rolling upgrade. A batch's change ends, then the key is deleted.
+    /// The copied rows do not say which batches are open, as those of a silo of v10.6.0 during a rolling upgrade. If a coordinator of this build reads them there, the kind is with them. A batch's change ends, then the key is deleted.
     /// </summary>
     [Test]
     public Task A_key_that_is_deleted_after_its_copy_stays_deleted_also_if_the_copy_names_no_batches(
         [Values("cp|gqe>d", "cp|gqed>", "pc|gqe>d", "cp|qeg>d", "cpqe|dg>", "c|gpqed>", "pcqed|g>", "c|g>pqed", "cp|gqeD>")] string order,
-        [Values] bool isResize, [Values] bool saysNothing, [Values(null, LatticeMergeMode.GCounter)] LatticeMergeMode? declared) => OneTurnAtATimeAsync(async () =>
+        [Values] bool isResize, [Values("names none", "says nothing", "says nothing, read by us")] string old, [Values(null, LatticeMergeMode.GCounter)] LatticeMergeMode? declared) => OneTurnAtATimeAsync(async () =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, declared, leftOut: [LatticeEventConstants.CopyOpenChangesRequestContextKey, LatticeEventConstants.CopyOpenChangesPreparedAtRequestContextKey], isSourceOld: saysNothing);
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, declared, leftOut: [LatticeEventConstants.CopyOpenChangesRequestContextKey, LatticeEventConstants.CopyOpenChangesPreparedAtRequestContextKey], isSourceOld: old != "names none", isSourceReadByUs: old.EndsWith("us", StringComparison.Ordinal));
         await StaysAsync(from, to, "m11k", null, opens: true);
     });
 
@@ -113,17 +113,17 @@ public partial class BPlusLeafGrainTests
     [Test]
     public Task A_plain_value_that_replaced_a_change_is_not_added_to_it_in_the_copy_if_it_names_no_batches(
         [Values("cp|gqe>w", "pc|gqew>", "cpqe|wg>", "c|rpqeugfw>", "c|vpqegufw>", "cp|gqe>!w", "cp|qe!gw>", "cp|gqe>w!")] string order,
-        [Values] bool isResize, [Values] bool saysNothing) => OneTurnAtATimeAsync(async () =>
+        [Values] bool isResize, [Values("names none", "says nothing", "says nothing, read by us")] string old) => OneTurnAtATimeAsync(async () =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, leftOut: [LatticeEventConstants.CopyOpenChangesRequestContextKey, LatticeEventConstants.CopyOpenChangesPreparedAtRequestContextKey], isSourceOld: saysNothing);
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, leftOut: [LatticeEventConstants.CopyOpenChangesRequestContextKey, LatticeEventConstants.CopyOpenChangesPreparedAtRequestContextKey], isSourceOld: old != "names none", isSourceReadByUs: old.EndsWith("us", StringComparison.Ordinal));
         await StaysAsync(from, to, "m11k", 16, opens: true);
     });
 
     /// <summary>The batch is decided before that, and its end comes after the copy. A silo of v10.6.0 has the change as an older plain value, so its newer row replaces it.</summary>
     [Test]
-    public Task A_plain_value_from_an_older_build_replaces_a_change_that_ends_after_it([Values("cp|qwge>", "cp|qwg>e", "pc|qgw>e")] string order, [Values] bool isResize) => OneTurnAtATimeAsync(async () =>
+    public Task A_plain_value_from_an_older_build_replaces_a_change_that_ends_after_it([Values("cp|qwge>", "cp|qwg>e", "pc|qgw>e")] string order, [Values] bool isResize, [Values] bool isReadByUs) => OneTurnAtATimeAsync(async () =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, isSourceOld: true);
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, isSourceOld: true, isSourceReadByUs: isReadByUs);
         await StaysAsync(from, to, "m11k", 16, opens: true);
     });
 
@@ -133,9 +133,9 @@ public partial class BPlusLeafGrainTests
     /// </summary>
     [Test]
     public Task A_value_prepared_after_a_change_has_ended_replaces_it_although_the_row_of_an_older_build_comes_between(
-        [Values("cpqev|g>uf", "cpqe|gv>uf", "pqcev|g>uf", "cpq|gev>uf")] string order, [Values] bool isResize) => OneTurnAtATimeAsync(async () =>
+        [Values("cpqev|g>uf", "cpqe|gv>uf", "pqcev|g>uf", "cpq|gev>uf", "c|pqeg>vuf")] string order, [Values] bool isResize, [Values] bool isReadByUs) => OneTurnAtATimeAsync(async () =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, isSourceOld: true);
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, isSourceOld: true, isSourceReadByUs: isReadByUs);
         await StaysAsync(from, to, "m11k", 4, opens: true);
     });
 
@@ -147,16 +147,20 @@ public partial class BPlusLeafGrainTests
     [TestCase("cv|gu>fd", null)]
     [TestCase("vcuf|gw>", 16)]
     [TestCase("vcuf|gd>", null)]
-    public Task A_change_told_at_last_is_not_added_to_what_an_older_build_wrote_or_deleted_after_it(string order, int? expected) => OneTurnAtATimeAsync(async () =>
+    public async Task A_change_told_at_last_is_not_added_to_what_an_older_build_wrote_or_deleted_after_it(string order, int? expected)
     {
-        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize: false, valueIsAChange: true, stops: true, isSourceOld: true);
-        Assert.That(await AmountAsync(to, "m11k"), Is.EqualTo((long?)expected));
-        for (var i = 0; i < 2; i++)
-        {
-            Crash(to);
-            Assert.That(await AmountAsync(to, "m11k"), Is.EqualTo((long?)expected), $"opening {i + 1}");
-        }
-    });
+        foreach (var isReadByUs in new[] { false, true })
+            await OneTurnAtATimeAsync(async () =>
+            {
+                var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize: false, valueIsAChange: true, stops: true, isSourceOld: true, isSourceReadByUs: isReadByUs);
+                Assert.That(await AmountAsync(to, "m11k"), Is.EqualTo((long?)expected));
+                for (var i = 0; i < 2; i++)
+                {
+                    Crash(to);
+                    Assert.That(await AmountAsync(to, "m11k"), Is.EqualTo((long?)expected), $"opening {i + 1}");
+                }
+            });
+    }
 
     /// <summary>
     /// A shard root or a coordinator of v10.6.0 reads the rows from a leaf of this build and sends them on without what the leaf says beside them. The batch is open when
@@ -201,6 +205,22 @@ public partial class BPlusLeafGrainTests
         var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, leftOut: isMiddleOld ? NotesOfACopy : null);
         var after = order.StartsWith('X') ? 2 : 0;
         await StaysAsync(from, to, "m11k", isDelete || order.Contains('d') ? after > 0 ? after : null : 4 + after, opens: true);
+    });
+
+    /// <summary>
+    /// A batch deletes the key and ends, and only then another prepares its change, so that names the delete and counts. Both were passed on. Of two that were passed on from one place the
+    /// stamps decide, and the later change has the later one. One of another cluster, whose clock is behind (issue #7174), has an older stamp, and there the name decides.
+    /// </summary>
+    [Test]
+    public Task A_change_made_after_a_batchs_delete_counts_although_both_were_passed_on([Values("crufp|qge>", "crufp|gqe>", "crufp|g>qe", "cruf|pqg>e", "rcufp|qge>")] string order, [Values] bool isDeclared) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, isDeclared ? LatticeMergeMode.GCounter : null);
+        await StaysAsync(from, to, "m11k", 2, opens: true);
+        var delete = LwwValue<byte[]>.Tombstone(new() { WallClockTicks = 20 }) with { IsMigrated = true };
+        LwwValue<byte[]> Change(string? cluster) => new() { Value = [1], Timestamp = new() { WallClockTicks = 10 }, IsMigrated = true, OriginClusterId = cluster };
+        Assert.That(BPlusLeafGrain.IsBeforeBatchDelete(delete.Timestamp, Change("west"), delete), Is.False, "the other cluster's change names the delete");
+        Assert.That(BPlusLeafGrain.IsBeforeBatchDelete(delete.Timestamp, Change(null), delete), Is.True, "passed on later, prepared before");
+        Assert.That(BPlusLeafGrain.IsBeforeBatchDelete(delete.Timestamp, Change(null) with { IsMigrated = false }, delete), Is.False, "made here");
     });
 
     /// <summary>
@@ -362,7 +382,7 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>Two shard roots. What happens on the source once it passes on is passed on by the real code, and so are the sweep and the page of rows.</summary>
     private static async Task<(StoryShard From, StoryShard To)> CopyBesideBatchesAsync(
-        string order, string key, bool isResize, LatticeMergeMode? declared = null, bool valueIsAChange = false, bool opensBeforeDelete = false, bool stops = false, string[]? leftOut = null, bool tellsAll = true, bool isSweepOld = false, bool isSourceOld = false)
+        string order, string key, bool isResize, LatticeMergeMode? declared = null, bool valueIsAChange = false, bool opensBeforeDelete = false, bool stops = false, string[]? leftOut = null, bool tellsAll = true, bool isSweepOld = false, bool isSourceOld = false, bool isSourceReadByUs = false)
     {
         const int slotCount = 64;
         int[] slots = [.. Enumerable.Range(0, slotCount)];
@@ -473,7 +493,11 @@ public partial class BPlusLeafGrainTests
                         await from.DecideAsync(batches['u'], committed: true);
                     break;
                 case '>':
+                    // What the coordinator of this build says of the rows arrives, also that the old source has said nothing.
+                    var left = to.NotesLeftOut;
+                    to.NotesLeftOut = isSourceReadByUs ? [] : left;
                     await (page ?? await ReadAsync())();
+                    to.NotesLeftOut = left;
                     page = null;
                     break;
             }
@@ -519,6 +543,8 @@ public partial class BPlusLeafGrainTests
             if (isResize)
             {
                 var rows = (await leaf.GetLiveRawEntriesAndNextSiblingAsync()).Entries;
+                if (isSourceReadByUs)
+                    rows = rows.ConvertAll(static row => row with { OpenChanges = null, OpenChangesPreparedAt = null, DeletedUpTo = null, VectorClock = RowNotes.Without(row.VectorClock) });
                 return async () =>
                 {
                     using var join = LatticeCrdtJoinMergeContext.BeginScope();
@@ -527,6 +553,8 @@ public partial class BPlusLeafGrainTests
             }
 
             var delta = (await leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), slots, slotCount)).Delta;
+            if (isSourceReadByUs)
+                delta = new() { Entries = delta.Entries.ToDictionary(static row => row.Key, static row => RowNotes.Without(row.Value)), Version = delta.Version };
             var batch = new CopyBatch(100);
             foreach (var (moved, row) in delta.Entries)
                 batch.Add(moved, row, delta);

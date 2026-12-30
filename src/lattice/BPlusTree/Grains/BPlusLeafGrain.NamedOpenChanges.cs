@@ -146,8 +146,8 @@ internal sealed partial class BPlusLeafGrain
     private HybridLogicalClock PreparedAtOrNotKnown(Guid batch, string key) =>
         _pendingTx?.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true ? prepared.Timestamp : PreparedElsewhereAt(batch, key) ?? RowNotes.NotKnown(state.State.Clock);
 
-    private LwwEntry SayingItself(in LwwEntry entry) => !MayNameInRows ? entry with { OpenChangesPreparedAt = WhenPrepared(entry.Key, entry.OpenChanges) }
-        : entry with { OpenChangesPreparedAt = WhenPrepared(entry.Key, entry.OpenChanges), VectorClock = SayingItself(entry.Key, entry.ToLwwValue(), new(entry.OpenChanges, entry.DeletedUpTo, entry.MergeMode)).VectorClock };
+    private LwwEntry SayingItself(in LwwEntry entry) => !MayNameInRows ? entry with { OpenChangesPreparedAt = WhenPrepared(entry.Key, entry.OpenChanges) ?? [] }
+        : entry with { OpenChangesPreparedAt = WhenPrepared(entry.Key, entry.OpenChanges) ?? [], VectorClock = SayingItself(entry.Key, entry.ToLwwValue(), new(entry.OpenChanges, entry.DeletedUpTo, entry.MergeMode)).VectorClock };
 
     private LwwValue<byte[]> SayingItself(string key, in LwwValue<byte[]> row, in RowNotes.Said said) => RowNotes.With(row, said, batch => PreparedAtOrNotKnown(batch, key));
 

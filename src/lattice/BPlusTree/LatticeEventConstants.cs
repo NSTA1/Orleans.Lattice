@@ -415,7 +415,10 @@ public static class LatticeEventConstants
     /// <summary>The batches that are open on copied rows where they come from (<see cref="LwwEntry.OpenChanges"/>), for the rows whose sender says so.</summary>
     internal const string CopyOpenChangesRequestContextKey = "ol.copy.open-changes";
 
-    /// <summary>With it, when each of those was prepared.</summary>
+    /// <summary>The copied rows that a leaf of v10.6.0 has sent, which says nothing about its rows.</summary>
+    internal const string CopySilentRowsRequestContextKey = "ol.copy.silent-rows";
+
+    /// <summary>With the open batches, when each of those was prepared.</summary>
     internal const string CopyOpenChangesPreparedAtRequestContextKey = "ol.copy.open-changes-prepared-at";
 
     /// <summary>

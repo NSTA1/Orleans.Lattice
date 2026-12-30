@@ -430,6 +430,46 @@ public partial class BPlusLeafGrainTests
         Assert.That(batch.Rows, Has.Count.LessThan(9), "it is sent before the notes get too large for a message's header");
     }
 
+    /// <summary>
+    /// One call can carry rows of a v10.6.0 leaf, which says nothing of them, and of one of this build. Each is taken for what it is, also if there are hundreds, and after the call has been
+    /// divided among leaves.
+    /// </summary>
+    [Test]
+    public async Task Silent_rows_and_others_in_one_call_are_told_apart([Values(1, 400)] int count, [Values] bool isPage)
+    {
+        HybridLogicalClock at = new() { WallClockTicks = 1_000 }, delete = new() { WallClockTicks = 500 };
+        var silent = Enumerable.Range(0, count).ToDictionary(static i => $"s{i}", i => LwwValue<byte[]>.Create([1], at with { WallClockTicks = 2_000 + i }));
+        var ours = LwwValue<byte[]>.Create([2], at);
+        var batch = new CopyBatch(count + 1);
+        if (isPage)
+        {
+            batch.Add("ours", ours, new() { Entries = [], Version = new(), DeletesUnknownUpTo = default(HybridLogicalClock), DeletesUnderRows = new() { ["ours"] = delete }, OpenChanges = [] });
+            foreach (var (key, row) in silent)
+                batch.Add(key, row, new() { Entries = silent, Version = new() });
+        }
+        else
+        {
+            batch.Add(new LwwEntry("ours", ours) { DeletedUpTo = delete, OpenChanges = [] });
+            foreach (var (key, row) in silent)
+                batch.Add(new LwwEntry(key, row) { OpenChangesPreparedAt = null });
+        }
+
+        SplitTransferScope.Notes notes = default;
+        await batch.SendAsync(_ =>
+        {
+            notes = CopyBatch.TakeNotes();
+            return Task.CompletedTask;
+        });
+        foreach (var part in new[] { notes, notes.For(new() { ["ours"] = ours, ["s0"] = silent["s0"] }) })
+        {
+            Assert.That((part.IsSilent("ours"), part.KnowsDeletesUnder("ours", at), part.DeleteUnder("ours"), part.SaysWhatIsOpen("ours")), Is.EqualTo((false, true, (HybridLogicalClock?)delete, true)));
+            Assert.That((part.IsSilent("s0"), part.KnowsDeletesUnder("s0", silent["s0"].Timestamp), part.SaysWhatIsOpen("s0")), Is.EqualTo((true, false, false)));
+        }
+
+        Assert.That(notes.Silent, Is.EquivalentTo(silent.Keys));
+        Assert.That(new LwwEntry("k", ours).OpenChangesPreparedAt, Is.Not.Null, "an entry of this build says that it does not know");
+    }
+
     /// <summary>A page of an older build says nothing. One row for which the leaf speaks must not make it look as if the others had said that they have no open batch.</summary>
     [Test]
     public void Copies_that_do_not_say_what_is_open_are_told_apart_from_those_that_do([Values] bool silentFirst)

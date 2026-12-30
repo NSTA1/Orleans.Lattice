@@ -156,7 +156,7 @@ public partial class BPlusLeafGrainTests
         }
 
         /// <summary>What a sender of an older build does not say beside a copied row.</summary>
-        internal string[] NotesLeftOut { get; init; } = [];
+        internal string[] NotesLeftOut { get; set; } = [];
 
         /// <summary>Nor does a row say anything itself, as one that comes from a leaf of v10.6.0.</summary>
         internal bool GetsSilentRows { get; init; }
