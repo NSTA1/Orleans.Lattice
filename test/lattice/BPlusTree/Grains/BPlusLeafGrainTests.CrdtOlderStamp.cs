@@ -212,6 +212,25 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(madeAfterTheDelete > 0 ? had + 5 : had));
     }
 
+    /// <summary>A snapshot says a true stamp for a delete that is no longer the newest. It counts for nothing.</summary>
+    [Test]
+    public async Task CrdtApply_goes_by_the_newest_delete_if_a_snapshot_names_an_older_one([Values] bool isNamedForTheNewest)
+    {
+        var (it, deletedAt) = await LeafOfANewShardAsync(undeclared: false, aheadBy: 0);
+        await CopyFromOldShardAsync(it, LwwValue<byte[]>.Tombstone(deletedAt), deletedUpTo: null);
+        await it.PadAsync();
+        await StoreSnapshotAsync(it);
+        it.Leaf.Stored!.ReplacedAt = new() { [it.Key] = [isNamedForTheNewest ? deletedAt : Later(deletedAt, -5), Later(deletedAt, -20)] };
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+
+        using (LatticeOriginContext.With("west"))
+        using (LatticeHlcOverrideContext.With(Later(deletedAt, -10)))
+            await it.Leaf.Grain.ApplyCrdtDeltaAsync(it.Key, LatticeMergeMode.GCounter, GCounterDeltaBytes("west", 5));
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(isNamedForTheNewest ? 5 : null));
+    }
+
     [TestCase(false, 0, Description = "what the delete meets when it ends is all older")]
     [TestCase(true, 8, Description = "made after the delete, it keeps the row, as before (issue #7192)")]
     public async Task CrdtApply_leaves_another_clusters_change_to_the_batchs_delete_that_is_still_open(bool madeAfterThePrepare, long expected)

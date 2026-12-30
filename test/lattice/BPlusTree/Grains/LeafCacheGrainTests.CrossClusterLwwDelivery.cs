@@ -54,12 +54,13 @@ public partial class LeafCacheGrainTests
     /// </summary>
     private static (LeafCacheGrain cache, BPlusLeafGrain leaf, GrainId leafId) CreateCacheOverRealLeaf(
         string testName,
-        LatticeOptions? options = null)
+        LatticeOptions? options = null,
+        bool holdsCounters = false)
     {
         var unique = $"{testName}-{Guid.NewGuid():N}";
         var leafId = GrainId.Create("leaf", unique);
 
-        var leaf = BPlusLeafGrainTests.CreateLeafGrainForCrossFixtureUse(replicaId: unique);
+        var leaf = holdsCounters ? BPlusLeafGrainTests.CreateCounterLeafForCrossFixtureUse(unique) : BPlusLeafGrainTests.CreateLeafGrainForCrossFixtureUse(replicaId: unique);
 
         var cacheContext = Substitute.For<IGrainContext>();
         cacheContext.GrainId.Returns(GrainId.Create("cache", leafId.ToString()));

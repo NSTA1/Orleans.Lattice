@@ -57,6 +57,14 @@ public partial class BPlusLeafGrainTests
         int maxLeafKeys = 128)
         => CreateGrain(replicaId: replicaId, siblingStub: siblingStub, maxLeafKeys: maxLeafKeys);
 
+    /// <summary>The same with a tree, so that it takes counters.</summary>
+    internal static BPlusLeafGrain CreateCounterLeafForCrossFixtureUse(string replicaId)
+    {
+        var state = new FakePersistentState<LeafNodeState>();
+        state.State.TreeId = "test-tree";
+        return CreateGrain(state, replicaId);
+    }
+
     /// <summary>
     /// Reflective accessor for the static
     /// <see cref="ConcurrentDictionary{TKey, TValue}"/> holding the
