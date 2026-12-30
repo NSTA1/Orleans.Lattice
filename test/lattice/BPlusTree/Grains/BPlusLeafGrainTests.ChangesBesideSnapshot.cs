@@ -184,16 +184,14 @@ public partial class BPlusLeafGrainTests
         var key = KeyIn('q', 0);
         await shard.Root.ApplyCrdtDeltaAsync("other", LatticeMergeMode.OrSet, SingleAddOrSetDelta(new string('x', length)));
         var later = (await shard.Root.GetAsync("other"))!;
-        var (change, replaces, value) = (new StoryBatch(1), new StoryBatch(2), new StoryBatch(3));
+        var (change, replaces) = (new StoryBatch(1), new StoryBatch(2));
         change.Values[key] = await PlainAsync(LatticeMergeMode.OrSet, 1);
         change.Changes[key] = (SingleAddOrSetDelta("1"), LatticeMergeMode.OrSet);
         replaces.Values[key] = await PlainAsync(LatticeMergeMode.OrSet, 2);
-        value.Values[key] = later;
         await shard.PrepareAsync(change);
         if (isOpen)
             await shard.PrepareAsync(replaces);
-        await shard.PrepareAsync(value);
-        await EndAsync(value);
+        await shard.Root.SetAsync(key, later);
         await EndAsync(change);
 
         var records = shard.Wal.SelectMany(static log => log.Entries).Select(static entry => entry.Mutation).Where(record => record.Key == key && !record.IsPrepared).ToList();

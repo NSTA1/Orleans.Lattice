@@ -104,14 +104,18 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// Call once an opening has applied the ends it knows. A change that is open elsewhere and was prepared before the delete
+    /// Call once an opening has applied the ends it knows. A change that is open elsewhere and was prepared before the delete or value
     /// of a committed batch never counts, and the leaf may have dropped it already without a trace in its snapshot.
     /// </summary>
     private async Task SettleBeforeDecidedDeletesElsewhereAsync()
     {
-        foreach (var ((batch, key), (at, deletes)) in _preparesOpenElsewhere?.ToArray() ?? [])
+        if (_preparesOpenElsewhere is not { Count: > 0 } known)
+            return;
+        var removals = known.Where(static one => one.Value.Deletes).Select(static one => (one.Key.Batch, one.Key.Key, one.Value.At))
+            .Concat((_replacementsOpenElsewhere ?? []).Where(one => GoesByPrepares(one.Key.Batch, one.Key.Key)).Select(static one => (one.Key.Batch, one.Key.Key, At: one.Value))).Distinct().ToArray();
+        foreach (var (batch, key, at) in removals)
         {
-            if (!deletes || !_preparesOpenElsewhere!.Any(open => !open.Value.Deletes && open.Key.Key == key && open.Value.At < at))
+            if (!_preparesOpenElsewhere!.Any(open => !open.Value.Deletes && open.Key.Key == key && open.Value.At < at))
                 continue;
             try
             {

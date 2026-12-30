@@ -467,6 +467,8 @@ internal sealed partial class SnapshotProjectionFolder(
                     if (mutation is { IsTombstone: false, BuildsOnDelete: not null })
                         DropWhatWasDeletedUnder(mutation);
                     StorePlainValue(mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone));
+                    if (mutation is { IsBackstop: true, IsTombstone: false, JoinedAs: null } && OrderOfValue(mutation.TransactionId, mutation.Key) == BatchValueOrder.ByPrepares)
+                        CancelChangesBeforeBatchDelete(mutation.Key, BuildLww(mutation, isTombstone: false), IsOtherShards(mutation));
                 }
 
                 // The row has the change of this batch. Its end can stand behind another batch's value that replaces it.
@@ -990,7 +992,7 @@ internal sealed partial class SnapshotProjectionFolder(
             }
             else if (_stampedHere.Contains((txId, key)) && !_preparedChanges.Contains((txId, key)) && ReplacesPartOfRow(txId, key, value))
             {
-                if (value.IsTombstone)
+                if (RemovesOlderChanges(txId, key, value))
                     CancelChangesBeforeBatchDelete(key, value, isOtherShards);
             }
             else
@@ -999,7 +1001,7 @@ internal sealed partial class SnapshotProjectionFolder(
                 StorePlainValue(key, isBelow ? value with { Timestamp = TreeShardConsolidationGrain.JustAbove(_entries[key].Timestamp) } : value);
                 if (isBelow && !value.IsTombstone && LaterOpenAbove(key, value.Timestamp) is { } later)
                     _rowsBelowOpenDeletes[key] = later;
-                if (value.IsTombstone)
+                if (RemovesOlderChanges(txId, key, value))
                     CancelChangesBeforeBatchDelete(key, value, isOtherShards);
             }
 
@@ -1008,8 +1010,8 @@ internal sealed partial class SnapshotProjectionFolder(
     }
 
     /// <summary>
-    /// Call with the held-back records before the first is applied. A change that was prepared before the delete of a batch that
-    /// has ended too does not count, whichever of the ends was read first. As on the live leaf, it does count if the row holds
+    /// Call with the held-back records before the first is applied. A change that was prepared before the delete, or such a value, of a batch that
+    /// has ended too does not count, whichever of the ends was read first. As on the live leaf, it does count in a tree that declares its kind if the row holds
     /// what was changed beside the open delete.
     /// </summary>
     public void CancelChangesBeforeDeletesOf(IEnumerable<LatticeMutation> ends)
@@ -1020,7 +1022,7 @@ internal sealed partial class SnapshotProjectionFolder(
                 continue;
             foreach (var (key, value) in prepared)
             {
-                if (value.IsTombstone && !HoldsChangeBeside(key, value.Timestamp))
+                if (RemovesOlderChanges(end.TransactionId, key, value) && (DeclaredKind is null || !HoldsChangeBeside(key, value.Timestamp)))
                     CancelChangesBeforeBatchDelete(key, value, _preparesOfOtherShards.Contains((end.TransactionId, key)));
             }
         }
@@ -1031,6 +1033,10 @@ internal sealed partial class SnapshotProjectionFolder(
         && !(_deletesUnderRows.TryGetValue(key, out var under) && under >= delete) && !HoldsOnlyWhatIsBelow(key, delete) && !HoldsUntoldCopy(key, row);
 
     private HybridLogicalClock? NamedBy(Guid txId, string key) => _valuesUnderPrepares.TryGetValue((txId, key), out var named) ? named : null;
+
+    /// <summary>As on the live leaf: a batch's delete, or its value if that goes by the prepares. Its prepare has been read, and may be drained already.</summary>
+    private bool RemovesOlderChanges(Guid txId, string key, in LwwValue<byte[]> ended) => ended.IsTombstone || (!_preparedChanges.Contains((txId, key))
+        && BatchValueOrders.Of(_valuesNotByPrepares.TryGetValue((txId, key), out var said) ? said : BatchValueOrder.ByPrepares, DeclaredKind) == BatchValueOrder.ByPrepares);
 
     private void CancelChangesBeforeBatchDelete(string key, in LwwValue<byte[]> delete, bool isOtherShards)
     {
@@ -1174,7 +1180,7 @@ internal sealed partial class SnapshotProjectionFolder(
                     terminal,
                     IsSupersededByRow(key, txId, value)
                         || (_pendingTxDeltas.TryGetValue(txId, out var changes) && changes.ContainsKey(key)
-                            && list.Exists(other => other.Value.IsTombstone && BPlusLeafGrain.IsBeforeBatchDelete(NamedBy(txId, key), value, other.Value) && view.Resolve(other.TxId) == TxStatus.Committed)),
+                            && list.Exists(other => RemovesOlderChanges(other.TxId, key, other.Value) && BPlusLeafGrain.IsBeforeBatchDelete(NamedBy(txId, key), value, other.Value) && view.Resolve(other.TxId) == TxStatus.Committed)),
                     value.Timestamp);
             }
 

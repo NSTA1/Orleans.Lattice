@@ -65,6 +65,64 @@ public partial class BPlusLeafGrainTests
         // A prepare of v10.6.0 says nothing, and the tree answers.
         Assert.That(leaf.Grain.OrderOfValue(batch, key), Is.EqualTo(prepareSaysIt ? BatchValueOrder.ByPrepares : BatchValueOrder.ByEnds));
     }
+
+    /// <summary>
+    /// The log of a tree that has declared a counter since: one value's prepare says that it goes by the prepares, the other's says nothing, as from v10.6.0.
+    /// In the first the older change of the other batch is gone, although it ends later, and in the second it counts on top.
+    /// </summary>
+    [Test]
+    public Task A_value_replaces_what_its_prepare_says_after_the_tree_has_declared_a_counter([Values] bool endsBeforeThat, [Values] bool divides) => OneTurnAtATimeAsync(async () =>
+    {
+        var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1) };
+        await shard.OpenRootAsync();
+        var want = new Dictionary<string, int> { ["m1"] = 4, ["m2"] = 5 };
+        var (change, value) = (new StoryBatch(1), new StoryBatch(2));
+        foreach (var key in want.Keys)
+        {
+            change.Values[key] = await PlainAsync(LatticeMergeMode.GCounter, 1);
+            change.Changes[key] = (GCounterDeltaBytes("r1", 1), LatticeMergeMode.GCounter);
+            value.Values[key] = await PlainAsync(LatticeMergeMode.GCounter, 4);
+        }
+
+        Assert.That(await shard.PrepareAsync(change), Is.True);
+        Assert.That(await shard.PrepareAsync(value), Is.True);
+        foreach (var log in shard.Wal)
+            log.Rewrite(static record => record.Key == "m2" ? record with { ValueOrder = null } : record);
+        if (!endsBeforeThat)
+            await shard.DeclareAsync(LatticeMergeMode.GCounter);
+        await EndAsync(value);
+        if (endsBeforeThat)
+            await shard.DeclareAsync(LatticeMergeMode.GCounter);
+        for (var i = 0; divides && shard.Leaves.Count == 1; i++)
+            await shard.Root.ApplyCrdtDeltaAsync($"a{i}", LatticeMergeMode.GCounter, GCounterDeltaBytes("r1", 1));
+        await EndAsync(change);
+        await AssertReadsAsync("as it ended");
+
+        foreach (var leaf in shard.Leaves.Values.ToArray())
+        {
+            leaf.Crash();
+            await shard.ReopenAsync(leaf);
+        }
+
+        await AssertReadsAsync("after an opening");
+        foreach (var (key, amount) in want)
+            Assert.That(Decode(FoldOf(shard.Wal, key, "here")), Is.EqualTo(amount), $"{key} in a backup");
+
+        async Task EndAsync(StoryBatch batch)
+        {
+            await shard.DecideAsync(batch, committed: true);
+            await shard.EndAsync(batch, logs: true);
+        }
+
+        async Task AssertReadsAsync(string when)
+        {
+            foreach (var (key, amount) in want)
+                Assert.That(Decode((await shard.Root.GetAsync(key))!), Is.EqualTo(amount), $"{key} {when}");
+        }
+
+        static int Decode(byte[]? row) => CounterLeaf(LatticeMergeMode.GCounter, undeclared: false).Decode(row!);
+    });
+
     [Test]
     public async Task Order_of_a_value_goes_with_what_the_leaf_hands_on_of_its_prepare([Values] bool says)
     {

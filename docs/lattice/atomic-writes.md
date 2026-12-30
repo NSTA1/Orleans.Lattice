@@ -147,8 +147,12 @@ versa). Each delete becomes visible on commit and is dropped on abort, riding
 the **same saga terminal** as the upserts.
 
 If a batch deletes a counter, set or map, or writes it as a plain value, and
-another change of the same key is confirmed between the batch's prepare and its
-commit, that change counts on top of the batch's result (issue #7182).
+another change of the same key begins after the batch's prepare, that change
+counts on top of the batch's result (issue #7182). A change of another batch that
+was prepared before is gone with what the key held, whichever of the two batches
+is confirmed first. A tree that declares a counter, set or map as its merge mode
+differs in one point: there such an older change still counts on top of a plain
+value if its batch is confirmed after the value's.
 
 There are rare exceptions. What was there before the batch then stays, or the batch's plain
 value is lost. Delete the key or write the value once more if you see that:
@@ -1758,8 +1762,9 @@ without one takes the change by the kind the token carries (`Mode`).
 
 If one batch changes such a key and another batch deletes it, the one that was
 prepared first comes first, whichever of the two is confirmed first. So a change
-that was prepared before the delete is deleted with the key. A change that begins
-after the deleting batch's prepare counts. If somebody else writes a plain value to
+that was prepared before the delete is deleted with the key. A plain value of
+another batch does the same, except in a tree that declares a counter, set or map as
+its merge mode. A change that begins after that batch's prepare counts. If somebody else writes a plain value to
 the key while both batches are open, that value stays and the first batch's change goes.
 In a replicated tree the change can stay on it.
 

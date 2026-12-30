@@ -124,10 +124,10 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// What the row of a batch's change says of them. An opening may read the row before the ends of all, and does not know then which was still open.
+    /// What the row of a batch's change says of them, unless a value goes by the prepares. An opening may read the row before the ends of all, and does not know then which was still open.
     /// </summary>
     private DeleteScope? OpenBesideChange(string key) =>
-        OpenReplacementsOf(key) is { Count: > 0 } open ? new() { OpenBatches = [.. open.Select(static one => one.Batch)] } : null;
+        OpenReplacementsOf(key)?.FindAll(one => !GoesByPrepares(one.Batch, key)) is { Count: > 0 } open ? new() { OpenBatches = [.. open.Select(static one => one.Batch)] } : null;
 
     /// <summary>
     /// Call before a CRDT change stamped <paramref name="at"/>, a batch's with the stamp of its prepare, is added to the row, and
@@ -183,9 +183,6 @@ internal sealed partial class BPlusLeafGrain
         var over = left.IsRowLeftByCommit && _pendingTxDeltas?.GetValueOrDefault(left.TransactionId)?.TryGetValue(left.Key, out added) == true
             && _pendingTx?.GetValueOrDefault(left.TransactionId)?.TryGetValue(left.Key, out var prepared) == true
             ? OpenBatchesOver(left.Key, prepared.Timestamp, string.IsNullOrEmpty(prepared.OriginClusterId) ? null : prepared, DeleteNamedBy(left.TransactionId, left.Key)) : null;
-        // A batch that had ended before the change did not take it out.
-        var open = left.DeleteScope?.OpenBatches;
-        over?.RemoveAll(one => one is { IsAfter: false, Beside.LaterUnder: not null } && open.AsSpan().Contains(one.Beside.Batch) != true);
         return over;
     }
 

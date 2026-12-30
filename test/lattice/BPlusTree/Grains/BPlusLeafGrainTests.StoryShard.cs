@@ -66,7 +66,7 @@ public partial class BPlusLeafGrainTests
         private readonly Dictionary<GrainId, Task> _openings = [];
         private readonly Dictionary<string, ILeafCacheGrain> _caches = [];
         private readonly int _maxLeafKeys;
-        private readonly LatticeMergeMode? _declared;
+        private LatticeMergeMode? _declared;
         private ShardRootState _rootRow = new();
         private readonly IShardRootGrain _rootReference;
         private int _callsUntilCut = -1;
@@ -171,6 +171,18 @@ public partial class BPlusLeafGrainTests
                 RequestContext.Remove(note);
             return method.Invoke(Root, BindingFlags.DoNotWrapExceptions, null, [.. args.Select(arg => arg is null or string or ValueType ? arg : copier.Copy(arg))], null);
         });
+
+        /// <summary>The tree declares a kind of value while its log is kept. The leaves hear of it when they open.</summary>
+        internal async Task DeclareAsync(LatticeMergeMode kind)
+        {
+            _declared = kind;
+            foreach (var leaf in Leaves.Values.ToArray())
+            {
+                leaf.MergeMode = kind;
+                leaf.Crash();
+                await ReopenAsync(leaf);
+            }
+        }
 
         private static T Copy<T>(T value) => Serialization.GetRequiredService<DeepCopier<T>>().Copy(value)!;
 

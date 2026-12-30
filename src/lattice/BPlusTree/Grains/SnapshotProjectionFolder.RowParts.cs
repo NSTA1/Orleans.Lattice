@@ -11,7 +11,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 internal sealed partial class SnapshotProjectionFolder
 {
     /// <summary>A change that has ended, with its prepare and the delete or plain value that it names. One that no batch made has its own stamp.</summary>
-    /// <param name="OpenThen">The batches that replace the key and were open when it ended, if its row says so. The others had ended, and do not take it out.</param>
+    /// <param name="OpenThen">The batches that replace the key and were open when it ended, if its row says so. The others had ended, and do not take it out if they are values that go by the ends.</param>
     private readonly record struct EndedChange(LwwValue<byte[]> Prepared, HybridLogicalClock? Named, byte[] Delta, LatticeMergeMode Mode, Guid[]? OpenThen = null);
 
     /// <param name="Under">What lies under the changes. A batch's value or delete can have a newer stamp here than its prepare.</param>
@@ -203,7 +203,8 @@ internal sealed partial class SnapshotProjectionFolder
             || row.Timestamp < replaces.Timestamp || parts.Place == replaces.Timestamp || !(Built(parts.Under, parts.Changes) is { } built && built.AsSpan().SequenceEqual(row.Value)))
             return false;
         var isOver = parts.Place < replaces.Timestamp;
-        var later = parts.Changes.FindAll(change => !BPlusLeafGrain.IsBeforeBatchDelete(change.Named, change.Prepared, replaces) || change.OpenThen?.Contains(batch) == false);
+        var isSpared = !RemovesOlderChanges(batch, key, replaces);
+        var later = parts.Changes.FindAll(change => !BPlusLeafGrain.IsBeforeBatchDelete(change.Named, change.Prepared, replaces) || (isSpared && change.OpenThen?.Contains(batch) == false));
         var under = isOver ? replaces : parts.Under;
         if ((!isOver && later.Count == parts.Changes.Count) || (later.Count > 0 && Built(under, later) is null))
             return false;

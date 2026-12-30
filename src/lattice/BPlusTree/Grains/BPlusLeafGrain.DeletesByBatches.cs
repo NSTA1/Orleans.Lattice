@@ -104,9 +104,11 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Whether a prepare may replace such a change at all. Decided without an allocation: nearly none does. Never where the tree
-    /// is replicated (<see cref="ReplicatesToOthers"/>).
+    /// is replicated (<see cref="ReplicatesToOthers"/>), nor where the value goes by the prepares: it removes the change whenever that is read.
     /// </summary>
-    private bool MayReplaceDecidedChange => (_pendingTxDeltas is { Count: > 0 } || _changesAheadOfTheirEnd is { Count: > 0 }) && !ReplicatesToOthers;
+    private bool MayReplaceDecidedChange =>
+        (_pendingTxDeltas is { Count: > 0 } || _changesAheadOfTheirEnd is { Count: > 0 }) && !ReplicatesToOthers
+        && BatchValueOrders.Of(null, DeclaredMergeMode()) != BatchValueOrder.ByPrepares;
 
     internal const int MaxBatchesAheadOfTheirEnd = 1_000;
 
@@ -446,11 +448,11 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// Whether <paramref name="delete"/>, which has been stored or refused by its stamp, is in the row already: the row holds
+    /// Whether the delete or value stamped <paramref name="prepared"/>, which has been stored or refused by its stamp, is in the row already: the row holds
     /// it, or a later change named it.
     /// </summary>
-    private bool HasBatchDelete(string key, HybridLogicalClock delete) =>
-        Cache.TryPeekRow(key, out var row, out _) && row.IsTombstone ? row.Timestamp == delete : NotedDeleteUnder(key) == delete;
+    private bool HasBatchReplacement(string key, HybridLogicalClock prepared) =>
+        Cache.TryPeekRow(key, out var row, out _) && (row.IsTombstone || HasReplacedWhatIsOlder(key, row)) ? row.Timestamp == prepared : NotedDeleteUnder(key) == prepared;
 
     /// <summary>
     /// A batch ends that deletes <paramref name="key"/>, and its <paramref name="delete"/> has been stored by its stamp.
@@ -459,14 +461,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void DeleteWhatCameBefore(string key, LwwValue<byte[]> delete, bool isOtherShards, ChangesBeside? beside = null, Guid batch = default)
     {
-        CancelChanges(key, onlyOfOtherShards: isOtherShards, (batch, change) => IsBeforeBatchDelete(batch, key, change, delete), byABatch: true);
-        if (!isOtherShards && _preparesBeingLogged is { Count: > 0 } logged)
-        {
-            foreach (var prepare in logged)
-                prepare.NoteDeletedMeanwhile(key, delete);
-        }
-
-        SettleBatchesOpenElsewhereBefore(key, delete);
+        CancelOlderChanges(key, delete, isOtherShards);
         if ((beside is not null || HoldsOnlyWhatIsBelow(key, delete.Timestamp)) && Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && row.Timestamp >= delete.Timestamp)
             RaiseDelete(batch, key, delete, delete.Timestamp, row, beside);
     }
@@ -513,12 +508,12 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void CancelChangesBelowLandedDeletes(Guid batch)
     {
-        if (_pendingTx is not { Count: > 0 } || (_pendingTx.Count == 1 && _preparesOpenElsewhere is not { Count: > 0 }) || _pendingTxDeltas?.TryGetValue(batch, out var changes) != true || !_pendingTx.TryGetValue(batch, out var prepared))
+        if (_pendingTx is not { Count: > 0 } || (_pendingTx.Count == 1 && _preparesOpenElsewhere is not { Count: > 0 } && _replacementsOpenElsewhere is not { Count: > 0 }) || _pendingTxDeltas?.TryGetValue(batch, out var changes) != true || !_pendingTx.TryGetValue(batch, out var prepared))
             return;
         foreach (var key in changes!.Keys)
         {
             if (prepared.TryGetValue(key, out var change)
-                && OpenDeletesOf(key).Any(open => IsBeforeBatchDelete(batch, key, change, open.Delete) && HasBatchDelete(key, open.Delete.Timestamp)
+                && OpenRemovalsOf(key).Any(open => IsBeforeBatchDelete(batch, key, change, open.Prepared) && HasBatchReplacement(key, open.Prepared.Timestamp)
                     && (IsPrepareOfOtherShards(batch, key) || !open.IsOtherShards)))
                 CancelChange(batch, key, byABatch: true);
         }
@@ -531,7 +526,7 @@ internal sealed partial class BPlusLeafGrain
     /// Call before an opening applies the end of <paramref name="batch"/>. A change that was prepared before the delete of a
     /// batch that is committed too never counts, but the ends come in any order, and a write in between can hide from the row
     /// that the delete was applied before it. Asks only if a delete that was prepared later is open here, and its commit is not among
-    /// those read from the log: the registry forgets a batch in time, and may not answer. What was changed
+    /// those read from the log: the registry forgets a batch in time, and may not answer. In a tree that declares its kind, what was changed
     /// beside the open delete keeps the row from it, so then the change counts as it did on the running leaf.
     /// </summary>
     private async Task CancelChangesBeforeDecidedDeletesAsync(Guid batch)
@@ -542,8 +537,8 @@ internal sealed partial class BPlusLeafGrain
         {
             if (!prepared!.TryGetValue(key, out var change))
                 continue;
-            foreach (var open in OpenDeletesOf(key).Where(open => IsBeforeBatchDelete(batch, key, change, open.Delete)
-                && (IsPrepareOfOtherShards(batch, key) || !open.IsOtherShards) && !HoldsChangeBeside(key, open.Delete.Timestamp)).ToArray())
+            foreach (var open in OpenRemovalsOf(key).Where(open => IsBeforeBatchDelete(batch, key, change, open.Prepared)
+                && (IsPrepareOfOtherShards(batch, key) || !open.IsOtherShards) && (!MayBeReplicated || !HoldsChangeBeside(key, open.Prepared.Timestamp))).ToArray())
             {
                 TxStatus status;
                 try
@@ -575,12 +570,12 @@ internal sealed partial class BPlusLeafGrain
         Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && row.Timestamp > delete && !(NotedDeleteUnder(key) >= delete)
         && !HasReplacedWhatIsOlder(key, row) && !HoldsOnlyWhatIsBelow(key, delete) && !HoldsUntoldCopy(key, row);
 
-    /// <summary>Whether a batch's change of <paramref name="key"/> is not to be shown, because a delete that was prepared after it is decided too.</summary>
+    /// <summary>Whether a batch's change of <paramref name="key"/> is not to be shown, because a delete or value that was prepared after it is decided too.</summary>
     private bool IsDeletedByDecidedBatch(Guid changing, string key, in LwwValue<byte[]> change, TxDecisionView view)
     {
-        foreach (var (batch, delete, _) in OpenDeletesOf(key))
+        foreach (var (batch, replaces, _) in OpenRemovalsOf(key))
         {
-            if (IsBeforeBatchDelete(changing, key, change, delete) && view.Resolve(batch) == TxStatus.Committed)
+            if (IsBeforeBatchDelete(changing, key, change, replaces) && view.Resolve(batch) == TxStatus.Committed)
                 return true;
         }
 

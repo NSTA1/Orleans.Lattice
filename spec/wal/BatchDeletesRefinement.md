@@ -135,11 +135,13 @@ found by a stress run of the whole cluster, since the first version of the modul
   outcome for `TxDecisionRetention`, 60 seconds by default, and a leaf can open later than that.
   Pinned by `BPlusLeafGrainTests.An_older_change_stays_deleted_when_the_registry_does_not_know_the_batches_any_more`.
   Production symbols: `BPlusLeafGrain.CancelChangesBeforeDecidedDeletesAsync`.
-- **Batches that write a plain value.** It replaces what came before it as a delete does, and the code treats it in the same way. The
-  model has deletes only.
-  Pinned by `BPlusLeafGrainTests.An_increase_stays_replaced_by_a_batchs_plain_value_although_its_end_has_to_wait` and
+- **Batches that write a plain value.** It replaces what came before it as a delete does, and the code treats it in the same way: a change with an older
+  prepare goes, whenever it ends. A tree that declares a CRDT kind is the exception. There a change counts that ends after the value. The model has deletes only.
+  Pinned by `BPlusLeafGrainTests.Three_batches_on_a_key_count_in_the_order_of_their_prepares_whatever_the_leaf_does_in_between`,
+  `BPlusLeafGrainTests.An_increase_stays_replaced_by_a_batchs_plain_value_although_its_end_has_to_wait` and
   `BPlusLeafGrainTests.A_plain_value_stays_over_an_older_change_whose_batch_has_another_key_with_later_changes`.
-  Production symbols: `BPlusLeafGrain.CancelWaitingChangesBelowValuesOf`.
+  Production symbols: `BPlusLeafGrain.CancelWaitingChangesBelowValuesOf`, `BPlusLeafGrain.OrderOfValue`, `BPlusLeafGrain.OpenRemovalsOf`,
+  `BPlusLeafGrain.CancelOlderChanges`, `SnapshotProjectionFolder.RemovesOlderChanges`.
 - **Three batches on one key.** A value or delete that ends after a change which was made since its prepare goes above that row. It then has a newer stamp than
   the prepare of a third batch that came after it and is still open. The leaf notes that the row lies below that prepare, with the stamp of the value's
   own, and the record of the row says what the third leaves of it. So the leaf can open between the ends of two batches that both replace what was changed beside them.
@@ -150,8 +152,8 @@ found by a stress run of the whole cluster, since the first version of the modul
   on top of the later one by then. The end of the middle one changes nothing else, but it takes the older change out, also if a direct delete lies over all of it. For that the leaf keeps what lay
   under the change, in the list of what was changed beside the open batch. A new leaf keeps such a list too, for the batches it was told of. If the key moves after the change's
   end, or the leaf opens again, it is told what stays, as above. Above the limit at a birth, and on a silo of v10.6.0, that is forgotten and the change stays. The model has no third batch.
-  The logged row of a change names the open batches that replace the key, since an opening can read the row before the ends and would not know which came first.
-  If the change's end was told, but does not stand in the log yet, the leaf logs the value that replaces the change, since an opening could not tell the order.
+  In a tree that declares a CRDT kind the logged row of a change names the open batches that replace the key, since there the order of the ends counts, and an opening
+  can read the row before them.
   Pinned by `BPlusLeafGrainTests.A_plain_value_that_moves_replaces_what_the_new_leaf_reads`.
   Production symbols: `BPlusLeafGrain.TakeOlderChangesOut`, `BPlusLeafGrain.BeginAnewForEarlierBatches`, `BPlusLeafGrain.OpenBesideChange`, `BPlusLeafGrain.TellValue`,
   `BPlusLeafGrain.WhatStaysAfter`, `BatchOpenElsewhere.Under`, `SnapshotProjectionFolder.ReplacesPartOfRow`, `DeleteScope.WhatStays`, `SnapshotProjectionFolder.SeedWhatStays`.

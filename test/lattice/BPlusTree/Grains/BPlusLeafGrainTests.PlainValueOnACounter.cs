@@ -18,7 +18,8 @@ public partial class BPlusLeafGrainTests
     /// <summary>
     /// Two keys, x and y. c/k change x/y, p/q plain x/y, m plain both with SetMany, B batch changes both, V batch writes plain
     /// values to both, X batch changes x and writes y plain, D batch deletes both, d/e delete x/y, o/s openings.
-    /// 1 prepares a batch that changes both, 2 one that writes both plain; ( ends the first of them, ) ends the second.
+    /// 1 prepares a batch that changes both, 2 one that writes both plain; ( ends the first of them, ) ends the second. If a batch has written a key plain
+    /// since 1, the older change of 1 is gone with that, unless the tree declares its kind.
     /// </summary>
     private static async Task<string?> TellOfPlainValuesAsync(string story, LatticeMergeMode mode, bool undeclared, string how)
     {
@@ -29,6 +30,7 @@ public partial class BPlusLeafGrainTests
             await it.OpenAsync();
             string[] keys = [it.Key, DeferredWorkKey(1, 22)];
             var amount = 1;
+            int[] writtenPlainAt = [0, 0];
             Dictionary<char, (Guid Batch, Action End)> open = [];
 
             async Task<Guid> StageAsync(string kinds)
@@ -63,7 +65,7 @@ public partial class BPlusLeafGrainTests
             void Take(string kinds, int by)
             {
                 for (var i = 0; i < 2; i++)
-                    want[i] = kinds[i] switch { 'c' => (want[i] ?? 0) + by, 'p' => by, _ => null };
+                    want[i] = kinds[i] switch { 'c' => (want[i] ?? 0) + by, 'p' => by, '-' => want[i], _ => null };
             }
 
             foreach (var step in story)
@@ -79,10 +81,12 @@ public partial class BPlusLeafGrainTests
                         var kinds = step switch { 'B' => "cc", 'V' => "pp", 'X' => "cp", _ => "dd" };
                         await it.CommitAsync(await StageAsync(kinds));
                         Take(kinds, by);
+                        for (var i = 0; i < 2; i++)
+                            writtenPlainAt[i] = kinds[i] == 'p' ? by : writtenPlainAt[i];
                         break;
                     case '1' or '2':
                         var staged = step == '1' ? "cc" : "pp";
-                        open[step] = (await StageAsync(staged), () => Take(staged, by));
+                        open[step] = (await StageAsync(staged), () => Take(string.Concat(staged.Select((kind, i) => undeclared && kind == 'c' && writtenPlainAt[i] > by ? '-' : kind)), by));
                         break;
                     case '(' or ')':
                         if (!open.Remove(step == '(' ? '1' : '2', out var ended))
@@ -240,11 +244,11 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>
     /// One batch changes the key and another writes it plain, and the change was prepared first (issue #7175). The plain value
-    /// replaces what has ended before it. A change that is made after its prepare is added to it (issue #7182), but where the tree declares
-    /// its kind the row stays as it is.
+    /// replaces it, whichever ends first (issue #7131). A change that is made after its prepare is added to it (issue #7182). Where the tree declares
+    /// its kind, the ends decide, and the row of a later change stays as it is.
     /// </summary>
     [Test]
-    public async Task Two_batches_on_a_counter_count_in_the_order_of_their_ends(
+    public async Task Two_batches_on_a_counter_count_in_the_order_of_their_prepares(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool undeclared,
         [Values("change first", "value first", "changed in between")] string order, [ValueSource(nameof(WaysToReadTheLog))] string how)
     {
@@ -255,9 +259,9 @@ public partial class BPlusLeafGrainTests
         await it.CommitAsync(order == "value first" ? change : value);
         await it.PadAsync();
 
-        var want = order switch { "change first" => 4, "value first" => 5, _ => undeclared ? 12 : 9 };
+        var want = order switch { "change first" => 4, "value first" => undeclared ? 4 : 5, _ => undeclared ? 12 : 9 };
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(want));
-        Assert.That(it.Leaf.Writer!.Appended.Count(static record => record.IsRowLeftByCommit && record.JoinedAs is null), Is.EqualTo(undeclared && order != "value first" ? 1 : 0),
+        Assert.That(it.Leaf.Writer!.Appended.Count(static record => record.IsRowLeftByCommit && record.JoinedAs is null), Is.EqualTo(undeclared && order == "changed in between" ? 1 : 0),
             "for this cluster's leaves only: the feed has the value from the prepare");
         Assert.That(await FoldFromStartAsync(it), Is.EqualTo(want), "folded from the start");
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(want));
@@ -292,9 +296,9 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
-    /// The two batches of <see cref="Two_batches_on_a_counter_count_in_the_order_of_their_ends"/> in a cluster that replicates, and as the
-    /// other cluster gets them (1 the change is prepared, 2 the value, ( the change ends, ) the value ends). The change ends with a stamp just above
-    /// its prepare in both, so the value replaces it. With the time of the end, as before issue #7131, the value stayed below it and was lost.
+    /// The two batches of <see cref="Two_batches_on_a_counter_count_in_the_order_of_their_prepares"/> in a cluster that replicates, and as the
+    /// other cluster gets them (1 the change is prepared, 2 the value, ( the change ends, ) the value ends). The tree declares plain values, so the value
+    /// replaces the change in both, whichever ends first. With the time of the end, as before issue #7131, the value stayed below the change and was lost.
     /// </summary>
     [Test]
     public async Task A_batchs_value_replaces_an_older_change_where_clusters_replicate(
@@ -315,8 +319,7 @@ public partial class BPlusLeafGrainTests
         await PlayAsync(own, there == "12)(" ? there : "12()", isTheirs: false);
         await PlayAsync(other, there, isTheirs: true);
 
-        var want = there == "12)(" ? 5 : 4;
-        Assert.That((await own.ReadAsync(own.Key), await other.ReadAsync(other.Key)), Is.EqualTo(((int?)want, (int?)want)));
+        Assert.That((await own.ReadAsync(own.Key), await other.ReadAsync(other.Key)), Is.EqualTo(((int?)4, (int?)4)));
 
         DeletedBatchLeaf New(string cluster) => new(mode, false, 1, 0) { ReplicatedIn = cluster };
 
@@ -349,7 +352,7 @@ public partial class BPlusLeafGrainTests
         }
     }
 
-    /// <summary>The leaf stops before the row it left is in the log.</summary>
+    /// <summary>The value has its place by its prepare, so its end logs no row, and a log that does not answer keeps it from nothing.</summary>
     [Test]
     public async Task A_batchs_value_above_an_older_change_is_there_without_the_row_in_the_log()
     {
@@ -357,7 +360,7 @@ public partial class BPlusLeafGrainTests
         await it.CommitAsync(change);
         var refused = it.Leaf.Writer!.HoldAppends = new();
         refused.SetException(new TimeoutException("no answer from the log"));
-        Assert.That(async () => await it.CommitAsync(value), Throws.InstanceOf<TimeoutException>());
+        await it.CommitAsync(value);
         it.Leaf.Writer.HoldAppends = null;
 
         it.Leaf.Crash();
@@ -519,7 +522,8 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>
     /// A point-in-time snapshot reads the ends of the batches in any order. A value that a delete had removed (a plain one, or a
-    /// change's staged bytes) does not go above the row because a change that counts after the delete has ended first.
+    /// change's staged bytes) does not go above the row because a change that counts after the delete has ended first. The older change
+    /// goes with such a value, though: it was prepared before that.
     /// </summary>
     [Test]
     public void A_folded_log_does_not_bring_back_a_batchs_value_that_a_delete_removed(
@@ -542,7 +546,7 @@ public partial class BPlusLeafGrainTests
         foreach (var end in removedEndsFirst ? new[] { gone, counts } : [counts, gone])
             folder.Apply(BuildTerminal(end, committed: true));
 
-        Assert.That(it.Decode(folder.Entries[it.Key].Value!), Is.EqualTo(1));
+        Assert.That(folder.Entries[it.Key] is { IsTombstone: false, Value: { } left } ? it.Decode(left) : (int?)null, Is.EqualTo(removed == "a change" ? 1 : null));
         if (!beforeADelete)
             return;
         folder.Apply(BuildTerminal(deletes, committed: true));

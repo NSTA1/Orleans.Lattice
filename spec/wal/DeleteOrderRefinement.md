@@ -280,7 +280,7 @@ it to that value. It cannot tell then whether the end is gone from the log or no
   `BPlusLeafGrainTests.A_plain_value_replaces_what_came_before_it_and_keeps_what_came_after`,
   `BPlusLeafGrainTests.A_batchs_change_that_is_being_logged_at_a_plain_write_counts`,
   `BPlusLeafGrainTests.An_increase_that_a_plain_write_overtakes_came_before_it`,
-  `BPlusLeafGrainTests.Two_batches_on_a_counter_count_in_the_order_of_their_ends` and
+  `BPlusLeafGrainTests.Two_batches_on_a_counter_count_in_the_order_of_their_prepares` and
   `BPlusLeafGrainTests.A_change_after_a_confirmed_plain_value_is_added_to_it_although_the_batchs_end_comes_later`.
   Production symbols: `BPlusLeafGrain.HasReplacedWhatIsOlder`, `BPlusLeafGrain.NotePlainValueUnder`,
   `BPlusLeafGrain.TakeBatchValueItWasMadeOn`, `BPlusLeafGrain.ScopeOfPlainWrite`, `BPlusLeafGrain.ScopeOfPlainRow`,

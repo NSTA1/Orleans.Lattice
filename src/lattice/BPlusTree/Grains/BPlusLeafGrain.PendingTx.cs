@@ -692,6 +692,7 @@ internal sealed partial class BPlusLeafGrain
         CancelChangesBelowLandedDeletes(transactionId);
         CancelChangesBelowLandedValues(transactionId);
         DropSettledChangesReplacedSince(transactionId);
+        var withoutOlderChanges = KeysWithoutOlderChangesAfter(transactionId);
 
         // Fast-path: leaf never saw a prepared mutation. Record the
         // terminal so a late-arriving prepared mutation under the same
@@ -824,6 +825,8 @@ internal sealed partial class BPlusLeafGrain
                     NotePassedOnPlainValue(kvp.Key, toStore);
                 if (kvp.Value.IsTombstone)
                     DeleteWhatCameBefore(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true);
+                else if (withoutOlderChanges?.Contains(kvp.Key) == true)
+                    CancelOlderChanges(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true);
                 if (deltaBucket is not null && deltaBucket.TryGetValue(kvp.Key, out var dmMode))
                 {
                     NoteRowBelowOpenDelete(kvp.Key, above);
@@ -1016,14 +1019,13 @@ internal sealed partial class BPlusLeafGrain
                     {
                         StoreAtOriginalStamp(kvp.Key, kvp.Value);
                         NotePassedOnPlainValue(kvp.Key, kvp.Value);
-                        // The log need not have the end of the change that is replaced now. An opening would add it on top then.
-                        if (beside is { HoldsOlder: true } && !kvp.Value.IsTombstone && _replayBarrierSatisfied)
-                            TellValue(transactionId, kvp.Key, kvp.Value);
                     }
                     else if (!kvp.Value.IsTombstone)
                         StoreAboveWhatCameBefore(transactionId, kvp.Key, kvp.Value, beside);
                     if (kvp.Value.IsTombstone)
                         DeleteWhatCameBefore(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true, beside, transactionId);
+                    else if (withoutOlderChanges?.Contains(kvp.Key) == true)
+                        CancelOlderChanges(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true);
                     RecordUnmarkedPreparesSupersededBy(transactionId, kvp.Key, kvp.Value.Timestamp);
                     continue;
                 }
@@ -3191,6 +3193,8 @@ internal sealed partial class BPlusLeafGrain
 
                     if (isDelete)
                         DeleteWhatCameBefore(kvp.Key, LwwValue<byte[]>.Tombstone(originalStamp) with { OriginClusterId = origin }, isOtherShards: false, beside, transactionId);
+                    else if (OrderOfDeliveredValue(transactionId, kvp.Key) == BatchValueOrder.ByPrepares)
+                        CancelOlderChanges(kvp.Key, new() { Value = installed, Timestamp = originalStamp, OriginClusterId = origin }, isOtherShards: false);
                     // A live row AT the stamp of a delete is the placeholder that an older build
                     // stored, and the tombstone wins the tie.
                     if (IsRowAtOrAboveOriginalStamp(kvp.Key, originalStamp)

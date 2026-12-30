@@ -34,7 +34,7 @@ public partial class BPlusLeafGrainTests
             "bvBV", "!bvDBV", "!bvBDV", "bvBoV", "bvDBoV", "abvBV", "bfvBFV", "bfvFBV", "bfxBFX", "!bfvBFDV", "!bfvDBFV", "bfxDBFX", "bfxDBFXo", "bfgvBFGV", "bfgxBFGX", "!bfgvDBFGV", "bfgxDBFGXo", "bfgxBFGDX", "bfgvBFGoV", "bfgxDBFGEXo", "bfwvBFWV", "bfxvBFXV", "bfxvDBFXVo", "bfgxvBFGXV", "bfgxvDBFGXVo", "bafvBFV", "bavBV", "baxBX", "baxDBX", "bfavBFV", "=bfxDBFX", "=bfgxDBFGXo", "=bfxvDBFXVo", "=baxDBX",
             "bwvWBV", "bwvWBoV", "bwvDWBV", "bwvWDBVo", "bvwDWoB", "bxvXBV", "bxvDXBoV", "!vDaV", "!vDaVo", "!avDaV", "!avDaVo", "!vDaoV", "xDaX", "axDaX", "axDaXo", "abxDBaX", "abvxdBVX", "abvxdBVSoX", "abvxdBSoV", "abvxdBSoVX", "abvxdBSoXV", "bvwWBV", "bvwWBVo", "bvwWBoV", "bvwWoBV", "bvwDWBV", "bvwDWBVo", "bvwWDBV", "bvwDWoBV", "!vwDbBVW", "!vwDbBVWo", "!vwDbBoVoWo", "!vwbDBVW", "!vwDbBWV", "vxDbBVX", "vxDbBVXo", "vxbDBVX", "vxDbBXV", "xwDbBXW", "xwDbBXWo", "xyDbBXY", "!vwDaVW", "!vwDaVWo", "vxDaVXo", "xwDaXWo", "!vwaDVWo", "vxaDVXo", "xwaDXWo", "vDxbBVX", "xDvbBXVo", "bvDxXVB", "bvDwWBVo", "bvDwWVBo", "bvDxBVX", "bxDwWBX",  "bvwWBDVo", "bvwWBDoV", "bvwWBDoVo", "bvwWBDEV", "bvwWBDoEoVo", "bvwWBDaV", "bvwWBDaVo", "bvwWBaDV", "bvwWBaDoVo", "bvwWBoDoV", "bvwWBDSoV", "bxwWBDX", "bxwWBDoXo", "abvxdBDV", "abvxdBDoVo", "axbDBX", "abxdBDX", "abxdBDoXo", "abxdBoDX", "abxdBDSoX", "abxdBDEXo", "abxdBDaX", "abxdBDaXo", "abrxBDX", "abxrBDXo", "xbDBXo", "vbxVBDX", "vxbVBDX", "vxbVBDoXo", "vbwVBDW", "vxfbVBFDX", "vxbBVDX", "vxbBVDoXo", "vxbVoBDX", "!vaDV", "!vaDVo", "!vaDoV", "!vaDoVo", "!avaDEVo", "!vaDaV", "!vaDaVo", "xaDX", "xaDoXo", "axaDEX", "xaDaXo", "bfvwWBFDoV", "bvwuWBDVU", "bvwuWBDUoV", "bvuwWBDUV", "bvuwWBDoVU", "bvwWBSoV", "bvwWBaV", "bvwWBaVo", "bvwWaBV", "bvwWaBoVo", "bvwWBVD", "bvyYBV", "bvyDYBV", "bxwWBX", "bxwWBXo", "bxwDWBXo", "bxwWBoX", "bxyYBX", "bxfBFX", "bxfBDFX", "bxfDBFX", "bxfDFBX", "vxbVBX", "vxbVDBX", "vxbDVBX", "!vbxDVBX", "vbxVBX", "vbxVXB", "bvwuWBVU", "bvwuWBUV", "bvuwWBVU", "bvuwWBUV", "bvuwWBUoV", "bvfwWBFV", "bvfwWFBV", "bvfwWBFVo",
             "abkB", "abkBQo", "abkBaQo", "abkcBQo", "abkBdo", "bDiaI", "bDiaIo", "!bvDiaIV", "!bvDiaIVo", "bvJV", "!bvJVo", "!bvJVoo", "!bvJVojo", "!bvJVjo", "!abvJVo", "bxJXo", "bxJXojo", "xyaXoY", "xyaXoYo", "xyaXDoYo", "!vbBVoDE", "!vbBVoDEo", "!DbhvVBHo", "!bhDvVBHo", "!bhvVBHoD", "!vhbDVoBH", "!vhbVDBoH", "!DvhbVoBH", "!vDhbVBoH", "brB", "brBo", "brDB", "brDBo", "bDrB", "brBSo", "brBDo", "brBTo", "brvBV", "!brvDBVo", "bfrBFo", "abrB", "abrBo", "abrDB", "abrBDo", "abrBSo", "abrvBVo", "=abdcB", "=abdcBo", "=abdcDB", "=abdcDBo", "=abdcBDo", "=abdcBSo", "=abdcBTo", "abdcvBV", "abdcvDBVo", "=abrcB", "=abrcBo", "=abrcDBo", "=abrcBDo", "=abrcBSo",
-            "!bDvBVwWa", "!bDxBXwWa",
+            "!bDvBVwWa", "!bDxBXwWa", "!AQODbfEBoaF", "!AQODfEobBFa", "!AQODbEfFoB",
             "baB", "baBo", "baDB", "baDBo", "baBDo", "abaBo", "=badB", "=badBo", "=badaBo", "=badDBo", "bavBVo" })
         {
             // Where a tree declares its kind, the open leaf adds a change whose end only the other shard has logged on top until it opens again.
@@ -205,7 +205,7 @@ public partial class BPlusLeafGrainTests
         var (x, y) = (KeyIn('q', partition), KeyIn('m', openIn));
         var (amount, filler) = (1, 0);
         int? want = null;
-        var (order, replacedAt, deletedAt, changes) = (0, 0, 0, new List<(int Order, int Amount)>());
+        var (order, replacedAt, removedUpTo, changes) = (0, 0, 0, new List<(int Order, int Amount)>());
         Dictionary<char, int> prepared = [];
         int? under = null;
         Dictionary<char, StoryBatch> open = [];
@@ -388,10 +388,11 @@ public partial class BPlusLeafGrainTests
             return $"{story}: expected {want}, was {old} in a backup, of a log as v10.6.0 writes it";
         return null;
 
-        // A change counts on top of whatever has ended before it, unless that is a batch's delete that was prepared after it. What was prepared after it and ends later replaces it.
+        // A change counts on top of whatever has ended before it, unless a batch had prepared that after it: a delete, or also a value if the tree declares no kind.
+        // What was prepared after it and ends later replaces it.
         void Add(int at, int by)
         {
-            if (at < deletedAt)
+            if (at < removedUpTo)
                 return;
             changes.Add((at, by));
             want = (under ?? 0) + changes.Sum(static change => change.Amount);
@@ -399,7 +400,7 @@ public partial class BPlusLeafGrainTests
 
         void Replace(int at, int? value, bool isBatch = true)
         {
-            deletedAt = value is null && isBatch ? Math.Max(at, deletedAt) : deletedAt;
+            removedUpTo = isBatch && (value is null || !isDeclared) ? Math.Max(at, removedUpTo) : removedUpTo;
             changes.RemoveAll(change => change.Order < at && isBatch);
             if (at < replacedAt)
             {
