@@ -207,6 +207,21 @@ public class CausalApplyBufferTests
         Assert.That(CausalApplyBuffer.RequiredDependencies(entry), Is.Null);
     }
 
+    /// <summary>
+    /// A silo of v10.6.0 logged a row that was copied to it, with what a leaf of this build had said in its clock, and the tree was replicated later (issue #7131).
+    /// No cluster has these names, so the record would wait for ever.
+    /// </summary>
+    [Test]
+    public void RequiredDependencies_skips_what_a_leaf_said_of_its_row([Values] bool dependsOnAWrite)
+    {
+        var row = new LwwValue<byte[]> { Value = [1], Timestamp = Hlc(9), VectorClock = dependsOnAWrite ? Vc((OriginC, Hlc(5))) : null };
+        var said = RowNotes.With(row, new([Guid.NewGuid()], Hlc(3), LatticeMergeMode.GCounter), static _ => Hlc(4)).VectorClock;
+
+        var required = CausalApplyBuffer.RequiredDependencies(Entry("k", Hlc(9), vc: said));
+
+        Assert.That(required?.Entries, dependsOnAWrite ? Is.EqualTo(new Dictionary<string, HybridLogicalClock> { [OriginC] = Hlc(5) }) : Is.Null);
+    }
+
     [Test]
     public void RequiredDependencies_names_each_foreign_write_exactly()
     {

@@ -156,6 +156,14 @@ public partial class BPlusLeafGrainTests
         await StaysAsync(from, to, "m11k", expected, opens: true);
     });
 
+    /// <summary>Nine batches are open (N), more than a row names. It says then that it does not know which, and none of them is lost, whoever sends the row.</summary>
+    [Test]
+    public Task More_open_changes_than_a_row_can_name_are_all_in_the_copy([Values("Ncw|gMO>", "Ncw|gM>O", "NcwM|gO>", "Nwc|g>MO", "cNw|gMO>")] string order, [Values] bool isMiddleOld) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, leftOut: isMiddleOld ? NotesOfACopy : null);
+        await StaysAsync(from, to, "m11k", 25, opens: true);
+    });
+
     private static async Task EachWayAsync(Func<bool, Task> story)
     {
         foreach (var isResize in new[] { true, false })
@@ -278,6 +286,14 @@ public partial class BPlusLeafGrainTests
                 case 'r':
                     await PrepareAsync("uf", 4, isChange: false, isDelete: true);
                     break;
+                case 'N':
+                    for (var i = 0; i <= RowNotes.MaxNamed; i++)
+                        await PrepareAsync($"{i}", 1, isChange: true, replica: $"n{i}");
+                    break;
+                case 'M' or 'O':
+                    for (var i = '0'; i <= '0' + RowNotes.MaxNamed; i++)
+                        await (step == 'M' ? from.DecideAsync(batches[i], committed: true) : EndAsync(batches[i]));
+                    break;
                 case 'V':
                     await PrepareAsync("UF", 4, isChange: false);
                     await from.DecideAsync(batches['U'], committed: true);
@@ -337,13 +353,14 @@ public partial class BPlusLeafGrainTests
 
         Task AddAsync(string replica, int amount) => from.Root.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes(replica, amount));
 
-        async Task PrepareAsync(string steps, int amount, bool isChange, bool isDelete = false)
+        async Task PrepareAsync(string steps, int amount, bool isChange, bool isDelete = false, string? replica = null)
         {
             var held = isChange && await from.Root.GetAsync(key) is { } value ? (GCounter)CrdtShape.ForGCounter().DeserializeState(value) : new GCounter();
-            held.Increment($"r{amount}", amount);
+            replica ??= $"r{amount}";
+            held.Increment(replica, amount);
             var batch = new StoryBatch(amount) { Values = { [key] = CrdtShape.ForGCounter().SerializeState(held) } };
             if (isChange)
-                batch.Changes[key] = (GCounterDeltaBytes($"r{amount}", amount), LatticeMergeMode.GCounter);
+                batch.Changes[key] = (GCounterDeltaBytes(replica, amount), LatticeMergeMode.GCounter);
             if (isDelete)
             {
                 batch.Values[key] = [];

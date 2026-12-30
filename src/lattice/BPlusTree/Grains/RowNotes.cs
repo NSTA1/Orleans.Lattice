@@ -140,5 +140,6 @@ internal static class RowNotes
         return false;
     }
 
-    private static bool IsName(string id) => id.StartsWith(Beginning, StringComparison.Ordinal);
+    /// <summary>Whether <paramref name="id"/> is one of these names and no cluster.</summary>
+    internal static bool IsName(string id) => id.StartsWith(Beginning, StringComparison.Ordinal);
 }

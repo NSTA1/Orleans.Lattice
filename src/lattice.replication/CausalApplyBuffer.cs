@@ -350,6 +350,12 @@ internal sealed class CausalApplyBuffer
         VersionVector? required = null;
         foreach (var (origin, ts) in vc.Entries)
         {
+            // A silo of v10.6.0 can have logged a copied row with them before the tree was replicated. Nobody would ever report such an origin.
+            if (RowNotes.IsName(origin))
+            {
+                continue;
+            }
+
             if (string.Equals(origin, entry.OriginClusterId, StringComparison.Ordinal))
             {
                 continue;
