@@ -155,6 +155,9 @@ public partial class BPlusLeafGrainTests
         /// <summary>What a sender of an older build does not say beside a copied row.</summary>
         internal string[] NotesLeftOut { get; init; } = [];
 
+        /// <summary>Nor does a row say anything itself, as one that comes from a leaf of v10.6.0.</summary>
+        internal bool GetsSilentRows { get; init; }
+
         /// <summary>The same for a sweep that is under way.</summary>
         internal string[] LeftOutOfSweep { get; set; } = [];
 
@@ -172,7 +175,9 @@ public partial class BPlusLeafGrainTests
             var copier = Serialization.GetRequiredService<DeepCopier>();
             foreach (var note in NotesLeftOut.Concat(LeftOutOfSweep))
                 RequestContext.Remove(note);
-            return method.Invoke(Root, BindingFlags.DoNotWrapExceptions, null, [.. args.Select(arg => arg is null or string or ValueType ? arg : copier.Copy(arg))], null);
+            return method.Invoke(Root, BindingFlags.DoNotWrapExceptions, null, [.. args.Select(arg => arg is null or string or ValueType ? arg
+                : arg is Dictionary<string, LwwValue<byte[]>> rows && GetsSilentRows ? copier.Copy(rows.ToDictionary(static row => row.Key, static row => row.Value with { VectorClock = null }))
+                : copier.Copy(arg))], null);
         });
 
         /// <summary>The tree declares a kind of value while its log is kept. The leaves hear of it when they open.</summary>

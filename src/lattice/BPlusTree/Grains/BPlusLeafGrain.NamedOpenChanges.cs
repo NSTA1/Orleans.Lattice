@@ -131,6 +131,20 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// A sweep of v10.6.0 passes a decided batch's change on as a plain value, and this leaf noted that it replaced what was older. The row that comes now names that very
+    /// batch as one with an open change. So nothing was replaced, and a change that was prepared before it still counts.
+    /// </summary>
+    private void TakeBackPlainValue(string key, in RowNotes.Said said)
+    {
+        if (NotedDeleteUnder(key) is not { } noted || said.PreparedAt?.Contains(noted) != true)
+            return;
+        if (said.DeletedUpTo is { } delete && delete != default)
+            _deletesUnderRows![key] = delete;
+        else
+            _deletesUnderRows!.Remove(key);
+    }
+
+    /// <summary>
     /// Whether a copied value stands for all that is older. One that says nothing at all is a plain value of a leaf of this build, or from a leaf of v10.6.0. There a batch's
     /// change in a tree that declares no kind is a plain value: a newer row holds it already, or replaces it on that shard too, also if the batch ends later.
     /// </summary>
@@ -144,12 +158,21 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// Whether a change prepared at <paramref name="preparedAt"/>, of which this leaf hears only now that its batch has ended, is older than the plain value in
+    /// <paramref name="row"/> that was copied here. The shard it comes from had the change first: it is in the value, or was replaced by it. A counter's own row comes with its kind. If such a value has been joined with one here, the leaf has its stamp.
+    /// </summary>
+    private bool IsOlderThanCopiedValue(string key, HybridLogicalClock preparedAt, in LwwValue<byte[]> row) =>
+        row is { IsTombstone: false, IsMigrated: true } && !IsCrdtTree
+        && preparedAt < (IsCrdtRow(key) ? _copiesUnderRows?.GetValueOrDefault(key) ?? default : row.Timestamp);
+
+    /// <summary>
     /// The batches this leaf has open on <paramref name="key"/> that were settled where <paramref name="copy"/> comes from: another shard passed their
     /// prepares on, they are older than what the copy says was deleted or written, and the copy does not name them.
     /// </summary>
     private List<Guid>? SettledWhereItComesFrom(string key, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes)
     {
-        var isWhole = IsWhole(key, copy, notes);
+        // A silent delete as well: one of this build that finds a change open names it.
+        var isWhole = IsWhole(key, copy with { IsTombstone = false }, notes);
         if ((isWhole ? NoOpenChanges : NamedOpen(key, notes)) is not { } named || _batchesByKey.Of(key) is not { } batches
             || (isWhole ? copy.Timestamp : RemovedUpTo(key, copy, notes)) is not { } removed)
             return null;

@@ -16,7 +16,7 @@ public partial class BPlusLeafGrainTests
     /// and ends here. x is a change made on this leaf, which has the key by then: it stays whatever copy still comes.
     /// Of two more nothing can be said by the copy, so the change counts: n is prepared on this leaf itself, and the copy is from a clock ahead; l was prepared
     /// on the old shard after the copy was read, and has overtaken it.
-    /// v is a plain value that is written here, V one that a batch writes here: both are newer than every copy. A change that ends after them counts on top, unless it was over before the copy was read.
+    /// v is a plain value that is written here, V one that a batch writes here: both are newer than every copy. A change that ends after v counts on top, unless it was over before the copy was read. V removes it, whenever it ends.
     /// o can also come last: what the write or delete has replaced does not come back with it.
     /// k is another such one, which ends here too. K is the same, but its end brings the value, so that the log has the row with both. R opens the leaf again from a snapshot: what it knew of its rows is gone.
     /// </summary>
@@ -123,13 +123,13 @@ public partial class BPlusLeafGrainTests
 
         // Such a row holds the old amount and the change made here in one, and nothing takes them apart. What is old in it stays. So it is with
         // the old amount and a change after an opening, and with a change that has ended on a plain value written here.
-        var isUnderAChangeMadeHere = order.StartsWith("opxoE", StringComparison.Ordinal) || order is "pvEC" or "pVEC";
+        var isUnderAChangeMadeHere = order.StartsWith("opxoE", StringComparison.Ordinal) || order is "pvEC";
         // What is not said is taken for open: an old amount too many, not a confirmed one lost. But a delete or value that is newer has replaced the change then.
         // And a delete or a plain value that names nothing removes every older change that has ended here. It comes from a silo of v10.6.0. The row it deleted or replaced there held the
         // change already, or had replaced it. If the change were kept, as for one that names the batch, the deleted key would come back in the copy for good, or the old amount be added to the
         // new value (issue #7131).
         var isPlainHere = order.Contains('v') || order.Contains('V');
-        var sum = (isPlainHere ? 128 : isWrittenAgain ? 16 : isDelete ? 0 : 8) + ((wasThen == "decided" && !isUnderAChangeMadeHere && !order.Contains('n') && (!order.Contains('l') || isWrittenAgain)) || IsRemoved('E', order.Contains('l') ? 4 : 1) ? 0 : 2) + ((order.Contains('b') && !IsRemoved('b', 2)) || order.Contains('k') || order.Contains('K') ? 32 : 0) + (order.Contains('x') ? 64 : 0)
+        var sum = (isPlainHere ? 128 : isWrittenAgain ? 16 : isDelete ? 0 : 8) + ((wasThen == "decided" && !isUnderAChangeMadeHere && !order.Contains('n') && (!order.Contains('l') || isWrittenAgain)) || order.Contains('V') || IsRemoved('E', order.Contains('l') ? 4 : 1) ? 0 : 2) + ((order.Contains('b') && !IsRemoved('b', 2)) || order.Contains('k') || order.Contains('K') ? 32 : 0) + (order.Contains('x') ? 64 : 0)
             + (order.StartsWith("opxo", StringComparison.Ordinal) || (order == "oERC" && wasThen != "decided" && !IsRemoved('E', 1)) ? 1 : 0);
         int? expected = sum == 0 ? null : sum;
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");

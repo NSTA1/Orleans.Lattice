@@ -3171,7 +3171,8 @@ internal sealed partial class BPlusLeafGrain
                     // The change is added to a plain value that a later batch wrote, and its record names the value as any other change does.
                     NotePlainValueUnder(kvp.Key, joinedWith);
                     buildsOnDelete = DeleteUnder(kvp.Key, joinedWith, keyStamp);
-                    if (preparedAt is { } staged && staged < buildsOnDelete && string.IsNullOrEmpty(origin) && !IsToldOpen(transactionId, kvp.Key))
+                    if (preparedAt is { } staged && (staged < buildsOnDelete || IsOlderThanCopiedValue(kvp.Key, staged, joinedWith))
+                        && string.IsNullOrEmpty(origin) && !IsToldOpen(transactionId, kvp.Key))
                         continue;
                     if (preparedAt is { } changed)
                         keyStamp = StampOfChange(kvp.Key, changed, keyStamp);

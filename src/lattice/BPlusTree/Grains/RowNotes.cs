@@ -14,6 +14,10 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <remarks>
 /// Only such a tree gets them, and not a plain value or a delete without an open change: that has nothing to say. This build takes them out wherever a row comes in or is read back, so it never
 /// stores one. A copy on v10.6.0 stores them with its row, and passes them over: they decide nothing there. Once it has changed the row, they no longer count, as they name its stamp.
+/// <para>
+/// The log of such a silo keeps them. A record is trimmed once its clock is within the vector frontier that the readers of the log have reported (<see cref="WalGcTrimCore"/>). No reader reports
+/// one today, only a stamp. One that did so for a tree without a declared kind would never pass such a record there, and that silo would keep its log.
+/// </para>
 /// </remarks>
 internal static class RowNotes
 {
@@ -30,8 +34,11 @@ internal static class RowNotes
 
     private const string DeleteName = Beginning + "stands-on";
 
-    /// <summary>What a row says of itself: <see cref="LwwEntry.OpenChanges"/>, <see cref="LwwEntry.DeletedUpTo"/> and <see cref="LwwEntry.MergeMode"/>.</summary>
-    internal readonly record struct Said(Guid[]? OpenChanges, HybridLogicalClock? DeletedUpTo, LatticeMergeMode? Kind)
+    /// <summary>
+    /// What a row says of itself: <see cref="LwwEntry.OpenChanges"/>, <see cref="LwwEntry.DeletedUpTo"/> and <see cref="LwwEntry.MergeMode"/>. One that has been read says also
+    /// when the changes were prepared.
+    /// </summary>
+    internal readonly record struct Said(Guid[]? OpenChanges, HybridLogicalClock? DeletedUpTo, LatticeMergeMode? Kind, HybridLogicalClock[]? PreparedAt = null)
     {
         /// <summary>Whether it is no more than what is taken of a row that says nothing.</summary>
         internal bool IsNothing(bool isTombstone) =>
@@ -69,7 +76,8 @@ internal static class RowNotes
         said = new(
             entries.ContainsKey(NotSaid) ? null : [.. entries.Keys.Where(static name => name.StartsWith(Prefix, StringComparison.Ordinal)).Select(static name => Guid.TryParseExact(name.AsSpan(Prefix.Length), "N", out var batch) ? batch : default)],
             entries.TryGetValue(DeleteName, out var delete) ? delete : null,
-            KindIn(row.VectorClock));
+            KindIn(row.VectorClock),
+            [.. entries.Where(static name => name.Key.StartsWith(Prefix, StringComparison.Ordinal) && name.Key != NotSaid).Select(static name => name.Value)]);
         return true;
     }
 

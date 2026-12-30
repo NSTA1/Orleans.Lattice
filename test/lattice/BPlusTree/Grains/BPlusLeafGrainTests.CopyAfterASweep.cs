@@ -26,7 +26,7 @@ public partial class BPlusLeafGrainTests
 
         long? expected = order switch
         {
-            "pdaq|>e" => 3, "pdq|>e" or "pdq|e>" or "pd|>qe" => 2, "pwq|>e" => 18, "pwaq|>e" => 19, "paq|>e" => 11, "pq|>e" => 10, "pvu|>fqe" => 6, _ => 4,
+            "pdaq|>e" => 3, "pdq|>e" or "pdq|e>" or "pd|>qe" => 2, "pwq|>e" => 18, "pwaq|>e" => 19, "paq|>e" => 11, "pq|>e" => 10, _ => 4,
         };
         Assert.That((await AmountAsync(from, "m11k"), await AmountAsync(to, "m11k")), Is.EqualTo((expected, expected)), "the source and the copy");
     });
@@ -103,7 +103,7 @@ public partial class BPlusLeafGrainTests
         [Values("cp|gqe>d", "cp|gqed>", "pc|gqe>d", "cp|qeg>d", "cpqe|dg>", "c|gpqed>", "pcqed|g>", "c|g>pqed", "cp|gqeD>")] string order,
         [Values] bool isResize, [Values] bool saysNothing, [Values(null, LatticeMergeMode.GCounter)] LatticeMergeMode? declared) => OneTurnAtATimeAsync(async () =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, declared, leftOut: saysNothing ? NotesOfACopy : [LatticeEventConstants.CopyOpenChangesRequestContextKey]);
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, declared, leftOut: [LatticeEventConstants.CopyOpenChangesRequestContextKey], isSourceOld: saysNothing);
         await StaysAsync(from, to, "m11k", null, opens: true);
     });
 
@@ -115,7 +115,7 @@ public partial class BPlusLeafGrainTests
         [Values("cp|gqe>w", "pc|gqew>", "cpqe|wg>", "c|rpqeugfw>", "c|vpqegufw>", "cp|gqe>!w", "cp|qe!gw>", "cp|gqe>w!")] string order,
         [Values] bool isResize, [Values] bool saysNothing) => OneTurnAtATimeAsync(async () =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, leftOut: saysNothing ? NotesOfACopy : [LatticeEventConstants.CopyOpenChangesRequestContextKey]);
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, leftOut: [LatticeEventConstants.CopyOpenChangesRequestContextKey], isSourceOld: saysNothing);
         await StaysAsync(from, to, "m11k", 16, opens: true);
     });
 
@@ -123,8 +123,39 @@ public partial class BPlusLeafGrainTests
     [Test]
     public Task A_plain_value_from_an_older_build_replaces_a_change_that_ends_after_it([Values("cp|qwge>", "cp|qwg>e", "pc|qgw>e")] string order, [Values] bool isResize) => OneTurnAtATimeAsync(async () =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, leftOut: NotesOfACopy);
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, isSourceOld: true);
         await StaysAsync(from, to, "m11k", 16, opens: true);
+    });
+
+    /// <summary>
+    /// The source is a leaf of v10.6.0, and the coordinator of the batches is of this build, so the copy knows the changes. A batch's value of 4 is prepared after a change has
+    /// ended. The copy has that change in its row already, and the row that comes adds nothing, so it stays older than the value.
+    /// </summary>
+    [Test]
+    public Task A_value_prepared_after_a_change_has_ended_replaces_it_although_the_row_of_an_older_build_comes_between(
+        [Values("cpqev|g>uf", "cpqe|gv>uf", "pqcev|g>uf", "cpq|gev>uf")] string order, [Values] bool isResize) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, isSourceOld: true);
+        await StaysAsync(from, to, "m11k", 4, opens: true);
+    });
+
+    /// <summary>
+    /// The same source, and the coordinator stops once that has heard of an end. It tells the new shard only after the key was written (16) or deleted there. The change is older
+    /// than that, so it does not count any more, whether the new shard has its prepare (v after c) or hears of it for the first time.
+    /// </summary>
+    [TestCase("cv|guf>d", null)]
+    [TestCase("cv|gu>fd", null)]
+    [TestCase("vcuf|gw>", 16)]
+    [TestCase("vcuf|gd>", null)]
+    public Task A_change_told_at_last_is_not_added_to_what_an_older_build_wrote_or_deleted_after_it(string order, int? expected) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize: false, valueIsAChange: true, stops: true, isSourceOld: true);
+        Assert.That(await AmountAsync(to, "m11k"), Is.EqualTo((long?)expected));
+        for (var i = 0; i < 2; i++)
+        {
+            Crash(to);
+            Assert.That(await AmountAsync(to, "m11k"), Is.EqualTo((long?)expected), $"opening {i + 1}");
+        }
     });
 
     /// <summary>
@@ -150,6 +181,7 @@ public partial class BPlusLeafGrainTests
     [TestCase("vcdu|gfpqe>", 6)]
     [TestCase("vcdu|>gfpqe>", 6)]
     [TestCase("rcu|gp>qef>", 2)]
+    [TestCase("vpcq|ugafe>", 15)]
     public Task A_batch_that_an_older_sweep_has_told_of_wrongly_is_put_right_by_the_copied_row(string order, int expected) => EachWayAsync(async isResize =>
     {
         var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, valueIsAChange: true, leftOut: NotesOfACopy, isSweepOld: true);
@@ -243,11 +275,11 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>Two shard roots. What happens on the source once it passes on is passed on by the real code, and so are the sweep and the page of rows.</summary>
     private static async Task<(StoryShard From, StoryShard To)> CopyBesideBatchesAsync(
-        string order, string key, bool isResize, LatticeMergeMode? declared = null, bool valueIsAChange = false, bool opensBeforeDelete = false, bool stops = false, string[]? leftOut = null, bool tellsAll = true, bool isSweepOld = false)
+        string order, string key, bool isResize, LatticeMergeMode? declared = null, bool valueIsAChange = false, bool opensBeforeDelete = false, bool stops = false, string[]? leftOut = null, bool tellsAll = true, bool isSweepOld = false, bool isSourceOld = false)
     {
         const int slotCount = 64;
         int[] slots = [.. Enumerable.Range(0, slotCount)];
-        var (from, to) = (new StoryShard(maxLeafKeys: 64, declared), new StoryShard(maxLeafKeys: 64, declared) { NotesLeftOut = leftOut ?? [] });
+        var (from, to) = (new StoryShard(maxLeafKeys: 64, declared), new StoryShard(maxLeafKeys: 64, declared) { NotesLeftOut = isSourceOld ? NotesOfACopy : leftOut ?? [], GetsSilentRows = isSourceOld });
         from.CopiesTo(to);
         await to.OpenRootAsync();
         await from.OpenRootAsync();

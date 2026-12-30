@@ -5757,6 +5757,8 @@ internal sealed partial class BPlusLeafGrain(
             var told = isTold ? notes.KindOf(key) : null;
             if (joinedAs is not null && !isTold && IsOlderThanCopyUnder(key, incoming.Timestamp))
                 continue;
+            if (saidInRows.TryGetValue(key, out var said))
+                TakeBackPlainValue(key, said);
             var ownDelete = NotedDeleteUnder(key);
             var buildsOnDelete = joinedAs is null || (under.IsTombstone && incoming.Timestamp < under.Timestamp)
                 ? null
@@ -5817,7 +5819,7 @@ internal sealed partial class BPlusLeafGrain(
             else if (joinCrdt
                 && !isOutdated
                 && Cache.TryGetRow(key, out var existing)
-                && TryJoinMigratedCrdtRow(key, existing, incoming, told, isTold, out var joined, out var joinedMode))
+                && TryJoinMigratedCrdtRow(key, existing, incoming, told, isTold || notes.IsSilent(key), out var joined, out var joinedMode))
             {
                 // Issue #4613: a CRDT key whose copy here took its own
                 // contribution (the saga terminal's fold, a backstop, a direct
@@ -6011,7 +6013,7 @@ internal sealed partial class BPlusLeafGrain(
                         && (isTold ? StandsOn(value.Timestamp, named, known) && StandsOn(row.Timestamp, known, named) : !IsBelowDeleteUnder(key, value.Timestamp))
                         && DeleteBeingLoggedOver(key) is null
                         && Cache.TryGetRow(key, out row)
-                        && TryJoinMigratedCrdtRow(key, row, value, isTold ? notes.KindOf(key) : null, isTold, out var again, out var againAs))
+                        && TryJoinMigratedCrdtRow(key, row, value, isTold ? notes.KindOf(key) : null, isTold || notes.IsSilent(key), out var again, out var againAs))
                     {
                         value = again;
                         (joinedModes ??= new(StringComparer.Ordinal))[key] = againAs;
