@@ -174,8 +174,8 @@ found by a stress run of the whole cluster, since the first version of the modul
   `BPlusLeafGrainTests.An_opening_that_ends_between_its_passes_forgets_no_end`.
   Production symbols: `BPlusLeafGrain.ReplayWalSinceCheckpointCoreAsync`, `BPlusLeafGrain.SelfTerminaliseResolvedPreparesAsync`.
 - **An end that is still being logged when the leaf opens.** The log of the model has no open append. In the code the leaf reads what stands
-  above one, and the late end after that, so its place in the log no longer tells the order (#7199). The leaf puts the change on top of a
-  value that may have replaced it, notes the batch and stores no snapshot. When it reads that end, it closes, and the next opening finds
+  above one, and the late end after that, so its place in the log no longer tells the order (#7199). That matters only in a tree that declares a CRDT kind; elsewhere
+  the prepares tell it, and none of the following happens. There the leaf puts the change on top of a value that may have replaced it, notes the batch and stores no snapshot. When it reads that end, it closes, and the next opening finds
   both ends in the log, in their order. If the append is given up, the change was the last and stays.
   The late end can be the value's own, with the change decided and not told: the registry then settles both, the value last, and the next
   opening finds the change's end or settles it last. Until then the leaf logs no row of such a key.
@@ -183,7 +183,8 @@ found by a stress run of the whole cluster, since the first version of the modul
   changes are noted, not a value that the registry settles beside the open append, so the order of the two is lost. To note the value as well
   repairs those stories and loses a confirmed value in others, since a row in doubt is not logged and a later change names its stamp.
   Pinned by `BPlusLeafGrainTests.An_end_that_lands_after_the_opening_gets_its_place_in_every_order_of_three_batches`,
-  `BPlusLeafGrainTests.A_change_that_was_decided_before_the_leaf_opened_beside_an_open_append_counts` and
+  `BPlusLeafGrainTests.A_leaf_opens_again_once_for_each_open_append`,
+  `BPlusLeafGrainTests.A_change_that_was_decided_before_the_leaf_opened_beside_an_open_append_stays_removed` and
   `BPlusLeafGrainTests.A_row_is_not_logged_while_a_change_in_it_may_have_no_place_there`.
   Production symbols: `BPlusLeafGrain.NoteSettledBesideGap`, `BPlusLeafGrain.NoteDoubtsBesideGap`, `BPlusLeafGrain.OpenAgainIfEndWasRead`,
   `BPlusLeafGrain.IsRowInDoubt`, `BPlusLeafGrain.NoteRowLeftByCommit`, `BPlusLeafGrain.ApplyDecidedChangesBeforeStagingAsync`,

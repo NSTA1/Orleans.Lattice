@@ -9,14 +9,14 @@ public partial class BPlusLeafGrainTests
 {
     /// <summary>
     /// The leaf has put an older batch's change on top of a newer value, because it had to take the batch from the registry, and will open again
-    /// (issue #7199). What a caller gets confirmed until then is there afterwards.
+    /// (issue #7199). What a caller gets confirmed until then is there afterwards. Where a value goes by the prepares no late append can change it, and the leaf need not open again.
     /// </summary>
     [Test]
     public async Task A_write_that_is_confirmed_before_the_leaf_opens_again_stays(
         [Values("an increment", "a plain value", "a plain value in a batch call", "a plain value on a version", "a value if absent", "a delete", "a batch's change", "a batch's value")] string write,
-        [Values("before the end has landed", "before it is read", "once it is read")] string when)
+        [Values("before the end has landed", "before it is read", "once it is read")] string when, [Values] bool goesByEnds)
     {
-        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        var it = goesByEnds ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { ClusterId = string.Empty } : new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
         await it.OpenAsync();
         await it.GoOnAsync(1);
         var log = it.Leaf.Wal[0];
@@ -31,7 +31,7 @@ public partial class BPlusLeafGrainTests
         log.GrowTo(log.NewestOffset + 1, _ => ended);
         await OpenAgainAsync();
         it.Leaf.Grain.OwedReadWait = TimeSpan.FromMilliseconds(50);
-        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(6), "precondition: the change is on top of the value");
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(goesByEnds ? 6 : 4), "precondition: the change is on top of the value if the ends count");
 
         var told = "";
         if (when == "before the end has landed")
@@ -43,7 +43,9 @@ public partial class BPlusLeafGrainTests
         if (when == "once it is read")
             told = await WriteAsync();
         await it.Leaf.Grain.ReadLogForADeleteForTestAsync();
-        Assert.That(it.Leaf.Deactivated, Is.True, "precondition: the leaf opens again");
+        Assert.That(it.Leaf.Deactivated, Is.EqualTo(goesByEnds), "the leaf opens again if the ends count");
+        if (!goesByEnds)
+            Assert.That(told, Is.EqualTo("confirmed"));
         await OpenAgainAsync();
         var after = await it.ReadAsync(it.Key);
         TestContext.Out.WriteLine($"TABLEW|{write}|{when}|{told}|{after}");
@@ -112,7 +114,7 @@ public partial class BPlusLeafGrainTests
         }
     }
 
-    /// <summary>The leaf opens again only where the order of the ends counts, and stores snapshots as soon as it has nothing left to put right.</summary>
+    /// <summary>In a tree where a value goes by the ends. The leaf opens again only where their order counts, and stores snapshots as soon as it has nothing left to put right.</summary>
     [TestCase("aAvV", "lands", true)]
     [TestCase("aAvV", "fails", false)]
     [TestCase("aAvV", "comes last", false)]
@@ -122,9 +124,17 @@ public partial class BPlusLeafGrainTests
     [TestCase("vVaA", "lands", false)]
     [TestCase("aA", "lands", false)]
     [TestCase("aAxX", "lands", false)]
-    public async Task A_leaf_beside_an_open_append_opens_again_only_if_the_order_of_the_ends_counts(string story, string end, bool opensAgain)
+    public Task A_leaf_beside_an_open_append_opens_again_only_if_the_order_of_the_ends_counts(string story, string end, bool opensAgain) =>
+        OpenBesideAnAppendAsync(new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { ClusterId = string.Empty }, story, end, opensAgain, goesByEnds: true);
+
+    /// <summary>In a tree that declares nothing a value goes by the prepares. No late end opens a leaf again there, and none holds a snapshot back.</summary>
+    [Test]
+    public Task A_leaf_beside_an_open_append_never_opens_again_where_the_prepares_count(
+        [Values("aAvV", "vVaA", "aA", "aAxX")] string story, [Values("lands", "fails", "comes last", "never settles")] string end) =>
+        OpenBesideAnAppendAsync(new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true }, story, end, opensAgain: false, goesByEnds: false);
+
+    private static async Task OpenBesideAnAppendAsync(DeletedBatchLeaf it, string story, string end, bool opensAgain, bool goesByEnds)
     {
-        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
         var clock = new ManualTimeProvider();
         it.Leaf.Clock = clock;
         await it.OpenAsync();
@@ -162,8 +172,10 @@ public partial class BPlusLeafGrainTests
         // The opening may store one before it settles the batch.
         it.Leaf.Stored = null;
         await it.Leaf.Grain.CaptureSnapshotAsync();
-        if (story == "aAvV" && end != "comes last")
+        if (story == "aAvV" && end != "comes last" && goesByEnds)
             Assert.That(it.Leaf.Stored, Is.Null, "no snapshot holds what may be wrong");
+        if (!goesByEnds)
+            Assert.That(it.Leaf.Stored, Is.Not.Null, "nothing may be wrong");
 
         clock.Advance(TimeSpan.FromSeconds(end == "lands within two minutes" ? 119 : end is "lands after two minutes" or "never settles" ? 120 : 0));
         if (end == "fails")

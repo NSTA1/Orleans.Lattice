@@ -8,10 +8,11 @@ public partial class BPlusLeafGrainTests
 {
     /// <summary>
     /// A change is prepared, and then a value or delete of the key. That one ends, and its append is still open when the leaf opens. The change's batch is
-    /// decided by then, but the leaf is told only after it has opened: so the change ended last, and counts beside a value (issue #7199).
+    /// decided by then, but the leaf is told only after it has opened: so the change ended last (issue #7199). It was prepared first, and the value or delete removes it.
+    /// It does not matter where the late append lands, so the leaf does not open again for it.
     /// </summary>
     [Test]
-    public async Task A_change_that_was_decided_before_the_leaf_opened_beside_an_open_append_counts(
+    public async Task A_change_that_was_decided_before_the_leaf_opened_beside_an_open_append_stays_removed(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet, LatticeMergeMode.OrMap)] LatticeMergeMode kind,
         [Values("a value", "a delete")] string second,
         [Values("told, lands", "lands, told", "told, lands, logged", "told, given up, logged again")] string then)
@@ -27,7 +28,7 @@ public partial class BPlusLeafGrainTests
         var stored = story.It.Leaf.Stored;
         story.It.Leaf.Stored = null;
         await story.It.Leaf.Grain.CaptureSnapshotAsync();
-        Assert.That(story.It.Leaf.Stored, second == "a value" ? Is.Null : Is.Not.Null, "no snapshot holds what may be wrong");
+        Assert.That(story.It.Leaf.Stored, Is.Not.Null, "nothing may be wrong");
         story.It.Leaf.Stored ??= stored;
 
         LatticeMutation told = default;
@@ -62,7 +63,7 @@ public partial class BPlusLeafGrainTests
         await story.It.Leaf.Grain.CaptureSnapshotAsync();
         Assert.That(story.It.Leaf.Stored, Is.Not.Null, "nothing is left to put right");
         await story.OpenAsync();
-        Assert.That((read, await story.ReadAsync()), Is.EqualTo(second == "a value" ? ("1,2", "1,2") : ("", "")));
+        Assert.That((read, await story.ReadAsync()), Is.EqualTo(second == "a value" ? ("2", "2") : ("", "")));
     }
 
     /// <summary>The value counts alone where the change ended before it, or was decided before the value was prepared, whatever is late.</summary>
@@ -100,11 +101,11 @@ public partial class BPlusLeafGrainTests
         Assert.That((read, await story.ReadAsync()), Is.EqualTo(("2", "2")));
     }
 
-    /// <summary>One leaf opens beside one open append after the other, with a new pair of batches each time. It opens again once for each.</summary>
+    /// <summary>One leaf opens beside one open append after the other, with a new pair of batches each time. It opens again once for each, where a value goes by the ends.</summary>
     [Test]
     public async Task A_leaf_opens_again_once_for_each_open_append()
     {
-        var story = await StartAsync(LatticeMergeMode.GCounter);
+        var story = await StartAsync(LatticeMergeMode.GCounter, goesByEnds: true);
         for (var i = 0; i < 6; i++)
         {
             story = story with { Change = Guid.NewGuid(), Value = Guid.NewGuid() };
@@ -124,11 +125,11 @@ public partial class BPlusLeafGrainTests
         }
     }
 
-    private static async Task<GapStory> StartAsync(LatticeMergeMode kind)
+    private static async Task<GapStory> StartAsync(LatticeMergeMode kind, bool goesByEnds = false)
     {
         var shapes = new CrdtShapeRegistry();
         shapes.Register(MaterialiserTreeId, CrdtShape.ForOrMap<string, PnCounter>());
-        var it = kind == LatticeMergeMode.OrMap ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Shapes = shapes } : new DeletedBatchLeaf(kind, false, 1, 0) { Undeclared = true };
+        var it = goesByEnds ? new DeletedBatchLeaf(kind, false, 1, 0) { ClusterId = string.Empty } : kind == LatticeMergeMode.OrMap ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Shapes = shapes } : new DeletedBatchLeaf(kind, false, 1, 0) { Undeclared = true };
         await it.OpenAsync();
         await it.GoOnAsync(1);
         return new(it, kind) { Change = Guid.NewGuid(), Value = Guid.NewGuid() };

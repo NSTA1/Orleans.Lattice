@@ -173,13 +173,11 @@ public partial class BPlusLeafGrainTests
 
         static IEnumerable<char[]> Permutations(char[] of) => of.Length < 2 ? [of] : of.SelectMany(first => Permutations([.. of.Where(x => x != first)]).Select(rest => (char[])[first, .. rest]));
 
-        // A delete replaces what was prepared before it, a plain value what had ended before it as well.
+        // A delete or a plain value removes what was prepared before it, whichever ends first. v10.6.0 reads the same.
         int? Expected(Func<char, int> at)
         {
-            var stays = (Stays('a', 'A') ? 2 : 0) + (Stays('b', 'B') ? 8 : 0) + (at('s') > at('v') ? 16 : 0);
+            var stays = (at('a') > at('v') ? 2 : 0) + (at('b') > at('v') ? 8 : 0) + (at('s') > at('v') ? 16 : 0);
             return !isDelete ? 4 + stays : stays == 0 ? null : stays;
-
-            bool Stays(char prepared, char ended) => at(prepared) > at('v') || (!isDelete && at(ended) > at('V'));
         }
 
         // What a batch stages beside its change is no counter here, and never to be read.

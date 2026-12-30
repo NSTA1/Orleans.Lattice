@@ -10,6 +10,9 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// already, and a plain value above it has replaced the change. The leaf has put the change on top. It cannot take it out again, but the log can
 /// tell: once the leaf has read the end, it opens again. Until then it stores no snapshot, so that opening starts from before the doubt.
 /// </para>
+/// <para>
+/// Only in a tree that declares a CRDT kind. Elsewhere the prepares say what a batch's value has replaced, and a direct write says which batches it has spared, so there is no doubt.
+/// </para>
 /// </summary>
 internal sealed partial class BPlusLeafGrain
 {
@@ -39,7 +42,7 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Call before a batch is settled because the registry says that it is committed.</summary>
     private void NoteSettledBesideGap(Guid batch)
     {
-        if (!OwesReadAboveGap() || _pendingTxDeltas?.GetValueOrDefault(batch) is not { Count: > 0 } changes
+        if (BatchValueOrders.Of(null, DeclaredMergeMode()) == BatchValueOrder.ByPrepares || !OwesReadAboveGap() || _pendingTxDeltas?.GetValueOrDefault(batch) is not { Count: > 0 } changes
             || _pendingTx?.GetValueOrDefault(batch) is not { } prepared)
             return;
         foreach (var key in changes.Keys)

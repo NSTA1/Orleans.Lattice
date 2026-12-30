@@ -8,12 +8,12 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 public partial class BPlusLeafGrainTests
 {
     /// <summary>
-    /// A batch has a change open at the division, and another batch's plain value was prepared after it and ends first. The change is added to the value
-    /// on the new leaf. Each record has to name the other batch: that of the change the value it was made on, or an opening keeps what the value had
+    /// A batch has a change open at the division, and another batch's plain value was prepared after it and ends first. In a tree that declares its kind the change is
+    /// added to the value on the new leaf, elsewhere the value has removed it. Each record has to name the other batch: that of the change the value it was made on, or an opening keeps what the value had
     /// replaced, or loses the value to the next change. And that of the value the change that is still open, or an opening takes it for replaced.
     /// </summary>
     [Test]
-    public Task A_change_that_ends_on_a_later_plain_value_is_added_to_it(
+    public Task A_change_that_ends_on_a_later_plain_value_is_added_to_it_if_the_tree_declares_its_kind(
         [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool isDeclared, [Values(0, 1)] int partition) => OneTurnAtATimeAsync(async () =>
     {
         List<string> wrong = [];
@@ -30,7 +30,8 @@ public partial class BPlusLeafGrainTests
     /// <summary>
     /// Three batches are open at the division: one with a change, and two that write plain values. The new leaf opens while the end of one value is being
     /// logged. So it reads its log again before the delete or write that comes next, and meets its own record of the other value there. That record has
-    /// to say that the change is still open. Without that the change was cancelled, and was not there when its batch was committed.
+    /// to say that the change is still open. Without that the change was cancelled, and was not there when its batch was committed. In a tree that declares
+    /// nothing the values, which were prepared later, have removed it.
     /// </summary>
     [Test]
     public Task A_change_that_is_open_stays_so_although_the_new_leaf_reads_the_row_of_a_later_value_again(
@@ -347,7 +348,9 @@ public partial class BPlusLeafGrainTests
                     if (!ending.Committed)
                     {
                         await shard.DecideAsync(ending, committed: true);
-                        want = step == 'c' ? (want ?? 0) + value : value;
+                        // Outside a tree that declares its kind, a value or delete that was prepared after the change removes it, also if it ended first. v10.6.0 reads the same.
+                        var isRemoved = step == 'c' && !isDeclared && open.Any(other => other.Key != 'C' && other.Value.Batch.Committed && story.IndexOf(other.Key) > story.IndexOf('b'));
+                        want = isRemoved ? want : step == 'c' ? (want ?? 0) + value : value;
                     }
 
                     await shard.EndAsync(ending, logs: step != '2');

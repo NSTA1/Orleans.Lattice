@@ -13,10 +13,11 @@ public partial class BPlusLeafGrainTests
 {
     private const int HeldBefore = 1;
 
-    private static async Task<(DeletedBatchLeaf It, Guid Adds)> CounterWithADecidedChangeAsync(int readLast = 0, bool replicates = false, bool isDecided = true)
+    private static async Task<(DeletedBatchLeaf It, Guid Adds)> CounterWithADecidedChangeAsync(int readLast = 0, bool replicates = false, bool isDecided = true, bool goesByEnds = false)
     {
         var it = replicates
             ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { ReplicatedIn = "here" }
+            : goesByEnds ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { ClusterId = string.Empty }
             : new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, readLast) { Undeclared = true };
         await it.OpenAsync();
         await it.WriteAsync(it.Key, HeldBefore);
@@ -78,9 +79,9 @@ public partial class BPlusLeafGrainTests
         Assert.That(how == "open" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected));
     }
 
-    /// <summary>It was not decided yet when the value was prepared, so it still counts.</summary>
+    /// <summary>It was not decided yet when the value was prepared, and it ends last. It was prepared before the value, so that has removed it. v10.6.0 reads the same.</summary>
     [Test]
-    public async Task A_change_that_was_still_open_counts_on_top_of_another_batchs_plain_value(
+    public async Task A_change_that_was_still_open_does_not_count_on_top_of_another_batchs_later_plain_value(
         [Values("open", "opens from the log", "online snapshot")] string how)
     {
         var (it, adds) = await CounterWithADecidedChangeAsync(isDecided: false);
@@ -91,7 +92,7 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(RowsLoggedFor(it, adds), Is.Empty);
         await it.PadAsync();
-        Assert.That(how == "open" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(PlainAfterwards + StagedAmount));
+        Assert.That(how == "open" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(PlainAfterwards));
     }
 
     /// <summary>Another call has applied the first batch before its end came, so it is not open any more when the value is prepared.</summary>
@@ -116,10 +117,11 @@ public partial class BPlusLeafGrainTests
         Assert.That(how == "open" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(PlainAfterwards));
     }
 
+    /// <summary>Where a value goes by the ends. Elsewhere it removes the changes by their prepares: nobody is asked, and nothing is logged.</summary>
     [Test]
-    public async Task A_prepare_of_several_plain_values_asks_once_and_logs_only_the_rows_with_a_change()
+    public async Task A_prepare_of_several_plain_values_asks_once_and_logs_only_the_rows_with_a_change([Values] bool goesByEnds)
     {
-        var (it, adds) = await CounterWithADecidedChangeAsync();
+        var (it, adds) = await CounterWithADecidedChangeAsync(goesByEnds: goesByEnds);
         string[] others = [DeferredWorkKey(1, 30), DeferredWorkKey(1, 31)];
         await StageOnAsync(it.Leaf.Grain, adds, StagedAmount, others[0]);
         it.Leaf.Registry.ClearReceivedCalls();
@@ -129,8 +131,8 @@ public partial class BPlusLeafGrainTests
         var rows = RowsLoggedFor(it, adds);
         Assert.Multiple(() =>
         {
-            Assert.That(it.Leaf.Registry.ReceivedCalls().Count(call => Equals(call.GetArguments()[0], adds)), Is.EqualTo(1));
-            Assert.That(rows.Select(static row => row.Key), Is.EquivalentTo(new[] { it.Key, others[0] }));
+            Assert.That(it.Leaf.Registry.ReceivedCalls().Count(call => Equals(call.GetArguments()[0], adds)), Is.EqualTo(goesByEnds ? 1 : 0));
+            Assert.That(rows.Select(static row => row.Key), Is.EquivalentTo(goesByEnds ? new[] { it.Key, others[0] } : []));
             Assert.That(rows.Select(static row => row.IsRowLeftByCommit), Is.All.True, "it is not sent to other clusters");
         });
     }
@@ -172,20 +174,20 @@ public partial class BPlusLeafGrainTests
         Assert.That(how == "open" ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected));
     }
 
-    /// <summary>An increment stands in the log and is not in the row yet when that is logged. The row must not take its place.</summary>
+    /// <summary>An increment stands in the log and is not in the row yet when that is logged. The row must not take its place. It is logged only where a value goes by the ends.</summary>
     [Test]
     public async Task An_increment_that_is_being_logged_is_not_lost_when_the_row_is_logged_behind_it(
-        [Values] bool hasLanded, [Values] bool isRolledBack, [Values("opens from the log", "opens from a snapshot that claims less", "online snapshot")] string how)
+        [Values] bool hasLanded, [Values] bool isRolledBack, [Values("opens from the log", "opens from a snapshot that claims less", "online snapshot")] string how, [Values] bool goesByEnds)
     {
         const int beside = 16;
-        var (it, adds) = await CounterWithADecidedChangeAsync();
+        var (it, adds) = await CounterWithADecidedChangeAsync(goesByEnds: goesByEnds);
         var held = new TaskCompletionSource();
         (it.Leaf.Writer!.HoldReplies, it.Leaf.Writer.HoldAppends) = (hasLanded ? held : null, hasLanded ? null : held);
         var increment = it.WriteAsync(it.Key, beside);
         (it.Leaf.Writer.HoldReplies, it.Leaf.Writer.HoldAppends) = (null, null);
         var replaces = Guid.NewGuid();
         await StageWholeCounterAsync(it, replaces, PlainAfterwards);
-        Assert.That(RowsLoggedFor(it, adds), Has.Length.EqualTo(1), "precondition");
+        Assert.That(RowsLoggedFor(it, adds), Has.Length.EqualTo(goesByEnds ? 1 : 0), "precondition");
         held.SetResult();
         await increment;
         if (isRolledBack)

@@ -89,7 +89,7 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>
     /// The log of this shard's ends is trimmed past the first batch's, and the key's own is not yet. Then only the other shard's copy of that end is
-    /// left, and says by its time alone whether the plain value came before it.
+    /// left, and says by its time alone whether the plain value came before it. That does not matter if the value was prepared after the change: it has removed it then.
     /// </summary>
     [Test]
     public async Task A_change_goes_by_the_time_of_its_end_if_only_another_shards_copy_of_that_is_left(
@@ -132,7 +132,7 @@ public partial class BPlusLeafGrainTests
         await EndAsync(last, false);
         await it.GoOnAsync(batchesAfter);
         await it.PadAsync();
-        var expected = story.StartsWith("the value") ? 12 : 14;
+        var expected = story == "the change is made on the value" ? 14 : 12;
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
 
         // Only the first batch's end is gone, or all up to it.
