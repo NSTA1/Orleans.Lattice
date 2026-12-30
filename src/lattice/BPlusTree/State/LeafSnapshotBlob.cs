@@ -437,10 +437,11 @@ internal sealed class LeafSnapshotBlob : ILatticeBinaryPersistedState
     [Id(26)] public long[]? SettledAtBirth { get; set; }
 
     /// <summary>
-    /// The true stamps of deletes and plain values that a copy brought and the leaf had to put above its row, by key
-    /// (<see cref="Grains.WalRecord.ReplacedAt"/>). <see langword="null"/> for none, as in nearly every snapshot, and from a build that does not record them.
+    /// The deletes and plain values that a copy brought and the leaf had to put above its row, by key: the stamp that is noted for each, and the true one
+    /// (<see cref="Grains.WalRecord.ReplacedAt"/>). An entry counts only for the stamp it names. <see langword="null"/> for none, as in nearly every
+    /// snapshot, and from a build that does not record them.
     /// </summary>
-    [Id(27)] public Dictionary<string, HybridLogicalClock>? ReplacedAt { get; set; }
+    [Id(27)] public Dictionary<string, HybridLogicalClock[]>? ReplacedAt { get; set; }
 
     /// <summary>
     /// The atomic batches whose end the rows have, by key, as far as the leaf had not stored that yet beside its row

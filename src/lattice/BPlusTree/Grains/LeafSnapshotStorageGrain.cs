@@ -996,7 +996,9 @@ internal sealed class LeafSnapshotStorageGrain(
             UnappliedReplayRecords = MergeUnappliedReplayRecords(existing, incoming),
             // An entry too many changes nothing, so both sides' are kept.
             DeletesUnderRows = NewestStamps(existing.DeletesUnderRows, incoming.DeletesUnderRows),
-            ReplacedAt = NewestStamps(existing.ReplacedAt, incoming.ReplacedAt),
+            // Each names the stamp it is for, so one that belongs to the older row counts for nothing.
+            ReplacedAt = (existing.ReplacedAt ?? []).Concat(incoming.ReplacedAt ?? []).GroupBy(static one => one.Key)
+                .ToDictionary(static one => one.Key, static one => one.MaxBy(static known => known.Value[0]).Value) is { Count: > 0 } replaced ? replaced : null,
             CopiesUnderRows = NewestStamps(existing.CopiesUnderRows, incoming.CopiesUnderRows),
             UnplacedChanges = NewestStamps(existing.UnplacedChanges, incoming.UnplacedChanges),
             CarriedPreparesUpTo = HighestOffsets(existing.CarriedPreparesUpTo, incoming.CarriedPreparesUpTo),

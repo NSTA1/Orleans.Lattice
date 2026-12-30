@@ -26,7 +26,7 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>For a snapshot. An entry goes once the key stands on something else.</summary>
-    private Dictionary<string, HybridLogicalClock>? CaptureReplacedAt()
+    private Dictionary<string, HybridLogicalClock[]>? CaptureReplacedAt()
     {
         foreach (var (key, (noted, _)) in _replacedAt ?? [])
         {
@@ -34,17 +34,13 @@ internal sealed partial class BPlusLeafGrain
                 _replacedAt!.Remove(key);
         }
 
-        return _replacedAt is { Count: > 0 } known ? known.ToDictionary(static one => one.Key, static one => one.Value.True) : null;
+        return _replacedAt is { Count: > 0 } known ? known.ToDictionary(static one => one.Key, static one => new[] { one.Value.Noted, one.Value.True }) : null;
     }
 
-    /// <summary>Call once the rows and the deletes under them are there.</summary>
     private void AdoptReplacedAt(LeafSnapshotBlob blob)
     {
         _replacedAt = null;
-        foreach (var (key, at) in blob.ReplacedAt ?? [])
-        {
-            if ((Cache.TryPeekRow(key, out var row, out _) && row.IsTombstone ? row.Timestamp : NotedDeleteUnder(key)) is { } noted)
-                NoteReplacedAt(key, noted, at);
-        }
+        foreach (var (key, stamps) in blob.ReplacedAt ?? [])
+            NoteReplacedAt(key, noted: stamps[0], at: stamps[1]);
     }
 }
