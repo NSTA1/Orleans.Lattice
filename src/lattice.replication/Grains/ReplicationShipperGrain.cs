@@ -1005,8 +1005,10 @@ internal sealed partial class ReplicationShipperGrain(
     }
 
     /// <summary>
-    /// Computes the effective per-tick batch-size cap for this pump tick,
-    /// composing the three independent throttles as a minimum so each one
+    /// Computes the effective batch-size cap of the next batch. Both paths ask
+    /// again before each batch: one tick sends the whole backlog, and the size
+    /// that failures have brought down to one grows with its acknowledgements.
+    /// Composes the three independent throttles as a minimum so each one
     /// can only ever lower the cap:
     /// <list type="number">
     ///   <item>the configured <see cref="LatticeReplicationOptions.ShipBatchSize"/>
@@ -1062,7 +1064,7 @@ internal sealed partial class ReplicationShipperGrain(
     /// Records the per-batch adaptive-sizing observability (the effective
     /// cap and the measured ack latency) and, when adaptive sizing is on,
     /// feeds the latency sample to the AIMD controller so its additive
-    /// increase / multiplicative decrease fires on the next tick. Called
+    /// increase / multiplicative decrease fires for the next batch. Called
     /// once per acknowledged batch on both the serial and pipelined paths;
     /// not called for liveness probes.
     /// </summary>
@@ -1125,13 +1127,6 @@ internal sealed partial class ReplicationShipperGrain(
     /// </summary>
     private async Task PumpSerialOnceAsync(LatticeReplicationOptions options, CancellationToken cancellationToken)
     {
-        // Effective per-tick cap = min(adaptive, receiver hint, ShipBatchSize),
-        // floored at 1. The receiver flow-control hint is the hard ceiling
-        // and always wins; the adaptive controller only operates in the
-        // headroom beneath it. With adaptive sizing off and no active hint
-        // this is byte-identical to the static path's max(1, ShipBatchSize).
-        var maxPerBatch = ComputeMaxPerBatch(options);
-
         // Prime each partition's shipping page once for the whole tick, then
         // carve and ship successive batches back-to-back until the WAL tail is
         // drained (or the receiver applies flow control). Historically this
@@ -1176,6 +1171,12 @@ internal sealed partial class ReplicationShipperGrain(
         var shippedAny = false;
         while (true)
         {
+            // Effective cap = min(adaptive, receiver hint, ShipBatchSize),
+            // floored at 1. The receiver flow-control hint is the hard ceiling
+            // and always wins; the adaptive controller only operates in the
+            // headroom beneath it. With adaptive sizing off and no active hint
+            // this is byte-identical to the static path's max(1, ShipBatchSize).
+            var maxPerBatch = ComputeMaxPerBatch(options);
             try
             {
                 await MergeOneBatchAsync(options, maxPerBatch, cancellationToken);
@@ -1530,7 +1531,7 @@ internal sealed partial class ReplicationShipperGrain(
 
         // Adaptive batch sizing: record the effective cap and the measured
         // ack latency, and feed the latency to the AIMD controller (when
-        // enabled) so it grows / backs off on the next tick.
+        // enabled) so it grows / backs off for the next batch.
         OnShipAckObserved(options, maxPerBatch, ackLatency);
 
         // Stop the drain loop for this tick when the receiver applied flow
@@ -1921,7 +1922,7 @@ internal sealed partial class ReplicationShipperGrain(
     /// task plus everything needed to advance the durable cursor when
     /// the batch's ack lands in FIFO order: the batch's source HLC
     /// frontier, the per-partition consumed-sequence snapshot, and the
-    /// entry / byte counts for the backlog gauges.
+    /// entry / byte counts and the batch's cap for the gauges.
     /// <para>
     /// <paramref name="Elided"/> marks a batch every entry of which the
     /// receiver already held byte-identical (the content-hash manifest
@@ -1939,11 +1940,15 @@ internal sealed partial class ReplicationShipperGrain(
         bool[] AdvancedSnapshot,
         int EntryCount,
         long ByteCount,
-        bool HitBatchCap,
+        int BatchCap,
         long LaunchTimestamp,
         bool Elided = false,
         long BatchId = 0,
-        SagaFrontierDelta? Sagas = null);
+        SagaFrontierDelta? Sagas = null)
+    {
+        /// <summary>Whether the batch filled its cap, so that the log may hold more.</summary>
+        public bool HitBatchCap => EntryCount >= BatchCap;
+    }
 
     /// <summary>
     /// Bounded sender-side pipelining path. Maintains a window of up to
@@ -1971,13 +1976,6 @@ internal sealed partial class ReplicationShipperGrain(
         int window,
         CancellationToken cancellationToken)
     {
-        // Effective per-tick cap = min(adaptive, receiver hint, ShipBatchSize),
-        // floored at 1. When this path runs, no receiver SuggestedBatchSize
-        // hint is active (a non-null hint collapses the window to 1 in the
-        // dispatcher), so the receiver-hint term is inert here; the adaptive
-        // controller can still lower the cap below the configured ceiling.
-        var maxPerBatch = ComputeMaxPerBatch(options);
-
         try
         {
             await InitializeDrainTickAsync(options, cancellationToken);
@@ -2035,7 +2033,7 @@ internal sealed partial class ReplicationShipperGrain(
 
             while (inFlight.Count > 0)
             {
-                if (!await DrainOneInFlightAsync(inFlight, options, maxPerBatch, cancellationToken))
+                if (!await DrainOneInFlightAsync(inFlight, options, cancellationToken))
                 {
                     failed = true;
                     return false;
@@ -2060,6 +2058,12 @@ internal sealed partial class ReplicationShipperGrain(
                     break;
                 }
 
+                // Effective cap = min(adaptive, receiver hint, ShipBatchSize),
+                // floored at 1. No receiver SuggestedBatchSize hint is active
+                // here (one collapses the window to 1 in the dispatcher, and one
+                // that arrives during the tick ends it above); the adaptive
+                // controller can still lower the cap below the configured ceiling.
+                var maxPerBatch = ComputeMaxPerBatch(options);
                 try
                 {
                     await MergeOneBatchAsync(options, maxPerBatch, cancellationToken);
@@ -2083,7 +2087,6 @@ internal sealed partial class ReplicationShipperGrain(
 
                 var batchId = _mergeBatchId;
                 var entryCount = _drainBuffer.Count;
-                var hitBatchCap = entryCount >= maxPerBatch;
                 var sourceHlc = _drainBuffer[^1].Timestamp;
                 var sagaDelta = CaptureSagaFrontierDelta();
                 var maxReadSnapshot = SnapshotPartitionMaxReadSeq();
@@ -2117,13 +2120,13 @@ internal sealed partial class ReplicationShipperGrain(
                     });
                     inFlight.Enqueue(new InFlightShipBatch(
                         elidedAck, sourceHlc, maxReadSnapshot, advancedSnapshot,
-                        entryCount, 0L, hitBatchCap, Stopwatch.GetTimestamp(), Elided: true, BatchId: batchId, Sagas: sagaDelta));
+                        entryCount, 0L, maxPerBatch, Stopwatch.GetTimestamp(), Elided: true, BatchId: batchId, Sagas: sagaDelta));
                     shippedAny = true;
                     _peerStats.RecordInFlight(_treeName, _peerClusterId, inFlight.Count);
 
                     if (inFlight.Count >= window)
                     {
-                        if (!await DrainOneInFlightAsync(inFlight, options, maxPerBatch, cancellationToken))
+                        if (!await DrainOneInFlightAsync(inFlight, options, cancellationToken))
                         {
                             failed = true;
                             break;
@@ -2201,14 +2204,14 @@ internal sealed partial class ReplicationShipperGrain(
                 }
 
                 inFlight.Enqueue(new InFlightShipBatch(
-                    sendTask, sourceHlc, maxReadSnapshot, advancedSnapshot, entryCount, byteCount, hitBatchCap, launchTimestamp,
+                    sendTask, sourceHlc, maxReadSnapshot, advancedSnapshot, entryCount, byteCount, maxPerBatch, launchTimestamp,
                     BatchId: batchId, Sagas: sagaDelta));
                 shippedAny = true;
                 _peerStats.RecordInFlight(_treeName, _peerClusterId, inFlight.Count);
 
                 if (inFlight.Count >= window)
                 {
-                    if (!await DrainOneInFlightAsync(inFlight, options, maxPerBatch, cancellationToken))
+                    if (!await DrainOneInFlightAsync(inFlight, options, cancellationToken))
                     {
                         failed = true;
                         break;
@@ -2233,7 +2236,7 @@ internal sealed partial class ReplicationShipperGrain(
             // trip is still healthy.
             while (!failed && inFlight.Count > 0)
             {
-                if (!await DrainOneInFlightAsync(inFlight, options, maxPerBatch, cancellationToken))
+                if (!await DrainOneInFlightAsync(inFlight, options, cancellationToken))
                 {
                     failed = true;
                     break;
@@ -2311,7 +2314,6 @@ internal sealed partial class ReplicationShipperGrain(
     private async Task<bool> DrainOneInFlightAsync(
         Queue<InFlightShipBatch> inFlight,
         LatticeReplicationOptions options,
-        int effectiveBatchSize,
         CancellationToken cancellationToken)
     {
         var batch = inFlight.Dequeue();
@@ -2412,8 +2414,8 @@ internal sealed partial class ReplicationShipperGrain(
 
         // Adaptive batch sizing: record the effective cap and the measured
         // ack latency, and feed the latency to the AIMD controller (when
-        // enabled) so it grows / backs off on the next tick.
-        OnShipAckObserved(options, effectiveBatchSize, ackLatency);
+        // enabled) so it grows / backs off for the next batch.
+        OnShipAckObserved(options, batch.BatchCap, ackLatency);
         return true;
     }
 

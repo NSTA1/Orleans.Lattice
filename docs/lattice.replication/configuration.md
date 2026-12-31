@@ -429,7 +429,7 @@ Wire version the shipper encodes at for a peer that has not yet advertised a `Su
 
 ### `AdaptiveBatchSizingEnabled`
 
-Enables sender-side adaptive batch size changes based on receiver latency and hints. Enabled by default: the controller's multiplicative decrease shrinks the batch on a repeated send/apply failure (such as a receiver phase-2 commit timeout under burst load) so the stream recovers automatically instead of re-shipping the identical oversized batch, and the additive increase rebuilds toward `ShipBatchSize` once the link is healthy. Set to `false` to restore static sizing.
+Enables sender-side adaptive batch size changes based on receiver latency and hints. Enabled by default: the controller's multiplicative decrease shrinks the batch on a repeated send/apply failure (such as a receiver phase-2 commit timeout under burst load) so the stream recovers automatically instead of re-shipping the identical oversized batch, and the additive increase rebuilds toward `ShipBatchSize` once the link is healthy. The size is taken anew for every batch, so it also grows while a backlog is being sent. Set to `false` to restore static sizing.
 
 ### `AdaptiveBatchIncrement`
 
