@@ -269,8 +269,16 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Drops what a replayed change was not added to, before it is added.</summary>
     private void DropWhatWasDeletedUnder(in LatticeMutation change)
     {
-        if (change.BuildsOnDelete is not { } delete || (IsOtherShards(change) && OtherShardsCopies.IsToldPlainValue(change)))
+        if (change.BuildsOnDelete is not { } delete)
             return;
+        if (IsOtherShards(change) && OtherShardsCopies.IsToldPlainValue(change))
+        {
+            // It is not noted, but it replaces what is known only from another shard and older, which would be joined with it in a tree that declares a counter, set or map.
+            if (Cache.TryPeekRow(change.Key, out var older, out _) && !older.IsTombstone && older.Timestamp < change.Timestamp && IsCrdtRow(change.Key))
+                RemoveEntry(change.Key);
+            return;
+        }
+
         TakeBatchValueItWasMadeOn(change.Key, delete);
 
         // A change logged beside this one can stand behind it in the log. The delete removed that one. Every

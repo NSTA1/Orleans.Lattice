@@ -88,6 +88,205 @@ public partial class BPlusLeafGrainTests
         await ShowsInEveryWayAsync(it, !thenChanges ? 4 : isPlain ? 32 : 36);
     });
 
+    /// <summary>
+    /// The batch's value that was put in place for its copy is still a copy: one more page of the move is taken over it, and so is a newer record that the former owner logs
+    /// late, as over any copied row. Of a counter such a late record says nothing, but a delete does.
+    /// </summary>
+    [Test]
+    public Task A_batchs_value_that_was_copied_stays_a_copy([Values] bool isDeclared, [Values] bool saysThatItIsPlain, [Values] bool isPreparedInLog, [Values] bool opensFromASnapshot,
+        [Values("a late value", "a late delete", "a page with a value", "a page with a delete")] string then) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = !isDeclared };
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        if (isPreparedInLog)
+        {
+            Log(it.Leaf, 1, BuildPreparedSet(batch, it.Key, HeldAs(it, 4)) with { Timestamp = at, ShardIndex = 1, PrepareStampOriginal = true });
+            Log(it.Leaf, 0, BuildTerminal(batch, committed: true) with { ShardIndex = 1 });
+            it.Decide(batch);
+        }
+
+        await PageAsync(LwwValue<byte[]>.Create(HeldAs(it, 4), at));
+        if (opensFromASnapshot)
+        {
+            await OpenOnceMoreAsync(it);
+            await StoreSnapshotAsync(it);
+        }
+
+        await OpenOnceMoreAsync(it);
+        var newer = Later(at, 5);
+        if (then == "a page with a value")
+            await PageAsync(LwwValue<byte[]>.Create(HeldAs(it, 16), newer));
+        else if (then == "a page with a delete")
+            await PageAsync(LwwValue<byte[]>.Tombstone(newer));
+        else if (then == "a late value")
+            Log(it.Leaf, 1, BuildCommittedSet(it.Key, HeldAs(it, 16)) with
+            {
+                Timestamp = newer, ShardIndex = 1, IsMerge = true, IsMigrated = true, KnowsDeletes = true, JoinedAs = isDeclared ? LatticeMergeMode.GCounter : LatticeMergeMode.LwwRegister,
+            });
+        else
+            Log(it.Leaf, 1, BuildDelete(it.Key, treeId: MaterialiserTreeId) with { Timestamp = newer, ShardIndex = 1, IsMerge = true, IsMigrated = true });
+
+        int? expected = then.EndsWith("delete", StringComparison.Ordinal) ? null
+            : !isDeclared ? 16
+            : then == "a late value" ? 4
+            // A page of a counter that does not say what it replaced is added.
+            : saysThatItIsPlain ? 16 : 20;
+        await it.PadAsync();
+        Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null) is { } value ? it.Decode(value) : (int?)null, Is.EqualTo(expected), "a backup");
+        for (var i = 1; i <= 2; i++)
+        {
+            await OpenOnceMoreAsync(it);
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), $"after opening {i}");
+        }
+
+        Task PageAsync(LwwValue<byte[]> row) => CopyBatch.SendAsync(new LwwEntry(it.Key, row, isDeclared ? LatticeMergeMode.GCounter : LatticeMergeMode.LwwRegister)
+        {
+            DeletedUpTo = saysThatItIsPlain || row.IsTombstone ? row.Timestamp : default(HybridLogicalClock), OpenChanges = [],
+        }, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+    });
+
+    /// <summary>
+    /// The same where this shard has the slot again: such a copy of a counter is logged here without the mark, and it is one only because the row that it meets is. That
+    /// row was joined with what is older in the shard in between, so it is taken away for the batch's value, and must leave its mark. A newer delete of the former owner,
+    /// logged late, counts over a copy, and would be passed over as if this shard had written the value itself.
+    /// </summary>
+    [Test]
+    public Task A_batchs_value_stays_a_copy_if_the_slot_comes_back_without_the_mark([Values] bool isMarked, [Values] bool opensInBetween) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0);
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        // This too is a copy, from the first owner. The shard 1 has it from there.
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, HeldAs(it, 8)) with { Timestamp = Later(at, -5), ShardIndex = 1, IsMerge = true, IsMigrated = true, JoinedAs = LatticeMergeMode.GCounter, KnowsDeletes = true });
+        Log(it.Leaf, 1, BuildPreparedSet(batch, it.Key, HeldAs(it, 4)) with { Timestamp = at, ShardIndex = 1, PrepareStampOriginal = true });
+        Log(it.Leaf, 0, BuildTerminal(batch, committed: true) with { ShardIndex = 1 });
+        it.Decide(batch);
+        var copy = BuildCommittedSet(it.Key, HeldAs(it, 4)) with { Timestamp = at, ShardIndex = 2, IsMerge = true, IsMigrated = true, JoinedAs = LatticeMergeMode.GCounter, KnowsDeletes = true };
+        Log(it.Leaf, 1, copy);
+        Log(it.Leaf, 1, copy with { ShardIndex = 0, IsMigrated = isMarked });
+        if (opensInBetween)
+            await OpenOnceMoreAsync(it);
+        Log(it.Leaf, 1, BuildDelete(it.Key, treeId: MaterialiserTreeId) with { Timestamp = Later(at, 5), ShardIndex = 1, IsMerge = true, IsMigrated = true });
+        await it.PadAsync();
+
+        Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null), Is.Null, "a backup");
+        await OpenOnceMoreAsync(it);
+        Assert.That(await it.ReadAsync(it.Key), Is.Null, "after an opening");
+    });
+
+    /// <summary>
+    /// The batch had ended before the slot came here, and its change or value is in the copy, which was sent twice as moves do. This shard then adds to it itself. A late delete of
+    /// the former owner says nothing over that, and must not take the row away along with what the batch had prepared there. A confirmed key was gone after an opening.
+    /// </summary>
+    [Test]
+    public Task A_late_delete_does_not_take_this_shards_row_away_with_a_batch_that_is_in_its_copy([Values] bool isChange, [Values] bool isRange, [Values] bool isDeclared) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = !isDeclared };
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        var prepare = BuildPreparedSet(batch, it.Key, HeldAs(it, 4)) with { Timestamp = at, ShardIndex = 1, PrepareStampOriginal = true };
+        Log(it.Leaf, 1, isChange ? prepare with { Delta = GCounterDeltaBytes("r4", 4), Mode = LatticeMergeMode.GCounter } : prepare);
+        Log(it.Leaf, 0, BuildTerminal(batch, committed: true) with { ShardIndex = 1 });
+        it.Decide(batch);
+        for (var i = 0; i < 2; i++)
+            await CopyHereAsync(it, "an increase", Later(at, 1), says: true);
+        await it.WriteAsync(it.Key, 64);
+        var late = Later(at, 600);
+        if (isRange)
+            Log(it.Leaf, 1, BuildDeleteRange(it.Key, it.Key + "\0", hlcPhysical: 1, treeId: MaterialiserTreeId) with { Timestamp = late, ShardIndex = 1, DeleteScope = DeleteScope.NoneOpen });
+        else
+            Log(it.Leaf, 1, BuildDelete(it.Key, treeId: MaterialiserTreeId) with { Timestamp = late, ShardIndex = 1, IsMerge = true, IsMigrated = true, DeleteScope = DeleteScope.NoneOpen });
+
+        await ShowsInEveryWayAsync(it, 96);
+    });
+
+    /// <summary>
+    /// The same in a tree that declares a counter, where only a silo of v10.6.0 sends such a value. The end brings it again and it is joined with the sum, so it counts:
+    /// a prepare that is held on would lose to the newer row instead.
+    /// </summary>
+    [Test]
+    public Task A_batchs_value_under_a_newer_sum_counts_at_its_end_in_a_tree_that_declares_a_counter([Values] bool opensFromASnapshot) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0);
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        Log(it.Leaf, 1, BuildPreparedSet(batch, it.Key, HeldAs(it, 4)) with { Timestamp = at, ShardIndex = 1, PrepareStampOriginal = true });
+        await it.Leaf.Grain.MarkSagaShadowAsync(batch, [it.Key]);
+        await CopyHereAsync(it, "an increase", Later(at, 5), says: true);
+        if (opensFromASnapshot)
+            await StoreSnapshotAsync(it);
+        await OpenOnceMoreAsync(it);
+
+        it.LogCommit(batch);
+        using (LatticeOriginalPrepareStampContext.With(new() { [it.Key] = at }))
+            await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = HeldAs(it, 4) });
+
+        await ShowsInEveryWayAsync(it, 36);
+    });
+
+    /// <summary>
+    /// The first owner has added 8, a batch has written 4 over it, and the second owner's copy says that 4 is all. Then a batch's 2 is on top in the copy that came here. The
+    /// 8, known only from the first owner, was joined with the 4 when the leaf opened, and stayed.
+    /// </summary>
+    [Test]
+    public Task A_former_owners_copy_that_says_it_is_a_plain_value_replaces_what_is_older([Values] bool isDeclared, [Values] bool isJoinedHere) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = !isDeclared };
+        await it.OpenAsync();
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, HeldAs(it, 8)) with
+        {
+            Timestamp = Later(at, -5), ShardIndex = 1, Value = null, Delta = GCounterDeltaBytes("r8", 8), Mode = LatticeMergeMode.GCounter,
+        });
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, HeldAs(it, 4)) with
+        {
+            Timestamp = at, ShardIndex = 2, IsMerge = true, IsMigrated = true, KnowsDeletes = true, JoinedAs = isDeclared ? LatticeMergeMode.GCounter : LatticeMergeMode.LwwRegister, BuildsOnDelete = at,
+        });
+        if (isJoinedHere)
+        {
+            var shape = CrdtShape.ForGCounter();
+            var sum = shape.DeserializeState(HeldAs(it, 4));
+            shape.MergeDelta(sum, shape.DeserializeDelta(GCounterDeltaBytes("r2", 2)));
+            var entry = new LwwEntry(it.Key, LwwValue<byte[]>.Create(shape.SerializeState(sum), Later(at, 2)), LatticeMergeMode.GCounter) { DeletedUpTo = at, OpenChanges = [] };
+            await CopyBatch.SendAsync(entry, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+        }
+
+        await it.PadAsync();
+        var expected = isJoinedHere ? 6 : 4;
+        Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null) is { } value ? it.Decode(value) : (int?)null, Is.EqualTo(expected), "a backup");
+        for (var i = 1; i <= 2; i++)
+        {
+            await OpenOnceMoreAsync(it);
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), $"after opening {i}");
+        }
+    });
+
+    /// <summary>
+    /// A copy that a silo of v10.6.0 sent says nothing about itself. What this shard adds to it is on top of it, and the batch's value under that was missing in the backup alone:
+    /// it had been put in place as if this shard had written it.
+    /// </summary>
+    [Test]
+    public Task A_batchs_value_that_was_copied_without_a_word_is_in_a_backup_under_a_change([Values] bool isDeclared, [Values] bool copiedTwice) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = !isDeclared };
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        Log(it.Leaf, 1, BuildPreparedSet(batch, it.Key, HeldAs(it, 4)) with { Timestamp = at, ShardIndex = 1, PrepareStampOriginal = true });
+        Log(it.Leaf, 0, BuildTerminal(batch, committed: true) with { ShardIndex = 1 });
+        it.Decide(batch);
+        for (var i = copiedTwice ? 2 : 1; i > 0; i--)
+            await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Create(HeldAs(it, 4), at) }, isCrossShardMigration: true);
+        await it.WriteAsync(it.Key, 32);
+
+        await ShowsInEveryWayAsync(it, 36);
+    });
+
     /// <summary>The shard 1 has logged the prepare of a batch that writes 4 and is open, and the slot is here now.</summary>
     private static async Task<(DeletedBatchLeaf It, Guid Batch, HybridLogicalClock PreparedAt)> LeafThatWasGivenASlotAsync()
     {

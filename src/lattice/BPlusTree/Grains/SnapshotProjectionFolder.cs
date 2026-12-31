@@ -624,7 +624,13 @@ internal sealed class SnapshotProjectionFolder(
     private void DropWhatWasDeletedUnder(in LatticeMutation change)
     {
         if (IsOtherShards(change) && OtherShardsCopies.IsToldPlainValue(change))
+        {
+            // As on the live leaf: it replaces what is older.
+            if (_entries.TryGetValue(change.Key, out var older) && !older.IsTombstone && older.Timestamp < change.Timestamp && GetMode(change.Key) is not null)
+                RemoveRow(change.Key);
             return;
+        }
+
         if (change.BuildsOnDelete is { } named)
             TakeBatchValueItWasMadeOn(change.Key, named);
         var hasRow = _entries.TryGetValue(change.Key, out var row);
@@ -845,21 +851,28 @@ internal sealed class SnapshotProjectionFolder(
                 || !prepared.TryGetValue(copy.Key, out var change) || change.IsTombstone || change.Timestamp > copy.Timestamp
                 || (_pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(copy.Key) != true && OtherShardsCopies.MayCountUnder(copy, change.Timestamp)))
                 continue;
-            // As on the live leaf: the copy is the batch's very value.
+            // As on the live leaf: the copy is the batch's very value, and what is older goes.
             if (change.Timestamp == copy.Timestamp && _pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(copy.Key) != true
-                && copy.Value is { } sent && sent.AsSpan().SequenceEqual(change.Value))
+                && copy.Value is { } sent && sent.AsSpan().SequenceEqual(change.Value)
+                && _entries.TryGetValue(copy.Key, out var row) && !row.IsTombstone
+                && (row.Timestamp < change.Timestamp || (row.Timestamp == change.Timestamp && !sent.AsSpan().SequenceEqual(row.Value))))
             {
-                if (_entries.TryGetValue(copy.Key, out var row) && !row.IsTombstone && row.Timestamp == change.Timestamp)
-                    RemoveRow(copy.Key);
-                MergeIntoEntries(copy.Key, change);
+                RemoveRow(copy.Key);
+                if (row.Timestamp == change.Timestamp)
+                    MergeIntoEntries(copy.Key, change with { IsMigrated = IsStillACopy(copy.Key, row) });
             }
 
-            prepared.Remove(copy.Key);
-            _pendingTxDeltas.GetValueOrDefault(batch)?.Remove(copy.Key);
-            _valuesUnderPrepares.Remove((batch, copy.Key));
-            _preparesOfOtherShards.Remove((batch, copy.Key));
-            _batchesByKey.Remove([copy.Key], batch);
+            DropPrepare(batch, copy.Key, prepared);
         }
+    }
+
+    private void DropPrepare(Guid batch, string key, Dictionary<string, LwwValue<byte[]>> prepared)
+    {
+        prepared.Remove(key);
+        _pendingTxDeltas.GetValueOrDefault(batch)?.Remove(key);
+        _valuesUnderPrepares.Remove((batch, key));
+        _preparesOfOtherShards.Remove((batch, key));
+        _batchesByKey.Remove([key], batch);
     }
 
     private bool HoldsUntoldCopy(string key, in LwwValue<byte[]> row) =>
@@ -957,7 +970,11 @@ internal sealed class SnapshotProjectionFolder(
                     || (IsOtherShards(delete) && !_preparesOfOtherShards.Contains((txId, key))))
                     continue;
                 deltas?.Remove(key);
-                StorePlainValue(key, BuildLww(delete, isTombstone: true));
+                // As on the live leaf: a delete that says nothing over the row here removes the prepare alone.
+                if (IsOtherShards(delete) && _entries.ContainsKey(key) && (delete.Kind == MutationKind.DeleteRange ? IsOutOfReach(delete, key) : IsOverOwnRow(delete)))
+                    DropPrepare(txId, key, prepared);
+                else
+                    StorePlainValue(key, BuildLww(delete, isTombstone: true));
             }
         }
     }

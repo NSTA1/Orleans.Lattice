@@ -27,8 +27,12 @@ internal static class OtherShardsCopies
     /// Whether a batch's plain value that was prepared at <paramref name="preparedAt"/> can still count under this shard's newer <paramref name="copy"/>. A delete or a plain value has
     /// replaced it. What was added to a counter, set or map since lies on top of it, and the sum does not say whether the value is in it, so the batch's end has to be read.
     /// </summary>
-    internal static bool MayCountUnder(in LatticeMutation copy, HybridLogicalClock preparedAt) =>
-        copy is { Kind: MutationKind.Set, IsTombstone: false, JoinedAs: not (null or LatticeMergeMode.LwwRegister) } && copy.Timestamp > preparedAt && !IsToldPlainValue(copy);
+    /// <param name="copy">The copy.</param>
+    /// <param name="preparedAt">The stamp of the batch's value.</param>
+    /// <param name="declared">The kind that the tree declares, for a copy that does not say its own: one that a silo of v10.6.0 has sent.</param>
+    internal static bool MayCountUnder(in LatticeMutation copy, HybridLogicalClock preparedAt, LatticeMergeMode? declared = null) =>
+        copy is { Kind: MutationKind.Set, IsTombstone: false } && (copy.JoinedAs ?? declared) is not (null or LatticeMergeMode.LwwRegister)
+        && copy.Timestamp > preparedAt && !IsToldPlainValue(copy);
 
     /// <summary>
     /// Whether another shard's <paramref name="record"/> is passed over: the row here is what this shard has done itself. What the end of a batch brought there
