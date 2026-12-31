@@ -1281,11 +1281,14 @@ internal sealed partial class BPlusLeafGrain(
         var cache = Cache;
         var result = new List<LwwEntry?>(keys.Count);
         Dictionary<GrainId, List<int>>? moved = null;
+        // The end of a batch that changes counters, sets or maps. A change that is not open any more under a delete or plain value was removed by it.
+        var isForChanges = LatticeTerminalChangeContext.Current is { Count: > 0 };
         foreach (var key in keys)
         {
             if (cache.TryGetRow(key, out var lww))
             {
-                result.Add(new LwwEntry(key, lww, cache.GetMergeMode(key)) { DeletedUpTo = lww.IsTombstone ? null : ReplacedUnder(key) });
+                var row = new LwwEntry(key, lww, cache.GetMergeMode(key)) { DeletedUpTo = lww.IsTombstone ? null : ReplacedUnder(key) };
+                result.Add(isForChanges && (lww.IsTombstone || !IsCrdtRow(key)) ? row with { OpenChanges = OpenChangesToName(key) } : row);
                 continue;
             }
 

@@ -348,6 +348,34 @@ public partial class BPlusLeafGrainTests
         Assert.That(await AmountAsync(shard, "m11k"), Is.EqualTo(isDelete ? null : 4));
     });
 
+    /// <summary>
+    /// The tree before a resize asks its leaf before it passes the end of an older batch on. The row is a delete. If a later batch's delete it is, that has removed the older batch's change. An ordinary delete leaves one that was open.
+    /// </summary>
+    [Test]
+    public async Task A_leaf_says_to_an_end_whether_its_change_is_still_open_under_a_delete([Values] bool isBatchs)
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var (adds, deletes) = (Guid.NewGuid(), Guid.NewGuid());
+        await it.WriteAsync(it.Key, 8);
+        await PrepareChangeAsync(it, adds, LatticeMergeMode.GCounter, 2, await NextStampAsync(it), isPassedOn: false);
+        if (isBatchs)
+        {
+            await StageDeleteAsync(it, deletes);
+            await it.CommitAsync(deletes);
+        }
+        else
+        {
+            await it.DeleteAsync();
+        }
+
+        using var end = LatticeTerminalChangeContext.With(new() { [it.Key] = (GCounterDeltaBytes("r2", 2), LatticeMergeMode.GCounter) });
+        var row = (await it.Leaf.Grain.GetRawEntriesAsync([it.Key]))[0]!.Value;
+
+        Assert.That(row.IsTombstone, Is.True);
+        Assert.That(row.OpenChanges, Is.EqualTo(isBatchs ? [] : new[] { adds }));
+    }
+
     /// <summary>What a leaf keeps of the ends that stored a value above later changes goes with the row: when the key is compacted away, or goes to a new leaf.</summary>
     [Test]
     public Task What_is_kept_of_an_end_goes_with_the_row([Values("compacted", "divided")] string how) => OneTurnAtATimeAsync(async () =>

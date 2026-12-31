@@ -426,7 +426,7 @@ internal sealed partial class ShardRootGrain
         // layer.
         var fanOutStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
         var written = committed ? WrittenByMirroredBatch(committedValues) : null;
-        var (forwarded, replaced) = committed ? await WithoutReplacedBeforeSwapAsync(committedValues) : (committedValues, null);
+        var (forwarded, replaced) = committed ? await WithoutReplacedBeforeSwapAsync(transactionId, committedValues) : (committedValues, null);
         try
         {
             var leafFanOut = BroadcastTerminalToLeavesAsync(
@@ -528,13 +528,17 @@ internal sealed partial class ShardRootGrain
     /// <summary>
     /// What a tree that is resized passes on of a batch that was prepared here, before the swap or after it: not the values that were written over or deleted here since. The new tree cannot tell, as a resize copies no
     /// deleted keys. It can have no more of the key than a later batch's change, and would put the older value under that. In a slot that has moved on there a value that comes back would be read from the log. It is told
-    /// which keys are left out.
+    /// which keys are left out. Nor a change of a counter, set or map that a later batch's value or delete has removed here: the row is that value or delete, and does not name the change as open any more.
     /// </summary>
-    private async Task<(IReadOnlyDictionary<string, byte[]>? Values, HashSet<string>? Replaced)> WithoutReplacedBeforeSwapAsync(IReadOnlyDictionary<string, byte[]>? values)
+    private async Task<(IReadOnlyDictionary<string, byte[]>? Values, HashSet<string>? Replaced)> WithoutReplacedBeforeSwapAsync(Guid transactionId, IReadOnlyDictionary<string, byte[]>? values)
     {
-        if (values is not { Count: > 0 } || !HasShadowTarget() || await FindReplacedValuesAsync(values, slotTargets: null, 0) is not { } found)
+        if (values is not { Count: > 0 } || !HasShadowTarget())
             return (values, null);
-        HashSet<string> replaced = new(found, StringComparer.Ordinal);
+        HashSet<string> replaced = new(await FindReplacedValuesAsync(values, slotTargets: null, 0) ?? [], StringComparer.Ordinal);
+        if (LatticeTerminalChangeContext.Current is { Count: > 0 } changes)
+            replaced.UnionWith(await FindReplacedKeysAsync(values.Keys.Where(changes.ContainsKey), slotTargets: null, 0, row => row.OpenChanges is not { } open || open.Contains(transactionId)) ?? []);
+        if (replaced.Count == 0)
+            return (values, null);
         return (values.Where(value => !replaced.Contains(value.Key)).ToDictionary(StringComparer.Ordinal), replaced);
     }
 

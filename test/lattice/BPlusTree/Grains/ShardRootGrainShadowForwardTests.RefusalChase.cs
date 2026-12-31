@@ -147,6 +147,39 @@ public partial class ShardRootGrainShadowForwardTests
         Assert.That(leftOut, Is.EqualTo(isReplaced ? new[] { "moved away", "k" } : ["moved away"]), "with those that the end came without");
     }
 
+    /// <summary>
+    /// A later batch's delete or value has removed the change here. The row says so: it is newer, and does not name the batch as open. The copy cannot know, so the change is left out and named. One that is still open under a newer write counts,
+    /// and a leaf that says nothing of it is not taken for one that says no.
+    /// </summary>
+    [Test]
+    public async Task AppendTxTerminalAsync_of_a_resized_tree_leaves_out_a_change_that_a_later_batch_has_removed([Values("none", "another", "this", "not said")] string open, [Values] bool isDelete, [Values] bool swapped)
+    {
+        var h = CreateHarness();
+        SetShadowPhase(h.State, swapped ? ShadowForwardPhase.Rejecting : ShadowForwardPhase.Drained);
+        var batch = Guid.NewGuid();
+        var newer = HybridLogicalClock.Tick(MirrorStampP);
+        var row = new LwwEntry("k", isDelete ? LwwValue<byte[]>.Tombstone(newer) : LwwValue<byte[]>.Create([9], newer), null)
+        {
+            OpenChanges = open switch { "none" => [], "another" => [Guid.NewGuid()], "this" => [batch], _ => null },
+        };
+        h.Leaf.GetRawEntriesAsync(Arg.Any<List<string>>()).Returns(ci => Task.FromResult(ci.Arg<List<string>>().ConvertAll(key => key == "k" ? row : (LwwEntry?)null)));
+        IReadOnlyDictionary<string, byte[]>? values = null;
+        string[]? leftOut = null;
+        DestinationShard(h, ShardIndex).AppendTxTerminalAsync(Arg.Any<Guid>(), Arg.Any<bool>(), Arg.Any<IReadOnlyDictionary<string, byte[]>?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>()).Returns(ci =>
+        {
+            (values, leftOut) = ((IReadOnlyDictionary<string, byte[]>?)ci[2], LatticeTerminalReplacedContext.Current);
+            return Task.FromResult<WalRecord?>(null);
+        });
+
+        using (LatticeOriginalPrepareStampContext.With(new() { ["k"] = MirrorStampP, ["other"] = MirrorStampP }))
+        using (LatticeTerminalChangeContext.With(new() { ["k"] = ([1], LatticeMergeMode.GCounter) }))
+            await h.Grain.AppendTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { ["k"] = [1], ["other"] = [2] });
+
+        var isRemoved = open is "none" or "another";
+        Assert.That(values?.Keys, Is.EquivalentTo(isRemoved ? new[] { "other" } : ["k", "other"]));
+        Assert.That(leftOut ?? [], Is.EqualTo(isRemoved ? new[] { "k" } : []));
+    }
+
     [Test]
     public void AppendTxTerminalAsync_fails_when_a_shard_the_resized_copys_split_leads_to_refuses_it()
     {
