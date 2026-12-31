@@ -428,11 +428,12 @@ internal sealed partial class SnapshotProjectionFolder(
         var isOwn = isRow && !isCopy && !isOver;
         if (isOwn && !isAnotherShards)
             _copiedRows.Remove(mutation.Key);
+        var before = isRow && isCopy && OtherShardsCopies.IsToldChange(mutation) && _entries.TryGetValue(mutation.Key, out var found) ? found.Timestamp : default;
         ApplyKind(mutation);
         if (isOwn)
             _copiedRows.Remove(mutation.Key);
-        // Not before: a copy is judged by the row it finds.
-        if (isRow && isCopy && !isOver)
+        // Not before: a copy is judged by the row it finds. A change that was passed over leaves the row what it was.
+        if (isRow && isCopy && !isOver && !(before != default && _entries.GetValueOrDefault(mutation.Key).Timestamp == before))
             _copiedRows.Add(mutation.Key);
         if (isCopy && !isOver && (mutation.Kind == MutationKind.Delete || mutation.IsTombstone))
             _copiedDeletes[mutation.Key] = mutation.Timestamp;

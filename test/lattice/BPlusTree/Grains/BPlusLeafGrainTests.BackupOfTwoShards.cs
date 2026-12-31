@@ -86,6 +86,18 @@ public partial class BPlusLeafGrainTests
         story.Told(1, story.First, Amounts(8, 2), LatticeMergeMode.GCounter, at: 3);
     });
 
+    /// <summary>A plain value written here has replaced the 4. Each former owner logs the open change with the 4 it had, and none of them turns the value into a copied one.</summary>
+    [Test]
+    public void A_backup_does_not_add_what_two_former_owners_had_below_a_value_written_here() => BackupIs(96, story =>
+    {
+        story.Change(1, story.First, 64, at: 2);
+        story.Page(Amounts(4), LatticeMergeMode.GCounter, at: 1, standsOn: null, open: [story.First]);
+        story.Change(0, story.First, 64, at: 2);
+        story.Log(0, BuildCommittedSet(story.Key, Amounts(32)) with { DeleteScope = DeleteScope.NoneOpen with { OpenBatches = [story.First], CarriedPreparesUpTo = [-1, story.Leaf.Wal[1].NewestOffset] } }, at: 3);
+        story.Told(1, story.First, Amounts(4, 64), LatticeMergeMode.GCounter, at: 2);
+        story.Told(2, story.First, Amounts(4, 64), LatticeMergeMode.GCounter, at: 2);
+    });
+
     private static byte[] Amounts(params int[] amounts) => GCounterState([.. amounts.Select(static amount => ($"r{amount}", amount))]);
 
     private static void BackupIs(int expected, Action<TwoShardLog> tell)
