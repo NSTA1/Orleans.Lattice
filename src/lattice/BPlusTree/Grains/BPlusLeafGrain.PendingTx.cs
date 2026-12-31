@@ -2598,7 +2598,7 @@ internal sealed partial class BPlusLeafGrain
                 {
                     WalOffset = walOffset,
                     // A sweep copies no newer delete, and the older one still takes away the change of a batch that is open beside it.
-                    SupersededByRow = IsPrepareSupersededByRow(key, txid, value) && !(forSweep && value.IsTombstone && IsAwaitedByBatch(key)),
+                    SupersededByRow = IsPrepareSupersededByRow(key, txid, value) && !(forSweep && value.IsTombstone && Cache.TryPeekRow(key, out var newer, out _) && newer.IsTombstone && IsAwaitedByBatch(key)),
                 });
             }
         }
