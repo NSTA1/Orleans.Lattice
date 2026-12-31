@@ -229,6 +229,7 @@ internal sealed partial class BPlusLeafGrain
         finally
         {
             _appliesOtherShardsRecord = false;
+            _wasACopy = false;
         }
     }
 

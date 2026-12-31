@@ -407,13 +407,12 @@ internal sealed partial class SnapshotProjectionFolder(
     public void Apply(in LatticeMutation mutation, int partition = 0, long offset = -1)
     {
         var isAnotherShards = _rowsOfOtherShards.Contains(mutation.Key);
+        _wasACopy = false;
         if (mutation.Kind is MutationKind.Set or MutationKind.Delete)
             NoteWhoseRecord(mutation);
         var isRow = mutation is { Kind: MutationKind.Set, IsPrepared: false };
         var isOver = OtherShardsCopies.HadLost(mutation) || (isRow && mutation.Delta is null && (IsOverOwnRow(mutation) || IsUnderNewerDelete(mutation)));
-        var isCopy = OtherShardsCopies.IsCopy(mutation)
-            ? OtherShardsCopies.LeavesACopy(mutation, IsOtherShards(mutation), _entries.TryGetValue(mutation.Key, out var found), IsStillACopy(mutation.Key, found), found.Timestamp)
-            : mutation is { Kind: MutationKind.Set or MutationKind.Delete, IsPrepared: false, IsMigrated: true };
+        var isCopy = _wasACopy || LeavesACopy(mutation);
         // A change counts a plain value that was copied here as one that has replaced all that is older. Not one of another shard that came late: its stamp
         // can be above the change's, and the change goes on top of it all the same.
         var isOwn = isRow && !isCopy && !isOver;
@@ -430,6 +429,10 @@ internal sealed partial class SnapshotProjectionFolder(
         if (offset >= 0 && CarriedPrepareRecord.Is(mutation with { OriginClusterId = LatticeRowOrigin.FromRecord(mutation.OriginClusterId, _localOrigin) }))
             NoteCarriedPrepare(mutation.TransactionId, mutation.Key, new(mutation.ShardIndex, partition, offset));
     }
+
+    private bool LeavesACopy(in LatticeMutation record) => OtherShardsCopies.IsCopy(record)
+        ? OtherShardsCopies.LeavesACopy(record, IsOtherShards(record), _entries.TryGetValue(record.Key, out var found), IsStillACopy(record.Key, found), found.Timestamp)
+        : record is { Kind: MutationKind.Set or MutationKind.Delete, IsPrepared: false, IsMigrated: true };
 
     // The rows whose newest record is a copy. The folded row itself does not say so.
     private readonly HashSet<string> _copiedRows = new(StringComparer.Ordinal);

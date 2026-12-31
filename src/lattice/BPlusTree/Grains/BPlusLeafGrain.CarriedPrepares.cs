@@ -226,7 +226,7 @@ internal sealed partial class BPlusLeafGrain
     }
 
     private static BatchOpenElsewhere[]? WithinLimit(List<BatchOpenElsewhere>? named, long left) =>
-        named?.ConvertAll(one => one.OnRow is not null && (left -= (one.Under?.Value?.Length ?? 0) + (one.Added?.Value?.Length ?? 0)) < 0 ? one with { Under = null, OnRow = null, Added = null } : one).ToArray();
+        named?.ConvertAll(one => one.OnRow is not null && (left -= (one.Under?.Value?.Length ?? 0) + (one.Added?.Value?.Length ?? 0)) < 0 ? one with { Under = null, OnRow = null, Added = null, AddedAs = null } : one).ToArray();
 
     /// <summary>This cluster's open batches that delete a key or write it as a plain value, and whose prepare only the leaf the key came from has, with its stamp.</summary>
     private NotesByBatch<HybridLogicalClock>? _replacementsOpenElsewhere;

@@ -223,11 +223,11 @@ internal sealed partial class BPlusLeafGrain
         if (told.OnRow is null || mine is null || mine.LaterUnder?.Timestamp != told.Under?.Timestamp || LeftBy(mine, told.Key, null, told.OnRow.Value) is not { } own)
             return null;
         if (own.Added is not { } here || told.Added is not { } there)
-            return told with { Added = own.Added ?? told.Added, HoldsOlder = told.HoldsOlder || own.HoldsOlder };
-        if (kind is not { } known)
+            return told with { Added = own.Added ?? told.Added, AddedAs = own.AddedAs ?? told.AddedAs, HoldsOlder = told.HoldsOlder || own.HoldsOlder };
+        if ((kind ?? told.AddedAs ?? own.AddedAs) is not { } known)
             return null;
         var added = here with { Value = JoinedStates(RequireShape(told.Key, known), here.Value!, there.Value!), ExpiresAtTicks = Math.Max(here.ExpiresAtTicks, there.ExpiresAtTicks) };
-        return told with { Added = added, HoldsOlder = told.HoldsOlder || own.HoldsOlder };
+        return told with { Added = added, AddedAs = known, HoldsOlder = told.HoldsOlder || own.HoldsOlder };
     }
 
     /// <summary>
@@ -319,7 +319,7 @@ internal sealed partial class BPlusLeafGrain
             if (last is not { } ended)
                 continue;
             var under = ended.Under is { IsTombstone: false } later ? later.Value : null;
-            var kind = notes.KindOf(key);
+            var kind = notes.KindOf(key) ?? ended.AddedAs;
             var value = ended.Added?.Value is not { } added ? under : under is null || kind is null ? added : JoinedStates(RequireShape(key, kind.Value), under, added);
             changed ??= new(entries, StringComparer.Ordinal);
             if (ended is { Under: null, DeletedAt: null })

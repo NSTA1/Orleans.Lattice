@@ -83,7 +83,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void KeepOwnRowApart(in LatticeMutation record)
     {
-        if (record is { Kind: MutationKind.Set, IsPrepared: false, IsTombstone: false } and ({ Delta: not null } or { JoinedAs: { } and not LatticeMergeMode.LwwRegister })
+        if (record is { Kind: MutationKind.Set, IsPrepared: false, IsTombstone: false } and ({ Delta: not null } or { JoinedAs: not LatticeMergeMode.LwwRegister })
             && !MayBeReplicated && _rowsOfOtherShards?.Contains(record.Key) != true && _ownPartsOfRows?.ContainsKey(record.Key) != true
             && Cache.TryPeekRow(record.Key, out var row, out _) && !row.IsTombstone)
             (_ownPartsOfRows ??= new(StringComparer.Ordinal))[record.Key] = (row, Cache.GetMergeMode(record.Key) ?? LatticeMergeMode.LwwRegister);
@@ -105,6 +105,7 @@ internal sealed partial class BPlusLeafGrain
         {
             if (record is not { KnowsDeletes: true, JoinedAs: { } and not LatticeMergeMode.LwwRegister } || (!isKept && row.Timestamp > record.Timestamp))
                 return;
+            _wasACopy = LeavesACopy(record);
             RemoveEntry(key);
             if (own.Row.Timestamp == default)
                 return;
@@ -125,6 +126,9 @@ internal sealed partial class BPlusLeafGrain
         var before = own.Row.Value is { Length: > 0 } held ? JoinedStates(RequireShape(key, kind), held, state) : state;
         (_ownPartsOfRows ??= new(StringComparer.Ordinal))[key] = (row with { Value = before }, kind);
     }
+
+    /// <summary>Whether the record that is applied leaves a copy, as the row said that has just gone (<see cref="DropWhatOthersAdded"/>).</summary>
+    private bool _wasACopy;
 
     private byte[] StateOf(string key, byte[] delta, LatticeMergeMode kind)
     {
@@ -173,9 +177,9 @@ internal sealed partial class BPlusLeafGrain
     /// Whether the row is a copy once <paramref name="record"/> has been applied to it. Nearly every record is no copy, and then the row is not looked up. The row that the end of a batch left is one if it was before, but
     /// the record does not say so: taken for a write of this shard, it would refuse the newer delete that the shard it came from still passes on.
     /// </summary>
-    private bool LeavesACopy(in LatticeMutation record) => !OtherShardsCopies.IsCopy(record)
+    private bool LeavesACopy(in LatticeMutation record) => _wasACopy || (!OtherShardsCopies.IsCopy(record)
         ? record.IsMigrated || (IsLeftByAnEnd(record) && !IsOtherShards(record) && Cache.TryPeekRow(record.Key, out var left, out _) && left.IsMigrated)
-        : OtherShardsCopies.LeavesACopy(record, IsOtherShards(record), Cache.TryPeekRow(record.Key, out var row, out _), IsStillACopy(row), row.Timestamp);
+        : OtherShardsCopies.LeavesACopy(record, IsOtherShards(record), Cache.TryPeekRow(record.Key, out var row, out _), IsStillACopy(row), row.Timestamp));
 
     private static bool IsLeftByAnEnd(in LatticeMutation record) => record.IsRowLeftByCommit
         || (record is { IsTombstone: true, IsPrepared: false, IsBackstop: false, IsMerge: false, DeleteScope: not null } && record.TransactionId != default);

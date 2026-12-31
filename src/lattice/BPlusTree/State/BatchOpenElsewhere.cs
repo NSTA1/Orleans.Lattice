@@ -57,4 +57,10 @@ internal readonly record struct BatchOpenElsewhere(
     /// leaf that is told need not have the prepare.
     /// </summary>
     [Id(11)] public BatchValueOrder? ValueOrder { get; init; }
+
+    /// <summary>
+    /// The kind of value that <see cref="Added"/> is. A row that is copied beside older rows does not always say its kind, and the leaf
+    /// that is told may never see one of its changes. <see langword="null"/> if nothing was added.
+    /// </summary>
+    [Id(12)] public LatticeMergeMode? AddedAs { get; init; }
 }
