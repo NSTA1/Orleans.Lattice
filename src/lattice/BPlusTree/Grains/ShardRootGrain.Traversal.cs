@@ -101,6 +101,13 @@ internal sealed partial class ShardRootGrain
     private IBPlusLeafGrain ResolveLeafGrainSlow(GrainId leafId)
         => _leafGrains.GetOrAdd(leafId, static (id, gf) => gf.GetGrain<IBPlusLeafGrain>(id), grainFactory);
 
+    /// <summary>
+    /// For a walk over many leaves: the reference that is kept for point calls, if there is one. Orleans builds the copiers of
+    /// all methods of the interface for each new one. Not kept here, so that a scan does not leave one behind for every leaf of the shard.
+    /// </summary>
+    private IBPlusLeafGrain LeafGrainForScan(GrainId leafId)
+        => _leafGrains.TryGetValue(leafId, out var existing) ? existing : grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private IBPlusInternalGrain ResolveInternalGrain(GrainId internalId)
         => _internalGrains.TryGetValue(internalId, out var existing)

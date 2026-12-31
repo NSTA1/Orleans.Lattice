@@ -74,26 +74,49 @@ internal readonly record struct LwwEntry
     [Id(7)] public LatticeMergeMode? MergeMode { get; init; }
 
     /// <summary>
+    /// What the leaf says of the row beside its value, or <see langword="null"/> if it says nothing, as a leaf of v10.6.0.
+    /// Read it through the properties below.
+    /// </summary>
+    // The ids 8 to 11 held its four parts before a release. Do not use them.
+    [Id(12)] public LwwEntryNotes? Notes { get; init; }
+
+    /// <summary>
     /// The newest delete under the row, zero when there is none (issue #7049). <see langword="null"/> when the leaf
     /// does not know, or does not say.
     /// </summary>
-    [Id(8)] public HybridLogicalClock? DeletedUpTo { get; init; }
+    public HybridLogicalClock? DeletedUpTo
+    {
+        get => Notes?.DeletedUpTo;
+        init => Notes = LwwEntryNotes.Of(value, OpenChanges, OpenChangesPreparedAt, OpenReplacements);
+    }
 
     /// <summary>
     /// The batches that are open on the key where the row comes from and change it as a CRDT, empty when there is none. A batch that the
     /// receiver still has as open and that is not among them was settled before what the row says was deleted or written. <see langword="null"/>
     /// when the leaf does not say, or there are too many.
     /// </summary>
-    [Id(9)] public Guid[]? OpenChanges { get; init; }
+    public Guid[]? OpenChanges
+    {
+        get => Notes?.OpenChanges;
+        init => Notes = LwwEntryNotes.Of(DeletedUpTo, value, OpenChangesPreparedAt, OpenReplacements);
+    }
 
     /// <summary>
     /// When the <see cref="OpenChanges"/> were prepared, one by one: a delete or value of a batch that was prepared later removes them. Empty if none is open, or if it is not known
     /// which. <see langword="null"/> from a leaf of v10.6.0: one of this build always says something of its rows.
     /// </summary>
-    [Id(10)] public HybridLogicalClock[]? OpenChangesPreparedAt { get; init; }
+    public HybridLogicalClock[]? OpenChangesPreparedAt
+    {
+        get => Notes?.OpenChangesPreparedAt;
+        init => Notes = LwwEntryNotes.Of(DeletedUpTo, OpenChanges, value, OpenReplacements);
+    }
 
     /// <summary>The open batches that delete the key or write it as a plain value, with what each leaves of the row (<see cref="Orleans.Lattice.Primitives.StateDelta.OpenReplacements"/>).</summary>
-    [Id(11)] public State.BatchOpenElsewhere[]? OpenReplacements { get; init; }
+    public State.BatchOpenElsewhere[]? OpenReplacements
+    {
+        get => Notes?.OpenReplacements;
+        init => Notes = LwwEntryNotes.Of(DeletedUpTo, OpenChanges, OpenChangesPreparedAt, value);
+    }
 
     /// <summary>
     /// Constructs an <see cref="LwwEntry"/> from a <see cref="Orleans.Lattice.Primitives.LwwValue{T}"/>,
