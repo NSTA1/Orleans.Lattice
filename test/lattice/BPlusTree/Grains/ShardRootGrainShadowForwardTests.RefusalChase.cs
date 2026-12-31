@@ -114,6 +114,37 @@ public partial class ShardRootGrainShadowForwardTests
             txid, true, null, Arg.Any<CancellationToken>(), Arg.Any<bool>());
     }
 
+    /// <summary>
+    /// The resized copy cannot tell that a value of the batch had been written over or deleted before the swap: no deleted key is copied. So the retired tree leaves it out and names it. Not a change of a counter, which counts
+    /// beside a newer write, nor the batch's own value, which an end that is sent again finds here under a newer stamp.
+    /// </summary>
+    [Test]
+    public async Task AppendTxTerminalAsync_of_a_rejecting_copy_leaves_out_what_was_replaced_before_the_swap(
+        [Values("deleted", "written", "written after the batch's change", "the batch's own value", "older")] string here, [Values] bool swapped)
+    {
+        var h = CreateHarness();
+        SetShadowPhase(h.State, swapped ? ShadowForwardPhase.Rejecting : ShadowForwardPhase.Drained);
+        var row = LwwValue<byte[]>.Create(here == "the batch's own value" ? [1] : [9], here == "older" ? default : HybridLogicalClock.Tick(MirrorStampP));
+        if (here == "deleted")
+            row = LwwValue<byte[]>.Tombstone(row.Timestamp);
+        h.Leaf.GetRawEntriesAsync(Arg.Any<List<string>>()).Returns(ci => Task.FromResult(ci.Arg<List<string>>().ConvertAll(key => key == "k" ? new LwwEntry(key, row, null) : (LwwEntry?)null)));
+        IReadOnlyDictionary<string, byte[]>? values = null;
+        string[]? leftOut = null;
+        DestinationShard(h, ShardIndex).AppendTxTerminalAsync(Arg.Any<Guid>(), Arg.Any<bool>(), Arg.Any<IReadOnlyDictionary<string, byte[]>?>(), Arg.Any<CancellationToken>(), Arg.Any<bool>()).Returns(ci =>
+        {
+            (values, leftOut) = ((IReadOnlyDictionary<string, byte[]>?)ci[2], LatticeTerminalReplacedContext.Current);
+            return Task.FromResult<WalRecord?>(null);
+        });
+
+        using (LatticeOriginalPrepareStampContext.With(new() { ["k"] = MirrorStampP, ["other"] = MirrorStampP }))
+        using (LatticeTerminalChangeContext.With(here == "written after the batch's change" ? new() { ["k"] = ([1], LatticeMergeMode.GCounter) } : null))
+            await h.Grain.AppendTxTerminalAsync(Guid.NewGuid(), committed: true, new Dictionary<string, byte[]> { ["k"] = [1], ["other"] = [2] });
+
+        var isReplaced = swapped && here is ("deleted" or "written");
+        Assert.That(values?.Keys, Is.EquivalentTo(isReplaced ? new[] { "other" } : ["k", "other"]));
+        Assert.That(leftOut, isReplaced ? Is.EqualTo(new[] { "k" }) : Is.Null);
+    }
+
     [Test]
     public void AppendTxTerminalAsync_fails_when_a_shard_the_resized_copys_split_leads_to_refuses_it()
     {
