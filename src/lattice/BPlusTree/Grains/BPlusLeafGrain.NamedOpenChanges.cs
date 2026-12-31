@@ -147,6 +147,9 @@ internal sealed partial class BPlusLeafGrain
             }
         }
 
+        // What was open on another shard when it took a page is not open here for that. This shard's own page names again what still is, and nobody would tell this leaf that the rest has ended (issue #7131).
+        if (isOthers)
+            return;
         foreach (var batch in named)
         {
             var preparedAt = scope.OpenBatchesPreparedAt is { } stamps ? RowNotes.PreparedAt(batch, named, stamps) : null;

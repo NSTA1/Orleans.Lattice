@@ -125,4 +125,55 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null), Is.Null);
     });
+
+    /// <summary>
+    /// A resize brings the row twice, first while a batch is open on it. The other shard's end of the batch lies in the partition that is read last, and is applied before this shard's own, which waits in the ledger. A snapshot
+    /// between the two claimed the own end, but still named the batch: no opening read the end again, and the key was refused for good.
+    /// </summary>
+    [Test]
+    public Task A_batch_named_by_a_copied_row_is_over_after_its_own_end_also_with_a_snapshot_between_the_ends() => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = true };
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        var page = BuildCommittedSet(it.Key, HeldAs(it, 10)) with { Timestamp = at, IsMerge = true, IsMigrated = true, JoinedAs = LatticeMergeMode.GCounter, KnowsDeletes = true };
+        Log(it.Leaf, 1, page with { DeleteScope = new() { OpenBatches = [batch] } });
+        Log(it.Leaf, 1, BuildTerminal(batch, committed: true) with { ShardIndex = 1 });
+        Log(it.Leaf, 1, page with { DeleteScope = DeleteScope.NoneOpen });
+        Log(it.Leaf, 0, BuildTerminal(batch, committed: true) with { EndsAllKeys = true });
+        it.Decide(batch);
+        // The leaf reads the partition with the most records last.
+        for (var i = 30; i < 60; i++)
+            await it.WriteAsync(DeferredWorkKey(1, i), 1);
+        for (var i = 1; i <= 3; i++)
+        {
+            await OpenOnceMoreAsync(it);
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(10), $"after opening {i}");
+        }
+    });
+
+    /// <summary>
+    /// A key has moved twice, and a batch was open only during the first move. The leaf that has it now also reads what the shard between was sent, with the batch named as open. That is not so here, and no end comes to this
+    /// shard, so the key was refused for good.
+    /// </summary>
+    [Test]
+    public Task A_batch_that_was_open_on_another_shard_when_it_took_the_key_is_not_open_here() => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = true };
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        var page = BuildCommittedSet(it.Key, HeldAs(it, 4)) with { Timestamp = at, IsMerge = true, IsMigrated = true, JoinedAs = LatticeMergeMode.LwwRegister, KnowsDeletes = true };
+        Log(it.Leaf, 1, page with { ShardIndex = 1, DeleteScope = new() { OpenBatches = [batch] } });
+        Log(it.Leaf, 1, BuildTerminal(batch, committed: true) with { ShardIndex = 1 });
+        Log(it.Leaf, 1, page with { Timestamp = Later(at, 1), Value = HeldAs(it, 10), JoinedAs = LatticeMergeMode.GCounter });
+        it.Decide(batch);
+        await it.PadAsync();
+        for (var i = 1; i <= 2; i++)
+        {
+            await OpenOnceMoreAsync(it);
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(10), $"after opening {i}");
+        }
+    });
 }

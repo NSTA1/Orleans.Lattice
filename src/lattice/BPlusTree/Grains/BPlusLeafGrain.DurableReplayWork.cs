@@ -527,7 +527,8 @@ internal sealed partial class BPlusLeafGrain
     /// WAL partitions has one record per partition; all of them go. A committed
     /// saga's record a snapshot may claim past stays until a snapshot holds the
     /// committed row (<see cref="KeepUntilSnapshotHoldsEffect"/>); an aborted one
-    /// changed no row, so nothing is owed.
+    /// changed no row, so nothing is owed. An end that says it ends the whole batch stays until it is applied itself:
+    /// another shard's end of the batch does less (issue #7131).
     /// </summary>
     private void ResolveUnresolvedReplayWorkForTransaction(Guid transactionId, bool committed)
     {
@@ -538,6 +539,9 @@ internal sealed partial class BPlusLeafGrain
         for (var i = work.Count - 1; i >= 0; i--)
         {
             if (work[i].Mutation.TransactionId != transactionId)
+                continue;
+            if (committed && work[i].Mutation is { Kind: MutationKind.TxCommit, EndsAllKeys: true }
+                && (work[i].Partition != LatticeApplyOffsetContext.CurrentPartition || work[i].Offset != LatticeApplyOffsetContext.Current))
                 continue;
             if (committed
                 ? KeepUntilSnapshotHoldsEffect(work[i])
