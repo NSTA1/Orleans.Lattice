@@ -407,8 +407,8 @@ public class WalShardGrainSingleEntryAppendInterleaveTests
             siloBuilder.ConfigureLattice(ExclusivePointTree, o => o.WalBatchedSingleEntryAppends = false);
             // The pipelining probe asks whether a second point append reaches the
             // provider while the first is parked, which is the routing #812 fixed.
-            // The default coalescing (#6896) would hold that append for the parked
-            // flush to settle instead, so it is switched off here to keep the probe
+            // By default an append that arrives behind a flush can wait for others to
+            // share the next one, so gathering is switched off here to keep the probe
             // about routing alone.
             siloBuilder.ConfigureLattice(BatchedPointTree, o => o.WalAppendCoalescingInFlightThreshold = 0);
             siloBuilder.Services.AddSingleton<ILatticeMergeModeResolver, AllowAllLwwRegisterResolver>();

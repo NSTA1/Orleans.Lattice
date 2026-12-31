@@ -271,7 +271,7 @@ prepares a cluster for the way back: a build does not know what a newer one has 
 | [`WalMaterialiserPinShards`](#walmaterialiserpinshards) | `int` | 8 | No (durable-store migration; see below) |
 | [`WalMaterialiserPinShedCeiling`](#walmaterialiserpinshedceiling) | `TimeSpan?` | `null` (disarmed) | Yes (global; read from the default options) |
 | [`WalMaxPendingBatches`](#walmaxpendingbatches) | `int` | 16 | Yes |
-| [`WalAppendCoalescingInFlightThreshold`](#walappendcoalescinginflightthreshold) | `int` | 1 | Yes |
+| [`WalAppendCoalescingInFlightThreshold`](#walappendcoalescinginflightthreshold) | `int` | 4 | Yes |
 | [`WalBatchedSingleEntryAppends`](#walbatchedsingleentryappends) | `bool` | `true` | Yes |
 | [`WalMergeConcurrentDispatches`](#walmergeconcurrentdispatches) | `bool` | `true` | Yes |
 | [`WalMaxRetainedBytes`](#walmaxretainedbytes) | `long?` | `null` (disabled) | Yes |
@@ -1993,17 +1993,36 @@ This option can be changed freely at any time. The new value takes effect on the
 
 ### `WalAppendCoalescingInFlightThreshold`
 
-In-flight flush depth at or above which the partition grain stops kicking a flush for the final entry of an arriving append batch, letting that batch instead accumulate into the next flush window (default: 1; `0` disables coalescing and restores the historical unconditional kick).
+How many flushes that are not full one WAL partition may have in flight at once (default: 4; `0` gathers nothing). An append that arrives while that many are in flight joins the pending batch, which leaves when one of them settles.
 
-The problem it solves is that a batched write arrives at any one partition already *divided twice*. `ILattice.SetManyAsync` fans a batch out over the tree's shards, and each shard's slice then fans out over the tree's WAL partitions, which every shard shares, so a 4,096-key batch over 64 shards and 16 partitions reaches each partition as `4096 / 64 / 16 = 4` entries per arrival. Before this option existed, the flush-kick predicate treated the final entry of *every* arriving batch as a reason to flush immediately, so each of those four-entry slices paid a full storage round trip. Append cost therefore never amortised with load: offering more work bought more concurrent *small* appends rather than fuller ones, and measured per-append entry counts *fell* as offered load rose (see [#3396](https://github.com/NSTA1/Orleans.Lattice/issues/3396)).
+A batched write arrives at any one partition already *divided twice*. `ILattice.SetManyAsync` fans a batch out over the tree's shards, and each shard's slice then fans out over the tree's WAL partitions, which every shard shares, so a 4,096-key batch over 64 shards and 16 partitions reaches each partition as `4096 / 64 / 16 = 4` entries per arrival. If each of those slices opened a flush of its own, each would pay a full storage round trip, and offering more work would buy more *small* appends rather than fuller ones ([#3396](https://github.com/NSTA1/Orleans.Lattice/issues/3396)).
 
-Suppressing that kick cannot strand a batch, which is why no timer is involved. Suppression requires the in-flight count to be at or above the threshold, and the threshold is at least `1` whenever coalescing is enabled, so a flush is necessarily outstanding at the moment of suppression; the flush-completion path already re-kicks whenever pending segments remain and the in-flight count is below `WalMaxPendingBatches`. The accumulating batch therefore has a guaranteed later drain. A threshold of `0` would be the one unsafe value - suppressing with nothing in flight - and is not expressible, because `0` means disabled.
+What an append does depends on what the partition has in flight:
 
-The default, `1`, is group commit: every arrival behind an outstanding flush accumulates into the next one. It leaves the `WalMaxPendingBatches` pipeline depth intact for full batches, because a batch that reaches `WalMaxBatchEntries` or `WalMaxBatchBytes` opens its own flush whatever the threshold; only partially filled batches wait. A threshold at or above `WalMaxPendingBatches` could never fire, since admission already requires `in_flight < WalMaxPendingBatches`.
+| In flight | What happens |
+|---|---|
+| Nothing | The append opens its flush at once. A lone write never waits. |
+| Fewer than the option's value | Flushes that are not full start at least one eighth of a storage call apart. Slices that arrive together share the next flush; a write that arrives later opens its own at once. |
+| The option's value or more | The append waits until a flush settles, and leaves with everything that has gathered. |
 
-The default was `4` until [#6896](https://github.com/NSTA1/Orleans.Lattice/issues/6896) measured it on the [local multi-silo rig](../../benchmark/multi-silo-local/README.md) at two silos. Against `4`, a threshold of `1` raised 64-key atomic saga throughput by about 30% and cross-tree saga throughput by about 35%, raised `SetManyAsync` throughput by about 10%, and held point-write throughput and latency while cutting provider appends by about 40%. Under saga load a partition receives one- and two-entry slices and rarely has four flushes in flight, so with `4` every slice paid a provider round trip of its own; fewer, fuller appends each cost the storage account less. Raise it only for a provider whose per-call cost is negligible next to its latency.
+The partition measures how long its storage calls take, and the distance is never more than 25 ms. A partition that has just been activated has not measured one yet, so it keeps no distance until its first flush has landed. On Windows a timer cannot end a wait of less than about 16 ms on time, so there a flush keeps its distance only when storage is so slow that the wait is longer than that; otherwise every append below the limit opens its flush at once. When storage gets slower the distance grows with it, so more entries share a call just when calls are dear. A batch that reaches `WalMaxBatchEntries` or `WalMaxBatchBytes` opens its flush in every case, up to `WalMaxPendingBatches`.
 
-The option never delays an arrival at a quiet partition: with fewer flushes in flight than the threshold - at the default, with none - the predicate is identical to the historical one, so a lone write still opens its own flush at once. Under load, an arrival behind an outstanding flush waits at most for that flush to settle, then leaves with everything that accumulated meanwhile. It changes no method signature, wire format, ordering, durability, or offset assignment - offsets are still assigned under the state gate and each flush window is still strictly above every in-flight window - only how many entries share a window. Accumulation stays bounded by `WalMaxBatchEntries` and `WalMaxBatchBytes`, which cut a flush over regardless of the threshold.
+A waiting batch cannot be stranded. It waits only while a flush is in flight, and that flush starts the next one when it settles, whether or not the timer that ends the wait has fired. The option changes no method signature, wire format, ordering, durability, or offset assignment, only how many entries share a flush.
+
+Other values:
+
+- `1` allows one such flush at a time. That makes the fewest storage calls and costs the least processor time, but a write that arrives behind a flush waits for the whole of it and then for its own.
+- `0` turns gathering off: every append call opens a flush of its own.
+- A value at or above `WalMaxPendingBatches` never makes an append wait for a flush to settle, because that option limits the flushes in flight first. The distance between flushes still applies.
+
+The effect, measured on the partition grain alone with a test store that answers in two steps like Azure Table storage (about 16 ms per append, 8 partitions, means of three runs). "Fixed" flushes at once below the limit, without the distance:
+
+| Load | `1` | `4`, fixed | `4` (default) |
+|---|---|---|---|
+| Single writes, 1,000 per second: mean time to confirm | 27.5 ms | 21.1 ms | 21.6 ms |
+| The same: storage calls per 1,000 writes | 912 | 1,547 | 1,534 |
+| 64 keys in small slices, two rounds, 40 per second: mean time | 196 ms | 130 ms | 94 ms |
+| The same: storage calls per 1,000 entries | 85 | 274 | 272 |
 
 This option can be changed freely at any time. The new value takes effect on the next batch boundary.
 

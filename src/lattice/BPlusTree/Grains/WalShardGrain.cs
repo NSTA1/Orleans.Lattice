@@ -1369,18 +1369,18 @@ internal sealed partial class WalShardGrain(
                         // `coalesceThreshold` flushes are already in flight, so
                         // that a shard being fed tiny fan-out slices accumulates
                         // them into one larger append instead of paying a provider
-                        // round trip per slice. This cannot strand the pending
-                        // batch: suppression requires inFlight >= threshold >= 1,
-                        // so a flush is necessarily outstanding, and its completion
-                        // path kicks a follow-on flush whenever a pending batch is
-                        // waiting under the cap. Below the threshold the predicate
-                        // is unchanged, which is what makes enabling it by default
-                        // safe for a quiet shard.
+                        // round trip per slice. Below the threshold it is held back
+                        // for a small share of a storage call after the last flush
+                        // started (OpensPartialFlushLocked), never on a shard with
+                        // nothing in flight. Neither can strand the pending batch:
+                        // both require a flush in flight, and its completion path
+                        // kicks a follow-on flush whenever a pending batch is
+                        // waiting under the cap.
                         var isLast = i == count - 1;
                         kickFlush = _inFlight.Count < maxPending
                             && (_pendingSegments.Count >= maxEntries
                                 || _pendingBatchSizeBytes >= maxBytes
-                                || (isLast && (coalesceThreshold <= 0 || _inFlight.Count < coalesceThreshold)));
+                                || (isLast && OpensPartialFlushLocked(coalesceThreshold)));
                     }
 
                     if (fenceOutcome != WalAppendFenceOutcome.Admitted)
@@ -2515,6 +2515,7 @@ internal sealed partial class WalShardGrain(
                 // has Stage=Created and a sensible StageStartedTicks.
                 Stage = WalFlushStage.Created,
                 StageStartedTicks = Stopwatch.GetTimestamp(),
+                GatherStartedTicks = NoteFlushStartedLocked(),
             };
             node = _inFlight.AddLast(slot);
         }
@@ -2883,6 +2884,7 @@ internal sealed partial class WalShardGrain(
                     // the highest stored offset and in no open window, which is what lets
                     // an opening leaf find it above an earlier append that is still open.
                     _highestStored = Math.Max(_highestStored, slot.EndOffsetExclusive - 1);
+                    NoteFlushLandedLocked(slot.GatherStartedTicks);
                     if (node.List is not null)
                     {
                         _inFlight.Remove(node);
@@ -2941,7 +2943,10 @@ internal sealed partial class WalShardGrain(
             // that applied its acks was removed with them.
             //
             // Recycle the per-flush lists into the per-grain pool only
-            // when the failure latch is clear - in the failure path,
+            // when the failure latch is clear and no handler has marked
+            // this slot: with two failures at once the handler of the later
+            // one clears the latch while that of the earlier one still waits
+            // for this slot, and has its callers to fault. In the failure path,
             // HandleFlushFailureAsync (the failed slot's own handler or
             // a predecessor's, depending on which threw) still
             // references slot.Acks via failedAcks / laterSlots until it
@@ -2955,7 +2960,7 @@ internal sealed partial class WalShardGrain(
                 {
                     _inFlight.Remove(node);
                 }
-                if (_stickyFailure is null)
+                if (_stickyFailure is null && !slot.FaultedByFailure)
                 {
                     // Return rented byte arrays to the ArrayPool before
                     // clearing the segment list so the pool sees them
@@ -3226,6 +3231,9 @@ internal sealed partial class WalShardGrain(
         public required List<ArraySegment<byte>> Segments { get; init; }
         public required List<long> Offsets { get; init; }
         public required List<TaskCompletionSource<long>> Acks { get; init; }
+
+        /// <summary>When the flush started, on <see cref="GatherClock"/>.</summary>
+        public long GatherStartedTicks { get; init; }
         public Task Task { get; set; } = System.Threading.Tasks.Task.CompletedTask;
 
         /// <summary>
