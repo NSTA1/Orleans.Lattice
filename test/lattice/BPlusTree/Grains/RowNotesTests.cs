@@ -81,6 +81,20 @@ public class RowNotesTests
         Assert.That(read.VectorClock?.Entries, Is.EqualTo(row.VectorClock?.Entries));
     }
 
+    /// <summary>What an open batch replaces is named beside the open changes, with the stamp of its prepare, and goes as they do.</summary>
+    [Test]
+    public void A_row_names_the_batches_that_replace_what_is_open([Values] bool deletes, [Values] bool isOld)
+    {
+        var (change, replacement) = (Guid.NewGuid(), Guid.NewGuid());
+        var named = RowNotes.With(Row("west"), Open(change) with { Replacements = [(replacement, At, deletes)] }, static _ => At);
+
+        var taken = RowNotes.TakeFrom(new() { ["a"] = named }, isOld ? HybridLogicalClock.Tick(At) : At, out var said);
+
+        Assert.That(said["a"].Replacements, Is.EqualTo(isOld ? [] : new[] { (replacement, At, deletes) }));
+        Assert.That(taken["a"].VectorClock!.Entries.Keys, Is.EqualTo(new[] { "west" }));
+        Assert.That(RowNotes.With(named, Open(change), static _ => At).VectorClock!.Entries, Has.Count.EqualTo(RowNotes.With(Row("west"), Open(change), static _ => At).VectorClock!.Entries.Count), "one that names anew");
+    }
+
     [Test]
     public void Rows_that_say_nothing_are_not_copied()
     {

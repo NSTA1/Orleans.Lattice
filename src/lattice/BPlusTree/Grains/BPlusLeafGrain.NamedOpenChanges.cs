@@ -1,3 +1,4 @@
+using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.BPlusTree.Grains;
@@ -257,7 +258,19 @@ internal sealed partial class BPlusLeafGrain
             ?? (_changesPassedOver?.TryGetValue((batch, key), out var at) == true ? at : RowNotes.NotKnown(state.State.Clock));
 
     private LwwEntry SayingItself(in LwwEntry entry) => !MayNameInRows ? entry with { OpenChangesPreparedAt = WhenPrepared(entry.Key, entry.OpenChanges) ?? [] }
-        : entry with { OpenChangesPreparedAt = WhenPrepared(entry.Key, entry.OpenChanges) ?? [], VectorClock = SayingItself(entry.Key, entry.ToLwwValue(), new(entry.OpenChanges, entry.DeletedUpTo, entry.MergeMode)).VectorClock };
+        : entry with { OpenChangesPreparedAt = WhenPrepared(entry.Key, entry.OpenChanges) ?? [], VectorClock = SayingItself(entry.Key, entry.ToLwwValue(), new(entry.OpenChanges, entry.DeletedUpTo, entry.MergeMode) { Replacements = ReplacingOpenChanges(entry.Key, entry.OpenChanges, entry.OpenReplacements) }).VectorClock };
+
+    /// <summary>
+    /// The open values and deletes that a row names for its way through v10.6.0: those that replace a change which is open too, as nothing else would tell the new leaf that it goes. A row without such a change says no more
+    /// than it did.
+    /// </summary>
+    private (Guid Batch, HybridLogicalClock At, bool Deletes)[]? ReplacingOpenChanges(string key, Guid[]? changes, BatchOpenElsewhere[]? open)
+    {
+        if (open is null || changes is not { Length: > 0 })
+            return null;
+        var oldest = changes.Min(batch => PreparedAtOrNotKnown(batch, key));
+        return [.. open.Where(one => one.ReplacesAt > oldest).Select(static one => (one.Batch, one.ReplacesAt!.Value, one.DeletedAt is not null))];
+    }
 
     private LwwValue<byte[]> SayingItself(string key, in LwwValue<byte[]> row, in RowNotes.Said said) => RowNotes.With(row, said, batch => PreparedAtOrNotKnown(batch, key));
 
@@ -270,7 +283,10 @@ internal sealed partial class BPlusLeafGrain
         {
             var row = rows[key];
             var said = new RowNotes.Said(open.TryGetValue(key, out var named) ? named : NoOpenChanges,
-                row.Timestamp <= unknownUpTo ? null : notes.DeleteUnder(key) ?? default(HybridLogicalClock), notes.KindOf(key));
+                row.Timestamp <= unknownUpTo ? null : notes.DeleteUnder(key) ?? default(HybridLogicalClock), notes.KindOf(key))
+            {
+                Replacements = named is { Length: > 0 } ? ReplacingOpenChanges(key, named, OpenReplacementsToName(key)) : null,
+            };
             if (!said.IsNothing(row.IsTombstone))
                 rows[key] = SayingItself(key, row, said);
         }
@@ -292,6 +308,7 @@ internal sealed partial class BPlusLeafGrain
         Dictionary<string, LatticeMergeMode> kinds = new(StringComparer.Ordinal);
         Dictionary<string, Guid[]?> open = new(StringComparer.Ordinal);
         Dictionary<string, HybridLogicalClock[]> preparedAt = new(StringComparer.Ordinal);
+        Dictionary<string, BatchOpenElsewhere[]> replaced = new(StringComparer.Ordinal);
         HashSet<string> silent = new(StringComparer.Ordinal), untold = new(StringComparer.Ordinal);
         foreach (var (key, row) in rows)
         {
@@ -306,6 +323,8 @@ internal sealed partial class BPlusLeafGrain
                 open[key] = said.OpenChanges;
             if (said is { OpenChanges.Length: > 0, PreparedAt: { } stamps })
                 preparedAt[key] = stamps;
+            if (said.Replacements is { Length: > 0 } replacements)
+                replaced[key] = Array.ConvertAll(replacements, one => new BatchOpenElsewhere(key, one.Batch, null, DeletedAt: one.Deletes ? one.At : null, ReplacesAt: one.At));
             if (row.IsTombstone)
                 continue;
             if (said.DeletedUpTo is not { } delete)
@@ -316,7 +335,7 @@ internal sealed partial class BPlusLeafGrain
                 kinds[key] = kind;
         }
 
-        return new(deletes, HybridLogicalClock.Zero, kinds, OpenChanges: open, Silent: silent, Untold: untold, OpenChangesPreparedAt: preparedAt);
+        return new(deletes, HybridLogicalClock.Zero, kinds, OpenChanges: open, Silent: silent, Untold: untold, OpenChangesPreparedAt: preparedAt, OpenReplacements: replaced);
     }
 
     /// <summary>

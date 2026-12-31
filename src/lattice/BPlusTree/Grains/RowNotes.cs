@@ -34,12 +34,19 @@ internal static class RowNotes
 
     private const string DeleteName = Beginning + "stands-on";
 
+    private const string ValueName = Beginning + "value/";
+
+    private const string RemovalName = Beginning + "delete/";
+
     /// <summary>
     /// What a row says of itself: <see cref="LwwEntry.OpenChanges"/>, <see cref="LwwEntry.DeletedUpTo"/> and <see cref="LwwEntry.MergeMode"/>. One that has been read says also
     /// when the changes were prepared.
     /// </summary>
     internal readonly record struct Said(Guid[]? OpenChanges, HybridLogicalClock? DeletedUpTo, LatticeMergeMode? Kind, HybridLogicalClock[]? PreparedAt = null)
     {
+        /// <summary>Of the open batches that delete the key or write it as a plain value, those that replace a change that is open too, by when they prepared. Not what each leaves of the row: that would be too much for a clock.</summary>
+        internal (Guid Batch, HybridLogicalClock At, bool Deletes)[]? Replacements { get; init; }
+
         /// <summary>Whether it is no more than what is taken of a row that says nothing.</summary>
         internal bool IsNothing(bool isTombstone) =>
             OpenChanges is { Length: 0 } && (isTombstone || (DeletedUpTo == default(HybridLogicalClock) && Kind is null or LatticeMergeMode.LwwRegister));
@@ -71,6 +78,9 @@ internal static class RowNotes
         else
             foreach (var batch in open)
                 clock.Entries[Prefix + batch.ToString("N")] = preparedAt(batch);
+        if (said.Replacements is { Length: <= MaxNamed } replacements)
+            foreach (var (batch, at, deletes) in replacements)
+                clock.Entries[(deletes ? RemovalName : ValueName) + batch.ToString("N")] = at;
         return row with { VectorClock = clock };
     }
 
@@ -84,8 +94,20 @@ internal static class RowNotes
             entries.ContainsKey(NotSaid) ? null : [.. entries.Keys.Where(static name => name.StartsWith(Prefix, StringComparison.Ordinal)).Select(static name => Guid.TryParseExact(name.AsSpan(Prefix.Length), "N", out var batch) ? batch : default)],
             entries.TryGetValue(DeleteName, out var delete) ? delete : null,
             KindIn(row.VectorClock),
-            [.. entries.Where(static name => name.Key.StartsWith(Prefix, StringComparison.Ordinal) && name.Key != NotSaid).Select(static name => name.Value)]);
+            [.. entries.Where(static name => name.Key.StartsWith(Prefix, StringComparison.Ordinal) && name.Key != NotSaid).Select(static name => name.Value)])
+        {
+            Replacements = [.. Named(entries, ValueName, deletes: false), .. Named(entries, RemovalName, deletes: true)],
+        };
         return true;
+
+        static IEnumerable<(Guid Batch, HybridLogicalClock At, bool Deletes)> Named(Dictionary<string, HybridLogicalClock> entries, string name, bool deletes)
+        {
+            foreach (var (id, preparedAt) in entries)
+            {
+                if (id.StartsWith(name, StringComparison.Ordinal) && Guid.TryParseExact(id.AsSpan(name.Length), "N", out var batch))
+                    yield return (batch, preparedAt, deletes);
+            }
+        }
     }
 
     /// <summary>The clock of a batch's change with the kind of value it is for.</summary>
@@ -137,6 +159,9 @@ internal static class RowNotes
                 named = Array.FindAll(named, batch => !(clock[Prefix + batch.ToString("N")] < since));
                 own = own with { OpenChanges = named, PreparedAt = Array.ConvertAll(named, batch => clock[Prefix + batch.ToString("N")]) };
             }
+
+            if (own.Replacements is { Length: > 0 } replacements)
+                own = own with { Replacements = Array.FindAll(replacements, one => one.At >= since) };
 
             said[key] = own;
         }

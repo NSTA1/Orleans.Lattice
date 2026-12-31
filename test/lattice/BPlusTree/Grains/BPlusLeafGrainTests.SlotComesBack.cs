@@ -192,6 +192,83 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// As above, through a coordinator of v10.6.0: it passes on no value or delete that lies under a newer row, and its copy says nothing beside the rows. The row itself names the open batch that has replaced the older
+    /// one's change (2), so that change is gone when that batch ends.
+    /// </summary>
+    [Test]
+    public async Task A_copy_through_v10_6_0_says_that_an_open_batch_has_replaced_an_older_change([Values] bool isDelete, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var (home, away) = (CounterLeaf(LatticeMergeMode.GCounter, undeclared: true), CounterLeaf(LatticeMergeMode.GCounter, undeclared: true));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        var (older, newer) = (Guid.NewGuid(), Guid.NewGuid());
+        await StageChangeAndReplacementAsync(home, away, older, newer, isDelete);
+        await home.Leaf.Grain.SetAsync(home.Key, GCounterState(("t", 4)));
+        var page = await home.Leaf.Grain.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), SlotOf(home), ConsolidationVirtualShardCount);
+
+        await away.Leaf.Grain.MergeManyAsync(page.Delta.Entries.ToDictionary(), isCrossShardMigration: true);
+        await away.CommitAsync(newer);
+        await away.CommitAsync(older);
+
+        await HoldsAsync(away, 4, how);
+    }
+
+    /// <summary>The names cost bytes in every copy of a row, so only a row says them that has two batches open on it, the newer of which replaces what the older one does. They go when the batches have ended.</summary>
+    [TestCase("change, replacement", true)]
+    [TestCase("change", false)]
+    [TestCase("replacement", false)]
+    [TestCase("replacement, change", false)]
+    [TestCase("change, replacement, both end", false)]
+    public async Task A_row_names_an_open_replacement_only_beside_an_older_open_change(string open, bool names)
+    {
+        foreach (var isDelete in new[] { false, true })
+        {
+            var home = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+            await home.OpenAsync();
+            await home.WriteAsync(home.Key, 8);
+            var batches = new List<Guid>();
+            foreach (var step in open.Split(", "))
+            {
+                if (step == "both end")
+                {
+                    foreach (var batch in batches)
+                        await home.CommitAsync(batch);
+                    break;
+                }
+
+                batches.Add(Guid.NewGuid());
+                await StageChangeAndReplacementAsync(home, null, step == "change" ? batches[^1] : null, step == "change" ? null : batches[^1], isDelete);
+            }
+
+            var row = (await home.Leaf.Grain.GetRawEntryAsync(home.Key))!.Value;
+            var said = RowNotes.TryRead(row.ToLwwValue() with { VectorClock = row.VectorClock }, out var read) ? read.Replacements ?? [] : [];
+            Assert.That(said.Select(static one => (one.Batch, one.Deletes)), Is.EqualTo(names ? [(batches[^1], isDelete)] : Array.Empty<(Guid, bool)>()), $"deletes: {isDelete}");
+            Assert.That(row.VectorClock?.Entries.Keys.Count(static name => name.Contains("/value/") || name.Contains("/delete/")) ?? 0, Is.EqualTo(names ? 1 : 0), "the clock");
+        }
+    }
+
+    /// <summary>An older batch's change (2) on both leaves, and a newer batch that writes 4 or deletes the key, on the first only.</summary>
+    private static async Task StageChangeAndReplacementAsync(DeletedBatchLeaf home, DeletedBatchLeaf? away, Guid? older, Guid? newer, bool isDelete)
+    {
+        if (older is { } change)
+        {
+            var at = await NextStampAsync(home);
+            await PrepareChangeAsync(home, change, LatticeMergeMode.GCounter, 2, at, isPassedOn: false);
+            if (away is not null)
+                await PrepareChangeAsync(away, change, LatticeMergeMode.GCounter, 2, at, isPassedOn: true);
+        }
+
+        if (newer is not { } replacement)
+            return;
+        using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
+        LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
+        if (isDelete)
+            await StageDeleteAsync(home, replacement);
+        else
+            await PrepareAsync(home.Leaf.Grain, replacement, GCounterState(("v", 4)), home.Key);
+    }
+
+    /// <summary>
     /// The slot comes back with a batch still open. This leaf had opened in between and read the other shard's prepare in the log that both share. The sweep then brings it the prepare as well, and it logs that itself: the
     /// change is not in the copied row, whatever the other shard has added there.
     /// </summary>
