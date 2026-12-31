@@ -17,12 +17,18 @@ public class BenchStructuralTests
     private static BenchStructuralSettings Settings(params (string Name, string Value)[] values) =>
         BenchStructuralSettings.FromEnvironment(name => values.FirstOrDefault(v => v.Name == name).Value);
 
-    private static async Task<List<string>> RunAsync(BenchStructuralSettings settings, ILattice lattice)
+    /// <summary>Runs until <paramref name="isEnough"/>, however long the host takes for it.</summary>
+    private static async Task<List<string>> RunAsync(BenchStructuralSettings settings, ILattice lattice, Func<bool> isEnough)
     {
         var log = new ConcurrentQueue<string>();
         var scenario = new BenchStructuralScenario(settings, _ => lattice, log.Enqueue, steadyFrom: TimeSpan.Zero);
         await scenario.PrepareAsync(CancellationToken.None);
-        await scenario.RunAsync(TimeSpan.FromMilliseconds(400), CancellationToken.None);
+        using var enough = new CancellationTokenSource();
+        var run = scenario.RunAsync(TimeSpan.FromMinutes(1), enough.Token);
+        while (!run.IsCompleted && !isEnough())
+            await Task.Delay(10);
+        await enough.CancelAsync();
+        await run;
         scenario.ReportFinal();
         return [.. log];
     }
@@ -66,7 +72,8 @@ public class BenchStructuralTests
     public async Task Split_batches_write_only_new_keys()
     {
         var calls = new ConcurrentQueue<string>();
-        await RunAsync(Settings([("BENCH_STRUCTURAL_SCENARIO", "split-batch"), .. NoBackground]), Lattice(calls));
+        await RunAsync(Settings([("BENCH_STRUCTURAL_SCENARIO", "split-batch"), .. NoBackground]), Lattice(calls),
+            () => calls.Count(static call => call.StartsWith("set s", StringComparison.Ordinal)) > 2);
 
         var batches = calls.Where(static c => c.StartsWith("set s", StringComparison.Ordinal)).ToList();
         Assert.Multiple(() =>
@@ -97,11 +104,17 @@ public class BenchStructuralTests
             askedMany.Enqueue(keys.Count);
             return Task.FromResult(keys.Skip(1).ToDictionary(static k => k, static _ => new byte[] { 1 }));
         });
-        lattice.GetOrSetAsync(Arg.Any<string>(), Arg.Any<byte[]>(), Arg.Any<CancellationToken>()).Returns([1]);
+        var gotOrSet = 0;
+        lattice.GetOrSetAsync(Arg.Any<string>(), Arg.Any<byte[]>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            Interlocked.Increment(ref gotOrSet);
+            return Task.FromResult<byte[]?>([1]);
+        });
 
         var log = await RunAsync(
             Settings([("BENCH_STRUCTURAL_SCENARIO", "split-batch"), ("BENCH_STRUCTURAL_READBACK_RATE", "50"), ("BENCH_STRUCTURAL_READBACKMANY_RATE", "50"), ("BENCH_STRUCTURAL_GETORSET_RATE", "50"), .. NoBackground]),
-            lattice);
+            lattice,
+            () => asked.Count > 4 && askedMany.Count > 1 && Volatile.Read(ref gotOrSet) > 1);
         var misses = log.Where(static l => l.Contains("structural-miss op=read-back ", StringComparison.Ordinal)).ToList();
 
         Assert.Multiple(() =>
@@ -122,7 +135,8 @@ public class BenchStructuralTests
         var calls = new ConcurrentQueue<string>();
         await RunAsync(
             Settings([("BENCH_STRUCTURAL_SCENARIO", "range-delete"), ("BENCH_STRUCTURAL_ROUND_BATCHES", "2"), .. NoBackground]),
-            Lattice(calls));
+            Lattice(calls),
+            () => calls.Count > 7);
 
         Assert.That(calls.Skip(1).Take(6), Is.EqualTo(new[]
         {
@@ -138,14 +152,25 @@ public class BenchStructuralTests
     [Test]
     public async Task A_failing_background_operation_is_counted_by_class_and_stops_nothing()
     {
-        var lattice = Lattice([]);
-        lattice.SetManyAtomicAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>(), Arg.Any<CancellationToken>()).ThrowsAsync(new TimeoutException());
+        var calls = new ConcurrentQueue<string>();
+        var lattice = Lattice(calls);
+        lattice.SetManyAtomicAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            calls.Enqueue("saga");
+            return Task.FromException(new TimeoutException());
+        });
+        lattice.GetAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            calls.Enqueue("read");
+            return Task.FromResult<byte[]?>([1]);
+        });
         var settings = Settings(
             ("BENCH_STRUCTURAL_SCENARIO", "split-batch"), ("BENCH_STRUCTURAL_SAGA_RATE", "50"), ("BENCH_STRUCTURAL_READ_RATE", "50"),
             ("BENCH_STRUCTURAL_WRITE_RATE", "0"), ("BENCH_STRUCTURAL_SCAN_RATE", "0"),
             ("BENCH_STRUCTURAL_BACKGROUND_KEYS", "64"), ("BENCH_STRUCTURAL_VALUE_BYTES", "8"));
 
-        var log = await RunAsync(settings, lattice);
+        var log = await RunAsync(settings, lattice,
+            () => calls.Count(static call => call == "saga") > 1 && calls.Count(static call => call == "read") > 1 && calls.Any(static call => call.StartsWith("set s", StringComparison.Ordinal)));
 
         Assert.Multiple(() =>
         {
