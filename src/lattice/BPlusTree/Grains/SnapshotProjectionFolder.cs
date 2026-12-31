@@ -1088,9 +1088,11 @@ internal sealed partial class SnapshotProjectionFolder(
     /// <summary>As on the live leaf (<c>CancelOlderChanges</c>). A record can name the batches that are <paramref name="spared"/>.</summary>
     private void CancelChangesBeforeBatchDelete(string key, in LwwValue<byte[]> delete, bool isOtherShards, Guid[]? spared = null)
     {
+        if (_pendingTxDeltas.Count == 0 || _batchesByKey.Of(key) is not { } onKey)
+            return;
         // Whichever are fewer: many batches can have changes, and many can be on the key.
-        IReadOnlyCollection<Guid> batches = _batchesByKey.Of(key) is { } onKey && onKey.Count < _pendingTxDeltas.Count ? onKey : _pendingTxDeltas.Keys;
-        foreach (var txId in _pendingTxDeltas.Count == 0 ? [] : batches)
+        IReadOnlyCollection<Guid> batches = onKey.Count < _pendingTxDeltas.Count ? onKey : _pendingTxDeltas.Keys;
+        foreach (var txId in batches)
         {
             if (_pendingTxDeltas.TryGetValue(txId, out var deltas) && deltas.ContainsKey(key) && spared?.Contains(txId) != true && _pendingTx.TryGetValue(txId, out var prepared) && prepared.TryGetValue(key, out var change)
                 && BPlusLeafGrain.IsBeforeBatchDelete(NamedBy(txId, key), change, delete) && (!isOtherShards || _preparesOfOtherShards.Contains((txId, key))))
@@ -1188,7 +1190,8 @@ internal sealed partial class SnapshotProjectionFolder(
     /// <item><description>
     /// a saga Committed in D0 whose terminal has not landed here installs its
     /// prepared value (a CRDT delta is folded into the row), stamped to
-    /// dominate the pre-saga row, so the key reads post-saga;
+    /// dominate the pre-saga row, so the key reads post-saga; if that is a CRDT
+    /// delta, those of all other such sagas are folded in too, as a live read does;
     /// </description></item>
     /// <item><description>
     /// a saga Indeterminate in D0 removes the key, which reads as absent (the
@@ -1253,6 +1256,13 @@ internal sealed partial class SnapshotProjectionFolder(
             switch (AtomicVisibilityGate.ResolveKey(candidate.Status, candidate.AlreadyTerminal, preparedHiddenByTombstoneOrExpiry: false))
             {
                 case PendingReadOutcome.SurfacePrepared:
+                    // As for a live read: the changes of all committed batches add up, not only that of the newest.
+                    for (var i = 0; IsChange(chosen) && i < list.Count; i++)
+                    {
+                        if (i != chosen && candidates[i] is { Status: TxStatus.Committed, AlreadyTerminal: false, SupersededByRow: false } && IsChange(i))
+                            InstallPrepared(list[i].TxId, key, list[i].Value);
+                    }
+
                     InstallPrepared(list[chosen].TxId, key, list[chosen].Value);
                     break;
                 case PendingReadOutcome.Hidden:
@@ -1260,6 +1270,8 @@ internal sealed partial class SnapshotProjectionFolder(
                     _modes.Remove(key);
                     break;
             }
+
+            bool IsChange(int of) => _pendingTxDeltas.TryGetValue(list[of].TxId, out var changes) && changes.TryGetValue(key, out var change) && !IsOverAnotherValue(key, change.Mode);
         }
 
         _pendingTx.Clear();
