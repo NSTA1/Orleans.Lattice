@@ -177,9 +177,10 @@ from this specification.**
   it, no commit is confirmed early (`AzureTableWalStorageOptions.PipelinePhaseTwoCommits`), and it fits one
   column. At a place where a batch is stored already it takes that batch's form. The model packs any batch
   unless a silo of an older build is there. That such a silo is never shown a packed batch is the task of
-  the gate, which the module does not have. Pinned by
+  the gate, which the module does not have. It looks in each silo for `PackedWalBatchSupportGrain`, which
+  holds no state and is never called. Pinned by
   `PackedWalBatchGateTests.It_closes_while_a_silo_of_an_older_build_is_there`.
-  Production symbols: `PackedWalBatchGate.IsOpen`, `AzureTableWalStorageProvider.PackOrRefuse`.
+  Production symbols: `PackedWalBatchGate.IsOpen`, `PackedWalBatchSupportGrain`, `AzureTableWalStorageProvider.PackOrRefuse`, `AzureTableWalStorageOptions.PipelinePhaseTwoCommits`.
 - **Batches wait alone.** Production commits up to 49 batches in one transaction. Here each has a
   commit of its own, lowest first among those that wait, and a failure takes all that wait.
   Production symbols: `PhaseTwoWorker.CommitBatchAsync`.
