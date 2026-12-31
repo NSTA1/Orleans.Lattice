@@ -151,7 +151,7 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Only the leaf the key came from has the prepare, and has told of it. This one can have read that in the log, which is not its own. It is open until its end has come for this key: one that has been here for another key says nothing.</summary>
     private LwwValue<byte[]>? ReplacementElsewhere(Guid batch, string key, HybridLogicalClock at) =>
         _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true || IsPrepareOfOtherShards(batch, key)
-            ? new() { Timestamp = at, IsTombstone = _preparesOpenElsewhere?.GetValueOrDefault((batch, key)).Deletes == true } : null;
+            ? new() { Timestamp = at, IsTombstone = _preparesOpenElsewhere?.GetValueOrDefault((batch, key)).Deletes == true, IsMigrated = true } : null;
 
     /// <summary>
     /// What the row of a batch's change says of them, unless a value goes by the prepares. An opening may read the row before the ends of all, and does not know then which was still open.

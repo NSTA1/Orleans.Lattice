@@ -134,7 +134,7 @@ internal sealed partial class BPlusLeafGrain
     /// The row of the copy is stored. If it is the one that was <paramref name="sent"/>, what was told of it counts. If it was joined with the row that was here, both have to say the same of what lies under it,
     /// and what was added is joined too. A batch that only one of them knows is left to the stamps.
     /// </summary>
-    private void AdoptOpenReplacements(string key, in LwwValue<byte[]> sent, List<ChangesBeside>? mine, in SplitTransferScope.Notes notes)
+    private void AdoptOpenReplacements(string key, in LwwValue<byte[]> sent, HybridLogicalClock? before, List<ChangesBeside>? mine, in SplitTransferScope.Notes notes)
     {
         if (notes.OpenReplacements?.GetValueOrDefault(key) is not { } told || RowNow(key) is not { } row)
             return;
@@ -145,7 +145,20 @@ internal sealed partial class BPlusLeafGrain
             NoteToldByCopy(one);
             if (!IsOpenHere(one))
                 continue;
-            var stays = isSent ? one : JoinedWith(one, mine?.Find(known => known.Batch == one.Batch), kind);
+            var own = mine?.Find(known => known.Batch == one.Batch);
+            if (row.Stamp > sent.Timestamp && row.Stamp == before && (isSent || !IsCrdtRow(key)))
+            {
+                // The page is late and has changed nothing: a newer write is here, which can have the same value. What is known of that one stays, or it is left to the stamps.
+                if (own is not null)
+                {
+                    own.Row = row;
+                    (_changesBeside ??= [])[(one.Batch, key)] = own;
+                }
+
+                continue;
+            }
+
+            var stays = isSent ? one : JoinedWith(one, own, kind);
             AdoptWhatStays(stays is { OnRow: not null } known ? known with { OnRow = row.Stamp } : one with { OnRow = null }, row);
         }
     }

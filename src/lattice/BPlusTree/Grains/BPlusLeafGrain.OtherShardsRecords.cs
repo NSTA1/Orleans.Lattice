@@ -102,10 +102,16 @@ internal sealed partial class BPlusLeafGrain
             (_rowsOfOtherShards ??= []).Add(record.Key);
     }
 
-    /// <summary>Whether the row is a copy once <paramref name="record"/> has been applied to it. Nearly every record is no copy, and then the row is not looked up.</summary>
+    /// <summary>
+    /// Whether the row is a copy once <paramref name="record"/> has been applied to it. Nearly every record is no copy, and then the row is not looked up. The row that the end of a batch left is one if it was before, but
+    /// the record does not say so: taken for a write of this shard, it would refuse the newer delete that the shard it came from still passes on.
+    /// </summary>
     private bool LeavesACopy(in LatticeMutation record) => !OtherShardsCopies.IsCopy(record)
-        ? record.IsMigrated
+        ? record.IsMigrated || (IsLeftByAnEnd(record) && Cache.TryPeekRow(record.Key, out var left, out _) && left.IsMigrated)
         : OtherShardsCopies.LeavesACopy(record, IsOtherShards(record), Cache.TryPeekRow(record.Key, out var row, out _), IsStillACopy(row), row.Timestamp);
+
+    private static bool IsLeftByAnEnd(in LatticeMutation record) => record.IsRowLeftByCommit
+        || (record is { IsTombstone: true, IsPrepared: false, IsBackstop: false, IsMerge: false, DeleteScope: not null } && record.TransactionId != default);
 
     /// <summary>
     /// Whether the row is another shard's single copy that is newer than a copy of this shard with this <paramref name="stamp"/>. The newer of the two

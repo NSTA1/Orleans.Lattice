@@ -77,12 +77,28 @@ public partial class BPlusLeafGrainTests
         [Values("Xc|g>uf", "Xc|guf>", "Xcuf|g>", "Xufc|g>", "Xcu|g>f", "pXc|g>qeuf", "pqeXc|g>uf", "Xufpc|g>qe")] string order, [Values("source", "target")] string old,
         [Values] bool isDelete, [Values] bool isResize) => ReadsAsTheSourceAsync(order, isDelete, isResize, old == "target" ? [LatticeEventConstants.CopyOpenReplacementsRequestContextKey] : null, isSourceOld: old == "source");
 
-    private static Task ReadsAsTheSourceAsync(string order, bool isDelete, bool isResize, string[]? leftOut = null, bool isSourceOld = false, bool endsBringValues = true, long? expected = null) => OneTurnAtATimeAsync(async () =>
+    /// <summary>
+    /// The batch has ended in the copy, and its leaf has opened while the move is on (!). Then the key is deleted where it comes from (d). The row that the end left there is no newer write of the copy's own.
+    /// </summary>
+    [Test]
+    public Task A_key_that_is_deleted_after_a_batch_has_ended_does_not_come_back_in_the_copy(
+        [Values("Xca|uf!dg>", "cXa|uf!g>d", "cXa|guf!>d", "cXa|guf!d>", "Xca|guf!>d", "cXa|g>uf!d", "cXa|uf!dg>g>", "Xca|g>uf!dg>", "cXa|g>uf!dg>g>")] string order,
+        [Values] bool isDelete, [Values] bool isResize) => ReadsAsTheSourceAsync(order, isDelete, isResize, isGone: true);
+
+    /// <summary>
+    /// The same value is written before and after the batch's prepare, and a page that was read between the two comes after the second. It says that the batch replaces the first, which is not the row that is here.
+    /// </summary>
+    [Test]
+    public Task A_page_of_the_older_of_two_equal_writes_says_nothing_of_the_newer(
+        [Values("cwX|gw>uf", "cwX|gwu>f", "cwX|gw>g>uf", "cwX|gwg>uf", "cw|Xgw>uf", "wcX|gw>uf", "caX|ga>uf", "caX|gau>f", "caX|ga>g>uf", "ca|Xga>uf", "acX|ga>uf")] string order,
+        [Values] bool isDelete, [Values] bool isResize) => ReadsAsTheSourceAsync(order, isDelete, isResize, expected: order.Contains('w') ? 16 : null);
+
+    private static Task ReadsAsTheSourceAsync(string order, bool isDelete, bool isResize, string[]? leftOut = null, bool isSourceOld = false, bool endsBringValues = true, long? expected = null, bool isGone = false) => OneTurnAtATimeAsync(async () =>
     {
         var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, leftOut: leftOut, tellsAll: false, isSourceOld: isSourceOld, endsBringValues: endsBringValues);
         var written = order.IndexOf('X');
         var added = (order.IndexOf('p') > written ? 2 : 0) + (order[written..].Contains('a') ? 1 : 0); // the same amount of the same writer, however often
-        expected ??= isDelete && added == 0 ? null : (isDelete ? 0 : 4) + added;
+        expected ??= isGone || (isDelete && added == 0) ? null : (isDelete ? 0 : 4) + added;
         for (var i = 0; i < 3; i++)
         {
             Assert.That((await AmountAsync(from, "m11k"), await AmountAsync(to, "m11k")), Is.EqualTo((expected, expected)), $"after {i} openings");

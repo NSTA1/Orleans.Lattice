@@ -6063,7 +6063,7 @@ internal sealed partial class BPlusLeafGrain(
                     var wasKnown = IsCrdtRow(key);
                     var below = NoteThatOutlives(key, sent);
                     var meets = joinCrdt && MayMeetChanges(notes);
-                    var mine = ListsBeforeCopy(key, notes);
+                    var (mine, stampBefore) = (ListsBeforeCopy(key, notes), RowNow(key)?.Stamp);
                     var isTheCopy = meets && ((Cache.TryPeekRow(key, out var before, out _) ? IsCopyWithEndedChanges(key, before) : before.Timestamp == default)
                         || value.Value.AsSpan().SequenceEqual(entries[key].Value));
                     StoreAdmittedEntry(key, value, ref stranded, isMerge: true);
@@ -6071,7 +6071,7 @@ internal sealed partial class BPlusLeafGrain(
                         NoteCopyBesideOpenChanges(key, now.Timestamp, entries[key], isTheCopy, lacking?.GetValueOrDefault(key) ?? [], notes);
                     if (joinCrdt)
                         MarkOpenWhereItComesFrom(key, entries[key].Timestamp, RemovedUpTo(key, entries[key], notes), notes);
-                    AdoptOpenReplacements(key, entries[key], mine, notes);
+                    AdoptOpenReplacements(key, entries[key], stampBefore, mine, notes);
                     NoteRowBelowOpenDelete(key, below);
                     appliedAny = true;
                     if (value.IsTombstone || !joinCrdt || !Cache.TryPeekRow(key, out row, out _) || row.IsTombstone)
