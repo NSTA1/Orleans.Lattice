@@ -684,17 +684,6 @@ internal sealed class SnapshotLeafGrain(
     }
 
     /// <summary>
-    /// Mutation deferred during pass 1 of the snapshot-leaf replay to
-    /// be applied in pass 2 once every partition's per-key Set/Delete
-    /// entries have been absorbed into the folder's projection and
-    /// every prepare into its pending-saga buckets. Same rationale as
-    /// the activation-time materialiser's <c>DeferredTerminal</c> -
-    /// see <c>BPlusLeafGrain.Activation.cs</c> for the saga atomicity
-    /// and <see cref="MutationKind.DeleteRange"/> ordering proofs.
-    /// </summary>
-    private readonly record struct DeferredTerminal(LatticeMutation Mutation);
-
-    /// <summary>
     /// Drives the per-partition WAL replay loop for the snapshot leaf.
     /// Iterates every partition's <c>(empty, capturedOffsets[p]]</c>
     /// slice through <see cref="ReplaySliceReader"/>, which owns the
@@ -714,7 +703,9 @@ internal sealed class SnapshotLeafGrain(
 
         // Pass 1: per-partition Set/Delete/prepare absorption. Saga
         // terminals (TxCommit/TxAbort) and DeleteRange are deferred.
-        var deferred = new List<DeferredTerminal>();
+        // Held back until every partition's per-key Set/Delete records are in the folder's projection and every prepare in its pending-saga
+        // buckets, for the same reason as the live leaf's terminals and range deletes: see BPlusLeafGrain.Activation.cs.
+        List<LatticeMutation> deferred = [];
         for (var partition = 0; partition < partitionCount; partition++)
         {
             var capturedOffset = _capturedOffsetsByPartition[partition];
@@ -773,7 +764,7 @@ internal sealed class SnapshotLeafGrain(
                     cancellationToken.ThrowIfCancellationRequested();
                     if (SnapshotProjectionFolder.IsDeferredKind(entry.Mutation.Kind))
                     {
-                        deferred.Add(new DeferredTerminal(OwnedPart(entry.Mutation)));
+                        deferred.Add(OwnedPart(entry.Mutation));
                     }
                     else
                     {
@@ -811,8 +802,8 @@ internal sealed class SnapshotLeafGrain(
         // carry every Set/Delete, so each terminal's pending-bucket flip is
         // complete and each range tombstone iterates the full
         // pre-tombstone projection.
-        _folder!.CancelChangesBeforeDeletesOf(deferred.Select(static d => d.Mutation));
-        foreach (var mutation in _folder.InApplyOrder(deferred.Select(static d => d.Mutation)))
+        _folder!.CancelChangesBeforeDeletesOf(deferred);
+        foreach (var mutation in _folder.InApplyOrder(deferred))
         {
             cancellationToken.ThrowIfCancellationRequested();
             _folder!.Apply(mutation);

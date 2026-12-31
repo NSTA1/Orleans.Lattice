@@ -476,7 +476,7 @@ internal sealed partial class SnapshotProjectionFolder(
                     && _pendingTxDeltas.GetValueOrDefault(mutation.TransactionId)?.Remove(mutation.Key) == true)
                 {
                     _pendingTx.GetValueOrDefault(mutation.TransactionId)?.Remove(mutation.Key);
-                    _batchesByKey.Remove([mutation.Key], mutation.TransactionId);
+                    _batchesByKey.Remove(mutation.Key, mutation.TransactionId);
                 }
 
                 break;
@@ -866,8 +866,10 @@ internal sealed partial class SnapshotProjectionFolder(
     /// <summary>As on the live leaf (issue #7173).</summary>
     private void CancelChangesReplacedBy(in LatticeMutation write)
     {
+        if (_batchesByKey.Of(write.Key) is not { } batches)
+            return;
         var (key, scope) = (write.Key, write.DeleteScope ?? DeleteScope.NoneOpen);
-        foreach (var txId in _batchesByKey.Of(key) ?? [])
+        foreach (var txId in batches)
         {
             if (_pendingTxDeltas.GetValueOrDefault(txId) is { } deltas && deltas.ContainsKey(key)
                 && _pendingTx.GetValueOrDefault(txId)?.TryGetValue(key, out var change) == true && change.Timestamp < write.Timestamp
@@ -882,15 +884,33 @@ internal sealed partial class SnapshotProjectionFolder(
     /// first, then the rest as read, and last the ends that another shard has logged for a batch of this one, as on the live
     /// leaf (issue #7190). See <see cref="DeleteScope"/>.
     /// </summary>
-    public List<LatticeMutation> InApplyOrder(IEnumerable<LatticeMutation> deferred) =>
-        [.. deferred.OrderBy(m => m.DeleteScope is not null ? 0 : IsOtherShardsCopyOfEnd(m) ? 2 : 1)];
+    public IEnumerable<LatticeMutation> InApplyOrder(IReadOnlyCollection<LatticeMutation> deferred)
+    {
+        var before = 0;
+        foreach (var record in deferred)
+        {
+            var place = PlaceInApplyOrder(record);
+            if (place < before)
+                return [.. deferred.OrderBy(m => PlaceInApplyOrder(m))];
+            before = place;
+        }
+
+        return deferred;
+    }
+
+    private int PlaceInApplyOrder(in LatticeMutation record) => record.DeleteScope is not null ? 0 : IsOtherShardsCopyOfEnd(record) ? 2 : 1;
 
     private bool IsOtherShardsCopyOfEnd(in LatticeMutation end)
     {
         if (end.Kind is not (MutationKind.TxCommit or MutationKind.TxAbort) || !IsOtherShards(end) || !_pendingTx.TryGetValue(end.TransactionId, out var prepared))
             return false;
-        var batch = end.TransactionId;
-        return prepared.Keys.Any(key => !_preparesOfOtherShards.Contains((batch, key)));
+        foreach (var key in prepared.Keys)
+        {
+            if (!_preparesOfOtherShards.Contains((end.TransactionId, key)))
+                return true;
+        }
+
+        return false;
     }
 
     private readonly Dictionary<string, (HybridLogicalClock EndedAt, HybridLogicalClock PreparedAt)> _endsOfPlainValues = new(StringComparer.Ordinal);
@@ -949,38 +969,8 @@ internal sealed partial class SnapshotProjectionFolder(
         if (!_pendingTx.Remove(txId, out var bucket))
             return;
         _batchesByKey.Remove(bucket.Keys, txId);
-        foreach (var key in deltaBucket?.Keys ?? Enumerable.Empty<string>())
-        {
-            if (NamedBy(txId, key) is not { } named)
-                continue;
-            TakeBatchValueItWasMadeOn(key, named);
-            // As on the live leaf: what is older was gone when the change was made, and the delete may not have been read yet.
-            if (named != HybridLogicalClock.Zero && !(_entries.TryGetValue(key, out var older) && older.Timestamp >= named))
-            {
-                MergeIntoEntries(key, LwwValue<byte[]>.Tombstone(named) with { IsMigrated = older.IsMigrated });
-                _modes.Remove(key);
-            }
-        }
-
-        // As on the live leaf: the change of a batch lies before the delete of another that was prepared later.
-        foreach (var key in deltaBucket?.Keys ?? Enumerable.Empty<string>())
-        {
-            var isOwn = !_preparesOfOtherShards.Contains((txId, key));
-            var known = _entries.TryGetValue(key, out var held) && held.IsTombstone ? held.Timestamp
-                : _deletesUnderRows.TryGetValue(key, out var under) ? under : default;
-            if (known != default && bucket.TryGetValue(key, out var change)
-                && _pendingTx.Any(other => other.Value.TryGetValue(key, out var delete) && delete.IsTombstone
-                    && delete.Timestamp == known && BPlusLeafGrain.IsBeforeBatchDelete(NamedBy(txId, key), change, delete)
-                    && !(isOwn && _preparesOfOtherShards.Contains((other.Key, key)))))
-                deltaBucket!.Remove(key);
-
-            // Nor does it count below the plain value of another batch that is in the row already and ends later.
-            var landed = HasReplacedWhatIsOlder(key, held) ? held.Timestamp : known;
-            if (landed != default && bucket.TryGetValue(key, out var staged) && staged.Timestamp < landed && _batchesByKey.Of(key)?.Exists(other =>
-                _pendingTx.GetValueOrDefault(other)?.TryGetValue(key, out var value) == true && !value.IsTombstone
-                && value.Timestamp == landed && _pendingTxDeltas.GetValueOrDefault(other)?.ContainsKey(key) != true) == true)
-                deltaBucket!.Remove(key);
-        }
+        if (deltaBucket is not null)
+            DropChangesThatDoNotCount(txId, bucket, deltaBucket);
 
         foreach (var (key, prepared) in bucket)
         {
@@ -1031,6 +1021,43 @@ internal sealed partial class SnapshotProjectionFolder(
         }
     }
 
+    /// <summary>For a batch with changes alone, whose lambdas need a closure.</summary>
+    private void DropChangesThatDoNotCount(Guid txId, Dictionary<string, LwwValue<byte[]>> bucket, Dictionary<string, (byte[] Delta, LatticeMergeMode Mode)> deltaBucket)
+    {
+        foreach (var key in deltaBucket.Keys)
+        {
+            if (NamedBy(txId, key) is not { } named)
+                continue;
+            TakeBatchValueItWasMadeOn(key, named);
+            // As on the live leaf: what is older was gone when the change was made, and the delete may not have been read yet.
+            if (named != HybridLogicalClock.Zero && !(_entries.TryGetValue(key, out var older) && older.Timestamp >= named))
+            {
+                MergeIntoEntries(key, LwwValue<byte[]>.Tombstone(named) with { IsMigrated = older.IsMigrated });
+                _modes.Remove(key);
+            }
+        }
+
+        // As on the live leaf: the change of a batch lies before the delete of another that was prepared later.
+        foreach (var key in deltaBucket.Keys)
+        {
+            var isOwn = !_preparesOfOtherShards.Contains((txId, key));
+            var known = _entries.TryGetValue(key, out var held) && held.IsTombstone ? held.Timestamp
+                : _deletesUnderRows.TryGetValue(key, out var under) ? under : default;
+            if (known != default && bucket.TryGetValue(key, out var change)
+                && _batchesByKey.Of(key)?.Exists(other => _pendingTx.GetValueOrDefault(other)?.TryGetValue(key, out var delete) == true && delete.IsTombstone
+                    && delete.Timestamp == known && BPlusLeafGrain.IsBeforeBatchDelete(NamedBy(txId, key), change, delete)
+                    && !(isOwn && _preparesOfOtherShards.Contains((other, key)))) == true)
+                deltaBucket.Remove(key);
+
+            // Nor does it count below the plain value of another batch that is in the row already and ends later.
+            var landed = HasReplacedWhatIsOlder(key, held) ? held.Timestamp : known;
+            if (landed != default && bucket.TryGetValue(key, out var staged) && staged.Timestamp < landed && _batchesByKey.Of(key)?.Exists(other =>
+                _pendingTx.GetValueOrDefault(other)?.TryGetValue(key, out var value) == true && !value.IsTombstone
+                && value.Timestamp == landed && _pendingTxDeltas.GetValueOrDefault(other)?.ContainsKey(key) != true) == true)
+                deltaBucket.Remove(key);
+        }
+    }
+
     /// <summary>
     /// Call with the held-back records before the first is applied. A change that was prepared before the delete, or such a value, of a batch that
     /// has ended too does not count, whichever of the ends was read first. Not in a tree that declares its kind: as on the live leaf, the delete goes by the row it
@@ -1061,9 +1088,11 @@ internal sealed partial class SnapshotProjectionFolder(
     /// <summary>As on the live leaf (<c>CancelOlderChanges</c>). A record can name the batches that are <paramref name="spared"/>.</summary>
     private void CancelChangesBeforeBatchDelete(string key, in LwwValue<byte[]> delete, bool isOtherShards, Guid[]? spared = null)
     {
-        foreach (var (txId, deltas) in _pendingTxDeltas)
+        // Whichever are fewer: many batches can have changes, and many can be on the key.
+        IReadOnlyCollection<Guid> batches = _batchesByKey.Of(key) is { } onKey && onKey.Count < _pendingTxDeltas.Count ? onKey : _pendingTxDeltas.Keys;
+        foreach (var txId in _pendingTxDeltas.Count == 0 ? [] : batches)
         {
-            if (deltas.ContainsKey(key) && spared?.Contains(txId) != true && _pendingTx.TryGetValue(txId, out var prepared) && prepared.TryGetValue(key, out var change)
+            if (_pendingTxDeltas.TryGetValue(txId, out var deltas) && deltas.ContainsKey(key) && spared?.Contains(txId) != true && _pendingTx.TryGetValue(txId, out var prepared) && prepared.TryGetValue(key, out var change)
                 && BPlusLeafGrain.IsBeforeBatchDelete(NamedBy(txId, key), change, delete) && (!isOtherShards || _preparesOfOtherShards.Contains((txId, key))))
             {
                 deltas.Remove(key);

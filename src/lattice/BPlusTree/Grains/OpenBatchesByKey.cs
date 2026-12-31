@@ -21,13 +21,16 @@ internal sealed class OpenBatchesByKey
     }
 
     /// <summary>Call when the prepares of these keys are taken out.</summary>
-    internal void Remove(IEnumerable<string> keys, Guid batch)
+    internal void Remove<T>(Dictionary<string, T>.KeyCollection keys, Guid batch)
     {
         foreach (var key in keys)
-        {
-            if (_batches?.TryGetValue(key, out var batches) == true && batches.Remove(batch) && batches.Count == 0)
-                _batches.Remove(key);
-        }
+            Remove(key, batch);
+    }
+
+    internal void Remove(string key, Guid batch)
+    {
+        if (_batches?.TryGetValue(key, out var batches) == true && batches.Remove(batch) && batches.Count == 0)
+            _batches.Remove(key);
     }
 
     internal void Clear() => _batches = null;

@@ -31,6 +31,7 @@ public partial class BPlusLeafGrainTests
             return cost;
         }
     }
+
     [Test]
     public async Task An_opening_with_many_batches_of_one_key_costs_as_much_as_its_log_is_long()
     {
@@ -62,11 +63,13 @@ public partial class BPlusLeafGrainTests
         {
             var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
             await it.OpenAsync();
-            await it.WriteAsync(it.Key, 1);
             for (var i = 0; i < batches; i++)
                 await StageWholeCounterAsync(it, Guid.NewGuid(), 4);
-            await it.Leaf.Grain.DriveStarvedCheckpointAsync();
+            var settled = Guid.NewGuid();
+            await StageOnAsync(it.Leaf.Grain, settled, 1, it.Key);
+            await it.CommitAsync(settled);
             var before = GC.GetTotalAllocatedBytes(precise: true);
+            await it.Leaf.Grain.DriveStarvedCheckpointAsync();
             await it.Leaf.Grain.CaptureSnapshotAsync();
             var cost = GC.GetTotalAllocatedBytes(precise: true) - before;
             Assert.That(it.Leaf.Stored, Is.Not.Null);
@@ -92,6 +95,7 @@ public partial class BPlusLeafGrainTests
         await it.PadAsync();
         return it;
     }
+
     /// <summary>
     /// A backup keeps many changes of a key as their sum. Dozens of changes and batches that are open across each other, in 40 orders drawn from a fixed seed: it makes no
     /// difference from how many changes on they are summed up.

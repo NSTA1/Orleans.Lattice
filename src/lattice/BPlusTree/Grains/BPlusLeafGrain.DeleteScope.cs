@@ -428,7 +428,7 @@ internal sealed partial class BPlusLeafGrain
             if (!prepared.TryGetValue(key, out var value) || !IsPrepareSupersededByRow(key, batch, value))
                 continue;
             prepared.Remove(key);
-            _batchesByKey.Remove([key], batch);
+            _batchesByKey.Remove(key, batch);
             _changesBeside?.Remove((batch, key));
             NoteBatchSettledKey(batch, key);
             SettleReplayWorkOfPrepare(batch, key);
@@ -645,8 +645,14 @@ internal sealed partial class BPlusLeafGrain
         if (end.Kind is not (MutationKind.TxCommit or MutationKind.TxAbort) || !IsOtherShards(end)
             || _pendingTx?.TryGetValue(end.TransactionId, out var prepared) != true)
             return false;
-        var batch = end.TransactionId;
-        return prepared!.Keys.Any(key => !IsPrepareOfOtherShards(batch, key));
+        // Asked for every end that is read, so without a closure.
+        foreach (var key in prepared!.Keys)
+        {
+            if (!IsPrepareOfOtherShards(end.TransactionId, key))
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>

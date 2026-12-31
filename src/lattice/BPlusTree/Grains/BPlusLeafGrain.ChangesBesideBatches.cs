@@ -170,16 +170,24 @@ internal sealed partial class BPlusLeafGrain
     {
         if (MayBeReplicated)
             return null;
-        var open = OpenReplacementsOf(key, _replacementsOver ??= []);
+        if (OpenReplacementsOf(key, _replacementsOver ??= []) is not { Count: > 0 } open)
+            return null;
+        // Asked for every change that is written or read, so without a lambda: its closure would be made even if no batch is open.
         List<(ChangesBeside, bool)>? over = null;
-        var from = standsOn is { } under && open?.Exists(one => one.Prepared.Timestamp == under && string.IsNullOrEmpty(one.Prepared.OriginClusterId)
-            && (one.Prepared.IsTombstone || GoesByPrepares(one.Batch, key))) == true ? under : default;
-        foreach (var (batch, prepared) in open ?? [])
+        HybridLogicalClock from = default;
+        foreach (var (batch, prepared) in open)
+        {
+            if (prepared.Timestamp == standsOn && string.IsNullOrEmpty(prepared.OriginClusterId) && (prepared.IsTombstone || GoesByPrepares(batch, key)))
+                from = prepared.Timestamp;
+        }
+
+        foreach (var (batch, prepared) in open)
         {
             if (prepared.Timestamp >= from)
                 Note(batch, prepared);
         }
 
+        open.Clear();
         return over;
 
         void Note(Guid batch, in LwwValue<byte[]> prepared)
@@ -227,14 +235,16 @@ internal sealed partial class BPlusLeafGrain
 
     private void NoteChangeBeside(List<(ChangesBeside Beside, bool IsAfter)>? over, string key, byte[] delta, LatticeMergeMode mode, long? expiresAtTicks)
     {
+        if (over is null)
+            return;
         // An opening reads all changes before the first end, so very many batches can be over a change, most with the same list.
         ((byte[] Delta, LatticeMergeMode Mode, long? ExpiresAtTicks)[] Changes, LwwValue<byte[]>? Before, LwwValue<byte[]>? Added)? summed = null;
-        foreach (var (beside, isAfter) in over ?? [])
+        foreach (var (beside, isAfter) in over)
         {
             if (beside.IsGivenUp)
                 continue;
             // What was prepared before the batch and ends first goes with what was there.
-            if (isAfter && !beside.Changes.Exists(noted => noted.Mode == mode && noted.ExpiresAtTicks == expiresAtTicks && noted.Delta.AsSpan().SequenceEqual(delta)))
+            if (isAfter && !IsNoted(beside.Changes))
                 beside.Changes.Add((delta, mode, expiresAtTicks));
             beside.HoldsOlder |= !isAfter;
             var row = RowNow(key);
@@ -258,6 +268,18 @@ internal sealed partial class BPlusLeafGrain
             }
 
             beside.Changes.Clear();
+        }
+
+        // Also without a lambda.
+        bool IsNoted(List<(byte[] Delta, LatticeMergeMode Mode, long? ExpiresAtTicks)> changes)
+        {
+            foreach (var noted in changes)
+            {
+                if (noted.Mode == mode && noted.ExpiresAtTicks == expiresAtTicks && noted.Delta.AsSpan().SequenceEqual(delta))
+                    return true;
+            }
+
+            return false;
         }
     }
 

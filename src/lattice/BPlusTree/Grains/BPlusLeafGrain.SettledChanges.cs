@@ -228,7 +228,7 @@ internal sealed partial class BPlusLeafGrain
             return;
         CancelChange(batch, key);
         _pendingTx?.GetValueOrDefault(batch)?.Remove(key);
-        _batchesByKey.Remove([key], batch);
+        _batchesByKey.Remove(key, batch);
     }
 
     /// <summary>
