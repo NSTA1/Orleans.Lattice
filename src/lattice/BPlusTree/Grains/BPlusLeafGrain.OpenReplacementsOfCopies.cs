@@ -90,10 +90,42 @@ internal sealed partial class BPlusLeafGrain
             else if (isWhole && replaces.IsTombstone && beside is not null)
                 DeleteWhatCameBefore(key, replaces, isOtherShards: false, beside, batch);
             if (replaces.IsTombstone || GoesByPrepares(batch, key))
+            {
+                var removes = HasOpenChangeBefore(key, replaces);
                 CancelOlderChanges(key, replaces, isOtherShards: false);
+                if (removes)
+                    TellRowAgain(key);
+            }
+
             ForgetBatchOpenElsewhere(batch, key);
             _changesBeside?.Remove((batch, key));
         }
+    }
+
+    /// <summary>Whether a change is open here that the end of a value or delete, <paramref name="replacing"/>, removes.</summary>
+    private bool HasOpenChangeBefore(string key, in LwwValue<byte[]> replacing)
+    {
+        foreach (var batch in _batchesByKey.Of(key) ?? [])
+        {
+            if (IsCrdtChange(batch, key) && _pendingTx?.GetValueOrDefault(batch)?.TryGetValue(key, out var change) == true && IsBeforeBatchDelete(batch, key, change, replacing))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Has the row of a delete or plain value logged once more, with the changes that are open still. The log has the prepare of one that was just removed, and its end will come, but nothing here says what removed
+    /// it: the end of the batch that did only names the key as left out, or brings a value that the leaf had carried out before.
+    /// </summary>
+    private void TellRowAgain(string key)
+    {
+        if (_rowsToTell?.Exists(row => row.Key == key) == true || !Cache.TryPeekRow(key, out var row, out _))
+            return;
+        if (row.IsTombstone)
+            (_rowsToTell ??= []).Add(RowLeftByCommit(key, row, LatticeMergeMode.LwwRegister, delete: null) with { DeleteScope = ScopeOfDelete(key, row.Timestamp) });
+        else if (!IsCrdtRow(key) || HasReplacedWhatIsOlder(key, row))
+            TellValue(Guid.Empty, key, row);
     }
 
     /// <summary>

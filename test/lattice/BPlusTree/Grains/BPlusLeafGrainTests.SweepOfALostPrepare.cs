@@ -25,6 +25,32 @@ public partial class BPlusLeafGrainTests
         await StaysAsync(from, to, "m11k", order.Contains('w') ? 16 : order.Contains('d') ? null : isDelete ? 1 : 5, opens: true);
     });
 
+    /// <summary>
+    /// The copy's log has the older change's prepare, but not the newer batch's: that one had lost. The delete or value (w: 16) that it lost to named the change as open, so an opening and a backup added the change to
+    /// it. The last page says that it is open no more, and after the last page the batch's end does.
+    /// </summary>
+    [Test]
+    public Task An_older_change_stays_removed_in_the_copys_log_if_the_batch_that_removes_it_is_not_there(
+        [Values("pXcd|g>ufqe", "pXcd|g>g>ufqe", "pXcd|g>g>uf!qe", "pXcd|g>uqfe", "pXcd|g>g>uqfe", "pXcd|g>qufe", "pXcw|g>g>ufqe", "pXcw|g>g>uf!qe", "pXcw|g>g>uqfe", "pXcd|g>g>ufTqe")] string order, [Values] bool isDelete, [Values] bool startsEmpty) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, startsEmpty: startsEmpty);
+        // A key that does not exist yet is not deleted, so the batch's value stays.
+        long? expected = order.Contains('w') ? 16 : startsEmpty && !isDelete ? 4 : null;
+        await StaysAsync(from, to, "m11k", expected, opens: true, isTrimmed: order.Contains('T'));
+    });
+
+    /// <summary>
+    /// The copy has the newer batch's prepare. The batch is decided, and the leaf carries it out and stores a snapshot (T) before the sweep brings the older change. Its prepare is gone from the log then, and only
+    /// the snapshot knows the batch.
+    /// </summary>
+    [Test]
+    public Task An_older_change_that_comes_after_the_batch_that_removes_it_was_carried_out_is_not_added(
+        [Values("pcXuT|g>qfe", "pcXuT|g>qf!e", "pcXuT|g>!qfe", "pcXuT|g>qef", "pcXuT|g>g>qfe", "pcXuT|g>qe!f")] string order, [Values] bool isDelete, [Values] bool startsEmpty) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, startsEmpty: startsEmpty);
+        await StaysAsync(from, to, "m11k", isDelete ? null : 4, opens: true, isTrimmed: true);
+    });
+
     /// <summary>The newer batch is aborted (b), and the older change stays.</summary>
     [Test]
     public Task An_older_change_stays_in_the_copy_if_the_batch_that_would_remove_it_is_aborted(
