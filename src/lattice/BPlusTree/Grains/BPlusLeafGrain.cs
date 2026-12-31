@@ -5775,8 +5775,9 @@ internal sealed partial class BPlusLeafGrain(
                 && (isTold ? !StandsOn(incoming.Timestamp, notes.DeleteUnder(key), buildsOnDelete) : IsBelowDeleteUnder(key, incoming.Timestamp)))
                 continue;
             // Or all of this one's row was deleted where the copy comes from. Not a plain value that was
-            // written here after the move: it is the newer one, whatever its stamp says.
-            var isOutdated = isTold && !under.IsTombstone && (under.IsMigrated || IsCrdtRow(key)) && !StandsOn(under.Timestamp, ownDelete, buildsOnDelete);
+            // written here after the move: it is the newer one, whatever its stamp says. In a resize it is not: this leaf's clock has passed every stamp that the source
+            // had given before anybody could write here, so what is older came from there.
+            var isOutdated = isTold && !under.IsTombstone && (under.IsMigrated || IsCrdtRow(key) || (joinCrdt && !isCrossShardMigration)) && !StandsOn(under.Timestamp, ownDelete, buildsOnDelete);
             var settled = joinCrdt ? SettledWhereItComesFrom(key, incoming, notes) : null;
             // A plain value that was written here has replaced all that is older, in a tree that does not declare its kind. The copy says no more than what is over.
             var isPlainHere = joinCrdt && !IsCrdtTree && incoming.Timestamp < under.Timestamp && HasReplacedWhatIsOlder(key, under);

@@ -364,6 +364,19 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The key is written directly (w: 16) once the copy has begun, a batch writes 4 in its place or deletes it (X) and is decided, and then the key is increased by 1. The source applies the batch before
+    /// that. Its row stands on the batch's value or delete, whose end comes to the copy later, and the 16 is gone there too.
+    /// </summary>
+    [Test]
+    public Task An_increase_after_a_decided_value_does_not_leave_what_that_replaced_in_the_copy(
+        [Values("cwXuaf|g>", "cwXua|fg>", "cwXua|gf>", "cwXua|g>f", "cwXu|af|g>", "cwXu|ag>f", "cwXuaf|ag>", "wcXuaf|g>", "caXuaf|g>", "cwXua!f|g>", "cwXuaf|g!>")] string order, [Values] bool isDelete) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize);
+        var since = order[order.IndexOf('u')..].Contains('a') ? 1 : 0;
+        await StaysAsync(from, to, "m11k", (isDelete ? 0 : 4) + since, opens: true);
+    });
+
+    /// <summary>
     /// The same with a second batch that writes 4 or deletes the key (X) and ends first. The page is read before the sweep, as after a coordinator has stopped. In the first the older batch was prepared
     /// before the copy began and the newer one after, in the others the newer one first.
     /// </summary>
