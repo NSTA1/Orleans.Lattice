@@ -107,7 +107,7 @@ internal sealed partial class BPlusLeafGrain
     /// the record does not say so: taken for a write of this shard, it would refuse the newer delete that the shard it came from still passes on.
     /// </summary>
     private bool LeavesACopy(in LatticeMutation record) => !OtherShardsCopies.IsCopy(record)
-        ? record.IsMigrated || (IsLeftByAnEnd(record) && Cache.TryPeekRow(record.Key, out var left, out _) && left.IsMigrated)
+        ? record.IsMigrated || (IsLeftByAnEnd(record) && !IsOtherShards(record) && Cache.TryPeekRow(record.Key, out var left, out _) && left.IsMigrated)
         : OtherShardsCopies.LeavesACopy(record, IsOtherShards(record), Cache.TryPeekRow(record.Key, out var row, out _), IsStillACopy(row), row.Timestamp);
 
     private static bool IsLeftByAnEnd(in LatticeMutation record) => record.IsRowLeftByCommit
