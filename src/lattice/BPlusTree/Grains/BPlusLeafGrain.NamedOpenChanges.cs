@@ -22,21 +22,31 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>What a copy of <paramref name="key"/> says (see <see cref="LwwEntry.OpenChanges"/>). Call in the turn that reads the row.</summary>
     private Guid[]? OpenChangesToName(string key)
     {
+        var passedOver = ChangesPassedOver(key);
         if (!HasOpenChangeOf(key))
-            return NoOpenChanges;
+            return passedOver;
         var open = WithOpenBatches(DeleteScope.NoneOpen, new HashSet<string> { key }, []).OpenBatches ?? NoOpenChanges;
         // Of one that is open on the leaf this one came from it may only know that it deletes the key or writes it. A sweep marks every batch it hands on, also one whose prepare says that:
         // named as a change it would never come, and the key could not be read where the copy goes.
         open = Array.FindAll(open, batch => _replacementsOpenElsewhere?.ContainsKey((batch, key)) != true && IsKnownChange(batch, key)
             && PreparedReplacement(batch, key) is null);
+        if (passedOver.Length > 0)
+            open = [.. open.Union(passedOver)];
         return open.Length <= MaxOpenChangesNamed ? open : null;
     }
+
+    /// <summary>
+    /// The changes of <paramref name="key"/> that this leaf passed over when it opened, since another shard has the slot. It still sends that one the last page of the move, with a row that does not have them:
+    /// as over, the new owner would drop them there.
+    /// </summary>
+    private Guid[] ChangesPassedOver(string key) => _changesPassedOver is not { Count: > 0 } passedOver || !IsKeyMovedAway(key) ? NoOpenChanges
+        : [.. passedOver.Keys.Where(change => change.Key == key && !IsRecentlyTerminal(change.Batch)).Select(static change => change.Batch)];
 
     /// <summary>The same for the rows of a page. Nearly always there is no open change, and then the page says just that.</summary>
     private Dictionary<string, Guid[]?> OpenChangesToName(IEnumerable<string> keys)
     {
         Dictionary<string, Guid[]?> named = [];
-        if (!HoldsPrepares)
+        if (!HoldsPrepares && _changesPassedOver is not { Count: > 0 })
             return named;
         foreach (var key in keys)
         {
@@ -240,7 +250,8 @@ internal sealed partial class BPlusLeafGrain
     }
 
     private HybridLogicalClock PreparedAtOrNotKnown(Guid batch, string key) =>
-        _pendingTx?.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true ? prepared.Timestamp : PreparedElsewhereAt(batch, key) ?? RowNotes.NotKnown(state.State.Clock);
+        _pendingTx?.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true ? prepared.Timestamp : PreparedElsewhereAt(batch, key)
+            ?? (_changesPassedOver?.TryGetValue((batch, key), out var at) == true ? at : RowNotes.NotKnown(state.State.Clock));
 
     private LwwEntry SayingItself(in LwwEntry entry) => !MayNameInRows ? entry with { OpenChangesPreparedAt = WhenPrepared(entry.Key, entry.OpenChanges) ?? [] }
         : entry with { OpenChangesPreparedAt = WhenPrepared(entry.Key, entry.OpenChanges) ?? [], VectorClock = SayingItself(entry.Key, entry.ToLwwValue(), new(entry.OpenChanges, entry.DeletedUpTo, entry.MergeMode)).VectorClock };

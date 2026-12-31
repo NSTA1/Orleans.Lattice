@@ -163,6 +163,35 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A leaf that opens after its slot has gone over passes the open batches over, but still has the key's row from its snapshot and sends it with the last page of the move. A plain value was written there after a batch had
+    /// prepared its change (4), which is added on top at the batch's end. The page has to say that the row does not have it yet: the new owner took it for one that was over, and the change was lost.
+    /// </summary>
+    [Test]
+    public Task A_former_owner_that_opens_still_says_that_a_batchs_change_is_open([ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var (home, away) = (CounterLeaf(LatticeMergeMode.GCounter, undeclared: true), CounterLeaf(LatticeMergeMode.GCounter, undeclared: true));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        var (batch, at) = (Guid.NewGuid(), await NextStampAsync(home));
+        await PrepareChangeAsync(home, batch, LatticeMergeMode.GCounter, 4, at, isPassedOn: false);
+        await PrepareChangeAsync(away, batch, LatticeMergeMode.GCounter, 4, at, isPassedOn: true);
+        await home.Leaf.Grain.SetAsync(home.Key, GCounterState(("t", 4)));
+        await SendPageAsync(home, away);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        await home.Leaf.Grain.DriveStarvedCheckpointAsync();
+        await StoreSnapshotAsync(home);
+        home.Leaf.Crash();
+        home.Leaf.Map = RoutedToShard(home.Key, 1);
+        await home.Leaf.ActivateAsync();
+        Assert.That((await home.Leaf.Grain.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), SlotOf(home), ConsolidationVirtualShardCount)).Delta.Entries.ContainsKey(home.Key), Is.True, "precondition: it still sends the row");
+
+        await SendLastPageAsync(home, away);
+        await away.CommitAsync(batch);
+
+        await HoldsAsync(away, 8, how);
+    });
+
+    /// <summary>
     /// The slot comes back with a batch still open. This leaf had opened in between and read the other shard's prepare in the log that both share. The sweep then brings it the prepare as well, and it logs that itself: the
     /// change is not in the copied row, whatever the other shard has added there.
     /// </summary>
