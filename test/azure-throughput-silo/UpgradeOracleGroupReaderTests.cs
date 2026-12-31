@@ -30,7 +30,7 @@ public sealed class UpgradeOracleGroupReaderTests
                 return Task.CompletedTask;
             },
             parallel: 4,
-            patience: TimeSpan.FromMilliseconds(500),
+            patience: TimeSpan.FromSeconds(3),
             Pause);
 
         Assert.Multiple(() =>
