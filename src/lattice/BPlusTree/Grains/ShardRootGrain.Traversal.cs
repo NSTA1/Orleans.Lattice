@@ -1342,10 +1342,11 @@ internal sealed partial class ShardRootGrain
         await _splitLinkGate.WaitAsync().ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext);
         try
         {
-            var pending = state.State.PendingChildLinks.ToArray();
-
-            foreach (var intent in pending)
+            // A leaf that divides while it takes its snapshot records its link beside this pass, which may wait for that leaf.
+            var tried = new HashSet<PendingChildLink>(ReferenceEqualityComparer.Instance);
+            while (state.State.PendingChildLinks.Find(link => !tried.Contains(link)) is { } intent)
             {
+                tried.Add(intent);
                 try
                 {
                     var split = new SplitResult

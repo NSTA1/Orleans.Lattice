@@ -56,6 +56,42 @@ public sealed partial class ShardRootGrainBulkLoadGraftTests
         await AssertAppendedBehindAsync(h, old, half);
     }
 
+    /// <summary>
+    /// A leaf that divides while it takes its snapshot does not wait for the link under way, which may wait for that leaf. It only
+    /// records its own.
+    /// </summary>
+    [Test]
+    public async Task An_append_carries_out_a_link_too_that_is_recorded_while_it_carries_out_another()
+    {
+        var h = CreateHarness(maxLeafKeys: 2);
+        var (old, half, last) = (h.AddLeaf(), h.AddLeaf(), h.AddLeaf());
+        var parent = h.AddInternal(childrenAreLeaves: true, old);
+        h.State.State.RootNodeId = parent;
+        h.State.State.RootIsLeaf = false;
+        var node = h.Internal(parent);
+        Task<RoutingTableSnapshot> Names(string?[] keys, GrainId[] leaves) =>
+            Task.FromResult(new RoutingTableSnapshot { SeparatorKeys = keys, ChildIds = leaves, ChildrenAreLeaves = true });
+        node.AcceptSplitAsync("j", half).Returns(async _ =>
+        {
+            node.GetRoutingTableAsync().Returns(Names([null, "j"], [old, half]));
+            await h.Grain.LinkLeafSplitFromCaptureAsync(new SplitResult { PromotedKey = "k", NewSiblingId = last, ChildIsLeaf = true, Donor = half });
+            return null;
+        });
+        node.AcceptSplitAsync("k", last).Returns(_ =>
+        {
+            node.GetRoutingTableAsync().Returns(Names([null, "j", "k"], [old, half, last]));
+            return Task.FromResult<SplitResult?>(null);
+        });
+        h.Leaf(old).GetKeyRangeAndNextSiblingAsync().Returns(new LeafChainLink { NextSibling = half });
+        h.Leaf(half).GetKeyRangeAndNextSiblingAsync().Returns(new LeafChainLink { NextSibling = last });
+        h.State.State.PendingChildLinks.Add(new PendingChildLink { PromotedKey = "j", ChildId = half, ChildIsLeaf = true, Ancestors = [] });
+
+        await h.Grain.BulkAppendAsync("op", Pairs(5));
+
+        Assert.That(h.State.State.PendingChildLinks, Is.Empty);
+        await AssertAppendedBehindAsync(h, half, last);
+    }
+
     [Test]
     public async Task An_append_asks_the_last_leaf_for_a_division_it_never_reported([Values] bool leafOnAnOlderBuild)
     {
