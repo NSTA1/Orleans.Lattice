@@ -6546,6 +6546,7 @@ internal sealed partial class BPlusLeafGrain
         _endsOfPlainValues = null;
         _mapOfReading = null;
         _changedByOtherShards = null;
+        _ownPartsOfRows = null;
         if (!isReadOn)
             SettleLateChangesOnceRead(opens: !_replayBarrierSatisfied);
 

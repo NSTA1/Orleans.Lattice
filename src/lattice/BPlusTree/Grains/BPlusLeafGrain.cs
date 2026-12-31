@@ -1436,6 +1436,9 @@ internal sealed partial class BPlusLeafGrain(
             (stamp, stampOriginal, stampCarried) = MintPreparedStamp(key);
         else
             stamp = AdvanceClockOrOverride();
+        // A sweep of a slot that comes back passes on the very prepare that a later batch's value or delete has removed here: the shard in between has not heard of that end yet (issue #7131).
+        if (stampCarried && LatticeAtomicBatchContext.ChangeOf(key) is not null && string.IsNullOrEmpty(LatticeOriginContext.Current) && IsTerminalWitnessed(LatticeTransactionContext.Current, key))
+            return null;
         using var beingLogged = isPrepared
             ? BeginLoggingPrepare(key, replaces: stampOriginal && LatticeAtomicBatchContext.ChangeOf(key) is null ? new() { Timestamp = stamp, OriginClusterId = LatticeOriginContext.Current } : null)
             : null;

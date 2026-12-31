@@ -159,6 +159,38 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// What this shard had by itself is kept apart only while the leaf opens. A leaf that has opened writes to the row, and can read its own old page once more after that. The write stays.
+    /// </summary>
+    [Test]
+    public async Task An_old_page_that_is_read_once_more_takes_no_write_away_that_came_since([Values] bool isOthersRead)
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var at = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        var page = BuildCommittedSet(it.Key, GCounterState(("base", 8))) with
+        {
+            Timestamp = at, ShardIndex = 0, IsMerge = true, IsMigrated = true, JoinedAs = LatticeMergeMode.GCounter, KnowsDeletes = true,
+        };
+        var others = BuildCommittedSet(it.Key, []) with
+        {
+            Value = null, Delta = GCounterDeltaBytes("r32", 32), Mode = LatticeMergeMode.GCounter, KnowsDeletes = true, Timestamp = Later(at, 1), ShardIndex = 1,
+        };
+        Log(it.Leaf, 1, page);
+        Log(it.Leaf, 1, others);
+        await it.PadAsync();
+        await OpenOnceMoreAsync(it);
+        var projection = (ILeafProjection)it.Leaf.Grain;
+        if (isOthersRead)
+            projection.Apply(others);
+        await it.WriteAsync(it.Key, 5);
+        var held = await it.ReadAsync(it.Key);
+        projection.Apply(page);
+
+        Assert.That(held, Is.EqualTo(45));
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(held));
+    }
+
+    /// <summary>
     /// A copied row names an older change as open, and says that a newer batch's value or delete is open as well, which a later write (4) lies over. The prepare of the newer batch is not here, and its end names no key. It takes the
     /// older change out, also when an opening reads that end, and the older batch adds nothing any more.
     /// </summary>

@@ -84,6 +84,57 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// The slot has gone to another shard. A leaf that opens then passes over the key's records, but it had noted an open batch's change (2) in its own row. That alone is not what the key holds: the last page of the move
+    /// would bring it to the new owner, over what replaced it there.
+    /// </summary>
+    [Test]
+    public Task A_former_owner_that_opens_does_not_send_an_open_change_alone([Values] bool isDecided, [Values] bool hasAnotherKey) => OneTurnAtATimeAsync(async () =>
+    {
+        var home = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await home.OpenAsync();
+        var batch = Guid.NewGuid();
+        await PrepareChangeAsync(home, batch, LatticeMergeMode.GCounter, 2, await NextStampAsync(home), isPassedOn: false);
+        if (hasAnotherKey)
+            await home.PrepareAsync(batch, 1, DeferredWorkKey(1, 40));
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        await home.Leaf.Grain.DriveStarvedCheckpointAsync();
+        await StoreSnapshotAsync(home);
+        Assert.That(home.Leaf.Row.UnresolvedReplayWork?.Any(work => work.Mutation.Key == home.Key), Is.True, "precondition: the leaf's row holds the prepare");
+        if (isDecided)
+            home.Decide(batch);
+        home.Leaf.Crash();
+        home.Leaf.Map = RoutedToShard(home.Key, 1);
+        await home.Leaf.ActivateAsync();
+
+        var page = await home.Leaf.Grain.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), SlotOf(home), ConsolidationVirtualShardCount);
+        Assert.That(page.Delta.Entries.ContainsKey(home.Key), Is.False);
+    });
+
+    /// <summary>
+    /// This shard gave the slot away with an older batch's change (2) open. The change was removed here when a newer batch that writes 4 ended. The shard in between has not heard of that end yet, and
+    /// passes the change on once more when the slot comes back. It is the same prepare, and stays removed.
+    /// </summary>
+    [Test]
+    public Task A_change_that_a_batchs_value_removed_does_not_come_back_with_the_slot([ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var home = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await home.OpenAsync();
+        var (older, newer, at) = (Guid.NewGuid(), Guid.NewGuid(), await NextStampAsync(home));
+        await PrepareChangeAsync(home, older, LatticeMergeMode.GCounter, 2, at, isPassedOn: false);
+        using (LatticeOriginalPrepareStampContext.WithoutPreparedRoute())
+        {
+            LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
+            await PrepareAsync(home.Leaf.Grain, newer, GCounterState(("v", 4)), home.Key);
+        }
+
+        await home.CommitAsync(newer);
+        await PrepareChangeAsync(home, older, LatticeMergeMode.GCounter, 2, at, isPassedOn: true);
+        await home.CommitAsync(older);
+
+        await HoldsAsync(home, 4, how);
+    });
+
+    /// <summary>
     /// The shard in between has not heard that the batch was aborted, so its delete names the batch as open. This leaf has, also if it has opened since, and
     /// although the registry has forgotten the batch. Nothing of the batch is in its row, so the delete counts.
     /// </summary>
@@ -187,6 +238,39 @@ public partial class BPlusLeafGrainTests
         await CloseWhileAwayAsync(home, closing, how);
 
         await ComeBackAsync(away, home);
+
+        await HoldsAsync(home, 32, how);
+    }
+
+    /// <summary>
+    /// A batch deleted the key while an older one was open, and ended here after the slot had left. That removed the older batch's change. The slot comes back, and the sweep brings the prepare of that change with it.
+    /// It is the one that was removed, not a new one: its end adds nothing.
+    /// </summary>
+    [Test]
+    public async Task A_change_that_a_batchs_delete_removed_does_not_come_back_with_the_slot(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [ValueSource(nameof(ClosingsWhileAway))] string closing, [Values] bool opensAgain, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        if (closing.EndsWith("trimmed"))
+            Assert.Ignore("the log keeps the prepare of an open batch");
+        var home = CounterLeaf(mode, undeclared: true);
+        await home.OpenAsync();
+        var (older, newer, at) = (Guid.NewGuid(), Guid.NewGuid(), await NextStampAsync(home));
+        await PrepareChangeAsync(home, older, mode, 4, at, isPassedOn: false);
+        await StageDeleteAsync(home, newer);
+        await home.WriteAsync(home.Key, 32);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        await home.CommitAsync(newer);
+        await CloseWhileAwayAsync(home, closing, how);
+
+        await PrepareChangeAsync(home, older, mode, 4, at, isPassedOn: true);
+        await home.Leaf.Grain.UnmarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        if (opensAgain)
+        {
+            home.Leaf.Crash();
+            await home.Leaf.ActivateAsync();
+        }
+
+        await home.CommitAsync(older);
 
         await HoldsAsync(home, 32, how);
     }

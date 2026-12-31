@@ -193,6 +193,11 @@ internal sealed partial class BPlusLeafGrain
                 _pendingTxDeltas?.GetValueOrDefault(batch)?.Remove(key);
                 _batchesByKey.Remove(key, batch);
             }
+
+            if (prepared.Count > 0)
+                continue;
+            pending.Remove(batch);
+            _pendingTxDeltas?.Remove(batch);
         }
     }
 

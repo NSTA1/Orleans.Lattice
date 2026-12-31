@@ -74,7 +74,7 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// What this shard has done to a key itself, where another shard's record has been applied to the row too. A running leaf does not read the other's records, so it held this alone, until a page of the row came. <c>Row</c> is empty as long
-    /// as this shard had nothing.
+    /// as this shard had nothing. Only while the leaf opens.
     /// </summary>
     private Dictionary<string, (LwwValue<byte[]> Row, LatticeMergeMode Kind, HybridLogicalClock? Under)>? _ownPartsOfRows;
 
@@ -83,7 +83,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void KeepOwnRowApart(in LatticeMutation record)
     {
-        if (record is { Kind: MutationKind.Set, IsPrepared: false, IsTombstone: false } and ({ Delta: not null } or { JoinedAs: not LatticeMergeMode.LwwRegister })
+        if (!_replayBarrierSatisfied && record is { Kind: MutationKind.Set, IsPrepared: false, IsTombstone: false } and ({ Delta: not null } or { JoinedAs: not LatticeMergeMode.LwwRegister })
             && !MayBeReplicated && _rowsOfOtherShards?.Contains(record.Key) != true && _ownPartsOfRows?.ContainsKey(record.Key) != true
             && Cache.TryPeekRow(record.Key, out var row, out _) && !row.IsTombstone)
             (_ownPartsOfRows ??= new(StringComparer.Ordinal))[record.Key] = (row, Cache.GetMergeMode(record.Key) ?? LatticeMergeMode.LwwRegister, NotedDeleteUnder(record.Key));
@@ -95,6 +95,9 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void DropWhatOthersAdded(in LatticeMutation record)
     {
+        // A leaf that reads on has written to the row itself meanwhile.
+        if (_replayBarrierSatisfied)
+            return;
         var key = record.Key;
         (LwwValue<byte[]> Row, LatticeMergeMode Kind, HybridLogicalClock? Under) own = default;
         var isKept = _ownPartsOfRows?.Remove(key, out own) == true;
