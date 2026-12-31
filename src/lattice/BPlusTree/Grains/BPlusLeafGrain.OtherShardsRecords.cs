@@ -67,16 +67,16 @@ internal sealed partial class BPlusLeafGrain
                 return;
         }
 
-        EndWhatIsOtherShards(record.Key, record.Timestamp, isPlain: !record.IsMerge && record is { Delta: null, JoinedAs: null }, isIncrease: record.Delta is not null);
+        EndWhatIsOtherShards(record.Key, record.Timestamp, isPlain: !record.IsMerge && record is { Delta: null, JoinedAs: null }, isIncrease: record.Delta is not null, isTold: OtherShardsCopies.IsToldChange(record));
     }
 
     /// <summary>
     /// This shard has written, changed or deleted <paramref name="key"/> itself with this <paramref name="stamp"/>, or logged a copy that counts:
     /// what was known only from another shard ends (<see cref="OtherShardsCopies"/>).
     /// </summary>
-    private void EndWhatIsOtherShards(string key, HybridLogicalClock stamp, bool isPlain, bool isIncrease)
+    private void EndWhatIsOtherShards(string key, HybridLogicalClock stamp, bool isPlain, bool isIncrease, bool isTold = false)
     {
-        if (_rowsOfOtherShards?.Remove(key) != true || !Cache.TryPeekRow(key, out var row, out _) || !OtherShardsCopies.EndsBefore(stamp, isPlain, row))
+        if (_rowsOfOtherShards?.Remove(key) != true || !Cache.TryPeekRow(key, out var row, out _) || !OtherShardsCopies.EndsBefore(stamp, isPlain, isTold, row))
             return;
         RemoveEntry(key);
         if (isIncrease && row.IsTombstone)
@@ -353,6 +353,16 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Whether another shard's copy is older than the delete that the row is: it says nothing, and does not make a counter of the row.</summary>
     private bool IsUnderNewerDelete(in LatticeMutation record) =>
         OtherShardsCopies.IsCopy(record) && IsOtherShards(record) && Cache.TryPeekRow(record.Key, out var row, out _) && row.IsTombstone && record.Timestamp < row.Timestamp;
+
+    /// <summary>
+    /// Whether the record is what the end of a batch brought to another shard, for a change that was prepared here and whose end this shard has still to apply. That end adds it, in the order in which this
+    /// shard knows the ends: added before, it would lift the row above the value or delete of a batch that is still open here, and which then removes nothing of what is under it. One from before the delete that the change was
+    /// made on removes nothing anyway. From then on the prepare counts as the other shard's, so what that shard has logged since, and the row that comes back with the slot, settle it.
+    /// </summary>
+    private bool IsOwnChangeToldByAnotherShard(in LatticeMutation record) =>
+        record is { IsBackstop: true, IsTombstone: false, JoinedAs: { } kind } && kind != LatticeMergeMode.LwwRegister && IsOtherShards(record)
+        && _pendingTxDeltas?.GetValueOrDefault(record.TransactionId)?.ContainsKey(record.Key) == true && !IsPrepareOfOtherShards(record.TransactionId, record.Key)
+        && MayBeReplacedByOpenBatch(record.Key, record.BuildsOnDelete.GetValueOrDefault());
 
     private bool IsPrepareOfOtherShards(Guid batch, string key) => _preparesOfOtherShards?.Contains((batch, key)) == true;
 }

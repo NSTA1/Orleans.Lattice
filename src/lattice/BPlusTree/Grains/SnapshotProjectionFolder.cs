@@ -448,12 +448,17 @@ internal sealed partial class SnapshotProjectionFolder(
         switch (mutation.Kind)
         {
             case MutationKind.Set:
+                var isToldByAnother = IsOwnChangeToldByAnotherShard(mutation);
                 if (mutation.IsPrepared)
                 {
                     AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone) with { IsMigrated = mutation.IsMigrated }, mutation.Delta, mutation.ChangeKind,
                         !mutation.IsMigrated && (mutation.PrepareStampOriginal || (mutation is { Delta: not null, ChangeKind: not LatticeMergeMode.LwwRegister } && LatticeRowOrigin.FromRecord(mutation.OriginClusterId, _localOrigin) is null)), mutation.ValueOrder);
                     if (mutation is { BuildsOnDelete: { } named, Delta: not null })
                         _valuesUnderPrepares[(mutation.TransactionId, mutation.Key)] = named;
+                }
+                else if (isToldByAnother)
+                {
+                    _preparesOfOtherShards.Add((mutation.TransactionId, mutation.Key));
                 }
                 else if (mutation.Delta is null && (IsOverOwnRow(mutation) || IsUnderNewerDelete(mutation)))
                 {
@@ -506,8 +511,9 @@ internal sealed partial class SnapshotProjectionFolder(
                         CancelChangesBeforeBatchDelete(mutation.Key, BuildLww(mutation, isTombstone: false), IsOtherShards(mutation), mutation.DeleteScope?.OpenBatches);
                 }
 
-                // The row has the change of this batch. Its end can stand behind another batch's value that replaces it.
-                if (mutation is { IsBackstop: true, KnowsDeletes: true, JoinedAs: { } and not LatticeMergeMode.LwwRegister }
+                // The row has the change of this batch. Its end can stand behind another batch's value that replaces it, or behind a delete that does not know when the change came here. A leaf that has divided or
+                // opened during a move can log it without a word on deletes, but what this shard has added is in its row all the same.
+                if (mutation is { IsBackstop: true, JoinedAs: { } and not LatticeMergeMode.LwwRegister } && (mutation.KnowsDeletes || !IsOtherShards(mutation)) && !isToldByAnother
                     && _pendingTxDeltas.GetValueOrDefault(mutation.TransactionId)?.Remove(mutation.Key) == true)
                 {
                     _pendingTx.GetValueOrDefault(mutation.TransactionId)?.Remove(mutation.Key);
@@ -816,6 +822,17 @@ internal sealed partial class SnapshotProjectionFolder(
 
     private readonly Dictionary<string, HybridLogicalClock> _changedByOtherShards = new(StringComparer.Ordinal);
 
+    /// <summary>As on the live leaf: what the end of a batch brought to another shard, for a change that was prepared here.</summary>
+    private bool IsOwnChangeToldByAnotherShard(in LatticeMutation record) =>
+        record is { IsBackstop: true, IsTombstone: false, JoinedAs: { } kind } && kind != LatticeMergeMode.LwwRegister && IsOtherShards(record)
+        && _pendingTxDeltas.GetValueOrDefault(record.TransactionId)?.ContainsKey(record.Key) == true && !_preparesOfOtherShards.Contains((record.TransactionId, record.Key))
+        && HasOpenReplacementSince(record.Key, record.BuildsOnDelete.GetValueOrDefault());
+
+    /// <summary>Whether a batch that is open here has prepared a delete or a plain value of the key after <paramref name="stamp"/>.</summary>
+    private bool HasOpenReplacementSince(string key, HybridLogicalClock stamp) =>
+        _batchesByKey.Of(key)?.Exists(batch => _pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(key) != true
+            && _pendingTx.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true && prepared.Timestamp > stamp) == true;
+
     private void NoteWhoseRecord(in LatticeMutation record)
     {
         var (batch, key) = (record.TransactionId, record.Key);
@@ -847,7 +864,7 @@ internal sealed partial class SnapshotProjectionFolder(
                 return;
         }
 
-        EndWhatIsOtherShards(key, record.Timestamp, isPlain: !record.IsMerge && record is { Delta: null, JoinedAs: null }, isIncrease: record.Delta is not null);
+        EndWhatIsOtherShards(key, record.Timestamp, isPlain: !record.IsMerge && record is { Delta: null, JoinedAs: null }, isIncrease: record.Delta is not null, isTold: OtherShardsCopies.IsToldChange(record));
     }
 
     private void EndWhatIsOtherShards(Guid batch)
@@ -864,9 +881,9 @@ internal sealed partial class SnapshotProjectionFolder(
         }
     }
 
-    private void EndWhatIsOtherShards(string key, HybridLogicalClock stamp, bool isPlain, bool isIncrease)
+    private void EndWhatIsOtherShards(string key, HybridLogicalClock stamp, bool isPlain, bool isIncrease, bool isTold = false)
     {
-        if (!_rowsOfOtherShards.Remove(key) || !_entries.TryGetValue(key, out var row) || !OtherShardsCopies.EndsBefore(stamp, isPlain, row))
+        if (!_rowsOfOtherShards.Remove(key) || !_entries.TryGetValue(key, out var row) || !OtherShardsCopies.EndsBefore(stamp, isPlain, isTold, row))
             return;
         _entries.Remove(key);
         if (isIncrease && row.IsTombstone && OtherShardsCopies.DeleteUnder(stamp, row.Timestamp) is var delete && !(_deletesUnderRows.TryGetValue(key, out var held) && held >= delete))

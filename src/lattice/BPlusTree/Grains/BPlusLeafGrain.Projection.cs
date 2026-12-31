@@ -1487,6 +1487,13 @@ internal sealed partial class BPlusLeafGrain
 
     private void ApplySet(in LatticeMutation mutation)
     {
+        if (IsOwnChangeToldByAnotherShard(mutation))
+        {
+            (_preparesOfOtherShards ??= []).Add((mutation.TransactionId, mutation.Key));
+            AdvanceProjectionClock(mutation.Timestamp);
+            return;
+        }
+
         NoteMovedRowRead(mutation);
         NoteRecordUnderValues(mutation);
         // Non-prepared CRDT-mode Set records are delta-only on the WAL:

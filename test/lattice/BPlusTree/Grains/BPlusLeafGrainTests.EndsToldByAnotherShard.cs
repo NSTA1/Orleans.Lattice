@@ -1,0 +1,128 @@
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+/// <summary>
+/// A move comes while two batches are open, and the end of the later one is told to the other shard first. All shards share the log, so a leaf that opens reads what that end brought there
+/// ahead of the ends of its own shard, and must still come to what the open leaf shows (issue #7131).
+/// </summary>
+public partial class BPlusLeafGrainTests
+{
+    /// <summary>
+    /// 8, a batch that writes 4 or deletes the key, 32 more, and a batch that adds 2. The end of the second brings the 2 to the other shard before the first ends here. Added at once,
+    /// they lifted the row above the first batch, whose end then took nothing away.
+    /// </summary>
+    [Test]
+    public Task A_change_that_another_shard_tells_first_does_not_keep_what_an_older_batch_replaces([Values] bool deletes, [Values] bool isTheNewOwner) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = true };
+        await it.OpenAsync();
+        var (replaces, changes) = (Guid.NewGuid(), Guid.NewGuid());
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        // The first shard of the two, and the one that is told of the change.
+        var (first, second) = isTheNewOwner ? (1, 0) : (0, 1);
+        Log(it.Leaf, 1, ChangeOf(8) with { Timestamp = at, ShardIndex = first });
+        Log(it.Leaf, 1, (deletes ? BuildPreparedDelete(replaces, it.Key) : BuildPreparedSet(replaces, it.Key, HeldAs(it, 4))) with { Timestamp = Later(at, 1), ShardIndex = first, PrepareStampOriginal = true });
+        Log(it.Leaf, 1, ChangeOf(32) with { Timestamp = Later(at, 2), ShardIndex = first });
+        Log(it.Leaf, 1, BuildPreparedSet(changes, it.Key, HeldAs(it, 2)) with
+        {
+            Timestamp = Later(at, 3), ShardIndex = first, PrepareStampOriginal = true, Delta = GCounterDeltaBytes("r2", 2), Mode = LatticeMergeMode.GCounter, BuildsOnDelete = HybridLogicalClock.Zero,
+        });
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, HeldAs(it, 2)) with
+        {
+            Timestamp = Above(3), ShardIndex = second, TransactionId = changes, IsBackstop = true, IsMigrated = true, JoinedAs = LatticeMergeMode.GCounter,
+        });
+        var expected = deletes ? 34 : 38;
+        if (isTheNewOwner)
+        {
+            // What the ends leave in the first shard, and the page that brings it here.
+            var left = deletes ? HeldAs(it, 32) : Sum(4, 32);
+            Log(it.Leaf, 1, BuildCommittedSet(it.Key, left) with { Timestamp = Above(2), ShardIndex = first, TransactionId = replaces, JoinedAs = LatticeMergeMode.GCounter, KnowsDeletes = true, BuildsOnDelete = Above(2) });
+            Log(it.Leaf, 1, BuildCommittedSet(it.Key, deletes ? Sum(32, 2) : Sum(4, 32, 2)) with
+            {
+                Timestamp = Above(3), ShardIndex = first, TransactionId = changes, JoinedAs = LatticeMergeMode.GCounter, KnowsDeletes = true, BuildsOnDelete = Above(2),
+            });
+            Log(it.Leaf, 1, BuildCommittedSet(it.Key, deletes ? Sum(32, 2) : Sum(4, 32, 2)) with
+            {
+                Timestamp = Above(4), ShardIndex = second, IsMerge = true, IsMigrated = true, JoinedAs = LatticeMergeMode.GCounter, KnowsDeletes = true, BuildsOnDelete = Above(2), DeleteScope = DeleteScope.NoneOpen,
+            });
+        }
+
+        foreach (var batch in new[] { replaces, changes })
+        {
+            Log(it.Leaf, 0, BuildTerminal(batch, committed: true) with { ShardIndex = first });
+            it.Decide(batch);
+        }
+
+        await it.PadAsync();
+        Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null) is { } value ? it.Decode(value) : (int?)null, Is.EqualTo(expected), "a backup");
+        for (var i = 1; i <= 2; i++)
+        {
+            await OpenOnceMoreAsync(it);
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), $"after opening {i}");
+        }
+
+        HybridLogicalClock Above(int seconds) => TreeShardConsolidationGrain.JustAbove(Later(at, seconds));
+        LatticeMutation ChangeOf(int amount) => BuildCommittedSet(it.Key, HeldAs(it, amount)) with { Value = null, Delta = GCounterDeltaBytes($"r{amount}", amount), Mode = LatticeMergeMode.GCounter };
+        static byte[] Sum(params int[] parts) => GCounterState([.. parts.Select(static part => ($"r{part}", part))]);
+    });
+
+    /// <summary>
+    /// The older batch's delete was replaced by a direct one before the change was made, so it takes nothing away and the change need not wait for its own end. The slot comes back with it, and it is still there after an opening.
+    /// </summary>
+    [Test]
+    public Task A_change_that_another_shard_tells_first_stays_beside_a_batch_that_was_replaced_before_it() => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = true };
+        await it.OpenAsync();
+        var (deletes, changes) = (Guid.NewGuid(), Guid.NewGuid());
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        var (deleted, told) = (Later(at, 2), TreeShardConsolidationGrain.JustAbove(Later(at, 3)));
+        Log(it.Leaf, 1, BuildPreparedDelete(deletes, it.Key) with { Timestamp = Later(at, 1), PrepareStampOriginal = true });
+        Log(it.Leaf, 1, BuildDelete(it.Key, treeId: MaterialiserTreeId) with { Timestamp = deleted, DeleteScope = new() { OpenBatches = [deletes] } });
+        Log(it.Leaf, 1, BuildPreparedSet(changes, it.Key, HeldAs(it, 2)) with
+        {
+            Timestamp = Later(at, 3), PrepareStampOriginal = true, Delta = GCounterDeltaBytes("r2", 2), Mode = LatticeMergeMode.GCounter, BuildsOnDelete = deleted,
+        });
+        var row = BuildCommittedSet(it.Key, HeldAs(it, 2)) with { Timestamp = told, JoinedAs = LatticeMergeMode.GCounter, BuildsOnDelete = deleted };
+        Log(it.Leaf, 1, row with { ShardIndex = 1, TransactionId = changes, IsBackstop = true, IsMigrated = true });
+        Log(it.Leaf, 1, row with { IsMerge = true, KnowsDeletes = true, DeleteScope = new() { OpenBatches = [deletes] } });
+        foreach (var batch in new[] { changes, deletes })
+        {
+            Log(it.Leaf, 0, BuildTerminal(batch, committed: true));
+            it.Decide(batch);
+        }
+
+        await it.PadAsync();
+        Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null) is { } value ? it.Decode(value) : (int?)null, Is.EqualTo(2), "a backup");
+        for (var i = 1; i <= 2; i++)
+        {
+            await OpenOnceMoreAsync(it);
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(2), $"after opening {i}");
+        }
+    });
+
+    /// <summary>
+    /// The batch's change was passed on to this shard, its end has added it to the row, and then the key was deleted. The leaf has opened during the move, so the end's record says nothing of deletes, and the delete does not
+    /// know the prepare. The change is in the row that the delete removed all the same, and a backup that reads the end later must not add it once more.
+    /// </summary>
+    [Test]
+    public Task A_change_that_was_deleted_after_its_end_does_not_come_back_with_a_backup([Values] bool knowsDeletes) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = true };
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        await it.PadAsync();
+        var changed = BuildCommittedSet(it.Key, HeldAs(it, 4)) with { Timestamp = TreeShardConsolidationGrain.JustAbove(at), TransactionId = batch, IsBackstop = true, IsMigrated = true, JoinedAs = LatticeMergeMode.GCounter, KnowsDeletes = knowsDeletes };
+        Log(it.Leaf, 1, BuildPreparedSet(batch, it.Key, HeldAs(it, 4)) with { Timestamp = at, IsMigrated = true, PrepareStampOriginal = true, Delta = GCounterDeltaBytes("r4", 4), Mode = LatticeMergeMode.GCounter });
+        Log(it.Leaf, 1, changed);
+        Log(it.Leaf, 1, BuildDelete(it.Key, treeId: MaterialiserTreeId) with { Timestamp = Later(at, 5), DeleteScope = new() { CarriedPreparesUpTo = [0, 0] } });
+        Log(it.Leaf, 0, BuildTerminal(batch, committed: true));
+        it.Decide(batch);
+
+        Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null), Is.Null);
+    });
+}

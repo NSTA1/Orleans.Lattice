@@ -92,7 +92,14 @@ internal static class OtherShardsCopies
     /// Whether the <paramref name="row"/>, known only from another shard, is taken away before what this shard has done itself is applied, with the
     /// stamp <paramref name="own"/>. A plain write or delete that is newer replaces it anyway.
     /// </summary>
-    internal static bool EndsBefore(HybridLogicalClock own, bool isPlain, in LwwValue<byte[]> row) => row.IsTombstone || (isPlain && own < row.Timestamp);
+    internal static bool EndsBefore(HybridLogicalClock own, bool isPlain, bool isTold, in LwwValue<byte[]> row) => row.IsTombstone || (isTold ? own > row.Timestamp : isPlain && own < row.Timestamp);
+
+    /// <summary>
+    /// Whether <paramref name="record"/> is a change of a counter, set or map that the end of a batch brought to a shard which did not know it. If that is the first this shard logged of the key, its leaf held nothing else
+    /// until the page came with the rest. Joined with the other shard's older row, the change would lift that row above the value or delete of a batch that ends in the log behind it.
+    /// </summary>
+    internal static bool IsToldChange(in LatticeMutation record) =>
+        record is { IsBackstop: true, IsTombstone: false, JoinedAs: not (null or LatticeMergeMode.LwwRegister) };
 
     /// <summary>
     /// The delete to note under an increase stamped <paramref name="own"/> that counts alone after another shard's <paramref name="delete"/>: a copy from before
