@@ -379,7 +379,7 @@ internal sealed class LeafNodeState : ILatticeBinaryPersistedState
     /// partition replay semantics for wire-compat. When non-null, the
     /// array's length is exactly <c>WalPartitions</c> and partition
     /// <c>0</c>'s entry is kept in sync with the scalar slot so a
-    /// downgrade to a legacy silo (or a re-read by a legacy-shaped
+    /// read by a legacy silo beside this one (or by a legacy-shaped
     /// consumer) degrades gracefully into the single-partition replay
     /// path on read.
     /// </para>

@@ -11767,7 +11767,7 @@ public static class LatticeMetrics
     /// <c>failed</c> (the next sweep tries again). Only leaves listed in a partition's
     /// append-epoch directory for longer than the sweep's grace are examined. A
     /// <c>retired</c> count means a retirement left rows behind, typically one run on
-    /// a silo with an older build during a rollback.
+    /// a silo with an older build that rejoined.
     /// </summary>
     public static readonly Counter<long> WalAppendFenceSweeps =
         Meter.CreateCounter<long>("orleans.lattice.wal.append_fence.sweeps", unit: "{leaf}",

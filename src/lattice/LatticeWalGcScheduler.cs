@@ -7548,7 +7548,7 @@ internal sealed partial class LatticeWalGcScheduler(
         catch (Exception ex) when (!stoppingToken.IsCancellationRequested && BPlusTree.Grains.WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
         {
             // The partition is hosted by a silo whose build predates the fence, during
-            // a rolling upgrade or a rollback: expected. The pin is already removed, so
+            // a rolling upgrade: expected. The pin is already removed, so
             // no later sweep retries this; the entry is left in place, which is safe,
             // for the orphaned-row sweep (#5634).
             logger.LogDebug(

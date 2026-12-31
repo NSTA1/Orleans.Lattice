@@ -120,7 +120,7 @@ A retention pass is also safe against captures that run while it does. It remove
 ## Upgrading from 10.2.0
 
 Backup ids, catalog rows and stored manifests are unchanged from 10.2.0, and
-backups taken by either version stay valid after an upgrade or a rollback. What
+backups taken by either version stay valid after an upgrade. What
 changes is how publishes and deletes are serialised: every capture, set stamp,
 catalog rebuild, scrub and operator delete now runs through the scope's
 scheduler grain, under a hold on the backup id, and retention ranks a backup by
@@ -142,8 +142,7 @@ upgrade:
 
 So pause retention (`RetentionEnabled = false`, or no `PruneAsync`) and operator
 deletes while the roll is in progress, and expect captures of scopes whose
-scheduler is still on an old silo to fail and be retried. A rollback leaves every
-backup restorable: a scope-qualified id is an opaque id to 10.2.0.
+scheduler is still on an old silo to fail and be retried.
 
 The upgrade adds one kind of grain state, `backup-id-claim`, in the Lattice
 storage provider: one record per bare backup id while a capture of that id is

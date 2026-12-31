@@ -9,7 +9,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <summary>
 /// The WAL append fence's orphaned-row sweep (#5634). A leaf's clear retires its
 /// fence rows on every path a new-build silo runs, but a clear on a silo running
-/// 10.2.0, during a rollback or a rejoin after the fence gate opened, deletes none
+/// 10.2.0, which rejoined after the fence gate opened, deletes none
 /// of them and removes the leaf's materialiser pins, so nothing else would ever find
 /// them. This background service walks every tree's per-partition append-epoch
 /// directories (<see cref="WalAppendEpochDirectory"/>) and retires the rows of each

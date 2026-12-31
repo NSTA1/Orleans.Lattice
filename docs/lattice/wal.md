@@ -277,7 +277,7 @@ fall-off-log classification, slice read loop, and projection-checkpoint
 advance. Per-partition state lives in an additive per-partition
 checkpoint slot (`long[]?`) of the leaf's persisted row;
 partition 0 is mirrored into the legacy scalar checkpoint slot for
-downgrade safety. The per-leaf
+silos of older builds beside this one. The per-leaf
 saga pending-tx clamp is also partition-scoped: each prepared mutation
 records the `(transactionId, partition)` pair it arrived under, and the
 projection-checkpoint advance for partition `P` is clamped behind
@@ -1635,7 +1635,7 @@ never feeds the WAL saturation signal. When that deadline expires the caller see
 what it sees today: a `TimeoutException` or an `OperationCanceledException`.
 The refusal itself is the leaf's existing retired-leaf refusal, marked as a
 superseded activation in two trailing fields. A shard root on an older build, which
-can reach a newer leaf while the gate races a rolling upgrade or rollback, does not
+can reach a newer leaf while the gate races a rolling upgrade, does not
 read those fields: it sees the retired-leaf refusal it already retries until its
 deadline, and never a type it cannot resolve. A re-presented claim that is rejected
 as unloaded eight times in a row is not a supersession: the append goes unstamped
@@ -1670,7 +1670,7 @@ and does nothing more for a leaf with no row - one that never claimed, or whose
 clear already retired it.
 
 **The orphaned-row sweep** ([#5634](https://github.com/NSTA1/Orleans.Lattice/issues/5634)).
-A clear on a silo running an older build, during a rollback or a rejoin after the
+A clear on a silo running an older build, which rejoined after the
 gate opened, deletes none of these rows and removes the leaf's materialiser pins, so
 the GC never finds the leaf again. The rows are inert, since only that leaf's claims
 read them, but storage cannot enumerate them. Each partition therefore keeps an
@@ -1705,7 +1705,7 @@ cannot bypass a fence.
 
 **Rolling upgrades.** Leaves claim and stamp only while every active silo's grain
 manifest advertises the append-fence capability. The gate is not ratcheted: if a
-silo running an older build joins, or rejoins in a rollback, it closes again by
+silo running an older build joins or rejoins, it closes again by
 itself and leaves appends unstamped. If a newer silo reaches an older one before its
 gate has observed the join, the older silo refuses the unknown method while
 deserialising the request; only that definite failure is re-issued unstamped.

@@ -167,7 +167,7 @@ The rows from there on are kept with the leaf, but no read, count or copy sees t
 **What to do after such a warning:**
 
 1. **Check the keys in that range first, if you can compare them with another source.** The first warning for a leaf names the range: from where the next leaf begins to where this one had ended. Only a counter increase or a write from the moment of the second division can be missing, and only from before the upgrade. Make it again if it is. The rows set aside cannot be read out.
-2. **Then resize the tree online once, before any step back to v10.6.0.** The copy has no leaf like that, and exactly what reads by key and scans returned before. It does not have the rows set aside. They are gone for good once the old copy is purged.
+2. **Then resize the tree online once.** The copy has no leaf like that, and exactly what reads by key and scans returned before. It does not have the rows set aside. They are gone for good once the old copy is purged.
 
 ## Empty Leaf Reclaim
 

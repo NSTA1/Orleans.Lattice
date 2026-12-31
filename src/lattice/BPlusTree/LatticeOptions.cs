@@ -2173,8 +2173,8 @@ public class LatticeOptions
     /// </para>
     /// <para>
     /// Set to <c>false</c> only to pin the persisted shape to the legacy
-    /// encoding, for example while a rollback to a build that predates the
-    /// frame is still possible: such a build has no dual-read and would see a
+    /// encoding while silos of a build that predates the frame run beside
+    /// this one: such a build has no dual-read and would see a
     /// frame-carrying blob as an empty row set.
     /// </para>
     /// </summary>
@@ -2531,7 +2531,7 @@ public class LatticeOptions
     /// Once every bucket holding the legacy slot's pins has been written, the
     /// legacy slot is emptied, so a consumer removed after a split is not
     /// resurrected from it. A build that predates the split therefore finds no
-    /// pins at a bucket count of 1: during a rolling upgrade, or a rollback,
+    /// pins at a bucket count of 1: during a rolling upgrade,
     /// run the older silos at a bucket count of at least 2 (ideally the width
     /// recorded in bucket zero), or drain them first.
     /// </para>

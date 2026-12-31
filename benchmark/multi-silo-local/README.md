@@ -191,11 +191,7 @@ serves any pair of versions.
 ./build-upgrade-images.ps1 -Tag cand
 
 $expect = @{ 'v10.6.0' = '10.6.0' }
-# Upgrade; upgrade half-way and back; upgrade and back; the same, and forward again.
 ./run-rolling-upgrade.ps1 -ExpectVersion $expect -Sequence v10.6.0, cand
-./run-rolling-upgrade.ps1 -ExpectVersion $expect -Sequence v10.6.0, cand:2, v10.6.0
-./run-rolling-upgrade.ps1 -ExpectVersion $expect -Sequence v10.6.0, cand, v10.6.0
-./run-rolling-upgrade.ps1 -ExpectVersion $expect -Sequence v10.6.0, cand, v10.6.0, cand
 ```
 
 `-Kill` kills each silo instead of stopping it, and `-KillFromStep 3` only from the third step after the start on. `-WarmUpSec`, `-SoakSec` and

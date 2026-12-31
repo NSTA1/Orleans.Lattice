@@ -33,7 +33,7 @@ internal sealed partial class BPlusLeafGrain
     /// Under <see cref="LatticeOptions.WalPartitions"/> greater than 1
     /// this map is keyed by partition; partition <c>0</c>'s entry is
     /// also mirrored into the scalar <c>ProjectionCheckpointOffset</c>
-    /// on flush so a downgrade to a legacy silo still reads a valid
+    /// on flush so a legacy silo beside this one still reads a valid
     /// single-partition shape.
     /// </para>
     /// </summary>

@@ -124,7 +124,7 @@ Every released `Orleans.Lattice.Storage.AzureTable` up to and including 10.2.0 i
 
 The fence adds one column to the tail row, the commit nonce, and changes no other stored shape. A 10.2.0 reader ignores the column and a 10.2.0 writer drops it, which a replay proof treats as a write it did not make, so 10.2.0 silos and newer ones read and write the same table in both directions during a rolling upgrade. A 10.2.0 silo still writes the tail unconditionally, however, so it is not fenced: a newer silo's completion is refused once a 10.2.0 silo has moved the tail, but nothing refuses a stale 10.2.0 writer's completion. The same holds for the recovery rewrite of the tail: a 10.2.0 writer writes the tail only when it advances, so its late lower completion is not refused. Finish the roll before relying on the fence.
 
-## Recovery and downgrade safety
+## Recovery
 
 On activation, and again after a failed flush, the core WAL grain calls the provider reconciliation hook. The provider compares the committed tail with interrupted append evidence and applies these rules:
 
@@ -139,7 +139,7 @@ Recovery completes before any read is served. On activation the grain reconciles
 
 The post-failure call is not quiescent: pipelined completions accepted before the failure may still be committing. Reconciliation is serialised per WAL partition and first waits, on this provider instance, for that partition's in-motion appends, its queued completions, and any completion transaction abandoned on its commit deadline to settle, so it never mistakes a live batch for an orphan. A writer on another process is covered only by the conditional writes above.
 
-Reconciliation finds interrupted batches by their entry rows and by their recovery markers, whatever `EliminateCandidateRowOnHotPath` says, so that option can be changed in both directions. Releases up to 10.6.0 with the option off look for the marker only: before rolling back to such a deployment, drain pending appends and let reconciliation complete.
+Reconciliation finds interrupted batches by their entry rows and by their recovery markers, whatever `EliminateCandidateRowOnHotPath` says, so that option can be changed in both directions. Releases up to 10.6.0 with the option off look for the marker only: in a rolling upgrade from such a deployment, keep the option off until the last of its silos is gone.
 
 A failed append can therefore still be in the log after the recovery that follows it, as its error says: the outcome is unknown, and the caller retries.
 
