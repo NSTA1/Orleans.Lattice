@@ -142,7 +142,9 @@ internal sealed partial class BPlusLeafGrain
         if (state is null || (own.Kind != kind && own.Kind != LatticeMergeMode.LwwRegister))
             return;
         var before = own.Row.Value is { Length: > 0 } held ? JoinedStates(RequireShape(key, kind), held, state) : state;
-        (_ownPartsOfRows ??= new(StringComparer.Ordinal))[key] = (row with { Value = before }, kind, record.BuildsOnDelete > (own.Under ?? default) ? record.BuildsOnDelete : own.Under);
+        // With the stamp of what this shard has done itself, or a page would not see that it was replaced elsewhere since.
+        var at = own.Row.Timestamp > record.Timestamp ? own.Row.Timestamp : record.Timestamp;
+        (_ownPartsOfRows ??= new(StringComparer.Ordinal))[key] = (row with { Value = before, Timestamp = at }, kind, record.BuildsOnDelete > (own.Under ?? default) ? record.BuildsOnDelete : own.Under);
     }
 
     /// <summary>Whether the record that is applied leaves a copy, as the row said that has just gone (<see cref="DropWhatOthersAdded"/>).</summary>

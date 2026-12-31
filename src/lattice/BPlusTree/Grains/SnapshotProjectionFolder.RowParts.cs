@@ -329,8 +329,11 @@ internal sealed partial class SnapshotProjectionFolder
         if (kind == LatticeMergeMode.LwwRegister || (own.Kind != kind && own.Kind != LatticeMergeMode.LwwRegister) || crdtShapes.TryGet(_shapeTreeId, kind) is not { } shape)
             return;
         var state = record.IsBackstop ? record.Value : AddTo(shape, null, record.Delta!);
-        if (state is not null && Joined(own.Row, state, kind) is { } before)
-            _ownPartsOfRows[key] = (row with { Value = before }, kind, record.BuildsOnDelete > (own.Under ?? default) ? record.BuildsOnDelete : own.Under);
+        if (state is null || Joined(own.Row, state, kind) is not { } before)
+            return;
+        // With the stamp of what this shard has done itself, as on the live leaf.
+        var at = own.Row.Timestamp > record.Timestamp ? own.Row.Timestamp : record.Timestamp;
+        _ownPartsOfRows[key] = (row with { Value = before, Timestamp = at }, kind, record.BuildsOnDelete > (own.Under ?? default) ? record.BuildsOnDelete : own.Under);
     }
 
     private bool _wasACopy;

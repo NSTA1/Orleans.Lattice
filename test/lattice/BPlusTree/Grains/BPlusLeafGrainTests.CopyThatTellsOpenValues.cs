@@ -190,6 +190,35 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// The shard that had the slot carried out a batch's change late (4), while the next owner had replaced it already: a plain value (4), and an increase on that (32). Then the slot came back, and the page (36) says what it stands on. An
+    /// opening reads the other shard's records too, so the late change lies on a row that is newer. It is older all the same, and does not come back beside the page.
+    /// </summary>
+    [Test]
+    public async Task A_late_change_of_this_shard_does_not_stay_beside_a_page_that_has_replaced_it([Values] bool opensAgain, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        if (how == "reads on")
+            Assert.Ignore("the records are only in the log here");
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var at = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, GCounterState(("t", 4))) with { Timestamp = Later(at, 5), ShardIndex = 1 });
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, []) with
+        {
+            Value = null, Delta = GCounterDeltaBytes("i", 32), Mode = LatticeMergeMode.GCounter, KnowsDeletes = true, BuildsOnDelete = Later(at, 5), Timestamp = Later(at, 10), ShardIndex = 1,
+        });
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, GCounterState(("v", 4))) with { Timestamp = at, ShardIndex = 0, JoinedAs = LatticeMergeMode.GCounter, IsBackstop = true, IsMigrated = true, TransactionId = Guid.NewGuid() });
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, GCounterState(("t", 4), ("i", 32))) with
+        {
+            Timestamp = Later(at, 10), ShardIndex = 0, BuildsOnDelete = Later(at, 5), KnowsDeletes = true, IsMerge = true, IsMigrated = true, JoinedAs = LatticeMergeMode.GCounter,
+        });
+        await it.PadAsync();
+        if (opensAgain)
+            await OpenOnceMoreAsync(it);
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(36));
+    }
+
+    /// <summary>
     /// What this shard had by itself is kept apart only while the leaf opens. A leaf that has opened writes to the row, and can read its own old page once more after that. The write stays.
     /// </summary>
     [Test]
