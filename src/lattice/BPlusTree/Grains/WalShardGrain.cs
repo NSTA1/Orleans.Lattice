@@ -429,6 +429,11 @@ internal sealed partial class WalShardGrain(
         _placementVersion = resolution.PlacementVersion;
         _providerKey = resolution.ProviderKey;
         _storagePressure = StoragePressureRecorder.ForWalProvider(context.ActivationServices, _provider, _providerKey);
+        if (_provider is IWalStorageClusterBinding clusterBound && context.ActivationServices is { } services)
+        {
+            clusterBound.BindCluster(services);
+        }
+
         if (resolution.FenceExpiresUtcTicks is { } fenceExpiresUtcTicks)
         {
             var remaining = TimeSpan.FromTicks(Math.Max(0, fenceExpiresUtcTicks - TimeProvider.System.GetUtcNow().UtcTicks));
