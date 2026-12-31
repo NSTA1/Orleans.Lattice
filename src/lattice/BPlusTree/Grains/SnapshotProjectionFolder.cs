@@ -1359,6 +1359,7 @@ internal sealed partial class SnapshotProjectionFolder(
     {
         _terminalApplied.Add(txId);
         _pendingTxDeltas.Remove(txId);
+        _toldByCopies.Remove(txId);
         if (_pendingTx.Remove(txId, out var bucket))
             _batchesByKey.Remove(bucket.Keys, txId);
     }

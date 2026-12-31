@@ -63,7 +63,7 @@ internal sealed partial class BPlusLeafGrain
     {
         if (told.ReplacesAt is not { } at || !IsNotKnownHere(told))
             return;
-        (_replacementsOpenElsewhere ??= [])[(told.Batch, told.Key)] = at;
+        (_replacementsOpenElsewhere ??= new())[(told.Batch, told.Key)] = at;
         if (told.DeletedAt is { } deletedAt)
             (_preparesOpenElsewhere ??= [])[(told.Batch, told.Key)] = (deletedAt, true);
         NoteValueOrdersTold([told]);
@@ -71,7 +71,7 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>The keys that a copied row has told this leaf the batch replaces.</summary>
     private string[] ToldKeysOf(Guid batch) =>
-        _replacementsOpenElsewhere is { Count: > 0 } told ? [.. told.Keys.Where(one => one.Batch == batch).Select(static one => one.Key)] : [];
+        _replacementsOpenElsewhere is { Count: > 0 } told ? Array.ConvertAll(told.Of(batch), static one => one.Key) : [];
 
     /// <summary>
     /// The end of a batch leaves out keys that have a newer row where it was prepared (<see cref="LatticeTerminalReplacedContext"/>). What it replaced stays gone. But an older change that ended after that row

@@ -51,9 +51,9 @@ internal sealed partial class BPlusLeafGrain
         }
 
         // Only the leaf the key came from has these prepares.
-        foreach (var ((batch, of), at) in _replacementsOpenElsewhere ?? [])
+        foreach (var (batch, at) in _replacementsOpenElsewhere?.Of(key) ?? [])
         {
-            if (of == key && _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true && _preparesOpenElsewhere?.GetValueOrDefault((batch, key)).Deletes != true && GoesByPrepares(batch, key))
+            if (_pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true && _preparesOpenElsewhere?.GetValueOrDefault((batch, key)).Deletes != true && GoesByPrepares(batch, key))
                 yield return (batch, new() { Timestamp = at }, false);
         }
     }

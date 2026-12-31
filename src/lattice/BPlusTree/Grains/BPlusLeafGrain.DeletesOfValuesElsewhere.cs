@@ -111,7 +111,7 @@ internal sealed partial class BPlusLeafGrain
         if (_preparesOpenElsewhere is not { Count: > 0 } known)
             return;
         var removals = known.Where(static one => one.Value.Deletes).Select(static one => (one.Key.Batch, one.Key.Key, one.Value.At))
-            .Concat((_replacementsOpenElsewhere ?? []).Where(one => GoesByPrepares(one.Key.Batch, one.Key.Key)).Select(static one => (one.Key.Batch, one.Key.Key, At: one.Value))).Distinct().ToArray();
+            .Concat((_replacementsOpenElsewhere ?? Enumerable.Empty<KeyValuePair<(Guid Batch, string Key), HybridLogicalClock>>()).Where(one => GoesByPrepares(one.Key.Batch, one.Key.Key)).Select(static one => (one.Key.Batch, one.Key.Key, At: one.Value))).Distinct().ToArray();
         foreach (var (batch, key, at) in removals)
         {
             if (!_preparesOpenElsewhere!.Any(open => !open.Value.Deletes && open.Key.Key == key && open.Value.At < at))

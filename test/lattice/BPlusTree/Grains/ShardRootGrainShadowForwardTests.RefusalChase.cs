@@ -136,13 +136,14 @@ public partial class ShardRootGrainShadowForwardTests
             return Task.FromResult<WalRecord?>(null);
         });
 
+        using (LatticeTerminalReplacedContext.With(["moved away"]))
         using (LatticeOriginalPrepareStampContext.With(new() { ["k"] = MirrorStampP, ["other"] = MirrorStampP }))
         using (LatticeTerminalChangeContext.With(here == "written after the batch's change" ? new() { ["k"] = ([1], LatticeMergeMode.GCounter) } : null))
             await h.Grain.AppendTxTerminalAsync(Guid.NewGuid(), committed: true, new Dictionary<string, byte[]> { ["k"] = [1], ["other"] = [2] });
 
         var isReplaced = swapped && here is ("deleted" or "written");
         Assert.That(values?.Keys, Is.EquivalentTo(isReplaced ? new[] { "other" } : ["k", "other"]));
-        Assert.That(leftOut, isReplaced ? Is.EqualTo(new[] { "k" }) : Is.Null);
+        Assert.That(leftOut, Is.EqualTo(isReplaced ? new[] { "moved away", "k" } : ["moved away"]), "with those that the end came without");
     }
 
     [Test]

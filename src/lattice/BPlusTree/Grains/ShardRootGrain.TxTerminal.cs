@@ -442,7 +442,8 @@ internal sealed partial class ShardRootGrain
             // destination copy at this copy's own stamps and every prepare
             // carrying its own, so the destination is on this copy's clock
             // lineage and its backstop applies each key at its prepare stamp.
-            using var leftOut = LatticeTerminalReplacedContext.With(replaced ?? LatticeTerminalReplacedContext.Current);
+            // The end can have come with keys left out already: this shard has given a slot away before the swap, and the new owner's end goes on to the new tree as well.
+            using var leftOut = LatticeTerminalReplacedContext.With(replaced is null ? LatticeTerminalReplacedContext.Current : [.. (LatticeTerminalReplacedContext.Current ?? []).Union(replaced)]);
             var shadowForward = ForwardShadowAsync(
                 (transactionId, committed, forwarded, cancellationToken),
                 static (target, state) => (Task)target.AppendTxTerminalAsync(
@@ -522,15 +523,16 @@ internal sealed partial class ShardRootGrain
     /// What a retired tree passes on of a batch that was prepared here before the swap: not the values that were written over or deleted here since. The new tree cannot tell, as a resize copies no deleted keys, and in a slot
     /// that has moved on there a value that comes back would be read from the log. It is told which keys are left out.
     /// </summary>
-    private async Task<(IReadOnlyDictionary<string, byte[]>? Values, string[]? Replaced)> WithoutReplacedBeforeSwapAsync(IReadOnlyDictionary<string, byte[]>? values)
+    private async Task<(IReadOnlyDictionary<string, byte[]>? Values, HashSet<string>? Replaced)> WithoutReplacedBeforeSwapAsync(IReadOnlyDictionary<string, byte[]>? values)
     {
         if (values is not { Count: > 0 } || !HasShadowTarget() || state.State.ShadowForward?.Phase != ShadowForwardPhase.Rejecting)
             return (values, null);
         var changes = LatticeTerminalChangeContext.Current;
         // An end that is sent again finds the batch's own value here, which can have a newer stamp than its prepare.
-        if (await FindReplacedKeysAsync(values.Keys.Where(key => changes?.ContainsKey(key) != true), slotTargets: null, 0, row => row.Value is { } held && held.AsSpan().SequenceEqual(values[row.Key])) is not { } replaced)
+        if (await FindReplacedKeysAsync(values.Keys.Where(key => changes?.ContainsKey(key) != true), slotTargets: null, 0, row => row.Value is { } held && held.AsSpan().SequenceEqual(values[row.Key])) is not { } found)
             return (values, null);
-        return (values.Where(value => !replaced.Contains(value.Key)).ToDictionary(StringComparer.Ordinal), [.. replaced]);
+        HashSet<string> replaced = new(found, StringComparer.Ordinal);
+        return (values.Where(value => !replaced.Contains(value.Key)).ToDictionary(StringComparer.Ordinal), replaced);
     }
 
     /// <summary>

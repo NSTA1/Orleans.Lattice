@@ -118,9 +118,9 @@ internal sealed partial class BPlusLeafGrain
                 replacements.Add((batch, prepared));
         }
 
-        foreach (var ((batch, of), at) in _replacementsOpenElsewhere ?? [])
+        foreach (var (batch, at) in _replacementsOpenElsewhere?.Of(key) ?? [])
         {
-            if (of == key && ReplacementElsewhere(batch, key, at) is { } prepared)
+            if (ReplacementElsewhere(batch, key, at) is { } prepared)
                 replacements.Add((batch, prepared));
         }
 
@@ -371,7 +371,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         // Of these the log has no prepare. A copied row named them, and that can be older than what an opening reads again.
-        foreach (var ((batch, key), at) in _replacementsOpenElsewhere ?? [])
+        foreach (var ((batch, key), at) in _replacementsOpenElsewhere ?? Enumerable.Empty<KeyValuePair<(Guid Batch, string Key), HybridLogicalClock>>())
         {
             if (DeclaresKey(key) && ReplacementElsewhere(batch, key, at) is not null)
                 (all ??= []).Add(Described(key, batch, null, moves: false));

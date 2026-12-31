@@ -221,7 +221,7 @@ internal sealed partial class BPlusLeafGrain
         named?.ConvertAll(one => one.OnRow is not null && (left -= (one.Under?.Value?.Length ?? 0) + (one.Added?.Value?.Length ?? 0)) < 0 ? one with { Under = null, OnRow = null, Added = null } : one).ToArray();
 
     /// <summary>This cluster's open batches that delete a key or write it as a plain value, and whose prepare only the leaf the key came from has, with its stamp.</summary>
-    private Dictionary<(Guid Batch, string Key), HybridLogicalClock>? _replacementsOpenElsewhere;
+    private NotesByBatch<HybridLogicalClock>? _replacementsOpenElsewhere;
 
     /// <param name="batches">The batches that are open on the leaf the keys came from. At a birth <paramref name="stamps"/> can name more.</param>
     /// <param name="stamps">What is known of them, and in a snapshot what the batches leave whose prepare is in this leaf's own log.</param>
@@ -258,7 +258,7 @@ internal sealed partial class BPlusLeafGrain
                 RecordShadowMarkerStamp(key, batch, stamp);
             if (told.ReplacesAt is not { } prepared)
                 continue;
-            (_replacementsOpenElsewhere ??= [])[(batch, key)] = prepared;
+            (_replacementsOpenElsewhere ??= new())[(batch, key)] = prepared;
             if (onRow is { } row)
                 AdoptWhatStays(told, new(row, ToldOnly, 0, null));
         }
@@ -303,11 +303,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         ForgetValueOrders(batch);
-        foreach (var open in _replacementsOpenElsewhere?.Keys ?? Enumerable.Empty<(Guid Batch, string Key)>())
-        {
-            if (open.Batch == batch)
-                _replacementsOpenElsewhere!.Remove(open);
-        }
+        _replacementsOpenElsewhere?.Remove(batch);
 
         KeepOpenAtBirth(open => open.Batch != batch || HasValueToLog(batch, open.Key));
     }

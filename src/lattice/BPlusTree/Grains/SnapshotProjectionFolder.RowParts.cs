@@ -290,7 +290,7 @@ internal sealed partial class SnapshotProjectionFolder
     }
 
     /// <summary>What a copied row tells of open deletes and plain values whose prepare is in the log of another shard or tree.</summary>
-    private readonly Dictionary<(Guid Batch, string Key), BatchOpenElsewhere> _toldByCopies = [];
+    private readonly NotesByBatch<BatchOpenElsewhere> _toldByCopies = new();
 
     private void NoteToldByCopy(in LatticeMutation copy)
     {
@@ -307,7 +307,7 @@ internal sealed partial class SnapshotProjectionFolder
     }
 
     private IEnumerable<(string Key, LwwValue<byte[]> Replaces, BatchOpenElsewhere Told)> ToldOf(Guid batch) => _toldByCopies.Count == 0 ? [] :
-        _toldByCopies.Where(one => one.Key.Batch == batch && _pendingTx.GetValueOrDefault(batch)?.ContainsKey(one.Key.Key) != true).Select(static one => (one.Key.Key, new LwwValue<byte[]> { Timestamp = one.Value.ReplacesAt!.Value, IsTombstone = one.Value.DeletedAt is not null }, one.Value)).ToArray();
+        _toldByCopies.Of(batch).Where(one => _pendingTx.GetValueOrDefault(batch)?.ContainsKey(one.Key) != true).Select(static one => (one.Key, new LwwValue<byte[]> { Timestamp = one.Value.ReplacesAt!.Value, IsTombstone = one.Value.DeletedAt is not null }, one.Value));
 
     /// <summary>As on the live leaf, for the ends that are read.</summary>
     private void CancelChangesUnderToldReplacements(Guid batch)
@@ -325,10 +325,11 @@ internal sealed partial class SnapshotProjectionFolder
         CancelChangesUnderToldReplacements(batch);
         foreach (var (key, replaces, told) in ToldOf(batch))
         {
-            _toldByCopies.Remove((batch, key));
             if ((replaces.IsTombstone || told.Under is not null) && _entries.TryGetValue(key, out var row) && !row.IsTombstone)
                 ReplacesAsTold(batch, key, replaces, row);
         }
+
+        _toldByCopies.Remove(batch);
     }
 
     /// <summary>

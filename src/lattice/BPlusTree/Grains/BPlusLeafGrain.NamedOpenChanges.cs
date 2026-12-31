@@ -125,12 +125,13 @@ internal sealed partial class BPlusLeafGrain
         foreach (var batch in NamesOver(copy.Key, removed, copy.Timestamp, named, saysWhatIsOpen: copy.KnowsDeletes))
             SettleElsewhere(batch, copy.Key);
         // The record lists all that was open here as well. So a change that is older than what it stands on, and is not listed, had ended by then and was removed: its end is read later.
-        if (copy.KnowsDeletes && removed is not null)
+        // One that has no list, but tells of open values, was not asked for the changes.
+        if (copy.KnowsDeletes && removed is not null && (scope.OpenBatches is not null || scope.WhatStays is null))
         {
             foreach (var batch in _batchesByKey.Of(copy.Key)?.ToArray() ?? [])
             {
                 if (IsCrdtChange(batch, copy.Key) && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(copy.Key, out var change) == true && change.Timestamp < removed
-                    && string.IsNullOrEmpty(change.OriginClusterId) && !named.Contains(batch))
+                    && string.IsNullOrEmpty(change.OriginClusterId) && !named.Contains(batch) && !HoldsChange(copy, batch))
                     CancelChange(batch, copy.Key);
             }
         }
@@ -151,6 +152,17 @@ internal sealed partial class BPlusLeafGrain
             AddOpenElsewhere(copy.Key, batch);
             RecordShadowMarkerStamp(copy.Key, batch, at);
         }
+    }
+
+    /// <summary>Whether the copy has the batch's change in it. What a batch's end has stored above later changes has a newer stamp than they have, and they lie on it.</summary>
+    private bool HoldsChange(in LatticeMutation copy, Guid batch)
+    {
+        if (copy is not { Value: { } held, JoinedAs: { } kind and not LatticeMergeMode.LwwRegister } || _pendingTxDeltas?.GetValueOrDefault(batch)?.TryGetValue(copy.Key, out var change) != true || change.Mode != kind)
+            return false;
+        var shape = RequireShape(copy.Key, kind);
+        var (with, without) = (shape.DeserializeState(StripStateForFold(held)), shape.DeserializeState(StripStateForFold(held)));
+        shape.MergeDelta(with, shape.DeserializeDelta(change.Delta));
+        return shape.SerializeState(with).AsSpan().SequenceEqual(shape.SerializeState(without));
     }
 
     /// <summary>This leaf need not have heard yet of a batch that is open where the copy comes from. Its prepare can stand in the log all the same.</summary>

@@ -110,6 +110,7 @@ public partial class ShardRootGrainShadowForwardTests
 
         var leaf = LeafSubstituteCombinedCalls.CreateComposed();
         leaf.GetAsync(Arg.Any<string>()).Returns(Task.FromResult<byte[]?>(null));
+        leaf.GetRawEntriesAsync(Arg.Any<List<string>>()).Returns(static ci => Task.FromResult(ci.Arg<List<string>>().ConvertAll(static _ => (LwwEntry?)null)));
         leaf.SetAsync(Arg.Any<string>(), Arg.Any<byte[]>()).Returns(Task.FromResult<SplitResult?>(null));
         leaf.SetAsync(Arg.Any<string>(), Arg.Any<byte[]>(), Arg.Any<long>()).Returns(Task.FromResult<SplitResult?>(null));
         leaf.DeleteAsync(Arg.Any<string>()).Returns(Task.FromResult(true));
