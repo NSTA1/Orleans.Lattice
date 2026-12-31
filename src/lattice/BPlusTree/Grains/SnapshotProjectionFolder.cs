@@ -1162,7 +1162,7 @@ internal sealed partial class SnapshotProjectionFolder(
                 && _entries.TryGetValue(key, out var sum) && !sum.IsTombstone && sum.Timestamp > value.Timestamp)
             {
                 // As on the live leaf: a plain value ends under a newer sum.
-                if (!(_deletesUnderRows.TryGetValue(key, out var replaced) && replaced >= value.Timestamp)
+                if (!HasReplacedWhatIsOlder(key, sum) && !(_deletesUnderRows.TryGetValue(key, out var replaced) && replaced >= value.Timestamp)
                     && TryBuildJoined(new() { Key = key, Kind = MutationKind.Set, Value = value.Value, Timestamp = value.Timestamp, IsMigrated = IsStillACopy(key, sum) }, declared, out var joined))
                 {
                     MergeIntoEntries(key, joined);

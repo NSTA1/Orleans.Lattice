@@ -362,6 +362,37 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The same if this shard has taken a batch's plain value itself since: that has replaced all that is older. The leaf opens from a snapshot that has it and reads the former
+    /// owner's prepare again, and the first value of all, 8, was added to the 16.
+    /// </summary>
+    [Test]
+    public Task A_former_owners_batch_adds_nothing_to_a_batchs_value_that_was_written_here_since([Values] bool says, [Values] bool opensFromASnapshot, [Values] bool thenChanges) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0);
+        await it.OpenAsync();
+        var (first, second) = (Guid.NewGuid(), Guid.NewGuid());
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        Log(it.Leaf, 1, BuildPreparedSet(first, it.Key, HeldAs(it, 8)) with { Timestamp = at, ShardIndex = 1, PrepareStampOriginal = true });
+        Log(it.Leaf, 0, BuildTerminal(first, committed: true) with { ShardIndex = 1 });
+        it.Decide(first);
+        await CopyHereAsync(it, "an increase", Later(at, 5), says);
+        Log(it.Leaf, 1, BuildPreparedSet(second, it.Key, HeldAs(it, 16)) with { Timestamp = Later(at, 10), ShardIndex = 0, PrepareStampOriginal = true });
+        Log(it.Leaf, 0, BuildTerminal(second, committed: true) with { ShardIndex = 0 });
+        it.Decide(second);
+        await OpenOnceMoreAsync(it);
+        if (opensFromASnapshot)
+        {
+            await StoreSnapshotAsync(it);
+            await OpenOnceMoreAsync(it);
+        }
+
+        if (thenChanges)
+            await it.WriteAsync(it.Key, 64);
+
+        await ShowsInEveryWayAsync(it, thenChanges ? 80 : 16);
+    });
+
+    /// <summary>
     /// The first owner has added 8, a batch has written 4 over it, and the second owner's copy says that 4 is all. Then a batch's 2 is on top in the copy that came here. The
     /// 8, known only from the first owner, was joined with the 4 when the leaf opened, and stayed.
     /// </summary>

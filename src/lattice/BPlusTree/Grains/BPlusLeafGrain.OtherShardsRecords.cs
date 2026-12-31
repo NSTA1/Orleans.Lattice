@@ -243,7 +243,7 @@ internal sealed partial class BPlusLeafGrain
     private void JoinUnderSum(Guid batch, string key, in LwwValue<byte[]> value, in LwwValue<byte[]> row)
     {
         var kind = ResolveMergeMode();
-        if (NotedDeleteUnder(key) >= value.Timestamp || !TryJoinCrdtStateIntoRow(key, kind, value.Value!, out var joined) || joined.AsSpan().SequenceEqual(row.Value))
+        if (HasReplacedWhatIsOlder(key, row) || NotedDeleteUnder(key) >= value.Timestamp || !TryJoinCrdtStateIntoRow(key, kind, value.Value!, out var joined) || joined.AsSpan().SequenceEqual(row.Value))
             return;
         var sum = row with { Value = joined, Timestamp = row.Timestamp with { Counter = row.Timestamp.Counter + 1 } };
         MergeIntoProjection(key, sum);
