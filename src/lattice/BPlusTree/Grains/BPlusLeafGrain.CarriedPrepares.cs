@@ -328,6 +328,7 @@ internal sealed partial class BPlusLeafGrain
         if (_openElsewhere?.TryGetValue(key, out var batches) == true && batches.Remove(batch) && batches.Count == 0)
             _openElsewhere.Remove(key);
         _preparesOpenElsewhere?.Remove((batch, key));
+        _namedWithoutStamp?.Remove((batch, key));
         ForgetValueOrderTold(batch, key);
         _replacementsOpenElsewhere?.Remove((batch, key));
     }

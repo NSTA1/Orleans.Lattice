@@ -342,6 +342,28 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The same if the later row says nothing, as from a silo of v10.6.0 that the source has moved to during an upgrade (k), and if the earlier one named the batch without the stamp of its prepare (s).
+    /// </summary>
+    [Test]
+    public Task A_batch_known_by_name_only_does_not_keep_a_key_from_being_read_forever(
+        [Values("pcakqXe|g>", "pcakqX|eg>", "pcakqX|g>e", "pcaqkXe|g>", "pcaqkXea|g>", "pcsaqXe|g>", "pcsaqX|g>e", "pcsaqXea|g>", "pcsakqXe|g>")] string order, [Values] bool isDelete) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'd' : 'w'), "m11k", isResize);
+        var since = order.LastIndexOf('a') > order.IndexOf('X') ? 1 : 0;
+        await StaysAsync(from, to, "m11k", isDelete ? since > 0 ? since : null : 16 + since, opens: true);
+    });
+
+    /// <summary>
+    /// A copy says of an older row that nothing is open. What another row has named since, and what was prepared after that older row, stays open here, also after an opening, and counts at its end.
+    /// </summary>
+    [Test]
+    public Task An_older_row_that_names_nothing_does_not_end_a_later_name([Values("cg|pa>qe", "cg|pa>!qe", "cdg|pa>qe", "cdg|pa>!qe", "cwg|pa>!qe", "cwg|pa>q!e")] string order) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize);
+        await StaysAsync(from, to, "m11k", order.Contains('w') ? 19 : order.Contains('d') ? 3 : 11, opens: true);
+    });
+
+    /// <summary>
     /// The same with a second batch that writes 4 or deletes the key (X) and ends first. The page is read before the sweep, as after a coordinator has stopped. In the first the older batch was prepared
     /// before the copy began and the newer one after, in the others the newer one first.
     /// </summary>
@@ -701,6 +723,14 @@ public partial class BPlusLeafGrainTests
                     break;
                 case 'a':
                     await AddAsync("r1", 1);
+                    break;
+                // The source's leaf is on a silo of v10.6.0 from here on: its rows say nothing.
+                case 'k':
+                    (to.NotesLeftOut, to.GetsSilentRows) = (NotesOfACopy, true);
+                    break;
+                // Its rows name open batches, but not when they were prepared.
+                case 's':
+                    (to.NotesLeftOut, to.GetsSilentRows) = ([LatticeEventConstants.CopyOpenChangesPreparedAtRequestContextKey], true);
                     break;
                 case 'w':
                     await from.Root.SetAsync(key, GCounterState(("r16", 16)));

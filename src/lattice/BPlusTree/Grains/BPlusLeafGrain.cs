@@ -6062,7 +6062,7 @@ internal sealed partial class BPlusLeafGrain(
                     if (meets && Cache.TryPeekRow(key, out var now, out _))
                         NoteCopyBesideOpenChanges(key, now.Timestamp, entries[key], isTheCopy, lacking?.GetValueOrDefault(key) ?? [], notes);
                     if (joinCrdt)
-                        MarkOpenWhereItComesFrom(key, notes);
+                        MarkOpenWhereItComesFrom(key, entries[key].Timestamp, notes);
                     NoteRowBelowOpenDelete(key, below);
                     appliedAny = true;
                     if (value.IsTombstone || !joinCrdt || !Cache.TryPeekRow(key, out row, out _) || row.IsTombstone)

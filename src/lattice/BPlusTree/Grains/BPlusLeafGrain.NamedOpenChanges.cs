@@ -55,12 +55,12 @@ internal sealed partial class BPlusLeafGrain
     /// also one that is decided by the time it is passed on: without the note it would be taken for one that was over before. Not one whose end has been here, although it had
     /// nothing for the key: nothing would remove the note any more, and reads would wait for it. If the copy says when they were prepared, a delete or value of a batch that was prepared later removes them.
     /// </summary>
-    private void MarkOpenWhereItComesFrom(string key, in SplitTransferScope.Notes notes)
+    private void MarkOpenWhereItComesFrom(string key, HybridLogicalClock copiedAt, in SplitTransferScope.Notes notes)
     {
         foreach (var batch in NamedOpen(key, notes) ?? [])
         {
             if (!IsHereOrOver(batch, key))
-                AddOpenElsewhere(key, batch, notes.OpenChangePreparedAt(key, batch));
+                AddOpenElsewhere(key, batch, notes.OpenChangePreparedAt(key, batch), copiedAt);
         }
     }
 
@@ -76,12 +76,18 @@ internal sealed partial class BPlusLeafGrain
         if (copy is not { IsMerge: true, IsPrepared: false, DeleteScope: { } scope } || !DeclaresKey(copy.Key) || copy.Timestamp < OldestBatchStillOpen())
             return;
         var named = scope.OpenBatches ?? NoOpenChanges;
-        if ((copy is { IsTombstone: false, JoinedAs: not null and not LatticeMergeMode.LwwRegister } ? copy.BuildsOnDelete : copy.Timestamp) is { } removed)
-            SettleBatchesOpenElsewhereBefore(copy.Key, LwwValue<byte[]>.Tombstone(removed), named);
+        // A row of v10.6.0 stands for all that is older where no kind is declared.
+        var isWhole = copy is { IsTombstone: true } or { JoinedAs: null or LatticeMergeMode.LwwRegister } || (!copy.KnowsDeletes && !IsCrdtTree);
+        if ((isWhole ? copy.Timestamp : copy.BuildsOnDelete) is { } removed)
+        {
+            foreach (var batch in NamesOver(copy.Key, removed, named))
+                SettleElsewhere(batch, copy.Key);
+        }
+
         foreach (var batch in named)
         {
             if (!IsHereOrOver(batch, copy.Key))
-                AddOpenElsewhere(copy.Key, batch, scope.OpenBatchesPreparedAt is { } stamps ? RowNotes.PreparedAt(batch, named, stamps) : null);
+                AddOpenElsewhere(copy.Key, batch, scope.OpenBatchesPreparedAt is { } stamps ? RowNotes.PreparedAt(batch, named, stamps) : null, copy.Timestamp);
         }
     }
 
@@ -98,11 +104,40 @@ internal sealed partial class BPlusLeafGrain
         };
     }
 
-    private void AddOpenElsewhere(string key, Guid batch, HybridLogicalClock? preparedAt)
+    /// <param name="key">The key.</param>
+    /// <param name="batch">The batch that changes it.</param>
+    /// <param name="preparedAt">When it was prepared, if the copy says so.</param>
+    /// <param name="copiedAt">The stamp of the copy that names it.</param>
+    private void AddOpenElsewhere(string key, Guid batch, HybridLogicalClock? preparedAt, HybridLogicalClock copiedAt)
     {
         AddOpenElsewhere(key, batch);
         if (preparedAt is { } at)
             (_preparesOpenElsewhere ??= [])[(batch, key)] = (at, false);
+        else
+            (_namedWithoutStamp ??= [])[(batch, key)] = copiedAt;
+    }
+
+    /// <summary>The stamps of the copies that named a batch's open change without the stamp of its prepare. It was prepared before the copy was read.</summary>
+    private Dictionary<(Guid Batch, string Key), HybridLogicalClock>? _namedWithoutStamp;
+
+    /// <summary>
+    /// The batches that this leaf knows only by name, from an earlier copy of <paramref name="key"/>, and that are over: a later one says that all but those that it has
+    /// <paramref name="named"/> were <paramref name="removed"/>. Nobody brings anything of them any more, and a read would wait for it. Only changes: a copy does not name an open value or delete.
+    /// </summary>
+    private List<Guid> NamesOver(string key, HybridLogicalClock removed, Guid[] named)
+    {
+        List<Guid> over = [];
+        if (_openElsewhere?.TryGetValue(key, out var known) != true)
+            return over;
+        foreach (var batch in known!)
+        {
+            var openedBy = _preparesOpenElsewhere?.TryGetValue((batch, key), out var told) == true ? told.Deletes ? null : told.At
+                : _namedWithoutStamp?.TryGetValue((batch, key), out var copiedAt) == true ? copiedAt : (HybridLogicalClock?)null;
+            if (openedBy < removed && !named.Contains(batch) && _replacementsOpenElsewhere?.ContainsKey((batch, key)) != true && _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true)
+                over.Add(batch);
+        }
+
+        return over;
     }
 
     /// <summary>Whether rows leave this leaf with what it says of them (<see cref="RowNotes"/>). Not in a tree that declares its kind: there a vector clock is one.</summary>
@@ -238,7 +273,7 @@ internal sealed partial class BPlusLeafGrain
     {
         // A silent delete as well: one of this build that finds a change open names it.
         var isWhole = IsWhole(key, copy with { IsTombstone = false }, notes);
-        if ((isWhole ? NoOpenChanges : NamedOpen(key, notes)) is not { } named || (_batchesByKey.Of(key) is null && _preparesOpenElsewhere is not { Count: > 0 })
+        if ((isWhole ? NoOpenChanges : NamedOpen(key, notes)) is not { } named || (_batchesByKey.Of(key) is null && _openElsewhere?.ContainsKey(key) != true)
             || (isWhole ? copy.Timestamp : RemovedUpTo(key, copy, notes)) is not { } removed)
             return null;
         // A silent row that this leaf has already, by the ends it has heard of itself, tells nothing of the others.
@@ -253,12 +288,8 @@ internal sealed partial class BPlusLeafGrain
                 (settled ??= []).Add(batch);
         }
 
-        foreach (var ((batch, of), (at, deletes)) in isWhole ? [] : _preparesOpenElsewhere ?? [])
-        {
-            if (of == key && !deletes && at < removed && !named.Contains(batch) && _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true)
-                (settled ??= []).Add(batch);
-        }
-
+        foreach (var batch in NamesOver(key, removed, named))
+            (settled ??= []).Add(batch);
         return settled;
     }
 

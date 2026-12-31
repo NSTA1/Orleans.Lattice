@@ -162,7 +162,7 @@ public partial class BPlusLeafGrainTests
         internal string[] NotesLeftOut { get; set; } = [];
 
         /// <summary>Nor does a row say anything itself, as one that comes from a leaf of v10.6.0.</summary>
-        internal bool GetsSilentRows { get; init; }
+        internal bool GetsSilentRows { get; set; }
 
         /// <summary>The same for a sweep that is under way.</summary>
         internal string[] LeftOutOfSweep { get; set; } = [];
