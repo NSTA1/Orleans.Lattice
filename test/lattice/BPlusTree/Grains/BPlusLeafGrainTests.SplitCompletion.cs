@@ -928,7 +928,7 @@ public partial class BPlusLeafGrainTests
     /// one at each opening, an update of a tree of such leaves did not come to an end.
     /// </summary>
     [Test]
-    public async Task Leaves_that_open_over_their_limit_neither_divide_nor_wake_a_neighbour_until_a_write()
+    public Task Leaves_that_open_over_their_limit_neither_divide_nor_wake_a_neighbour_until_a_write() => OneTurnAtATimeAsync(async () =>
     {
         var queue = new OpenedLeafDivisionQueue(static () => false, new ManualTimeProvider());
         var neighbour = GrainId.Create("leaf", Guid.NewGuid().ToString("N"));
@@ -952,7 +952,7 @@ public partial class BPlusLeafGrainTests
         leaves[0].Sibling.GetKeyRangeAndPrevSiblingAsync().Returns(new LeafPrevChainLink { KeyRange = new LeafKeyRange { HighKeyExclusive = "!" } });
         var division = await leaves[0].Grain.SetAsync(DeferredWorkKey(1, 0), [2]);
         Assert.That(division, Is.Not.Null, "a write divides it");
-    }
+    });
 
     private static SplitCompletionTimer[] DueDivisionTimers(DeferredWorkLeaf leaf) =>
         [.. leaf.Timers!.Where(static t => t.Options is { DueTime.Ticks: 0, Interleave: true })];
