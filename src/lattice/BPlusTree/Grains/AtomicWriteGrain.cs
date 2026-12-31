@@ -2876,8 +2876,11 @@ internal sealed partial class AtomicWriteGrain(
         // targets the actual binding constraint.
         var (sagaTreeTag, sagaWalPartitionsTag, sagaTenantTag) = GetSagaMetricTags();
 
+        var isCommitted = await FollowRecordedDecisionAsync();
+
         // A saga nobody is waiting on any more does no further forward work.
-        await RollBackUndecidedIfCallerGoneAsync();
+        if (!isCommitted)
+            await RollBackUndecidedIfCallerGoneAsync();
 
         if (state.State.Phase == AtomicWritePhase.Prepare)
         {
@@ -2886,7 +2889,7 @@ internal sealed partial class AtomicWriteGrain(
             await PrepareAsync(state.State.TreeId, entries);
         }
 
-        if (state.State.Phase == AtomicWritePhase.Execute)
+        if (state.State.Phase == AtomicWritePhase.Execute && !isCommitted)
         {
             var prepareStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
             try
@@ -3033,8 +3036,8 @@ internal sealed partial class AtomicWriteGrain(
             // readers never observe a partial commit.
             //
             // A crash between the registry write and the Completed
-            // flip leaves the saga in Execute (NextIndex == Entries.Count); reminder-driven re-entry observes the
-            // post-loop condition, re-runs the registry write
+            // flip leaves the saga in Execute (NextIndex == Entries.Count); reminder-driven re-entry finds the decision
+            // (FollowRecordedDecisionAsync), re-runs the registry write
             // (idempotent), re-runs the broadcast (idempotent via
             // the leaf-side recently-terminal dedup), and proceeds
             // to CompleteSagaAsync.
@@ -3130,6 +3133,47 @@ internal sealed partial class AtomicWriteGrain(
     /// </summary>
     private void AdoptCallerDecisionDeadline() =>
         state.State.DecideByUtcTicks = LatticeSagaDecisionDeadlineContext.Current ?? 0;
+
+    /// <summary>
+    /// Asks the registry, for a saga that this activation has not just prepared, whether its decision is on record: a silo can
+    /// stop between that write and the saga's last one. Returns whether the batch is committed. Then it is only delivered.
+    /// <para>
+    /// It must not be prepared again, although the shard map or the tree's copy may have changed since (issue #7131). A leaf that
+    /// its end has not reached would give the old values new stamps, above what was committed after them, and one that has the end
+    /// takes no prepare, so the attempts would fail until the batch is rolled back, which the registry refuses. A batch that an
+    /// earlier build has left in that state is delivered as well.
+    /// </para>
+    /// <para>
+    /// The registry keeps the decision until the saga is stored as completed, so none on record means that there is none. A
+    /// cross-tree sub-saga stores <see cref="AtomicWritePhase.Prepared"/> before its coordinator can decide, and is not asked for.
+    /// </para>
+    /// </summary>
+    private async Task<bool> FollowRecordedDecisionAsync()
+    {
+        if (_freshPrepareDispatchPending
+            || state.State.Phase is not (AtomicWritePhase.Execute or AtomicWritePhase.Compensate)
+            || state.State.ExternalAuthorityKey is not null
+            || state.State.TransactionId is var txid && txid == Guid.Empty)
+        {
+            return false;
+        }
+
+        switch (await RegistryFor(state.State.TreeId, txid).GetRecordedStatusAsync(txid))
+        {
+            case TxStatus.Committed:
+                // Stored with the completion. Until then every resume asks again.
+                state.State.Phase = AtomicWritePhase.Execute;
+                state.State.NextIndex = state.State.Entries.Count;
+                state.State.FailureMessage = null;
+                state.State.RetriesOnCurrentStep = 0;
+                return true;
+            case TxStatus.Aborted when state.State.Phase == AtomicWritePhase.Execute:
+                await EnterCompensateAsync("its abort was recorded before the batch was resumed.");
+                return false;
+            default:
+                return false;
+        }
+    }
 
     /// <summary>
     /// Rolls the saga back - pivots it to <see cref="AtomicWritePhase.Compensate"/> -

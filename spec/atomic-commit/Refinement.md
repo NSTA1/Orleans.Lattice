@@ -359,6 +359,9 @@ the reshard chaos suite cover them at the implementation level:
   all. The idempotence re-entry relies on in code - a repeated same-outcome
   registry mark is classified idempotent while the decision is recorded, and a
   duplicate terminal is absorbed by the leaf's recently-terminal dedup - and
-  the reminder-driven resume mechanics are code-level concerns.
+  the reminder-driven resume mechanics are code-level concerns. So is the rule
+  that a resumed saga whose decision is recorded prepares nothing again, whatever
+  has become of the shard map (`AtomicWriteGrain.FollowRecordedDecisionAsync`,
+  issue #7131): the model has neither a map nor a prepare after `DecideTx`.
   No production symbol: the gap is the model's lack of re-entry; the idempotence
   and resume it leaves out span the registry, the leaf and the saga grain.

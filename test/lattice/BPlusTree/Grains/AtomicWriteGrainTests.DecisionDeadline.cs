@@ -108,6 +108,70 @@ public partial class AtomicWriteGrainTests
         await AssertOnlyTerminalVerdict(shard, committed: true);
     }
 
+    [TestCase(nameof(AtomicWritePhase.Execute), TreeId, true)]
+    [TestCase(nameof(AtomicWritePhase.Execute), TreeId, false)]
+    [TestCase(nameof(AtomicWritePhase.Execute), "copy", true)]
+    [TestCase(nameof(AtomicWritePhase.Compensate), TreeId, true)]
+    public async Task ReceiveReminder_delivers_a_recorded_commit_and_prepares_nothing_again_after_the_routing_changed(
+        string phase, string physicalTree, bool hasStagedAll)
+    {
+        // Prepared again, the batch gets newer stamps on the shards that its end
+        // has not reached, so its values show over what was committed since, and
+        // the shard that it has reached does not take part. Once the retries are
+        // spent the batch would be rolled back, which the registry refuses.
+        var existing = UndecidedExecuteState();
+        existing.State.Phase = Enum.Parse<AtomicWritePhase>(phase);
+        existing.State.DecideByUtcTicks = 0;
+        existing.State.NextIndex = hasStagedAll ? 1 : 0;
+        existing.State.BoundPhysicalTreeId = TreeId;
+        existing.State.RoutingEpoch = 1;
+        existing.State.WalPartitions = [0];
+        var (grain, state, lattice, shard, registry) = CreateGrainForDeadline(existing);
+        registry.GetRecordedStatusAsync(Arg.Any<Guid>()).Returns(Task.FromResult(TxStatus.Committed));
+        var map = ShardMap.CreateDefault(LatticeConstants.DefaultVirtualShardCount, 1);
+        map.Version = 2;
+        lattice.GetRoutingAsync(Arg.Any<CancellationToken>()).Returns(new RoutingInfo(physicalTree, map));
+        lattice.GetRoutingAsync(Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(new RoutingInfo(physicalTree, map));
+        // The shard has the batch's end, so it holds no prepare of it any more.
+        shard.GetOriginalPrepareStampsAsync(Arg.Any<Guid>(), Arg.Any<bool>()).Returns(new Dictionary<string, HybridLogicalClock?>());
+        registry.MarkAbortedAsync(Arg.Any<Guid>()).Returns(Task.FromException(new InvalidOperationException("it was previously recorded as committed")));
+
+        await grain.ReceiveReminder("atomic-write-keepalive", new TickStatus());
+
+        await lattice.DidNotReceive().SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>());
+        Assert.That(state.State.Phase, Is.EqualTo(AtomicWritePhase.Completed));
+        Assert.That(state.State.FailureMessage, Is.Null);
+        await registry.DidNotReceive().MarkAbortedAsync(Arg.Any<Guid>());
+        await AssertOnlyTerminalVerdict(shard, committed: true);
+    }
+
+    [Test]
+    public async Task ReceiveReminder_only_cleans_up_after_a_recorded_abort()
+    {
+        var existing = UndecidedExecuteState();
+        existing.State.DecideByUtcTicks = 0;
+        existing.State.NextIndex = 0;
+        var (grain, state, lattice, shard, registry) = CreateGrainForDeadline(existing);
+        registry.GetRecordedStatusAsync(Arg.Any<Guid>()).Returns(Task.FromResult(TxStatus.Aborted));
+
+        await grain.ReceiveReminder("atomic-write-keepalive", new TickStatus());
+
+        await lattice.DidNotReceive().SetManyAsync(Arg.Any<List<KeyValuePair<string, byte[]>>>());
+        await registry.DidNotReceive().MarkCommittedAsync(Arg.Any<Guid>());
+        Assert.That(state.State.Phase, Is.EqualTo(AtomicWritePhase.Completed));
+        await AssertOnlyTerminalVerdict(shard, committed: false);
+    }
+
+    [Test]
+    public async Task ExecuteAsync_does_not_ask_for_the_decision_of_a_batch_it_has_just_prepared()
+    {
+        var (grain, _, _, _, registry) = CreateGrainForDeadline();
+
+        await grain.ExecuteAsync(TreeId, MakeEntries(("k", [1])));
+
+        await registry.DidNotReceive().GetRecordedStatusAsync(Arg.Any<Guid>());
+    }
+
     [Test]
     public async Task ExecuteAsync_reissued_by_a_caller_with_a_fresh_deadline_resumes_and_commits()
     {
