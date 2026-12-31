@@ -267,7 +267,8 @@ internal sealed partial class BPlusInternalGrain
         if (state.State.ChildDigests.TryGetValue(childId, out var existing)
             && newSnapshot.PublishSequence < existing.PublishSequence)
         {
-            return false;
+            // The fresher one may be in the table only: its store failed.
+            return _childDigestWriteOwed;
         }
 
         // #6944: the table already holds this content - typically the digest a link
@@ -385,10 +386,15 @@ internal sealed partial class BPlusInternalGrain
                 }
                 catch (Exception ex)
                 {
+                    // Not over one that came since, unless that is an older one.
                     foreach (var (childId, snapshot) in parked)
                     {
-                        if (_deferredChildSnapshots?.ContainsKey(childId) != true)
+                        if (_deferredChildSnapshots is not { } since
+                            || !since.TryGetValue(childId, out var newer)
+                            || newer.PublishSequence < snapshot.PublishSequence)
+                        {
                             DeferChildSnapshot(childId, snapshot);
+                        }
                     }
 
                     ResolveLogger()?.LogWarning(

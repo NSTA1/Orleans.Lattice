@@ -219,4 +219,63 @@ public partial class BPlusInternalGrainTests
         static ChildDigestSnapshot Reported(int child, long sequence) =>
             DeferredSnapshot with { PublishSequence = sequence, EntryCount = sequence + child };
     }
+
+    /// <summary>
+    /// A late report must not make the node forget that it owes a store: the fresher one is in the table, but not in the
+    /// stored row, and the leaf may not report again for a long time.
+    /// </summary>
+    [Test]
+    public async Task An_older_report_after_a_failed_store_does_not_keep_the_fresher_one_from_being_stored(
+        [Values] bool itArrivesDuringTheStore)
+    {
+        var (grain, state, _) = CreateDigestGrain();
+        await grain.InitializeAsync("fox", Child0, Child1, childrenAreLeaves: true);
+        var (fresh, older) = (DeferredSnapshot with { PublishSequence = 20 }, DeferredSnapshot with { PublishSequence = 10, EntryCount = 1 });
+        var stores = 0;
+        var first = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondBegan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        state.BeforeWrite = () =>
+        {
+            stores++;
+            if (stores == 2)
+                secondBegan.SetResult();
+            return stores switch { 1 => first.Task, 2 => second.Task, _ => Task.CompletedTask };
+        };
+
+        // The first store is Child1's own. The second one, of what waited for it, fails.
+        var holder = grain.OnChildDigestPublishedAsync(Child1, DeferredSnapshot with { PublishSequence = 5 });
+        await grain.OnChildDigestPublishedAsync(Child0, fresh);
+        first.SetResult();
+        await secondBegan.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        if (itArrivesDuringTheStore)
+            await grain.OnChildDigestPublishedAsync(Child0, older);
+        second.SetException(new IOException("storage unavailable"));
+        await holder.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(stores, Is.EqualTo(2), "precondition: nobody has stored it since");
+
+        if (itArrivesDuringTheStore)
+            await grain.SetParentAsync(state.State.ParentId);
+        else
+            await grain.OnChildDigestPublishedAsync(Child0, older);
+
+        Assert.That(stores, Is.EqualTo(3), "whoever holds the gate next stores it");
+        Assert.That(HasFolded(state, fresh), Is.True);
+    }
+
+    [Test]
+    public async Task An_older_report_after_a_failed_store_of_the_leafs_own_call_makes_up_for_it()
+    {
+        var (grain, state, _) = CreateDigestGrain();
+        await grain.InitializeAsync("fox", Child0, Child1, childrenAreLeaves: true);
+        var fresh = DeferredSnapshot with { PublishSequence = 20 };
+        state.ThrowOnWrite = new IOException("storage unavailable");
+        await Assert.ThatAsync(() => grain.OnChildDigestPublishedAsync(Child0, fresh), Throws.InstanceOf<IOException>());
+        var before = state.WriteCount;
+
+        await grain.OnChildDigestPublishedAsync(Child0, DeferredSnapshot with { PublishSequence = 10, EntryCount = 1 });
+
+        Assert.That(state.WriteCount, Is.EqualTo(before + 1));
+        Assert.That(HasFolded(state, fresh), Is.True);
+    }
 }
