@@ -2701,7 +2701,7 @@ internal sealed partial class BPlusLeafGrain
     /// The leaf that has a key now settles it like any other delivery, so a repeat changes nothing.
     /// It gets the stamp that is in the log already: a later write there must be above it.
     /// </summary>
-    private async Task PassOnStrandedTerminalAsync(Guid transactionId, Dictionary<string, LwwValue<byte[]>> stranded, DeliveredChanges changes)
+    private async Task PassOnStrandedTerminalAsync(Guid transactionId, Dictionary<string, LwwValue<byte[]>> stranded, DeliveredChanges changes, bool isAheadOfItsEnd)
     {
         var deletes = stranded.Where(static row => row.Value.IsTombstone).ToDictionary(static row => row.Key, static _ => false);
         using (LatticeOriginalPrepareStampContext.With(stranded.ToDictionary(static row => row.Key, static row => row.Value.Timestamp)))
@@ -2709,15 +2709,18 @@ internal sealed partial class BPlusLeafGrain
         using (changes.For(stranded.Keys))
         {
             await ApplyTxTerminalAsync(transactionId, committed: true,
-                stranded.Where(static row => !row.Value.IsTombstone).ToDictionary(static row => row.Key, static row => row.Value.Value!));
+                stranded.Where(static row => !row.Value.IsTombstone).ToDictionary(static row => row.Key, static row => row.Value.Value!), isAheadOfItsEnd);
         }
     }
 
     /// <inheritdoc />
-    public async Task ApplyTxTerminalAsync(
+    public Task ApplyTxTerminalAsync(
         Guid transactionId,
         bool committed,
-        IReadOnlyDictionary<string, byte[]>? committedValues = null)
+        IReadOnlyDictionary<string, byte[]>? committedValues = null) => ApplyTxTerminalAsync(transactionId, committed, committedValues, isAheadOfItsEnd: false);
+
+    /// <summary>The same. If the leaf does it by itself, <paramref name="isAheadOfItsEnd"/>, the end is still to come, with what the batch did to keys that this leaf knows by name only.</summary>
+    private async Task ApplyTxTerminalAsync(Guid transactionId, bool committed, IReadOnlyDictionary<string, byte[]>? committedValues, bool isAheadOfItsEnd)
     {
         await AwaitReplayBarrierAsync();
 
@@ -2751,6 +2754,7 @@ internal sealed partial class BPlusLeafGrain
         if (_pendingTx is not null && _pendingTx.TryGetValue(transactionId, out var existingBucket))
             bucket = existingBucket;
         var hadPending = bucket is not null;
+        string[] carriedOut = isAheadOfItsEnd ? [.. bucket?.Keys ?? Enumerable.Empty<string>()] : [];
 
         var alreadyFlipped = _recentlyTerminal is not null && _recentlyTerminal.Contains(transactionId);
 
@@ -2954,7 +2958,7 @@ internal sealed partial class BPlusLeafGrain
             if (hadPending && !alreadyFlipped && HasNewlyStrandedPrepare(transactionId, strandedPrepared, committedValues))
             {
                 using (changes.For(changes.Keys))
-                    await ApplyTxTerminalAsync(transactionId, committed, committedValues);
+                    await ApplyTxTerminalAsync(transactionId, committed, committedValues, isAheadOfItsEnd);
                 return;
             }
         }
@@ -3429,7 +3433,11 @@ internal sealed partial class BPlusLeafGrain
         // on the (committed, aborted) axis - both terminate the saga's
         // visibility window for this leaf, and any shadow marker
         // installed for a different saga's txid is untouched.
-        ClearSagaShadow(transactionId);
+        if (isAheadOfItsEnd)
+            // Reads of its other keys still wait for what the end brings.
+            ClearSagaShadow(transactionId, carriedOut);
+        else
+            ClearSagaShadow(transactionId);
 
         await LogRowsLeftByCommitsAsync();
 
@@ -3443,7 +3451,7 @@ internal sealed partial class BPlusLeafGrain
         await PublishDigestUpwardInlineAsync();
 
         if (passedOn is not null)
-            await PassOnStrandedTerminalAsync(transactionId, passedOn, changes);
+            await PassOnStrandedTerminalAsync(transactionId, passedOn, changes, isAheadOfItsEnd);
     }
 
     /// <summary>

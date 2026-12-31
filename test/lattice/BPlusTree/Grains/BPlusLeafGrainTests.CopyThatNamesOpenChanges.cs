@@ -500,4 +500,41 @@ public partial class BPlusLeafGrainTests
         Assert.That(it.Decode(FoldOf(it.Leaf.Wal, it.Key, clusterId: null)!), Is.EqualTo(160), "a backup of the whole log");
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(160), how);
     }
+
+    /// <summary>
+    /// A batch changes two counters. This leaf has the prepare of one of them. It knows the other one's change only by its name, from the copied row. The batch is decided, and a plain write
+    /// or a delete of the first key makes the leaf carry the batch out before its end comes. That end brings the change of the other key, which has been confirmed and counts.
+    /// </summary>
+    [Test]
+    public Task A_change_known_by_name_counts_although_the_leaf_carried_the_batch_out_before_for_another_key(
+        [Values("write", "delete", "none")] string first, [Values] bool isChangedHere, [Values] bool isResize, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var other = DeferredWorkKey(1, 30);
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -10);
+        var batch = Guid.NewGuid();
+        await StageOnAsync(it.Leaf.Grain, batch, 1, other);
+        using (isResize ? LatticeCrdtJoinMergeContext.BeginScope() : null)
+            await CopyBatch.SendAsync(new LwwEntry(it.Key, LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 8), Later(at, 3)), LatticeMergeMode.GCounter) { DeletedUpTo = default(HybridLogicalClock), OpenChanges = [batch] },
+                rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: !isResize));
+        it.Decide(batch);
+
+        if (first == "write")
+            await it.Leaf.Grain.SetAsync(other, await PlainAsync(LatticeMergeMode.GCounter, 64));
+        else if (first == "delete")
+            await it.Leaf.Grain.DeleteAsync(other);
+        using var all = Assert.EnterMultipleScope();
+        Assert.That(async () => await it.ReadAsync(it.Key), Throws.TypeOf<StaleShardRoutingException>(), "the batch is committed, and its change has not come");
+        if (isChangedHere)
+            await it.WriteAsync(it.Key, 32);
+        await EndAsync(it, batch, (GCounterState(("p1", 1), ("r2", 2)), GCounterDeltaBytes("r2", 2)), stamp: Later(at, 1));
+
+        var expected = 10 + (isChangedHere ? 32 : 0);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        await it.PadAsync();
+        Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null) is { } value ? it.Decode(value) : (int?)null, Is.EqualTo(expected), "a backup of the whole log");
+        for (var opening = 1; opening <= 3; opening++)
+            Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected), $"{how}, opening {opening}");
+    });
 }
