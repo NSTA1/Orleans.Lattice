@@ -694,10 +694,11 @@ public partial class BPlusLeafGrainTests
         var (from, to) = await CopyBesideBatchesAsync(deletes ? order.Replace('v', 'r') : order, "m11k", isResize);
         await StaysAsync(from, to, "m11k", deletes ? 1 : 5, opens: true);
     });
-    private static async Task StaysAsync(StoryShard from, StoryShard to, string key, long? expected, bool opens)
+    private static async Task StaysAsync(StoryShard from, StoryShard to, string key, long? expected, bool opens, bool isTrimmed = false)
     {
         Assert.That((await AmountAsync(from, key), await AmountAsync(to, key)), Is.EqualTo((expected, expected)), "at once: the source and the copy");
-        Assert.That(FoldOf(to.Wal, key, clusterId: "here") is { } folded ? ((GCounter)CrdtShape.ForGCounter().DeserializeState(folded)).Value : (long?)null, Is.EqualTo(expected), "a backup of the copy's whole log");
+        if (!isTrimmed)
+            Assert.That(FoldOf(to.Wal, key, clusterId: "here") is { } folded ? ((GCounter)CrdtShape.ForGCounter().DeserializeState(folded)).Value : (long?)null, Is.EqualTo(expected), "a backup of the copy's whole log");
         for (var i = 0; i < 2 && opens; i++)
         {
             Crash(from, to);
@@ -847,6 +848,15 @@ public partial class BPlusLeafGrainTests
                     }
 
                     to.Trim();
+                    break;
+                // The other way round: the snapshot is stored first, and then the leaf reads its log anew.
+                case 't':
+                    foreach (var stored in to.Leaves.Values.Where(static stored => stored.Row.TreeId is { Length: > 0 }).ToArray())
+                    {
+                        await stored.Grain.CaptureSnapshotAsync();
+                        await stored.Grain.DriveStarvedCheckpointAsync();
+                    }
+
                     break;
                 // The batch has another key at the new shard, and that shard hears the end for it first.
                 case 'n':

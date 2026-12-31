@@ -79,6 +79,18 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A value or delete (X) is open while the key is deleted and copied, and is decided. The new shard's leaf has divided (h), and then reads its log anew (t): the copied row's record names every batch that was open where it
+    /// was logged, and says of this one what it replaces. Taken for a change that has not come, it hid the key until the next opening.
+    /// </summary>
+    [Test]
+    public Task A_key_can_be_read_after_the_leaf_has_read_its_log_anew_beside_a_decided_value(
+        [Values("XpHdc|g>hquet", "XpHdc|g>huqet", "XpHdc|g>hqeut", "XpHdc|g>hquetf", "XpHdc|g>hqetuf")] string order, [Values] bool isDelete) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, maxLeafKeys: 6);
+        await StaysAsync(from, to, "m11k", 2, opens: true, isTrimmed: true);
+    });
+
+    /// <summary>
     /// The new shard's leaf has divided (h) since the sweep told it of the batch, and the key was written, so the end brings no value for it and only says that the key was left out. The leaf that has the key
     /// now has to hear that.
     /// </summary>
