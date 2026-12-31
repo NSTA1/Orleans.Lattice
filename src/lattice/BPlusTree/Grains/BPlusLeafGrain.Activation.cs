@@ -6534,6 +6534,7 @@ internal sealed partial class BPlusLeafGrain
         // as before.
         if (!isReadOn)
         {
+            await ForgetRestoredPreparesOfOtherOwnersAsync(treeId);
             await SelfTerminaliseResolvedPreparesAsync(cancellationToken);
             NoteDoubtsBesideGap();
             await SettleBeforeDecidedDeletesElsewhereAsync();

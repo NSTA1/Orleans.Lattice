@@ -342,8 +342,8 @@ internal sealed partial class BPlusLeafGrain
     /// <paramref name="row"/> that was copied here. The shard it comes from had the change first: it is in the value, or was replaced by it. A counter's own row comes with its kind. If such a value has been joined with one here, the leaf has its stamp.
     /// </summary>
     private bool IsOlderThanCopiedValue(string key, HybridLogicalClock preparedAt, in LwwValue<byte[]> row) =>
-        row is { IsTombstone: false, IsMigrated: true } && !IsCrdtTree
-        && preparedAt < (IsCrdtRow(key) ? _copiesUnderRows?.GetValueOrDefault(key) ?? default : row.Timestamp);
+        !row.IsTombstone && !IsCrdtTree
+        && preparedAt < (IsCrdtRow(key) ? _copiesUnderRows?.GetValueOrDefault(key) ?? default : row.IsMigrated ? row.Timestamp : default);
 
     /// <summary>
     /// The batches this leaf has open on <paramref name="key"/> that were settled where <paramref name="copy"/> comes from: another shard passed their

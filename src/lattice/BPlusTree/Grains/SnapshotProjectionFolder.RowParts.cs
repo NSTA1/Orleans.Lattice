@@ -289,6 +289,45 @@ internal sealed partial class SnapshotProjectionFolder
         }
     }
 
+    /// <summary>As on the live leaf: what this shard has done to a key itself, where another shard's record is in the row too.</summary>
+    private readonly Dictionary<string, (LwwValue<byte[]> Row, LatticeMergeMode Kind)> _ownPartsOfRows = new(StringComparer.Ordinal);
+
+    private void KeepOwnRowApart(in LatticeMutation record)
+    {
+        if (record is { Kind: MutationKind.Set, IsPrepared: false, IsTombstone: false } and ({ Delta: not null } or { JoinedAs: { } and not LatticeMergeMode.LwwRegister })
+            && DeclaredKind is null && !_rowsOfOtherShards.Contains(record.Key) && !_ownPartsOfRows.ContainsKey(record.Key) && _entries.TryGetValue(record.Key, out var row) && !row.IsTombstone)
+            _ownPartsOfRows[record.Key] = (row, GetMode(record.Key) ?? LatticeMergeMode.LwwRegister);
+    }
+
+    /// <summary>As on the live leaf: a page that says what was deleted or written over, and the row that a batch's end has left, are all that this shard had, but for what it has logged beside them.</summary>
+    private void DropWhatOthersAdded(in LatticeMutation record)
+    {
+        var key = record.Key;
+        var isKept = _ownPartsOfRows.Remove(key, out var own);
+        if ((!isKept && !_rowsOfOtherShards.Contains(key)) || DeclaredKind is not null || record.IsTombstone || !_entries.TryGetValue(key, out var row) || row.IsTombstone)
+            return;
+        if ((OtherShardsCopies.IsCopy(record) || record.IsRowLeftByCommit) && !record.IsBackstop)
+        {
+            if (record is not { KnowsDeletes: true, JoinedAs: { } and not LatticeMergeMode.LwwRegister } || (!isKept && row.Timestamp > record.Timestamp))
+                return;
+            _entries.Remove(key);
+            _modes.Remove(key);
+            if (own.Row.Timestamp == default)
+                return;
+            MergeIntoEntries(key, own.Row);
+            if (own.Kind != LatticeMergeMode.LwwRegister)
+                RecordMode(key, own.Kind);
+            return;
+        }
+
+        var kind = record is { IsBackstop: true, JoinedAs: { } joinedAs } ? joinedAs : record.Delta is not null ? record.Mode : LatticeMergeMode.LwwRegister;
+        if (kind == LatticeMergeMode.LwwRegister || (own.Kind != kind && own.Kind != LatticeMergeMode.LwwRegister) || crdtShapes.TryGet(_shapeTreeId, kind) is not { } shape)
+            return;
+        var state = record.IsBackstop ? record.Value : AddTo(shape, null, record.Delta!);
+        if (state is not null && Joined(own.Row, state, kind) is { } before)
+            _ownPartsOfRows[key] = (row with { Value = before }, kind);
+    }
+
     /// <summary>What a copied row tells of open deletes and plain values whose prepare is in the log of another shard or tree.</summary>
     private readonly NotesByBatch<BatchOpenElsewhere> _toldByCopies = new();
 

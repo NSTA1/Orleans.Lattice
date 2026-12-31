@@ -825,8 +825,13 @@ internal sealed partial class SnapshotProjectionFolder(
                 _preparesOfOtherShards.Add((batch, key));
             else if (!record.IsPrepared && !_entries.ContainsKey(key))
                 _rowsOfOtherShards.Add(key);
-            else if (record.Kind == MutationKind.Set && !record.IsPrepared && (record.Delta is not null || record.JoinedAs is not null) && !OtherShardsCopies.IsCopy(record) && !_rowsOfOtherShards.Contains(key))
-                _changedByOtherShards[key] = record.Timestamp;
+            else if (record is { Kind: MutationKind.Set, IsPrepared: false })
+            {
+                if ((record.Delta is not null || record.JoinedAs is not null) && !OtherShardsCopies.IsCopy(record) && !_rowsOfOtherShards.Contains(key))
+                    _changedByOtherShards[key] = record.Timestamp;
+                KeepOwnRowApart(record);
+            }
+
             return;
         }
 
@@ -839,6 +844,7 @@ internal sealed partial class SnapshotProjectionFolder(
 
         if (OtherShardsCopies.HadLost(record))
             return;
+        DropWhatOthersAdded(record);
         if (OtherShardsCopies.IsCopy(record))
         {
             DropPreparesInCopy(record);

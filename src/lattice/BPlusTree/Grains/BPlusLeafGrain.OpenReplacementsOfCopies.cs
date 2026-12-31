@@ -230,15 +230,17 @@ internal sealed partial class BPlusLeafGrain
         return told with { Added = added, HoldsOlder = told.HoldsOlder || own.HoldsOlder };
     }
 
-    /// <summary>The record of a copied row says it too, if the row is logged as it was sent. An opening and a backup read it there.</summary>
+    /// <summary>
+    /// The record of a copied row says it too, if the row is logged as it was sent. An opening and a backup read it there. A copied delete that says nothing of what is open goes by its stamp alone, and is left so.
+    /// </summary>
     private WalRecord WithToldReplacements(in WalRecord record, in LwwValue<byte[]> sent, in SplitTransferScope.Notes notes)
     {
-        if (notes.OpenReplacements?.GetValueOrDefault(record.Key) is not { } told || record.Value is null || sent.Value is null || !record.Value.AsSpan().SequenceEqual(sent.Value))
+        if (notes.OpenReplacements?.GetValueOrDefault(record.Key) is not { } told || record.IsTombstone != sent.IsTombstone || record is { IsTombstone: true, DeleteScope: null } || !(record.Value ?? []).AsSpan().SequenceEqual(sent.Value ?? []))
             return record;
         var stamp = record.Timestamp;
         BatchOpenElsewhere[] open = [.. told.Where(one => IsOpenHere(one) || IsNotKnownHere(one)).Select(one => one.OnRow is null ? one : one with { OnRow = stamp })];
         // A record has to fit into one append with all it says.
-        return open.Length == 0 ? record : record with { DeleteScope = (record.DeleteScope ?? new()) with { WhatStays = WithinLimit([.. open], MaxRecordBytesWithWhatStays - record.Value.Length) } };
+        return open.Length == 0 ? record : record with { DeleteScope = (record.DeleteScope ?? new()) with { WhatStays = WithinLimit([.. open], MaxRecordBytesWithWhatStays - (record.Value?.Length ?? 0)) } };
     }
 
     /// <summary>

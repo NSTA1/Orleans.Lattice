@@ -80,8 +80,13 @@ internal sealed partial class BPlusLeafGrain
     /// Call when a copy is in the row of <paramref name="key"/>. If it did not say what had been deleted under it, a
     /// later one may hold less, and the rules for that stay on (<see cref="IsOutOfReach"/>).
     /// </summary>
-    private void NoteWhatTheCopySaid(string key, bool knowsDeletes)
+    /// <param name="key">The key.</param>
+    /// <param name="knowsDeletes">Whether the copy said it.</param>
+    /// <param name="readAgain">The stamp of a copy that is read. A leaf that opened from a snapshot has what came after it already, and with it the stamp of the copy that lies under that.</param>
+    private void NoteWhatTheCopySaid(string key, bool knowsDeletes, HybridLogicalClock? readAgain = null)
     {
+        if (knowsDeletes && readAgain is { } stamp && IsCrdtRow(key) && _copiesUnderRows?.GetValueOrDefault(key) == stamp && Cache.TryPeekRow(key, out var newer, out _) && newer.Timestamp > stamp)
+            return;
         if (knowsDeletes)
             _copiesUnderRows?.Remove(key);
         else if (IsCrdtRow(key) && Cache.TryPeekRow(key, out var row, out _) && row is { IsTombstone: false, IsMigrated: true })

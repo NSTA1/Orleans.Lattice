@@ -174,6 +174,29 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// An opening passes over what the log holds of a key whose slot another shard has now, but a prepare that was still open is restored from the leaf's row. By itself, without what the log says beside it, its change would look like all
+    /// that the key holds, and the last page of the move would bring it to the new owner (issue #7131). That one has been told of it before the slot went over.
+    /// </summary>
+    private async ValueTask ForgetRestoredPreparesOfOtherOwnersAsync(string treeId)
+    {
+        if (state.State.MovedAwaySlots is not { Length: > 0 } || _pendingTx is not { Count: > 0 } pending || !pending.Values.Any(prepared => prepared.Keys.Any(IsKeyMovedAway)))
+            return;
+        if ((_mapOfReading ?? await ResolveReplayShardMapAsync(treeId)) is not { } map)
+            return;
+        foreach (var (batch, prepared) in pending)
+        {
+            foreach (var key in prepared.Keys)
+            {
+                if (!IsKeyMovedAway(key) || map.Resolve(key) == LogsAsShard)
+                    continue;
+                prepared.Remove(key);
+                _pendingTxDeltas?.GetValueOrDefault(batch)?.Remove(key);
+                _batchesByKey.Remove(key, batch);
+            }
+        }
+    }
+
+    /// <summary>
     /// Whether the row of <paramref name="key"/> is what this shard had when it gave the slot away. Nobody has written here since, and what came after was
     /// written where the slot went. If the slot comes back, the row counts for no more than an old copy of the one that comes with it. Not in a finalise
     /// drain: that page is the late one, of a move before this shard gave the slot away.

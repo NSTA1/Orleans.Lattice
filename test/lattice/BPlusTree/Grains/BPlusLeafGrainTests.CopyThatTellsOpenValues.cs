@@ -95,6 +95,70 @@ public partial class BPlusLeafGrainTests
         [Values] bool isDelete, [Values] bool isResize) => ReadsAsTheSourceAsync(order, isDelete, isResize, expected: order.Contains('w') ? 16 : null);
 
     /// <summary>
+    /// The copy's leaf has opened (!), so it knows the open batch (X) from the record of the copied row alone. Then it divides (h), and the new leaf still knows what the end leaves of the row.
+    /// </summary>
+    [Test]
+    public Task A_new_leaf_of_the_copy_knows_what_a_copied_row_has_told_before_an_opening(
+        [Values("Xac|g>!huf", "Xac|g>!uhf", "Xac|g>!h!uf", "cXa|g>!huf", "Xac|g>!hhuf")] string order, [Values] bool isDelete, [Values] bool isResize) => ReadsAsTheSourceAsync(order, isDelete, isResize, maxLeafKeys: 4);
+
+    /// <summary>
+    /// The key was deleted (d) beside an older change (p) and a newer batch (X) that are both open. The end of X takes the change out. The copied delete says that too, and an opening (!) reads it there.
+    /// </summary>
+    [Test]
+    public Task A_copied_delete_says_which_values_and_deletes_are_open([Values("pXdc|g>!ufqe", "pXdc|g>u!fqe", "pXdc|g>!uf!qe", "pXdc|g>ufqe")] string order, [Values] bool isDelete) =>
+        ReadsAsTheSourceAsync(order, isDelete, isResize: false, isGone: true);
+
+    /// <summary>
+    /// A copied plain value (4) is newer than a batch's change (2), so it has replaced that. The key is increased here (32) before the batch's end comes, which still adds nothing.
+    /// </summary>
+    [Test]
+    public Task A_change_that_is_older_than_a_copied_value_is_not_added_to_what_was_added_to_that_since([Values] bool opensBetween, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var (batch, at) = (Guid.NewGuid(), HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()));
+        await CopyBatch.SendAsync(new LwwEntry(it.Key, LwwValue<byte[]>.Create(GCounterState(("v", 4)), Later(at, 5)), null) { DeletedUpTo = default(HybridLogicalClock), OpenChanges = [] },
+            rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+        await it.WriteAsync(it.Key, 32);
+        if (opensBetween)
+            Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(36));
+        it.LogCommit(batch);
+        using (LatticeOriginalPrepareStampContext.With(new() { [it.Key] = at }))
+        using (LatticeTerminalChangeContext.With(new() { [it.Key] = (GCounterDeltaBytes("b", 2), LatticeMergeMode.GCounter) }))
+            await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = GCounterState(("b", 2)) });
+
+        for (var opening = 0; opening <= 2; opening++)
+            Assert.That(opening == 0 ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(36), $"opening {opening}");
+    });
+
+    /// <summary>
+    /// The log is shared. This shard's records say all that it had: a batch's change that ended here first (2), and then the page, a value that had replaced the older one (4) with that change on it. An opening reads the older value too,
+    /// which another shard has logged, and the open leaf never had. It does not come back under the change. The same if the other shard's record has added the change to this shard's own older value.
+    /// </summary>
+    [Test]
+    public async Task What_another_shard_logged_does_not_stay_under_a_page_that_has_replaced_it([Values] bool isValueOurs, [Values] bool opensAgain, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        if (how == "reads on")
+            Assert.Ignore("the records are only in the log here");
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var at = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        var change = BuildCommittedSet(it.Key, GCounterState(("b", 2))) with { Timestamp = Later(at, 10), JoinedAs = LatticeMergeMode.GCounter, BuildsOnDelete = at, IsBackstop = true, TransactionId = Guid.NewGuid() };
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, GCounterState(("t", 4))) with { Timestamp = at, ShardIndex = isValueOurs ? 0 : 1 });
+        Log(it.Leaf, 1, change with { ShardIndex = isValueOurs ? 1 : 0 });
+        Log(it.Leaf, 1, change with
+        {
+            Value = GCounterState(("v", 4), ("b", 2)), Timestamp = Later(at, 11), ShardIndex = 0, BuildsOnDelete = Later(at, 5), IsBackstop = false, TransactionId = default,
+            KnowsDeletes = true, IsMerge = true, IsMigrated = true,
+        });
+        await it.PadAsync();
+        if (opensAgain)
+            await OpenOnceMoreAsync(it);
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(6));
+    }
+
+    /// <summary>
     /// A copied row names an older change as open, and says that a newer batch's value or delete is open as well, which a later write (4) lies over. The prepare of the newer batch is not here, and its end names no key. It takes the
     /// older change out, also when an opening reads that end, and the older batch adds nothing any more.
     /// </summary>
@@ -180,9 +244,9 @@ public partial class BPlusLeafGrainTests
         Assert.That(leaf.RaisedByEndsForTest, Is.Zero);
     });
 
-    private static Task ReadsAsTheSourceAsync(string order, bool isDelete, bool isResize, string[]? leftOut = null, bool isSourceOld = false, bool endsBringValues = true, long? expected = null, bool isGone = false) => OneTurnAtATimeAsync(async () =>
+    private static Task ReadsAsTheSourceAsync(string order, bool isDelete, bool isResize, string[]? leftOut = null, bool isSourceOld = false, bool endsBringValues = true, long? expected = null, bool isGone = false, int maxLeafKeys = 64) => OneTurnAtATimeAsync(async () =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, leftOut: leftOut, tellsAll: false, isSourceOld: isSourceOld, endsBringValues: endsBringValues);
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, leftOut: leftOut, tellsAll: false, isSourceOld: isSourceOld, endsBringValues: endsBringValues, maxLeafKeys: maxLeafKeys);
         var written = order.IndexOf('X');
         var added = (order.IndexOf('p') > written ? 2 : 0) + (order[written..].Contains('a') ? 1 : 0); // the same amount of the same writer, however often
         expected ??= isGone || (isDelete && added == 0) ? null : (isDelete ? 0 : 4) + added;

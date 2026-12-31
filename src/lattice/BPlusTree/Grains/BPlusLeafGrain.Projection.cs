@@ -1669,7 +1669,7 @@ internal sealed partial class BPlusLeafGrain
             AdoptWhatStays(mutation);
             NoteRowBelowOpenDelete(mutation.Key, below);
             if (mutation.IsMigrated || mutation.KnowsDeletes)
-                NoteWhatTheCopySaid(mutation.Key, mutation.KnowsDeletes);
+                NoteWhatTheCopySaid(mutation.Key, mutation.KnowsDeletes, mutation.Timestamp);
             AdvanceProjectionClock(incoming.Timestamp);
             NoteBackstopRead(mutation);
             return;
@@ -1689,7 +1689,7 @@ internal sealed partial class BPlusLeafGrain
             && Cache.TryPeekRow(mutation.Key, out var stored, out _) && !stored.IsTombstone)
             Cache.SetMergeMode(mutation.Key, told);
         if (mutation.IsMigrated || mutation.KnowsDeletes)
-            NoteWhatTheCopySaid(mutation.Key, mutation.KnowsDeletes);
+            NoteWhatTheCopySaid(mutation.Key, mutation.KnowsDeletes, mutation.Timestamp);
         AdvanceProjectionClock(mutation.Timestamp);
         // A replayed terminal backstop settled its key here (issue #4545). The
         // record does not say whether it carried a prepare stamp, so it is
