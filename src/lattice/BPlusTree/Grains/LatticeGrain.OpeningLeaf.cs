@@ -44,34 +44,10 @@ internal sealed partial class LatticeGrain
         refused.NothingApplied && ShardActivationRetry.IsRetryableSaturation(refused);
 
     /// <summary>
-    /// <see cref="RetryOnStaleRoutingAsync{TResult, TState}(TState, Func{TState, Task{TResult}}, CancellationToken)"/> for a
+    /// <see cref="RetryOnStaleRoutingAsync{TResult, TState}(TState, Func{TState, Task{TResult}}, CancellationToken, bool)"/> for a
     /// write of one key, which also waits for a leaf that is opening.
     /// </summary>
-    private async Task<TResult> WriteKeyAsync<TResult, TState>(
-        TState state, Func<TState, Task<TResult>> write, CancellationToken cancellationToken)
-    {
-        var startedTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-        OpeningLeafWait? openingWait = null;
-        try
-        {
-            for (var pauses = 0; ; pauses++)
-            {
-                try
-                {
-                    return await RetryOnStaleRoutingAsync(state, write, cancellationToken);
-                }
-                catch (LatticeSaturatedException refused) when (IsRefusedAtTheDoor(refused))
-                {
-                    openingWait ??= WaitForOpeningLeaf(startedTicks);
-                    if (!await openingWait.PauseAsync(pauses, cancellationToken)) throw;
-                }
-
-                LatticeOpeningLeafContext.MarkRepeated();
-            }
-        }
-        finally
-        {
-            openingWait?.Dispose();
-        }
-    }
+    private Task<TResult> WriteKeyAsync<TResult, TState>(
+        TState state, Func<TState, Task<TResult>> write, CancellationToken cancellationToken) =>
+        RetryOnStaleRoutingAsync(state, write, cancellationToken, waitsForOpeningLeaf: true);
 }

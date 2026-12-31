@@ -10,7 +10,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 internal sealed partial class LatticeGrain
 {
     /// <summary>
-    /// Whether <see cref="RetryOnStaleRoutingAsync{TResult, TState}(TState, Func{TState, Task{TResult}}, CancellationToken)"/>
+    /// Whether <see cref="RetryOnStaleRoutingAsync{TResult, TState}(TState, Func{TState, Task{TResult}}, CancellationToken, bool)"/>
     /// answers <paramref name="fault"/> by running the operation again. The same conditions as its catch
     /// clauses, without its deadline: a fault it no longer repeats is only reported later.
     /// </summary>

@@ -5777,7 +5777,7 @@ internal sealed partial class LatticeGrain(
     }
 
     /// <summary>
-    /// Linear backoff applied inside <see cref="RetryOnStaleRoutingAsync{TResult, TState}(TState, Func{TState, Task{TResult}}, CancellationToken)"/>
+    /// Linear backoff applied inside <see cref="RetryOnStaleRoutingAsync{TResult, TState}(TState, Func{TState, Task{TResult}}, CancellationToken, bool)"/>
     /// (and its void overload) between consecutive
     /// <see cref="ShardActivationTimeoutException"/> retries. The seed
     /// timeout itself is the dominant per-attempt cost (~15 s default);
@@ -6000,69 +6000,97 @@ internal sealed partial class LatticeGrain(
     /// <see cref="ExistsAsyncCore"/> / <see cref="GetWithVersionAsync"/>)
     /// inline the loop directly to elide that residual too.
     /// </para>
+    /// <para>
+    /// With <paramref name="waitsForOpeningLeaf"/> it also waits for a leaf that is opening, as the writes of one
+    /// key do (<see cref="WriteKeyAsync"/>). In this loop rather than around it: a wrapper cost each such
+    /// write a second state machine, task and hop (epic #7131).
+    /// </para>
     /// </summary>
     private async Task<TResult> RetryOnStaleRoutingAsync<TResult, TState>(
         TState state,
         Func<TState, Task<TResult>> operation,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool waitsForOpeningLeaf = false)
     {
+        var startedTicks = waitsForOpeningLeaf ? System.Diagnostics.Stopwatch.GetTimestamp() : 0L;
+        OpeningLeafWait? openingWait = null;
+        var openingPauses = 0;
         var deadline = DateTime.UtcNow + StaleRoutingWriteRetryBudget;
         var refused = new RefusedCallRetry();
         var invalidOpRetried = false;
-        while (true)
+        try
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            try
+            while (true)
             {
-                return await operation(state);
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    return await operation(state);
+                }
+                catch (StaleShardRoutingException stale)
+                {
+                    if (DateTime.UtcNow >= deadline) throw;
+                    InvalidateShardMap();
+                    await Task.Delay(refused.NextPause(_physicalTreeId, _staleRoutingMapVersion, stale.IsForwardRefusal, deadline - DateTime.UtcNow), cancellationToken);
+                }
+                catch (StaleTreeRoutingException)
+                {
+                    if (DateTime.UtcNow >= deadline) throw;
+                    var refusedTreeId = _physicalTreeId;
+                    if (!TryInvalidateStaleAlias()) throw;
+                    await Task.Delay(refused.NextPause(refusedTreeId, deadline - DateTime.UtcNow), cancellationToken);
+                }
+                catch (ShardActivationTimeoutException)
+                {
+                    // Seed-timeout is by design retriable - every cross-grain
+                    // step in the shard-root activation seed is idempotent on
+                    // retry. Absorb it into the existing wall-clock budget so
+                    // operators do not observe the typed surface during normal
+                    // cold-start races. A backoff between attempts keeps the
+                    // retry from slamming into the same not-yet-visible
+                    // activation immediately.
+                    if (DateTime.UtcNow >= deadline) throw;
+                    await Task.Delay(ShardActivationRetryBackoff, cancellationToken);
+                }
+                catch (Exception ex) when (ShardActivationRetry.IsTransientSiloChurn(ex))
+                {
+                    // The target activation's host is restarting, draining, or
+                    // has just left the cluster (SiloUnavailableException, or a
+                    // forward-to-deactivating rejection). The Orleans directory
+                    // re-places the activation on retry, so absorb the
+                    // membership-convergence artifact within the same wall-clock
+                    // budget with a backoff rather than surfacing it.
+                    if (DateTime.UtcNow >= deadline) throw;
+                    await Task.Delay(ShardActivationRetryBackoff, cancellationToken);
+                }
+                catch (LatticeSaturatedException opening) when (waitsForOpeningLeaf && IsRefusedAtTheDoor(opening))
+                {
+                    openingWait ??= WaitForOpeningLeaf(startedTicks);
+                    if (!await openingWait.PauseAsync(openingPauses++, cancellationToken)) throw;
+                    LatticeOpeningLeafContext.MarkRepeated();
+
+                    // The wait has a budget of its own, and what follows it begins anew.
+                    deadline = DateTime.UtcNow + StaleRoutingWriteRetryBudget;
+                    refused = new RefusedCallRetry();
+                    invalidOpRetried = false;
+                }
+                catch (InvalidOperationException ex)
+                {
+                    if (invalidOpRetried) throw;
+                    if (!TryInvalidateStaleAlias(ex)) throw;
+                    invalidOpRetried = true;
+                }
             }
-            catch (StaleShardRoutingException stale)
-            {
-                if (DateTime.UtcNow >= deadline) throw;
-                InvalidateShardMap();
-                await Task.Delay(refused.NextPause(_physicalTreeId, _staleRoutingMapVersion, stale.IsForwardRefusal, deadline - DateTime.UtcNow), cancellationToken);
-            }
-            catch (StaleTreeRoutingException)
-            {
-                if (DateTime.UtcNow >= deadline) throw;
-                var refusedTreeId = _physicalTreeId;
-                if (!TryInvalidateStaleAlias()) throw;
-                await Task.Delay(refused.NextPause(refusedTreeId, deadline - DateTime.UtcNow), cancellationToken);
-            }
-            catch (ShardActivationTimeoutException)
-            {
-                // Seed-timeout is by design retriable - every cross-grain
-                // step in the shard-root activation seed is idempotent on
-                // retry. Absorb it into the existing wall-clock budget so
-                // operators do not observe the typed surface during normal
-                // cold-start races. A backoff between attempts keeps the
-                // retry from slamming into the same not-yet-visible
-                // activation immediately.
-                if (DateTime.UtcNow >= deadline) throw;
-                await Task.Delay(ShardActivationRetryBackoff, cancellationToken);
-            }
-            catch (Exception ex) when (ShardActivationRetry.IsTransientSiloChurn(ex))
-            {
-                // The target activation's host is restarting, draining, or
-                // has just left the cluster (SiloUnavailableException, or a
-                // forward-to-deactivating rejection). The Orleans directory
-                // re-places the activation on retry, so absorb the
-                // membership-convergence artifact within the same wall-clock
-                // budget with a backoff rather than surfacing it.
-                if (DateTime.UtcNow >= deadline) throw;
-                await Task.Delay(ShardActivationRetryBackoff, cancellationToken);
-            }
-            catch (InvalidOperationException ex)
-            {
-                if (invalidOpRetried) throw;
-                if (!TryInvalidateStaleAlias(ex)) throw;
-                invalidOpRetried = true;
-            }
+    
         }
-    }
+        finally
+        {
+            openingWait?.Dispose();
+        }
+}
 
     /// <summary>
-    /// Non-generic overload of <see cref="RetryOnStaleRoutingAsync{TResult, TState}(TState, Func{TState, Task{TResult}}, CancellationToken)"/>
+    /// Non-generic overload of <see cref="RetryOnStaleRoutingAsync{TResult, TState}(TState, Func{TState, Task{TResult}}, CancellationToken, bool)"/>
     /// for operations that do not produce a value. Duplicates the loop
     /// body rather than wrapping the generic version in a sentinel
     /// closure so the void path takes no extra closure allocation. See
