@@ -1,0 +1,124 @@
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+/// <summary>
+/// A backup folds the log that all shards share. On its way to this shard (0) a key has records of its former owner (1), and what the ends of batches bring here before the page. No leaf ever held
+/// them together, and the backup must come to what the leaf shows (issue #7131).
+/// </summary>
+public partial class BPlusLeafGrainTests
+{
+    /// <summary>
+    /// A batch's delete has removed the older batch's change, which is passed on as a delete then, and 32 was added since. With the change from the former owner's record beside it, the end deleted the 32 in the backup.
+    /// </summary>
+    [Test]
+    public void A_backup_does_not_lose_what_was_written_after_a_removed_change_was_passed_on() => BackupIs(32, story =>
+    {
+        story.Change(1, story.First, 2, at: 1);
+        story.Log(1, BuildPreparedDelete(story.Second, story.Key) with { PrepareStampOriginal = true }, at: 2);
+        story.Log(1, BuildCommittedSet(story.Key, Amounts(32)) with { Value = null, Delta = GCounterDeltaBytes("r32", 32), Mode = LatticeMergeMode.GCounter, BuildsOnDelete = story.At(2) }, at: 3);
+        story.Log(0, BuildPreparedDelete(story.First, story.Key) with { IsMigrated = true }, at: 1);
+        story.Page(Amounts(32), LatticeMergeMode.GCounter, at: 3, standsOn: 2, open: [story.First]);
+    });
+
+    /// <summary>The end brings the change here, then a later batch's value replaces it, and the former owner logs the change once more.</summary>
+    [Test]
+    public void A_backup_does_not_add_a_change_that_a_former_owner_tells_once_more() => BackupIs(4, story =>
+    {
+        story.Change(1, story.First, 2, at: 1);
+        story.Log(1, BuildPreparedSet(story.Second, story.Key, Amounts(4)) with { PrepareStampOriginal = true }, at: 2);
+        story.Told(0, story.First, Amounts(2), LatticeMergeMode.GCounter, at: 1);
+        story.Told(0, story.Second, Amounts(4), null, at: 2);
+        story.Told(1, story.First, Amounts(2), LatticeMergeMode.GCounter, at: 1);
+        story.Page(Amounts(4), LatticeMergeMode.LwwRegister, at: 2, standsOn: 2);
+    });
+
+    /// <summary>The former owner logs the later batch's value, and the end brings the older change here. The page has the value alone.</summary>
+    [Test]
+    public void A_backup_takes_the_page_for_a_row_that_two_shards_have_logged() => BackupIs(4, story =>
+    {
+        story.Change(1, story.First, 2, at: 1);
+        story.Log(1, BuildPreparedSet(story.Second, story.Key, Amounts(4)) with { PrepareStampOriginal = true }, at: 2);
+        story.Told(1, story.Second, Amounts(4), null, at: 2);
+        story.Told(0, story.First, Amounts(2), LatticeMergeMode.GCounter, at: 1);
+        story.Page(Amounts(4), LatticeMergeMode.LwwRegister, at: 2, standsOn: 2);
+    });
+
+    /// <summary>The change is passed on open, the page has replaced it, and the former owner logs it once it ends there.</summary>
+    [Test]
+    public void A_backup_does_not_add_a_change_whose_prepare_here_was_replaced() => BackupIs(4, story =>
+    {
+        story.Change(1, story.First, 2, at: 1);
+        story.Change(0, story.First, 2, at: 1);
+        story.Page(Amounts(4), LatticeMergeMode.LwwRegister, at: 3, standsOn: 3);
+        story.Told(1, story.First, Amounts(2), LatticeMergeMode.GCounter, at: 1);
+    });
+
+    /// <summary>The page names an open delete apart from the open change that is older. The delete is in the former owner's part of the log only, and its end removes the change here too.</summary>
+    [Test]
+    public void A_backup_removes_an_older_change_with_a_delete_that_the_page_names() => BackupIs(4, story =>
+    {
+        story.Change(1, story.First, 2, at: 1);
+        story.Log(1, BuildPreparedDelete(story.Second, story.Key) with { PrepareStampOriginal = true }, at: 2);
+        story.Change(0, story.First, 2, at: 1);
+        story.Page(Amounts(4), LatticeMergeMode.LwwRegister, at: 3, standsOn: null, open: [story.First], stays: [new() { Key = story.Key, Batch = story.Second, ReplacesAt = story.At(2), DeletedAt = story.At(2) }]);
+    });
+
+    private static byte[] Amounts(params int[] amounts) => GCounterState([.. amounts.Select(static amount => ($"r{amount}", amount))]);
+
+    private static void BackupIs(int expected, Action<TwoShardLog> tell)
+    {
+        var story = new TwoShardLog();
+        tell(story);
+        story.EndBoth();
+        var folded = FoldOf(story.Leaf.Wal, story.Key, clusterId: null);
+        Assert.That(folded is { } value ? CrdtShape.ForGCounter().DeserializeState(value) is GCounter counter ? counter.Value : -1 : (long?)null, Is.EqualTo((long?)expected));
+    }
+
+    private sealed class TwoShardLog
+    {
+        private static readonly HybridLogicalClock Start = new() { WallClockTicks = DateTime.UtcNow.AddMinutes(-1).Ticks };
+
+        internal DeferredWorkLeaf Leaf { get; } = new() { WritesLog = true };
+
+        internal string Key { get; } = DeferredWorkKey(1, 20);
+
+        internal Guid First { get; } = Guid.NewGuid();
+
+        internal Guid Second { get; } = Guid.NewGuid();
+
+        internal HybridLogicalClock At(int seconds) => Later(Start, seconds);
+
+        internal void Log(int shard, LatticeMutation record, int at) => BPlusLeafGrainTests.Log(Leaf, 1, record with { Timestamp = At(at), ShardIndex = shard });
+
+        internal void Change(int shard, Guid batch, int amount, int at) => Log(shard, BuildPreparedSet(batch, Key, Amounts(amount)) with
+        {
+            PrepareStampOriginal = true, IsMigrated = shard == 0, Delta = GCounterDeltaBytes($"r{amount}", amount), Mode = LatticeMergeMode.GCounter, BuildsOnDelete = HybridLogicalClock.Zero,
+        }, at);
+
+        /// <summary>What the end of a batch brings to a shard.</summary>
+        internal void Told(int shard, Guid batch, byte[] value, LatticeMergeMode? kind, int at)
+        {
+            var stamp = kind is null ? At(at) : TreeShardConsolidationGrain.JustAbove(At(at));
+            BPlusLeafGrainTests.Log(Leaf, 1, BuildCommittedSet(Key, value) with { Timestamp = stamp, ShardIndex = shard, TransactionId = batch, IsBackstop = true, IsMigrated = true, JoinedAs = kind });
+        }
+
+        internal void Page(byte[] value, LatticeMergeMode kind, int at, int? standsOn, Guid[]? open = null, BatchOpenElsewhere[]? stays = null) => Log(0, BuildCommittedSet(Key, value) with
+        {
+            IsMerge = true, IsMigrated = true, JoinedAs = kind, KnowsDeletes = true, BuildsOnDelete = standsOn is { } on ? At(on) : null,
+            DeleteScope = DeleteScope.NoneOpen with { OpenBatches = open ?? [], WhatStays = stays, CarriedPreparesUpTo = [-1, Leaf.Wal[1].NewestOffset] },
+        }, at);
+
+        internal void EndBoth()
+        {
+            foreach (var shard in new[] { 1, 0 })
+            {
+                BPlusLeafGrainTests.Log(Leaf, 0, BuildTerminal(Second, committed: true) with { ShardIndex = shard });
+                BPlusLeafGrainTests.Log(Leaf, 0, BuildTerminal(First, committed: true) with { ShardIndex = shard });
+            }
+        }
+    }
+}

@@ -409,6 +409,9 @@ internal sealed partial class SnapshotProjectionFolder(
     /// <param name="offset">Its offset there, or -1 if that is not known.</param>
     public void Apply(in LatticeMutation mutation, int partition = 0, long offset = -1)
     {
+        if (IsToldOnceMore(mutation))
+            return;
+        ReplaceRowOfTwoShards(mutation);
         var isAnotherShards = _rowsOfOtherShards.Contains(mutation.Key);
         _wasACopy = false;
         if (mutation.Kind is MutationKind.Set or MutationKind.Delete)
@@ -528,9 +531,9 @@ internal sealed partial class SnapshotProjectionFolder(
 
                 break;
             case MutationKind.Delete:
-                if (mutation.IsPrepared)
+                if (mutation.IsPrepared && !IsChangeStillOwn(mutation))
                     AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: true) with { IsMigrated = mutation.IsMigrated }, stampedHere: mutation.PrepareStampOriginal && !mutation.IsMigrated);
-                else if (mutation.DeleteScope?.Covers(mutation, mutation.Key) != false)
+                else if (!mutation.IsPrepared && mutation.DeleteScope?.Covers(mutation, mutation.Key) != false)
                 {
                     if (!IsOverOwnRow(mutation))
                     {
@@ -824,9 +827,75 @@ internal sealed partial class SnapshotProjectionFolder(
         }
     }
 
+    /// <summary>
+    /// A change that a later delete has removed is passed on as a delete. Read after the change itself, it says that nothing is left of that: with both, the batch's end would delete
+    /// what was written since (issue #7131). Whether it is another shard's, and says nothing of the change that was prepared here.
+    /// </summary>
+    private bool IsChangeStillOwn(in LatticeMutation passedOn)
+    {
+        if (_pendingTxDeltas.GetValueOrDefault(passedOn.TransactionId) is not { } changes || !changes.ContainsKey(passedOn.Key))
+            return false;
+        if (IsOtherShards(passedOn) && !_preparesOfOtherShards.Contains((passedOn.TransactionId, passedOn.Key)))
+            return true;
+        changes.Remove(passedOn.Key);
+        return false;
+    }
+
     private bool IsOtherShards(in LatticeMutation record) => Shard is { } shard && record.ShardIndex != shard;
 
     private readonly Dictionary<string, HybridLogicalClock> _changedByOtherShards = new(StringComparer.Ordinal);
+
+    private readonly HashSet<(Guid Batch, string Key)> _toldHere = [];
+
+    /// <summary>
+    /// Whether another shard says of a batch's change what the end of the batch has brought to this shard already. The row has it, or something that has replaced it since: added once more it would lie on top
+    /// of that (issue #7131).
+    /// </summary>
+    private bool IsToldOnceMore(in LatticeMutation record)
+    {
+        if (!OtherShardsCopies.IsToldChange(record))
+            return false;
+        if (IsOtherShards(record))
+        {
+            return _toldHere.Contains((record.TransactionId, record.Key))
+                // Its prepare is here, and the change is gone: a delete or value after it has removed that.
+                || (_preparedChanges.Contains((record.TransactionId, record.Key)) && !_preparesOfOtherShards.Contains((record.TransactionId, record.Key))
+                    && _pendingTx.GetValueOrDefault(record.TransactionId)?.ContainsKey(record.Key) == true && _pendingTxDeltas.GetValueOrDefault(record.TransactionId)?.ContainsKey(record.Key) != true);
+        }
+
+        _toldHere.Add((record.TransactionId, record.Key));
+        return false;
+    }
+
+    // The rows here that hold what two shards have logged, neither as a copy of the other's, with the newest stamp of what was added.
+    private readonly Dictionary<string, HybridLogicalClock> _rowsOfTwoShards = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, int> _shardsOfRows = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Call before a record is applied. While a key is on its way here, the log has rows of former owners, and what ends bring to this shard, and no leaf ever held them together. The page that
+    /// this shard logs has all of it that counts if it names nothing as open and is newer (issue #7131).
+    /// </summary>
+    private void ReplaceRowOfTwoShards(in LatticeMutation record)
+    {
+        if (record is not { Kind: MutationKind.Set, IsPrepared: false } || Shard is null)
+            return;
+        var key = record.Key;
+        if (OtherShardsCopies.IsCopy(record))
+        {
+            if (!IsOtherShards(record) && _rowsOfTwoShards.Remove(key, out var newest) && record is { KnowsDeletes: true, DeleteScope: { WhatStays: null, OpenBatches: null or { Length: 0 } } } && record.Timestamp > newest)
+                RemoveRow(key);
+            if (!IsOtherShards(record))
+                _shardsOfRows.Remove(key);
+            else
+                _shardsOfRows[key] = record.ShardIndex;
+            return;
+        }
+
+        if (_rowsOfOtherShards.Contains(key) && _shardsOfRows.TryGetValue(key, out var shard) && shard != record.ShardIndex && record.JoinedAs is not (null or LatticeMergeMode.LwwRegister))
+            _rowsOfTwoShards[key] = _rowsOfTwoShards.TryGetValue(key, out var known) && known > record.Timestamp ? known : record.Timestamp;
+        if (IsOtherShards(record))
+            _shardsOfRows[key] = record.ShardIndex;
+    }
 
     /// <summary>As on the live leaf: what the end of a batch brought to another shard, for a change that was prepared here.</summary>
     private bool IsOwnChangeToldByAnotherShard(in LatticeMutation record) =>
@@ -926,8 +995,8 @@ internal sealed partial class SnapshotProjectionFolder(
             if (!_preparesOfOtherShards.Contains((batch, copy.Key)) || _pendingTx.GetValueOrDefault(batch) is not { } prepared
                 || !prepared.TryGetValue(copy.Key, out var change))
                 continue;
-            // As on the live leaf: the copy names the batch as open.
-            if (copy.DeleteScope?.OpenBatches?.AsSpan().Contains(batch) == true)
+            // As on the live leaf: the copy names the batch as open. A delete or value it names apart, with what stays after it, and that ends this shard's older changes too.
+            if (copy.DeleteScope?.OpenBatches?.AsSpan().Contains(batch) == true || (copy.DeleteScope?.WhatStays is { } open && Array.Exists(open, one => one.Batch == batch && one.ReplacesAt is not null)))
             {
                 _preparesOfOtherShards.Remove((batch, copy.Key));
                 continue;
