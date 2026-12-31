@@ -167,6 +167,30 @@ public partial class BPlusLeafGrainTests
         await HoldsAsync(home, with == "deleted" ? 32 : 48, how);
     }
 
+    /// <summary>
+    /// The copy the shard in between got did not say what had been deleted under it, as from a silo of v10.6.0. Its row was deleted since, and begins anew: nothing of that copy
+    /// is in what it sends back, and the old row here is not added to it.
+    /// </summary>
+    [Test]
+    public async Task What_a_deleted_copy_did_not_say_is_not_said_of_the_row_that_comes_after_it(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [ValueSource(nameof(ClosingsWhileAway))] string closing, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var (home, away) = (CounterLeaf(mode, undeclared: true), CounterLeaf(mode, undeclared: true));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        await home.WriteAsync(home.Key, 4);
+        await away.Leaf.Grain.MergeManyAsync(new() { [away.Key] = (await home.Leaf.Grain.GetRawEntryAsync(home.Key))!.Value.ToLwwValue() }, isCrossShardMigration: true);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        await away.WriteAsync(away.Key, 2);
+        await away.Leaf.Grain.DeleteAsync(away.Key);
+        await away.WriteAsync(away.Key, 32);
+        await CloseWhileAwayAsync(home, closing, how);
+
+        await ComeBackAsync(away, home);
+
+        await HoldsAsync(home, 32, how);
+    }
+
     /// <summary>The batch's change came to this leaf by itself, before the copy, and gave the old row a stamp above the delete.</summary>
     [Test]
     public async Task A_change_added_late_does_not_save_an_old_row_that_was_deleted_while_its_slot_was_away(
@@ -386,7 +410,8 @@ public partial class BPlusLeafGrainTests
         await StageDeleteAsync(home, batch);
         await home.WriteAsync(home.Key, 32);
         await home.CommitAsync(batch);
-        await SendPageAsync(home, away);
+        // As a silo of v10.6.0 passes it on: without what the leaf says of the row.
+        await away.Leaf.Grain.MergeManyAsync(new() { [away.Key] = (await home.Leaf.Grain.GetRawEntryAsync(home.Key))!.Value.ToLwwValue() }, isCrossShardMigration: true);
         Assert.That((await away.Leaf.Grain.GetRawEntryAsync(away.Key))!.Value.MergeMode, Is.Null, "precondition: the other shard does not know the kind");
         await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
         await CloseWhileAwayAsync(home, closing, how);

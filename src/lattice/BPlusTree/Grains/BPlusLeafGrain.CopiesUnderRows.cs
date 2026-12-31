@@ -36,7 +36,12 @@ internal sealed partial class BPlusLeafGrain
     private void NoteCopyUnder(string key)
     {
         if (!Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone)
+        {
+            // The row begins anew. Whatever a copy did not say of the old one, nothing of that is left.
+            _copiesUnderRows?.Remove(key);
             return;
+        }
+
         NotePlainValueUnder(key, row);
         if (IsCrdtRow(key))
             return;
