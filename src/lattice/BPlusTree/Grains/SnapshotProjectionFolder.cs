@@ -475,6 +475,8 @@ internal sealed partial class SnapshotProjectionFolder(
                         CancelChangesReplacedBy(mutation);
                     // A leaf that has opened need not know that the plain value under the change replaced a counter. The batch's prepare names it.
                     DropWhatWasDeletedUnder(mutation is { IsBackstop: true, BuildsOnDelete: null } ? mutation with { BuildsOnDelete = NamedBy(mutation.TransactionId, mutation.Key) } : mutation);
+                    if (IsRowWithoutWhatWasAdded(mutation, joinedAs))
+                        RemoveRow(mutation.Key);
                     var below = OpenDeleteAboveLogged(mutation);
                     NoteCopyReplacedBy(mutation);
                     var isJoined = TryBuildJoined(mutation, joinedAs, out var copied);
@@ -707,6 +709,13 @@ internal sealed partial class SnapshotProjectionFolder(
             && _entries.TryGetValue(change.Key, out var row) && !row.IsTombstone && row.Timestamp > change.Timestamp;
     }
 
+    /// <summary>As on the live leaf: the copy that came back is the whole row, and the row here has what the other shard added since on what this shard held before.</summary>
+    private bool IsRowWithoutWhatWasAdded(in LatticeMutation copy, LatticeMergeMode kind) =>
+        DeclaredKind is null && copy is { Kind: MutationKind.Set, IsTombstone: false, Value: { } sent } && _changedByOtherShards.TryGetValue(copy.Key, out var changedAt) && changedAt == copy.Timestamp
+        && OtherShardsCopies.IsCopy(copy) && !IsOtherShards(copy)
+        && _entries.TryGetValue(copy.Key, out var row) && row is { IsTombstone: false, Value: { } held } && row.Timestamp == copy.Timestamp
+        && Joined(new() { Value = sent }, held, kind) is { } both && !both.AsSpan().SequenceEqual(Joined(new() { Value = sent }, sent, kind));
+
     /// <summary>As on the live leaf (issue #7038): the copied value is joined with what the row holds.</summary>
     private bool TryBuildJoined(in LatticeMutation mutation, LatticeMergeMode mode, out LwwValue<byte[]> copied)
     {
@@ -805,6 +814,8 @@ internal sealed partial class SnapshotProjectionFolder(
 
     private bool IsOtherShards(in LatticeMutation record) => Shard is { } shard && record.ShardIndex != shard;
 
+    private readonly Dictionary<string, HybridLogicalClock> _changedByOtherShards = new(StringComparer.Ordinal);
+
     private void NoteWhoseRecord(in LatticeMutation record)
     {
         var (batch, key) = (record.TransactionId, record.Key);
@@ -814,6 +825,8 @@ internal sealed partial class SnapshotProjectionFolder(
                 _preparesOfOtherShards.Add((batch, key));
             else if (!record.IsPrepared && !_entries.ContainsKey(key))
                 _rowsOfOtherShards.Add(key);
+            else if (record.Kind == MutationKind.Set && !record.IsPrepared && (record.Delta is not null || record.JoinedAs is not null) && !OtherShardsCopies.IsCopy(record) && !_rowsOfOtherShards.Contains(key))
+                _changedByOtherShards[key] = record.Timestamp;
             return;
         }
 

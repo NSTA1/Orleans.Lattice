@@ -43,6 +43,9 @@ internal sealed partial class BPlusLeafGrain
         {
             if (record.IsPrepared && _pendingTx?.GetValueOrDefault(record.TransactionId)?.ContainsKey(record.Key) != true)
                 (_preparesOfOtherShards ??= []).Add((record.TransactionId, record.Key));
+            else if (record.Kind == MutationKind.Set && !record.IsPrepared && (record.Delta is not null || record.JoinedAs is not null) && !OtherShardsCopies.IsCopy(record)
+                && _rowsOfOtherShards?.Contains(record.Key) != true && Cache.ContainsKey(record.Key))
+                (_changedByOtherShards ??= [])[record.Key] = record.Timestamp;
             return;
         }
 
@@ -331,6 +334,21 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private DeleteScope? ScopeIfLostToOtherShard(string key, HybridLogicalClock stamp) =>
         _rowsOfOtherShards is { Count: > 0 } rows && rows.Contains(key) && Cache.TryPeekRow(key, out var row, out _) && row.Timestamp > stamp ? new() { SparedKeys = [key] } : null;
+
+    /// <summary>
+    /// Whether this shard's <paramref name="copy"/> is the very row that is here, by its stamp, and the row has more in it. The leaf has read what the other shard had done to the key since it took the
+    /// slot, and has put it on what it held itself before the slot left (<see cref="_changedByOtherShards"/>). A batch that had replaced that can end later in what is read. The copy that came back is
+    /// the whole row, and is not added to it. What this shard has added itself is not meant: that can be missing in a copy with the same stamp. A tree that declares its kind joins: nobody replaces
+    /// a value there.
+    /// </summary>
+    private bool IsRowWithoutWhatWasAdded(in LatticeMutation copy) =>
+        copy is { Kind: MutationKind.Set, IsTombstone: false, Value: not null } && _changedByOtherShards?.TryGetValue(copy.Key, out var changedAt) == true && changedAt == copy.Timestamp
+        && OtherShardsCopies.IsCopy(copy) && !IsOtherShards(copy) && !IsCrdtTree
+        && Cache.TryPeekRow(copy.Key, out var row, out _) && row is { IsTombstone: false, Value: not null } && row.Timestamp == copy.Timestamp
+        && Cache.GetMergeMode(copy.Key) is { } kind and not LatticeMergeMode.LwwRegister && !IsAllIn(copy.Key, kind, row.Value, copy.Value);
+
+    /// <summary>The rows of this shard that another shard's change was put on while the log was read, and the stamp of the last one. Nearly always none.</summary>
+    private Dictionary<string, HybridLogicalClock>? _changedByOtherShards;
 
     /// <summary>Whether another shard's copy is older than the delete that the row is: it says nothing, and does not make a counter of the row.</summary>
     private bool IsUnderNewerDelete(in LatticeMutation record) =>

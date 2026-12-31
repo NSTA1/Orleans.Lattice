@@ -1634,6 +1634,8 @@ internal sealed partial class BPlusLeafGrain
             IsMigrated = LeavesACopy(mutation),
         };
         DropWhatWasDeletedUnder(mutation);
+        if (IsRowWithoutWhatWasAdded(mutation))
+            RemoveEntry(mutation.Key);
         // A copy that found no row to join does not know the kind of value; the row does.
         var copiedAs = mutation.JoinedAs is LatticeMergeMode.LwwRegister && IsCrdtRow(mutation.Key)
             ? Cache.GetMergeMode(mutation.Key) ?? ResolveMergeMode()

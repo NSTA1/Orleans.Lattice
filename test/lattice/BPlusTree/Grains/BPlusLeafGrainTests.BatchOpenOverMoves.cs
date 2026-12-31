@@ -573,6 +573,40 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// This shard held 8, a batch wrote 4 there, the slot went away, was increased by 32 and came back. A leaf that opens reads the increase of the other shard before its own copy, and can read the
+    /// batch's end later still, from another partition. It put the increase on the 8, and the copy with the same stamp was added to that: 44 for 36. The copy is the whole row.
+    /// </summary>
+    [Test]
+    public async Task A_copy_that_came_back_is_the_whole_row([Values] bool isTheEndInAnotherPartition, [Values] bool isTheCopySentOnceMore, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        if (how == "reads on")
+            Assert.Ignore("the records are only in the log here");
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = true };
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        var start = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        var shape = CrdtShape.ForGCounter();
+        var sum = shape.DeserializeState(HeldAs(it, 4));
+        shape.MergeDelta(sum, shape.DeserializeDelta(GCounterDeltaBytes("r32", 32)));
+        var copy = BuildCommittedSet(it.Key, HeldAs(it, 4)) with { IsMerge = true, IsMigrated = true, JoinedAs = LatticeMergeMode.LwwRegister };
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, HeldAs(it, 8)) with { Timestamp = start, ShardIndex = 0 });
+        Log(it.Leaf, 1, BuildPreparedSet(batch, it.Key, HeldAs(it, 4)) with { Timestamp = Later(start, 1), ShardIndex = 0, PrepareStampOriginal = true });
+        Log(it.Leaf, isTheEndInAnotherPartition ? 0 : 1, BuildTerminal(batch, committed: true) with { ShardIndex = 0, Timestamp = Later(start, 2) });
+        it.Decide(batch);
+        Log(it.Leaf, 1, copy with { Timestamp = Later(start, 1), ShardIndex = 1, KnowsDeletes = true });
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, []) with
+        {
+            Value = null, Delta = GCounterDeltaBytes("r32", 32), Mode = LatticeMergeMode.GCounter, KnowsDeletes = true, Timestamp = Later(start, 3), ShardIndex = 1,
+        });
+        for (var i = isTheCopySentOnceMore ? 2 : 1; i > 0; i--)
+            Log(it.Leaf, 1, copy with { Value = shape.SerializeState(sum), Timestamp = Later(start, 3), ShardIndex = 0 });
+        await it.PadAsync();
+
+        Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null) is { } value ? it.Decode(value) : (int?)null, Is.EqualTo(36), "a backup");
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(36), "the leaf");
+    }
+
+    /// <summary>
     /// This shard joins an end that it was told of with the row it knows from the former owner, and that sum can get the very stamp that the former owner has given to what the same batch
     /// left. Passed over, the old amount stayed: 46 for 38. An older one is still passed over.
     /// </summary>

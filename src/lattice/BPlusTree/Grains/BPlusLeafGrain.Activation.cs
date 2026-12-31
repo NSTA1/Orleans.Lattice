@@ -6544,6 +6544,7 @@ internal sealed partial class BPlusLeafGrain
         _commitsRead = null;
         _endsOfPlainValues = null;
         _mapOfReading = null;
+        _changedByOtherShards = null;
         if (!isReadOn)
             SettleLateChangesOnceRead(opens: !_replayBarrierSatisfied);
 
