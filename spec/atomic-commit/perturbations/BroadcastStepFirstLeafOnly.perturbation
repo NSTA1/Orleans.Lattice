@@ -10,8 +10,8 @@ SUMMARY: the per-leaf terminal fan-out reaches only the first leaf of the shard'
 --- FIND
             var chainTasks = new Task[chain.Count];
             for (var i = 0; i < chain.Count; i++)
-                chainTasks[i] = TimedApplyTxTerminalAsync(chain[i], transactionId, committed, null);
+                chainTasks[i] = TimedApplyTxTerminalAsync(chain[i], transactionId, committed, nothing);
 --- REPLACE
             var chainTasks = new Task[1];
-            chainTasks[0] = TimedApplyTxTerminalAsync(chain[0], transactionId, committed, null);
+            chainTasks[0] = TimedApplyTxTerminalAsync(chain[0], transactionId, committed, nothing);
 --- END
