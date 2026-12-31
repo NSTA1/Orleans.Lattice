@@ -375,6 +375,32 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A caller's plain value (4) was written over two open batches, came to a second shard, was increased there (32) after the older batch had ended (2), and went on to a third. The newer batch replaces the older one's change when
+    /// it ends, so the third puts the value back and the 32 on it. It logs both, also of a value that it has from a copy: an opening found the 4 alone.
+    /// </summary>
+    [Test]
+    public Task What_was_added_to_a_copied_value_is_not_lost_when_a_batchs_end_puts_the_value_back(
+        [Values] bool isDelete, [Values] bool opensInBetween, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var (first, second, third) = (CounterLeaf(LatticeMergeMode.GCounter, undeclared: true), CounterLeaf(LatticeMergeMode.GCounter, undeclared: true), CounterLeaf(LatticeMergeMode.GCounter, undeclared: true));
+        foreach (var leaf in new[] { first, second, third })
+            await leaf.OpenAsync();
+        var (older, newer) = (Guid.NewGuid(), Guid.NewGuid());
+        await StageChangeAndReplacementAsync(first, second, older, newer, isDelete);
+        await first.Leaf.Grain.SetAsync(first.Key, GCounterState(("t", 4)));
+        await SendPageAsync(first, second);
+        await second.CommitAsync(older);
+        await second.WriteAsync(second.Key, 32);
+        if (opensInBetween)
+            await OpenOnceMoreAsync(second);
+        await SendPageAsync(second, third);
+
+        await third.CommitAsync(newer);
+
+        await HoldsAsync(third, 36, how);
+    });
+
+    /// <summary>
     /// The slot comes back with a batch still open. This leaf had opened in between and read the other shard's prepare in the log that both share. The sweep then brings it the prepare as well, and it logs that itself: the
     /// change is not in the copied row, whatever the other shard has added there.
     /// </summary>

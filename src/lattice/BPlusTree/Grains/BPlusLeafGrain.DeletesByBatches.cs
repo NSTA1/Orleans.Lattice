@@ -228,7 +228,12 @@ internal sealed partial class BPlusLeafGrain
         else
             (_rowsRaisedByOpening ??= new(StringComparer.Ordinal))[key] = (writtenBy, raised.Timestamp, ScopeOfPlainWrite(key, raised.Timestamp, isNewest: true));
         if (beside is not null)
+        {
+            // What was added since goes on it and is logged as a row that names it. If the value came here in a copy, only this end knows that it has replaced what is older, and an opening would find the value alone (issue #7131).
+            if (beside.HasChanges)
+                NoteValueUnder(key, raised.Timestamp);
             AddChangesAgain(key, beside, row, kind);
+        }
         if (beside is not { HasChanges: true })
             NoteRowBelowOpenDelete(key, LaterOpenAbove(key, value.Timestamp));
         FollowRow(later, key, raised.Timestamp);

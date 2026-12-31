@@ -131,11 +131,16 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Call before a CRDT change is added to <paramref name="row"/>, and before it is logged, so that it names the plain value like a delete.</summary>
     private void NotePlainValueUnder(string key, in LwwValue<byte[]> row)
     {
-        if (!HasReplacedWhatIsOlder(key, row))
-            return;
-        NoteDeleteUnder(key, row.Timestamp);
+        if (HasReplacedWhatIsOlder(key, row))
+            NoteValueUnder(key, row.Timestamp);
+    }
+
+    /// <summary>The same for a plain value stamped <paramref name="stamp"/> that is known to have replaced all that is older, also if it came here in a copy.</summary>
+    private void NoteValueUnder(string key, HybridLogicalClock stamp)
+    {
+        NoteDeleteUnder(key, stamp);
         if (_stampsBeforeEarlyCommits?.ContainsKey(key) == true)
-            _stampsBeforeEarlyCommits[key] = row.Timestamp;
+            _stampsBeforeEarlyCommits[key] = stamp;
     }
 
     /// <summary>
