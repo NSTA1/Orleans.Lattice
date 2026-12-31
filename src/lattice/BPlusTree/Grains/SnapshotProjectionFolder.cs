@@ -538,6 +538,7 @@ internal sealed partial class SnapshotProjectionFolder(
                 CancelChangesReplacedAfterEnd(mutation);
                 if (mutation.TakesWholeValues)
                     TakeChangesAsWholeValues(mutation.TransactionId);
+                EndToldReplacements(mutation.TransactionId);
                 ApplyTxCommit(mutation.TransactionId);
                 break;
             case MutationKind.TxAbort:
@@ -551,6 +552,7 @@ internal sealed partial class SnapshotProjectionFolder(
         }
 
         NoteRowRead(mutation, read);
+        NoteToldByCopy(mutation);
     }
 
     /// <summary>
@@ -1253,7 +1255,10 @@ internal sealed partial class SnapshotProjectionFolder(
             return;
         foreach (var end in ends)
         {
-            if (end.Kind != MutationKind.TxCommit || !_pendingTx.TryGetValue(end.TransactionId, out var prepared))
+            if (end.Kind != MutationKind.TxCommit)
+                continue;
+            CancelChangesUnderToldReplacements(end.TransactionId);
+            if (!_pendingTx.TryGetValue(end.TransactionId, out var prepared))
                 continue;
             foreach (var (key, value) in prepared)
             {

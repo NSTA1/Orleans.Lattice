@@ -5812,7 +5812,7 @@ internal sealed partial class BPlusLeafGrain(
                 continue;
             // The very row once more. Stored again it would lose what this leaf knows of its parts, and a batch's delete that ends later could not take the older ones out.
             if (joinCrdt && isTold && settled is null && !under.IsTombstone && under.Timestamp >= incoming.Timestamp && NamedOpen(key, notes) is { Length: 0 } && !(notes.DeleteUnder(key) > ownDelete.GetValueOrDefault())
-                && HasEndedSinceCopy(key, under) && under.Value.AsSpan().SequenceEqual(incoming.Value))
+                && HasEndedSinceCopy(key, under) && under.Value.AsSpan().SequenceEqual(incoming.Value) && _deletesFromPassedOnChanges?.Remove(key) != true)
                 continue;
             EndedChange[] kept = [];
             var kindOfAnew = LatticeMergeMode.LwwRegister;

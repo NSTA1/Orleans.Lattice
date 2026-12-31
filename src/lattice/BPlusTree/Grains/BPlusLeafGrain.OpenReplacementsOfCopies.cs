@@ -69,6 +69,10 @@ internal sealed partial class BPlusLeafGrain
         NoteValueOrdersTold([told]);
     }
 
+    /// <summary>The keys that a copied row has told this leaf the batch replaces.</summary>
+    private string[] ToldKeysOf(Guid batch) =>
+        _replacementsOpenElsewhere is { Count: > 0 } told ? [.. told.Keys.Where(one => one.Batch == batch).Select(static one => one.Key)] : [];
+
     /// <summary>
     /// The end of a batch leaves out keys that have a newer row where it was prepared (<see cref="LatticeTerminalReplacedContext"/>). What it replaced stays gone. But an older change that ended after that row
     /// was written lies on it here, and goes now, as it does there. One that is still open does not count any more.
@@ -77,10 +81,7 @@ internal sealed partial class BPlusLeafGrain
     /// <param name="isWhole">Whether the end names no key, as it is told to the other shards of a resized tree. It is the end for all keys then, and nothing more comes.</param>
     private void EndToldReplacements(Guid batch, bool isWhole)
     {
-        string[] keys = LatticeTerminalReplacedContext.Current ?? [];
-        if (isWhole && _replacementsOpenElsewhere is { Count: > 0 } told)
-            keys = [.. told.Keys.Where(one => one.Batch == batch).Select(static one => one.Key)];
-        foreach (var key in keys)
+        foreach (var key in isWhole ? ToldKeysOf(batch) : LatticeTerminalReplacedContext.Current ?? [])
         {
             if (_replacementsOpenElsewhere?.TryGetValue((batch, key), out var at) != true || ReplacementElsewhere(batch, key, at) is not { } replaces)
                 continue;
@@ -89,14 +90,10 @@ internal sealed partial class BPlusLeafGrain
                 TakeOlderChangesOut(key, at, beside);
             else if (isWhole && replaces.IsTombstone && beside is not null)
                 DeleteWhatCameBefore(key, replaces, isOtherShards: false, beside, batch);
-            if (replaces.IsTombstone || GoesByPrepares(batch, key))
-            {
-                var removes = HasOpenChangeBefore(key, replaces);
-                CancelOlderChanges(key, replaces, isOtherShards: false);
-                if (removes)
-                    TellRowAgain(key);
-            }
-
+            var removes = (replaces.IsTombstone || GoesByPrepares(batch, key)) && HasOpenChangeBefore(key, replaces);
+            CancelChangesUnder(batch, key, replaces);
+            if (removes)
+                TellRowAgain(key);
             ForgetBatchOpenElsewhere(batch, key);
             _changesBeside?.Remove((batch, key));
         }
@@ -126,6 +123,28 @@ internal sealed partial class BPlusLeafGrain
             (_rowsToTell ??= []).Add(RowLeftByCommit(key, row, LatticeMergeMode.LwwRegister, delete: null) with { DeleteScope = ScopeOfDelete(key, row.Timestamp) });
         else if (!IsCrdtRow(key) || HasReplacedWhatIsOlder(key, row))
             TellValue(Guid.Empty, key, row);
+    }
+
+    /// <summary>
+    /// An opening reads the end of a <paramref name="batch"/> of which this leaf has only what a copied row told it: the prepare is in the log of another shard or tree. The older changes that are still open go with what
+    /// it replaced, as they did when the end came.
+    /// </summary>
+    private void CancelChangesUnderToldReplacements(Guid batch)
+    {
+        if (_replayBarrierSatisfied)
+            return;
+        foreach (var key in ToldKeysOf(batch))
+        {
+            if (ReplacementElsewhere(batch, key, _replacementsOpenElsewhere![(batch, key)]) is { } replaces)
+                CancelChangesUnder(batch, key, replaces);
+        }
+    }
+
+    /// <summary>A <paramref name="batch"/> has ended, and its delete or value took out what older batches had changed.</summary>
+    private void CancelChangesUnder(Guid batch, string key, in LwwValue<byte[]> replaces)
+    {
+        if (replaces.IsTombstone || GoesByPrepares(batch, key))
+            CancelOlderChanges(key, replaces, isOtherShards: false);
     }
 
     /// <summary>
@@ -223,10 +242,17 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// The keys whose row stands on a delete that only a passed-on change has named. The next page of the key is logged, also if it is the very row: it says which batches were open at that delete, and the log says it nowhere else.
+    /// </summary>
+    private HashSet<string>? _deletesFromPassedOnChanges;
+
+    /// <summary>
     /// The last value or delete of each key that a batch's end has stored above its prepare's stamp, for a page that still has to come. An opening finds it in the log. One entry for a key is enough, since only
-    /// the newest counts, so there are never more than the leaf has keys.
+    /// the newest counts, and it goes with the row (<see cref="RemoveEntry"/>), so there are never more than the leaf has keys.
     /// </summary>
     private Dictionary<string, (Guid Batch, HybridLogicalClock Raised)>? _raisedByEnds;
+
+    internal int RaisedByEndsForTest => _raisedByEnds?.Count ?? 0;
 
     private void NoteRaisedByEnd(Guid batch, string key, HybridLogicalClock raised)
     {

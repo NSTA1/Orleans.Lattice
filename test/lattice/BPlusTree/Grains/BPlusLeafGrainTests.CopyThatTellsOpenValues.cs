@@ -1,4 +1,5 @@
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 
@@ -92,6 +93,92 @@ public partial class BPlusLeafGrainTests
     public Task A_page_of_the_older_of_two_equal_writes_says_nothing_of_the_newer(
         [Values("cwX|gw>uf", "cwX|gwu>f", "cwX|gw>g>uf", "cwX|gwg>uf", "cw|Xgw>uf", "wcX|gw>uf", "caX|ga>uf", "caX|gau>f", "caX|ga>g>uf", "ca|Xga>uf", "acX|ga>uf")] string order,
         [Values] bool isDelete, [Values] bool isResize) => ReadsAsTheSourceAsync(order, isDelete, isResize, expected: order.Contains('w') ? 16 : null);
+
+    /// <summary>
+    /// A copied row names an older change as open, and says that a newer batch's value or delete is open as well, which a later write (4) lies over. The prepare of the newer batch is not here, and its end names no key. It takes the
+    /// older change out, also when an opening reads that end, and the older batch adds nothing any more.
+    /// </summary>
+    [Test]
+    public Task An_end_that_is_read_takes_out_the_changes_that_are_older_than_what_a_copied_row_told_of_it(
+        [Values] bool isDelete, [Values] bool isResize, [Values] bool opensBetween, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var (older, newer, at) = (Guid.NewGuid(), Guid.NewGuid(), HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()));
+        await PrepareChangeAsync(it, older, LatticeMergeMode.GCounter, 2, at, isPassedOn: true);
+        var row = new LwwEntry(it.Key, LwwValue<byte[]>.Create(GCounterState(("t", 4)), Later(at, 5)), null)
+        {
+            OpenChanges = [older], OpenChangesPreparedAt = [at], DeletedUpTo = default(HybridLogicalClock),
+            OpenReplacements = [new(it.Key, newer, null, DeletedAt: isDelete ? Later(at, 3) : null, ReplacesAt: Later(at, 3))],
+        };
+        using (isResize ? LatticeCrdtJoinMergeContext.BeginScope() : null)
+            await CopyBatch.SendAsync(row, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: !isResize));
+        await it.CommitAsync(newer);
+        if (opensBetween)
+            Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(4), "the older batch is open");
+        await it.CommitAsync(older);
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(4), "at once");
+        for (var opening = 1; opening <= 2; opening++)
+            Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(4), $"{how}, opening {opening}");
+    });
+
+    /// <summary>
+    /// A move has brought a plain value (4) here after a resize. The tree before the resize still passes on its row when an older batch ends there, and that has never heard of the value: it replaces nothing and adds nothing.
+    /// </summary>
+    [Test]
+    public Task The_row_of_the_tree_before_a_resize_adds_nothing_to_a_newer_value_that_a_move_has_brought(
+        [Values("a counter", "a counter on a delete", "a value", "a delete")] string old, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var at = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        await CopyBatch.SendAsync(new LwwEntry(it.Key, LwwValue<byte[]>.Create(GCounterState(("v", 4)), Later(at, 5)), null) { DeletedUpTo = default(HybridLogicalClock), OpenChanges = [] },
+            rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+        var row = new LwwEntry(it.Key, old == "a delete" ? LwwValue<byte[]>.Tombstone(Later(at, 3)) : LwwValue<byte[]>.Create(GCounterState(("t", 8), ("b", 2)), Later(at, 3)), old.StartsWith("a counter") ? LatticeMergeMode.GCounter : null)
+        {
+            DeletedUpTo = old == "a counter on a delete" ? Later(at, 2) : default(HybridLogicalClock), OpenChanges = [],
+        };
+        using (LatticeCrdtJoinMergeContext.BeginScope())
+            await CopyBatch.SendAsync(row, rows => it.Leaf.Grain.MergeManyAsync(rows));
+
+        for (var opening = 0; opening <= 2; opening++)
+            Assert.That(opening == 0 ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(4), $"opening {opening}");
+    });
+
+    /// <summary>What a leaf keeps of the ends that stored a value above later changes goes with the row: when the key is compacted away, or goes to a new leaf.</summary>
+    [Test]
+    public Task What_is_kept_of_an_end_goes_with_the_row([Values("compacted", "divided")] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var shard = new StoryShard(maxLeafKeys: 32, null);
+        await shard.OpenRootAsync();
+        string[] keys = [.. Enumerable.Range(10, 10).Select(static i => $"m{i}")];
+        var batch = new StoryBatch(4);
+        foreach (var key in keys)
+            batch.Values[key] = GCounterState(("v", 4));
+        Assert.That(await shard.PrepareAsync(batch), Is.True);
+        foreach (var key in keys)
+            await shard.Root.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes("r1", 1));
+        await shard.DecideAsync(batch, committed: true);
+        await shard.EndAsync(batch, logs: true);
+        var leaf = shard.LeafOf((await shard.Root.GetLeftmostLeafIdAsync())!.Value).Grain;
+        Assert.That(leaf.RaisedByEndsForTest, Is.EqualTo(keys.Length), "precondition: the values went above the increases");
+
+        if (how == "divided")
+        {
+            for (var i = 0; shard.Leaves.Count < 2 || await shard.Root.GetLeafIdForKeyAsync(keys[0]) == await shard.Root.GetLeftmostLeafIdAsync(); i++)
+                await shard.Root.SetAsync($"a{i:D3}", [1]);
+        }
+        else
+        {
+            foreach (var key in keys)
+                await shard.Root.DeleteAsync(key);
+            await leaf.DriveStarvedCheckpointAsync();
+            await leaf.CompactTombstonesAsync(TimeSpan.Zero);
+        }
+
+        Assert.That(leaf.RaisedByEndsForTest, Is.Zero);
+    });
 
     private static Task ReadsAsTheSourceAsync(string order, bool isDelete, bool isResize, string[]? leftOut = null, bool isSourceOld = false, bool endsBringValues = true, long? expected = null, bool isGone = false) => OneTurnAtATimeAsync(async () =>
     {

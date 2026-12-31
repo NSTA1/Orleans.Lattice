@@ -95,7 +95,7 @@ internal sealed partial class BPlusLeafGrain
             return null;
         List<string>? named = null;
         foreach (var key in (bucket?.Keys ?? Enumerable.Empty<string>()).Union(values?.Keys ?? []).Union(LatticeTerminalDeleteContext.Current?.Keys ?? Enumerable.Empty<string>())
-            .Union(leftOut ?? []))
+            .Union(leftOut ?? (SaysNoKeys(values) ? ToldKeysOf(batch) : [])))
         {
             if ((TryGetShadowedSagas(key, out var open) && open.Contains(batch)) || _replacementsOpenElsewhere?.ContainsKey((batch, key)) == true
                 // A page that was read before can still come, and names the batch as open.
@@ -124,6 +124,16 @@ internal sealed partial class BPlusLeafGrain
         var removed = isWhole ? copy.Timestamp : copy.BuildsOnDelete;
         foreach (var batch in NamesOver(copy.Key, removed, copy.Timestamp, named, saysWhatIsOpen: copy.KnowsDeletes))
             SettleElsewhere(batch, copy.Key);
+        // The record lists all that was open here as well. So a change that is older than what it stands on, and is not listed, had ended by then and was removed: its end is read later.
+        if (copy.KnowsDeletes && removed is not null)
+        {
+            foreach (var batch in _batchesByKey.Of(copy.Key)?.ToArray() ?? [])
+            {
+                if (IsCrdtChange(batch, copy.Key) && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(copy.Key, out var change) == true && change.Timestamp < removed
+                    && string.IsNullOrEmpty(change.OriginClusterId) && !named.Contains(batch))
+                    CancelChange(batch, copy.Key);
+            }
+        }
 
         foreach (var batch in named)
         {
@@ -338,10 +348,12 @@ internal sealed partial class BPlusLeafGrain
         if (isWhole && !copy.IsTombstone && Cache.TryGetRow(key, out var held) && !held.IsTombstone && held.Timestamp >= copy.Timestamp && held.Value.AsSpan().SequenceEqual(copy.Value))
             return null;
 
+        // A slot that comes back was given away with what was open on it, so a copy that says what is open there says it of this shard's own changes as well.
+        var wasGivenAway = !isWhole && WasGivenAway(key);
         List<Guid>? settled = null;
         foreach (var batch in _batchesByKey.Of(key) ?? [])
         {
-            if (IsCrdtChange(batch, key) && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var change) == true && change.IsMigrated
+            if (IsCrdtChange(batch, key) && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var change) == true && (change.IsMigrated || wasGivenAway)
                 && change.Timestamp < removed && !named.Contains(batch))
                 (settled ??= []).Add(batch);
         }

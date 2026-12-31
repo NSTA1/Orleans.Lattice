@@ -12,6 +12,7 @@ internal sealed partial class BPlusLeafGrain
         CancelChangesReplacedAfterEnd(mutation);
         if (mutation.Kind == MutationKind.TxCommit)
         {
+            CancelChangesUnderToldReplacements(mutation.TransactionId);
             // Nothing more comes of the batch, so no read has to wait for what the copies read so far have named.
             if (mutation.EndsAllKeys)
                 ClearSagaShadow(mutation.TransactionId);

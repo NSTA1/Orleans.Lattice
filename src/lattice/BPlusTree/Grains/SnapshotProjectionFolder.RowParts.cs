@@ -44,8 +44,12 @@ internal sealed partial class SnapshotProjectionFolder
     {
         foreach (var one in told ?? [])
         {
-            if (one is { OnRow: not null, ReplacesAt: not null })
+            if (one.ReplacesAt is null)
+                continue;
+            if (one.OnRow is not null)
                 _whatStays[(one.Batch, one.Key)] = one;
+            if (DeclaredKind is null)
+                _toldByCopies[(one.Batch, one.Key)] = one;
         }
     }
 
@@ -282,6 +286,48 @@ internal sealed partial class SnapshotProjectionFolder
         {
             _rowParts[record.Key] = prepared is not null && change is null && isJoined
                 ? PartsOf(record.Key, before) with { Row = row.Timestamp } : new(row, row.Timestamp, row.Timestamp, []);
+        }
+    }
+
+    /// <summary>What a copied row tells of open deletes and plain values whose prepare is in the log of another shard or tree.</summary>
+    private readonly Dictionary<(Guid Batch, string Key), BatchOpenElsewhere> _toldByCopies = [];
+
+    private void NoteToldByCopy(in LatticeMutation copy)
+    {
+        if (copy is not { IsMerge: true, DeleteScope.WhatStays: { } told } || DeclaredKind is not null || IsOtherShards(copy))
+            return;
+        foreach (var one in told)
+        {
+            if (one.ReplacesAt is null || _pendingTx.GetValueOrDefault(one.Batch)?.ContainsKey(copy.Key) == true)
+                continue;
+            _toldByCopies[(one.Batch, copy.Key)] = one;
+            if (_entries.TryGetValue(copy.Key, out var row) && row.Timestamp == copy.Timestamp)
+                _whatStays[(one.Batch, copy.Key)] = one;
+        }
+    }
+
+    private IEnumerable<(string Key, LwwValue<byte[]> Replaces, BatchOpenElsewhere Told)> ToldOf(Guid batch) => _toldByCopies.Count == 0 ? [] :
+        _toldByCopies.Where(one => one.Key.Batch == batch && _pendingTx.GetValueOrDefault(batch)?.ContainsKey(one.Key.Key) != true).Select(static one => (one.Key.Key, new LwwValue<byte[]> { Timestamp = one.Value.ReplacesAt!.Value, IsTombstone = one.Value.DeletedAt is not null }, one.Value)).ToArray();
+
+    /// <summary>As on the live leaf, for the ends that are read.</summary>
+    private void CancelChangesUnderToldReplacements(Guid batch)
+    {
+        foreach (var (key, replaces, told) in ToldOf(batch))
+        {
+            if (replaces.IsTombstone || BatchValueOrders.Of(told.ValueOrder ?? BatchValueOrder.ByPrepares, DeclaredKind) == BatchValueOrder.ByPrepares)
+                CancelChangesBeforeBatchDelete(key, replaces, isOtherShards: false);
+        }
+    }
+
+    /// <summary>The batch ends. A later write or delete that lies under the row stands again without what was older than the batch, or the row goes with the batch's delete. A value of the batch itself comes with a record of its own.</summary>
+    private void EndToldReplacements(Guid batch)
+    {
+        CancelChangesUnderToldReplacements(batch);
+        foreach (var (key, replaces, told) in ToldOf(batch))
+        {
+            _toldByCopies.Remove((batch, key));
+            if ((replaces.IsTombstone || told.Under is not null) && _entries.TryGetValue(key, out var row) && !row.IsTombstone)
+                ReplacesAsTold(batch, key, replaces, row);
         }
     }
 

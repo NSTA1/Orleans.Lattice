@@ -200,6 +200,50 @@ public partial class BPlusLeafGrainTests
         await HoldsAsync(home, 4, how);
     }
 
+    /// <summary>
+    /// The batch's change was passed on open when the slot went away. There a newer batch wrote a plain value or deleted the key, which takes the older change out, and the copy that comes back names
+    /// nothing as open. This leaf held the change it had prepared itself on, and its end added it: 6 for 4. If the other shard still has it open, the copy names it, and it counts.
+    /// </summary>
+    [Test]
+    public async Task A_change_that_was_replaced_while_its_slot_was_away_is_not_added_by_its_end(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values("a value", "a delete", "nothing")] string replacedBy,
+        [ValueSource(nameof(ClosingsWhileAway))] string closing, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        if (closing.EndsWith("trimmed"))
+            Assert.Ignore("the log keeps the prepare of an open batch");
+        var (home, away) = (CounterLeaf(mode, undeclared: true), CounterLeaf(mode, undeclared: true));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        var (batch, newer, at) = (Guid.NewGuid(), Guid.NewGuid(), await NextStampAsync(home));
+        await PrepareChangeAsync(home, batch, mode, 2, at, isPassedOn: false);
+        await PrepareChangeAsync(away, batch, mode, 2, at, isPassedOn: true);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        if (replacedBy == "a delete")
+        {
+            await StageDeleteAsync(away, newer);
+        }
+        else if (replacedBy == "a value")
+        {
+            using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
+            LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
+            await PrepareAsync(away.Leaf.Grain, newer, await PlainAsync(mode, 16), away.Key);
+        }
+        else
+        {
+            await away.WriteAsync(away.Key, 32);
+        }
+
+        if (replacedBy != "nothing")
+            await away.CommitAsync(newer);
+        Assert.That((await away.Leaf.Grain.GetRawEntryAsync(away.Key))?.OpenChanges ?? [], Is.EqualTo(replacedBy == "nothing" ? new[] { batch } : []), "precondition: what the copy names");
+        await CloseWhileAwayAsync(home, closing, how);
+
+        await ComeBackAsync(away, home);
+        await home.CommitAsync(batch);
+
+        await HoldsAsync(home, replacedBy switch { "a value" => 16, "a delete" => null, _ => 34 }, how);
+    }
+
     /// <summary>The plain value is newer than all that is here. The log has to say that it replaced the batch's change, or the next opening adds the two.</summary>
     [Test]
     public async Task A_plain_value_written_while_its_slot_was_away_replaces_a_batchs_change_for_good(
@@ -229,6 +273,39 @@ public partial class BPlusLeafGrainTests
         await ComeBackAsync(away, home);
 
         await HoldsAsync(home, 16, how);
+    }
+
+    /// <summary>
+    /// The batch ended while the slot was away, before the key was deleted there. The row that comes back stands on that delete and lists what is open: nothing. This shard's log has the batch's prepare, and an opening
+    /// reads its end after the row.
+    /// </summary>
+    [Test]
+    public async Task A_change_that_was_deleted_while_its_slot_was_away_is_not_added_by_an_end_that_is_read_later(
+        [Values] bool endsHereFirst, [Values] bool opensThere, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var (home, away) = (CounterLeaf(LatticeMergeMode.GCounter, undeclared: true), CounterLeaf(LatticeMergeMode.GCounter, undeclared: true));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        var (batch, at) = (Guid.NewGuid(), await NextStampAsync(home));
+        await PrepareChangeAsync(home, batch, LatticeMergeMode.GCounter, 4, at, isPassedOn: false);
+        await PrepareChangeAsync(away, batch, LatticeMergeMode.GCounter, 4, at, isPassedOn: true);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        await away.CommitAsync(batch);
+        if (endsHereFirst)
+            await home.CommitAsync(batch);
+        await away.Leaf.Grain.DeleteAsync(away.Key);
+        await away.WriteAsync(away.Key, 2);
+        if (opensThere)
+        {
+            away.Leaf.Crash();
+            await away.Leaf.ActivateAsync();
+        }
+
+        await ComeBackAsync(away, home);
+        if (!endsHereFirst)
+            await home.CommitAsync(batch);
+
+        await HoldsAsync(home, 2, how);
     }
 
     /// <summary>

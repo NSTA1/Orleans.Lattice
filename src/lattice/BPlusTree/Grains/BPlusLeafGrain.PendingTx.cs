@@ -3208,6 +3208,8 @@ internal sealed partial class BPlusLeafGrain
                         above = OpenDeleteAbove(kvp.Key, new() { Timestamp = at, OriginClusterId = origin }, isOtherShards: false, HybridLogicalClock.Zero);
                     madeOn = changes.TryGet(kvp.Key, out _) ? LatticeTerminalMadeOnContext.Of(kvp.Key) : null;
                     DropWhatThePrepareWasMadeOn(kvp.Key, madeOn);
+                    if (madeOn is not null)
+                        (_deletesFromPassedOnChanges ??= new(StringComparer.Ordinal)).Add(kvp.Key);
                     NoteOlderMayBeUnderValues(kvp.Key, preparedAt ?? default, origin);
                     Cache.TryGetRow(kvp.Key, out joinedWith);
                     // The change is added to a plain value that a later batch wrote, and its record names the value as any other change does.
