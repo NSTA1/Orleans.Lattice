@@ -17,7 +17,7 @@ internal sealed partial class BPlusLeafGrain
         int[] sortedSlots, int virtualShardCount)
     {
         var entries = await GetLiveRawEntriesAsync();
-        var pending = await GetPendingMutationsForSlotsAndNextSiblingAsync(sortedSlots, virtualShardCount);
+        var pending = new LeafPendingMutationsPage { Mutations = await GetPendingMutationsForSlotsAsync(sortedSlots, virtualShardCount), NextSibling = state.State.NextSibling };
         return (entries, pending);
     }
 }

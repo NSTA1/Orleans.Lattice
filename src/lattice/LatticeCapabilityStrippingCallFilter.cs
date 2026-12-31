@@ -216,6 +216,7 @@ internal sealed class LatticeCapabilityStrippingCallFilter : IIncomingGrainCallF
         LatticeEventConstants.CopyOpenChangesRequestContextKey,
         LatticeEventConstants.CopyOpenChangesPreparedAtRequestContextKey,
         LatticeEventConstants.CopySilentRowsRequestContextKey,
+        LatticeEventConstants.SweepTakesChangesRequestContextKey,
         LatticeEventConstants.BulkSentAgainRequestContextKey,
         .. SplitTransferScope.Keys,
     ];

@@ -531,7 +531,7 @@ internal sealed partial class TreeSnapshotGrain(
             var next = await grainFactory.GetGrain<IShardRootGrain>($"{SourcePhysicalTreeId}/{shardIndex}").GetLeftmostLeafIdAsync();
             while (next is { } leafId)
             {
-                var page = await grainFactory.GetGrain<IBPlusLeafGrain>(leafId).GetPendingMutationsForSlotsAndNextSiblingAsync(slots, virtualShardCount);
+                var page = await PreparedBucketSweep.ReadPageAsync(grainFactory.GetGrain<IBPlusLeafGrain>(leafId), slots, virtualShardCount);
                 foreach (var prepare in page.Mutations) batches.Add(prepare.TransactionId);
                 next = page.NextSibling;
             }

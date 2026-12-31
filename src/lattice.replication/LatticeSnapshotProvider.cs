@@ -1399,8 +1399,7 @@ internal sealed class LatticeSnapshotProvider(
                 var leaf = _grainFactory.GetGrain<IBPlusLeafGrain>(leafId.Value);
                 // The pending mutations and the successor pointer come back in
                 // one leaf turn, so a leaf costs one round trip rather than two.
-                var page = await leaf
-                    .GetPendingMutationsForSlotsAndNextSiblingAsync(allSlots, virtualShardCount)
+                var page = await PreparedBucketSweep.ReadPageAsync(leaf, allSlots, virtualShardCount)
                     .ConfigureAwait(false);
 
                 // Resolve every not-yet-resolved Indeterminate saga on this page

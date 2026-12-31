@@ -418,6 +418,9 @@ public static class LatticeEventConstants
     /// <summary>The copied rows that a leaf of v10.6.0 has sent, which says nothing about its rows.</summary>
     internal const string CopySilentRowsRequestContextKey = "ol.copy.silent-rows";
 
+    /// <summary>Whoever reads the open batches of a leaf passes a decided one on with its changes. A coordinator of v10.6.0 does not, and does not say so.</summary>
+    internal const string SweepTakesChangesRequestContextKey = "ol.sweep.takes-changes";
+
     /// <summary>With the open batches, when each of those was prepared.</summary>
     internal const string CopyOpenChangesPreparedAtRequestContextKey = "ol.copy.open-changes-prepared-at";
 

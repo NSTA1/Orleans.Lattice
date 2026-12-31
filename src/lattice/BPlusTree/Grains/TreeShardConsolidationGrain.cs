@@ -1256,8 +1256,7 @@ internal sealed partial class TreeShardConsolidationGrain(
                 var leafId = await shard.GetLeftmostLeafIdAsync();
                 while (leafId is not null)
                 {
-                    var page = await grainFactory.GetGrain<IBPlusLeafGrain>(leafId.Value)
-                        .GetPendingMutationsForSlotsAndNextSiblingAsync(slots, vsc);
+                    var page = await PreparedBucketSweep.ReadPageAsync(grainFactory.GetGrain<IBPlusLeafGrain>(leafId.Value), slots, vsc);
                     visited++;
                     foreach (var mutation in page.Mutations) visit(mutation);
                     leafId = page.NextSibling;

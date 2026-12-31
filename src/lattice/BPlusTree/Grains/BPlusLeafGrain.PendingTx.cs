@@ -2612,6 +2612,14 @@ internal sealed partial class BPlusLeafGrain
     /// <inheritdoc />
     public async Task<LeafPendingMutationsPage> GetPendingMutationsForSlotsAndNextSiblingAsync(int[] sortedMovedSlots, int virtualShardCount)
     {
+        ArgumentNullException.ThrowIfNull(sortedMovedSlots);
+        if (virtualShardCount > 0 && RequestContext.Get(LatticeEventConstants.SweepTakesChangesRequestContextKey) is not true)
+        {
+            await AwaitReplayBarrierAsync();
+            EnsureInternalOrigin(LatticeOperation.RangeRead);
+            await ApplyDecidedBatchesBeforeCopyAsync(key => Array.BinarySearch(sortedMovedSlots, ShardMap.GetVirtualSlot(key, virtualShardCount)) >= 0);
+        }
+
         var mutations = await GetPendingMutationsForSlotsAsync(sortedMovedSlots, virtualShardCount);
         return new LeafPendingMutationsPage { Mutations = mutations, NextSibling = state.State.NextSibling };
     }

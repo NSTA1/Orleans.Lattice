@@ -303,6 +303,21 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A batch increases by 2 (p) and is decided, and its end is on its way. A coordinator of this build gets it as open and passes the change on. One of v10.6.0 does not say that it can do that, and
+    /// would pass the whole counter on as a plain value. So the leaf applies the batch, and that one gets it with the row.
+    /// </summary>
+    [Test]
+    public Task A_coordinator_of_an_older_build_gets_a_decided_batch_in_the_row([Values("vpquf", "pq", "pqa")] string order) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, _) = await CopyBesideBatchesAsync(order, "m11k", isResize: true);
+        var leaf = from.LeafOf((await from.Root.GetLeafIdForKeyAsync("m11k"))!.Value).Grain;
+        Assert.That((await PreparedBucketSweep.ReadPageAsync(leaf, [.. Enumerable.Range(0, 64)], 64)).Mutations, Has.Count.EqualTo(1), "this build");
+        Assert.That(RequestContext.Get(LatticeEventConstants.SweepTakesChangesRequestContextKey), Is.Null);
+        Assert.That((await leaf.GetPendingMutationsForSlotsAndNextSiblingAsync([.. Enumerable.Range(0, 64)], 64)).Mutations, Is.Empty, "v10.6.0");
+        Assert.That(await AmountAsync(from, "m11k"), Is.EqualTo(order switch { "vpquf" => 6, "pq" => 10, _ => 11 }));
+    });
+
+    /// <summary>
     /// A coordinator that stopped reads or sends a page once more, so the copy gets the same row twice. In between a batch ends whose change is in the row (p: 2), or it had ended before the first page
     /// arrived. A batch prepared before it, that writes the value 4 or deletes the key (X), ends last and removes the 8 from before.
     /// </summary>

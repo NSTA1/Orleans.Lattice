@@ -253,7 +253,7 @@ internal static class StalePendingClearer
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(leafId.Value);
-                var page = await leaf.GetPendingMutationsForSlotsAndNextSiblingAsync(allSlots, shardMap.VirtualShardCount).ConfigureAwait(false);
+                var page = await PreparedBucketSweep.ReadPageAsync(leaf, allSlots, shardMap.VirtualShardCount).ConfigureAwait(false);
                 foreach (var m in page.Mutations)
                 {
                     if (match(m) && !found.Contains(m.TransactionId))

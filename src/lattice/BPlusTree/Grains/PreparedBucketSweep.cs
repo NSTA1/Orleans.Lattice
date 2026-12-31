@@ -39,6 +39,25 @@ internal sealed class PreparedBucketSweepProgress
 internal static class PreparedBucketSweep
 {
     /// <summary>
+    /// Reads what is open on <paramref name="leaf"/>. All callers of this build do it here. A coordinator of v10.6.0 asks without the mark: it would pass the change of a decided batch on as a
+    /// whole value, so for that one the leaf applies such batches first, and the copy gets them with the rows.
+    /// </summary>
+    internal static async Task<LeafPendingMutationsPage> ReadPageAsync(IBPlusLeafGrain leaf, int[] sortedSlots, int virtualShardCount)
+    {
+        var before = RequestContext.Get(LatticeEventConstants.SweepTakesChangesRequestContextKey);
+        RequestContext.Set(LatticeEventConstants.SweepTakesChangesRequestContextKey, true);
+        try
+        {
+            return await leaf.GetPendingMutationsForSlotsAndNextSiblingAsync(sortedSlots, virtualShardCount);
+        }
+        finally
+        {
+            if (before is null)
+                RequestContext.Remove(LatticeEventConstants.SweepTakesChangesRequestContextKey);
+        }
+    }
+
+    /// <summary>
     /// Sweeps the leaf chain starting at <paramref name="firstLeafId"/> for
     /// prepared mutations in <paramref name="sortedSlots"/> and carries each onto
     /// <paramref name="target"/>. Not work-bounded: the caller's recovery contract
@@ -91,7 +110,7 @@ internal static class PreparedBucketSweep
         {
             var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(leafId.Value);
             progress.LeavesVisited++;
-            var pendingPage = await leaf.GetPendingMutationsForSlotsAndNextSiblingAsync(sortedSlots, virtualShardCount);
+            var pendingPage = await ReadPageAsync(leaf, sortedSlots, virtualShardCount);
 
             // One batched pre-check per page (one call per owning registry key)
             // rather than one registry call per snapshot. The pre-check was
