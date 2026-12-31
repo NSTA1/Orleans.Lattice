@@ -149,7 +149,16 @@ internal sealed partial class SnapshotProjectionFolder(
             return;
         _copiesUnderRows[key] = row.Timestamp;
         NoteUnplacedChange(key, row.Timestamp);
-        if (HasReplacedWhatIsOlder(key, row) && !(_deletesUnderRows.TryGetValue(key, out var held) && held >= row.Timestamp))
+        NotePlainValueUnder(key);
+    }
+
+    /// <summary>
+    /// As on the live leaf, call before any copy is joined with the row. Later changes name the stamp of the plain value the row began with, and that is no delete that
+    /// had removed the row.
+    /// </summary>
+    private void NotePlainValueUnder(string key)
+    {
+        if (_entries.TryGetValue(key, out var row) && HasReplacedWhatIsOlder(key, row) && !(_deletesUnderRows.TryGetValue(key, out var held) && held >= row.Timestamp))
             _deletesUnderRows[key] = row.Timestamp;
     }
 
@@ -657,6 +666,7 @@ internal sealed partial class SnapshotProjectionFolder(
         if (mutation.KnowsDeletes)
         {
             _copiesUnderRows.Remove(mutation.Key);
+            NotePlainValueUnder(mutation.Key);
         }
         else
         {

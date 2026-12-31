@@ -191,6 +191,54 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the leaf reads on");
     }
 
+    /// <summary>
+    /// A key of a tree that declares a counter began as a plain value of 8, and a resize copies its row more than once, always with the same stamp. An increase then
+    /// names that stamp. It is no delete, so a backup of the whole log keeps the 8, as the leaf does.
+    /// </summary>
+    [Test]
+    public async Task A_backup_keeps_a_plain_value_whose_row_was_copied_more_than_once([Values(1, 2, 3)] int copies, [Values] bool opensBetween, [Values] bool opensAfter)
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: false);
+        await it.OpenAsync();
+        var row = LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 8), Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), 1));
+        for (var i = 0; i < copies; i++)
+        {
+            if (i > 0 && opensBetween)
+                await OpenAgainAsync();
+            using (LatticeCrdtJoinMergeContext.BeginScope())
+                await CopyBatch.SendAsync(new LwwEntry(it.Key, row) { DeletedUpTo = default(HybridLogicalClock), OpenChanges = [] }, rows => it.Leaf.Grain.MergeManyAsync(rows));
+        }
+
+        if (opensAfter)
+            await OpenAgainAsync();
+        await it.WriteAsync(it.Key, 64);
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(72), "the open leaf");
+        Assert.That(it.Decode(FoldOf(it.Leaf.Wal, it.Key, "here", declared: LatticeMergeMode.GCounter)!), Is.EqualTo(72), "a backup of the whole log");
+        await OpenAgainAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(72), "it opens once more");
+
+        async Task OpenAgainAsync()
+        {
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+        }
+    }
+
+    /// <summary>The same after a split: both shards share the log, so a backup of the new one reads the old one's own record first, and then the copies.</summary>
+    [Test]
+    public void A_backup_keeps_a_plain_value_that_a_split_has_copied([Values(1, 3)] int copies)
+    {
+        var written = BuildSet("k", GCounterState(("r1", 8)), originClusterId: "here", treeId: MaterialiserTreeId) with { ShardIndex = 0, Mode = LatticeMergeMode.GCounter };
+        var copy = written with { ShardIndex = 1, IsMerge = true, IsMigrated = true, JoinedAs = LatticeMergeMode.GCounter, KnowsDeletes = true };
+        var increase = written with { ShardIndex = 1, Value = null, Delta = GCounterDeltaBytes("w", 64), Timestamp = Later(written.Timestamp, 1), KnowsDeletes = true, BuildsOnDelete = written.Timestamp };
+        var folder = new SnapshotProjectionFolder(MaterialiserTreeId, new(), localOriginClusterId: "here") { Shard = 1, ReplicatesToOthers = true, DeclaredKind = LatticeMergeMode.GCounter };
+        foreach (var record in new[] { written }.Concat(Enumerable.Repeat(copy, copies)).Append(increase))
+            folder.Apply(record);
+
+        Assert.That(((GCounter)CrdtShape.ForGCounter().DeserializeState(folder.Entries["k"].Value!)).Value, Is.EqualTo(72));
+    }
+
     private static async Task PrepareDeleteAsync(DeletedBatchLeaf it, Guid batch)
     {
         LatticeTransactionContext.Set(batch);
