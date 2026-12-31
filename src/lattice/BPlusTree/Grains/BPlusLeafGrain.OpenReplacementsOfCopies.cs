@@ -189,10 +189,10 @@ internal sealed partial class BPlusLeafGrain
             (_raisedByEnds ??= new(StringComparer.Ordinal))[key] = (batch, raised);
     }
 
-    /// <summary>The same from the log, which has no other word of what the end has done here. The record of such a row names the batch, but is neither its prepare nor what its end has brought.</summary>
+    /// <summary>The same from the log, which has no other word of what the end has done here. The record of such a row names the batch, but is neither its prepare nor what its end has brought, and it says what it stands on or what is open.</summary>
     private void NoteRaisedByEnd(in LatticeMutation left)
     {
-        if (left.TransactionId == default || left is not { IsPrepared: false, IsBackstop: false, IsMerge: false, JoinedAs: null, Delta: null } || IsOtherShards(left))
+        if (left.TransactionId == default || left is not { IsPrepared: false, IsBackstop: false, IsMerge: false, JoinedAs: null, Delta: null } || left is { KnowsDeletes: false, DeleteScope: null } || IsOtherShards(left))
             return;
         NoteRaisedByEnd(left.TransactionId, left.Key, left.Timestamp);
         RecordTerminalWitness(left.TransactionId, left.Key);
