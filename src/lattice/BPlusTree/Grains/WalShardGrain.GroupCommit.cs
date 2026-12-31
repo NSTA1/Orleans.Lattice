@@ -135,6 +135,13 @@ internal sealed partial class WalShardGrain
         bool kickFlush;
         lock (_stateGate)
         {
+            // A write that comes after this has to wait again if a flush that landed raised the
+            // distance meanwhile, and needs a timer of its own.
+            if (_gatherArmedAt == flushesStarted)
+            {
+                _gatherArmedAt = -1;
+            }
+
             kickFlush = _flushesStarted == flushesStarted
                 && _stickyFailure is null
                 && _pendingSegments.Count > 0
