@@ -42,6 +42,7 @@ public sealed class LatticeCapabilityStrippingCallFilterTests
         LatticeEventConstants.ForwardedPrepareRequestContextKey,
         LatticeEventConstants.FoldOperationRequestContextKey,
         LatticeEventConstants.FinaliseDrainRequestContextKey,
+        LatticeEventConstants.MirroredRowRequestContextKey,
         LatticeEventConstants.SweepTakesChangesRequestContextKey,
         LatticeEventConstants.TerminalDeletesRequestContextKey,
         LatticeEventConstants.TerminalReplacedRequestContextKey,

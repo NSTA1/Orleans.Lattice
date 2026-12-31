@@ -176,4 +176,26 @@ public partial class BPlusLeafGrainTests
             Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(10), $"after opening {i}");
         }
     });
+
+    /// <summary>
+    /// A resize sends the key's row to the new tree while a batch is decided and its end is still on its way. The row has the change then, and does not name the batch: as open the new tree would refuse every read of the key
+    /// until the end comes. Any other reader gets the row as it is, and nothing is applied.
+    /// </summary>
+    [Test]
+    public Task A_row_that_a_resize_sends_on_has_the_change_of_a_decided_batch([Values] bool isMirrored) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = true };
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 4);
+        var batch = Guid.NewGuid();
+        await StageOnAsync(it.Leaf.Grain, batch, 2, it.Key);
+        it.Decide(batch);
+        using var scope = isMirrored ? LatticeMirroredRowContext.BeginScope() : null;
+
+        var row = await it.Leaf.Grain.GetRawEntryAsync(it.Key);
+
+        Assert.That(row, Is.Not.Null);
+        Assert.That((it.Decode(row!.Value.Value!), row.Value.OpenChanges!.Length), Is.EqualTo(isMirrored ? (6, 0) : (4, 1)));
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(6));
+    });
 }

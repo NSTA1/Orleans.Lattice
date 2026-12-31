@@ -193,6 +193,7 @@ internal sealed class LatticeCapabilityStrippingCallFilter : IIncomingGrainCallF
         LatticeEventConstants.ForwardedPrepareRequestContextKey,
         LatticeEventConstants.FoldOperationRequestContextKey,
         LatticeEventConstants.FinaliseDrainRequestContextKey,
+        LatticeEventConstants.MirroredRowRequestContextKey,
         LatticeEventConstants.DividingReadRequestContextKey,
         LatticeEventConstants.MissingValueRequestContextKey,
         LatticeEventConstants.OpeningLeafRequestContextKey,

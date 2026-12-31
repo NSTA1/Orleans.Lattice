@@ -331,6 +331,13 @@ public static class LatticeEventConstants
     internal const string FinaliseDrainRequestContextKey = "ol.mig.fin";
 
     /// <summary>
+    /// Orleans <c>RequestContext</c> key marking a shard root's read of a row that it sends to a
+    /// resize's new tree (#7131). Internal - set through <see cref="LatticeMirroredRowContext"/>,
+    /// and stripped from external clients.
+    /// </summary>
+    internal const string MirroredRowRequestContextKey = "ol.mir.row";
+
+    /// <summary>
     /// Orleans <c>RequestContext</c> key marking a shard root's leaf reads for a scan or count
     /// that understands a dividing leaf's wider answer (#6966). Internal - set through
     /// <see cref="LatticeDividingReadContext"/>, and stripped from external clients.

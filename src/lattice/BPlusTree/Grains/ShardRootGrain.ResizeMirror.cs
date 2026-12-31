@@ -343,7 +343,8 @@ internal sealed partial class ShardRootGrain
             var leafId = RootIsLeafTyped
                 ? state.State.RootNodeId!.Value
                 : await TraverseToLeafAsync(key);
-            reads.Add((key, grainFactory.GetGrain<IBPlusLeafGrain>(leafId).GetRawEntryAsync(key)));
+            using (LatticeMirroredRowContext.BeginScope())
+                reads.Add((key, grainFactory.GetGrain<IBPlusLeafGrain>(leafId).GetRawEntryAsync(key)));
         }
 
         List<string>? missing = null;

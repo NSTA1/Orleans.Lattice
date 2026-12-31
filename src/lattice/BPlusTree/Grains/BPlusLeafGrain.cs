@@ -1252,7 +1252,10 @@ internal sealed partial class BPlusLeafGrain(
         await AwaitReplayBarrierAsync();
 
         EnsureInternalOrigin(LatticeOperation.Read);
-        await KnowWhichBatchesAreOverAsync();
+        if (LatticeMirroredRowContext.IsActive)
+            await ApplyDecidedBatchesBeforeCopyAsync(one => one == key);
+        else
+            await KnowWhichBatchesAreOverAsync();
         if (Cache.TryGetRow(key, out var lww))
             return SayingItself(new LwwEntry(key, lww, Cache.GetMergeMode(key)) { DeletedUpTo = DeletedUpTo(key, lww), OpenChanges = OpenChangesToName(key), OpenReplacements = OpenReplacementsToName(key) });
 
