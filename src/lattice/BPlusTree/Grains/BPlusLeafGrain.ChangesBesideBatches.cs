@@ -51,6 +51,9 @@ internal sealed partial class BPlusLeafGrain
         /// <summary>The sum of earlier ones, if they were many, or if another leaf or a row that this one has read has told of them.</summary>
         internal LwwValue<byte[]>? Added { get; set; }
 
+        /// <summary>The kind of value that <see cref="Added"/> is, if it was told.</summary>
+        internal LatticeMergeMode? AddedAs { get; set; }
+
         internal bool HasChanges => Added is not null || Changes.Count > 0;
 
         /// <summary>Whether it says more than the stamps do.</summary>
@@ -260,12 +263,12 @@ internal sealed partial class BPlusLeafGrain
             if (summed is { } known && ReferenceEquals(known.Before?.Value, beside.Added?.Value) && known.Before?.ExpiresAtTicks == beside.Added?.ExpiresAtTicks
                 && CollectionsMarshal.AsSpan(beside.Changes).SequenceEqual(known.Changes))
             {
-                beside.Added = known.Added;
+                (beside.Added, beside.AddedAs) = (known.Added, mode);
             }
             else if (LeftBy(beside, key, null, beside.Row.Stamp) is { } sum)
             {
                 summed = ([.. beside.Changes], beside.Added, sum.Added);
-                beside.Added = sum.Added;
+                (beside.Added, beside.AddedAs) = (sum.Added, sum.AddedAs);
             }
             else
             {
@@ -299,7 +302,7 @@ internal sealed partial class BPlusLeafGrain
             return null;
         if (!beside.HasChanges)
             return beside;
-        if ((changes.Count > 0 ? changes[0].Mode : Cache.GetMergeMode(key)) is not { } kind)
+        if ((changes.Count > 0 ? changes[0].Mode : beside.AddedAs ?? Cache.GetMergeMode(key)) is not { } kind)
             return null;
         var under = beside.LaterUnder ?? prepared;
         return changes.TrueForAll(change => change.Mode == kind)
@@ -393,7 +396,7 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>What <paramref name="beside"/> says of the row stamped <paramref name="on"/>, with one more change if there is <paramref name="also"/> one.</summary>
     private BatchOpenElsewhere? LeftBy(ChangesBeside beside, string key, (byte[] Delta, LatticeMergeMode Mode, long? ExpiresAtTicks)? also, HybridLogicalClock on)
     {
-        var kind = beside.Changes.Count > 0 ? beside.Changes[0].Mode : also?.Mode ?? Cache.GetMergeMode(key);
+        var kind = beside.Changes.Count > 0 ? beside.Changes[0].Mode : also?.Mode ?? beside.AddedAs ?? Cache.GetMergeMode(key);
         var sum = beside.Added;
         foreach (var (delta, mode, expiresAtTicks) in also is { } one ? beside.Changes.Append(one) : beside.Changes)
         {
@@ -402,7 +405,7 @@ internal sealed partial class BPlusLeafGrain
             sum = new() { Value = AddChange(key, delta, mode, sum?.Value), ExpiresAtTicks = expiresAtTicks is { } expiry ? Math.Max(expiry, sum?.ExpiresAtTicks ?? 0) : 0 };
         }
 
-        return new(key, beside.Batch, null, ReplacesAt: beside.PreparedAt, Under: beside.LaterUnder, OnRow: on, Added: sum, HoldsOlder: beside.HoldsOlder);
+        return new(key, beside.Batch, null, ReplacesAt: beside.PreparedAt, Under: beside.LaterUnder, OnRow: on, Added: sum, HoldsOlder: beside.HoldsOlder) { AddedAs = sum is null ? null : kind };
     }
 
     private byte[] JoinedStates(CrdtShape shape, byte[] state, byte[] other)
@@ -472,7 +475,7 @@ internal sealed partial class BPlusLeafGrain
     private void AdoptWhatStays(in BatchOpenElsewhere told, StoredRow row)
     {
         if (told is { ReplacesAt: { } preparedAt, OnRow: not null })
-            (_changesBeside ??= [])[(told.Batch, told.Key)] = new(told.Batch, preparedAt) { LaterUnder = told.Under, Added = told.Added, IsTold = true, HoldsOlder = told.HoldsOlder, Row = row };
+            (_changesBeside ??= [])[(told.Batch, told.Key)] = new(told.Batch, preparedAt) { LaterUnder = told.Under, Added = told.Added, AddedAs = told.AddedAs, IsTold = true, HoldsOlder = told.HoldsOlder, Row = row };
         else
             _changesBeside?.Remove((told.Batch, told.Key));
     }
@@ -488,7 +491,7 @@ internal sealed partial class BPlusLeafGrain
         {
             if (prepared.Timestamp >= ended || batch == beside?.Batch || !kept.ContainsKey((batch, key)))
                 continue;
-            var anew = new ChangesBeside(batch, prepared.Timestamp) { LaterUnder = stored, Added = beside?.Added, Row = row };
+            var anew = new ChangesBeside(batch, prepared.Timestamp) { LaterUnder = stored, Added = beside?.Added, AddedAs = beside?.AddedAs, Row = row };
             anew.Changes.AddRange(beside?.Changes ?? []);
             kept[(batch, key)] = anew;
         }
@@ -499,6 +502,7 @@ internal sealed partial class BPlusLeafGrain
     {
         // Whatever was in the row and may have had no place there is gone, so the row is logged again.
         _keysInDoubt?.Remove(key);
+        kind = beside.AddedAs ?? kind;
         if (kind is { } told && beside.Added is { } added)
             Add(told, added.ExpiresAtTicks == 0 ? null : added.ExpiresAtTicks, (state, _) => state is null ? added.Value! : JoinedStates(RequireShape(key, told), state, added.Value!));
         foreach (var (delta, mode, expiresAtTicks) in beside.Changes)

@@ -200,7 +200,7 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Every batch that is undecided here on a key from <paramref name="splitKey"/> on, for the new leaf to store.</summary>
     private BatchOpenElsewhere[]? BatchesOpenFrom(string splitKey)
     {
-        if (!HasMarkers && _pendingTx is not { Count: > 0 })
+        if (!HasMarkers && _pendingTx is not { Count: > 0 } && _replacementsOpenElsewhere is not { Count: > 0 })
             return null;
 
         var moved = Markers().Select(static open => open.Key)
@@ -214,11 +214,19 @@ internal sealed partial class BPlusLeafGrain
                 (open ??= []).Add(Described(key, batch, stamps?.TryGetValue(key, out var preparedAt) == true ? preparedAt : null, moves: true));
         }
 
+        // After an opening this leaf can know a batch from the record of the copied row alone. The new leaf has to know what the batch's end leaves of the row.
+        var named = _replacementsOpenElsewhere is { Count: > 0 } ? open?.Select(static one => (one.Batch, one.Key)).ToHashSet() : null;
+        foreach (var ((batch, key), at) in _replacementsOpenElsewhere ?? Enumerable.Empty<KeyValuePair<(Guid Batch, string Key), HybridLogicalClock>>())
+        {
+            if (string.CompareOrdinal(key, splitKey) >= 0 && named?.Contains((batch, key)) != true && !IsTerminalWitnessed(batch, key) && ReplacementElsewhere(batch, key, at) is not null)
+                (open ??= []).Add(Described(key, batch, null, moves: true));
+        }
+
         return WithinLimit(open, MaxSettledChangeBytesAtBirth);
     }
 
     private static BatchOpenElsewhere[]? WithinLimit(List<BatchOpenElsewhere>? named, long left) =>
-        named?.ConvertAll(one => one.OnRow is not null && (left -= (one.Under?.Value?.Length ?? 0) + (one.Added?.Value?.Length ?? 0)) < 0 ? one with { Under = null, OnRow = null, Added = null } : one).ToArray();
+        named?.ConvertAll(one => one.OnRow is not null && (left -= (one.Under?.Value?.Length ?? 0) + (one.Added?.Value?.Length ?? 0)) < 0 ? one with { Under = null, OnRow = null, Added = null, AddedAs = null } : one).ToArray();
 
     /// <summary>This cluster's open batches that delete a key or write it as a plain value, and whose prepare only the leaf the key came from has, with its stamp.</summary>
     private NotesByBatch<HybridLogicalClock>? _replacementsOpenElsewhere;

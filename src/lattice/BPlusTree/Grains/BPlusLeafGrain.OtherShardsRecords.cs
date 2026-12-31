@@ -46,6 +46,7 @@ internal sealed partial class BPlusLeafGrain
             else if (record.Kind == MutationKind.Set && !record.IsPrepared && (record.Delta is not null || record.JoinedAs is not null) && !OtherShardsCopies.IsCopy(record)
                 && _rowsOfOtherShards?.Contains(record.Key) != true && Cache.ContainsKey(record.Key))
                 (_changedByOtherShards ??= [])[record.Key] = record.Timestamp;
+            KeepOwnRowApart(record);
             return;
         }
 
@@ -60,6 +61,7 @@ internal sealed partial class BPlusLeafGrain
 
         if (OtherShardsCopies.HadLost(record))
             return;
+        DropWhatOthersAdded(record);
         if (OtherShardsCopies.IsCopy(record))
         {
             DropPreparesInCopy(record);
@@ -68,6 +70,79 @@ internal sealed partial class BPlusLeafGrain
         }
 
         EndWhatIsOtherShards(record.Key, record.Timestamp, isPlain: !record.IsMerge && record is { Delta: null, JoinedAs: null }, isIncrease: record.Delta is not null, isTold: OtherShardsCopies.IsToldChange(record));
+    }
+
+    /// <summary>
+    /// What this shard has done to a key itself, where another shard's record has been applied to the row too. A running leaf does not read the other's records, so it held this alone, until a page of the row came. <c>Row</c> is empty as long
+    /// as this shard had nothing. Only while the leaf opens.
+    /// </summary>
+    private Dictionary<string, (LwwValue<byte[]> Row, LatticeMergeMode Kind, HybridLogicalClock? Under)>? _ownPartsOfRows;
+
+    /// <summary>
+    /// Call before a <paramref name="record"/> of another shard that is read is applied to a row of this one: what that adds is not noted anywhere in the row.
+    /// </summary>
+    private void KeepOwnRowApart(in LatticeMutation record)
+    {
+        if (!_replayBarrierSatisfied && record is { Kind: MutationKind.Set, IsPrepared: false, IsTombstone: false } and ({ Delta: not null } or { JoinedAs: not LatticeMergeMode.LwwRegister })
+            && !MayBeReplicated && _rowsOfOtherShards?.Contains(record.Key) != true && _ownPartsOfRows?.ContainsKey(record.Key) != true
+            && Cache.TryPeekRow(record.Key, out var row, out _) && !row.IsTombstone)
+            (_ownPartsOfRows ??= new(StringComparer.Ordinal))[record.Key] = (row, Cache.GetMergeMode(record.Key) ?? LatticeMergeMode.LwwRegister, NotedDeleteUnder(record.Key));
+    }
+
+    /// <summary>
+    /// Call before a <paramref name="record"/> of this shard that is read is applied. A page that says what had been deleted or written over, and the row that a batch's end has left, are all that the open leaf had, but for what it
+    /// has logged itself beside them. So what another shard's records have added goes before: it can have been replaced under a change that has a newer stamp.
+    /// </summary>
+    private void DropWhatOthersAdded(in LatticeMutation record)
+    {
+        // A leaf that reads on has written to the row itself meanwhile.
+        if (_replayBarrierSatisfied)
+            return;
+        var key = record.Key;
+        (LwwValue<byte[]> Row, LatticeMergeMode Kind, HybridLogicalClock? Under) own = default;
+        var isKept = _ownPartsOfRows?.Remove(key, out own) == true;
+        var isOthers = _rowsOfOtherShards?.Contains(key) == true;
+        if ((!isKept && !isOthers) || MayBeReplicated || record.IsTombstone || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone)
+            return;
+        if ((OtherShardsCopies.IsCopy(record) || record.IsRowLeftByCommit) && !record.IsBackstop)
+        {
+            if (record is not { KnowsDeletes: true, JoinedAs: { } and not LatticeMergeMode.LwwRegister } || (!isKept && row.Timestamp > record.Timestamp))
+                return;
+            _wasACopy = LeavesACopy(record);
+            RemoveEntry(key);
+            // What the other shard had deleted goes too: this one's page can stand on less.
+            _deletesUnderRows?.Remove(key);
+            if (own.Row.Timestamp == default)
+                return;
+            if (own.Under is { } under)
+                NoteDeleteUnder(key, under);
+            MergeIntoProjection(key, own.Row);
+            if (own.Kind != LatticeMergeMode.LwwRegister)
+                Cache.SetMergeMode(key, own.Kind);
+            return;
+        }
+
+        var (state, kind) = record switch
+        {
+            { IsBackstop: true, JoinedAs: { } joinedAs and not LatticeMergeMode.LwwRegister } => (record.Value, joinedAs),
+            { Delta: not null, Mode: not LatticeMergeMode.LwwRegister } => (StateOf(key, record.Delta, record.Mode), record.Mode),
+            _ => (null, default),
+        };
+        if (state is null || (own.Kind != kind && own.Kind != LatticeMergeMode.LwwRegister))
+            return;
+        var before = own.Row.Value is { Length: > 0 } held ? JoinedStates(RequireShape(key, kind), held, state) : state;
+        (_ownPartsOfRows ??= new(StringComparer.Ordinal))[key] = (row with { Value = before }, kind, record.BuildsOnDelete > (own.Under ?? default) ? record.BuildsOnDelete : own.Under);
+    }
+
+    /// <summary>Whether the record that is applied leaves a copy, as the row said that has just gone (<see cref="DropWhatOthersAdded"/>).</summary>
+    private bool _wasACopy;
+
+    private byte[] StateOf(string key, byte[] delta, LatticeMergeMode kind)
+    {
+        var shape = RequireShape(key, kind);
+        var state = shape.CreateEmpty();
+        shape.MergeDelta(state, shape.DeserializeDelta(delta));
+        return shape.SerializeState(state);
     }
 
     /// <summary>
@@ -109,9 +184,9 @@ internal sealed partial class BPlusLeafGrain
     /// Whether the row is a copy once <paramref name="record"/> has been applied to it. Nearly every record is no copy, and then the row is not looked up. The row that the end of a batch left is one if it was before, but
     /// the record does not say so: taken for a write of this shard, it would refuse the newer delete that the shard it came from still passes on.
     /// </summary>
-    private bool LeavesACopy(in LatticeMutation record) => !OtherShardsCopies.IsCopy(record)
+    private bool LeavesACopy(in LatticeMutation record) => _wasACopy || (!OtherShardsCopies.IsCopy(record)
         ? record.IsMigrated || (IsLeftByAnEnd(record) && !IsOtherShards(record) && Cache.TryPeekRow(record.Key, out var left, out _) && left.IsMigrated)
-        : OtherShardsCopies.LeavesACopy(record, IsOtherShards(record), Cache.TryPeekRow(record.Key, out var row, out _), IsStillACopy(row), row.Timestamp);
+        : OtherShardsCopies.LeavesACopy(record, IsOtherShards(record), Cache.TryPeekRow(record.Key, out var row, out _), IsStillACopy(row), row.Timestamp));
 
     private static bool IsLeftByAnEnd(in LatticeMutation record) => record.IsRowLeftByCommit
         || (record is { IsTombstone: true, IsPrepared: false, IsBackstop: false, IsMerge: false, DeleteScope: not null } && record.TransactionId != default);
@@ -244,6 +319,9 @@ internal sealed partial class BPlusLeafGrain
         {
             if (_changesNotInCopy?.Contains((batch, key)) == true || change.IsTombstone || !prepares.Contains((batch, key)) || _rowsOfOtherShards?.Contains(key) == true
                 || !Cache.TryPeekRow(key, out var row, out _) || row.Timestamp < change.Timestamp)
+                continue;
+            // Unless the copy said that the batch was still open, and no end of it has been read: the opening ends it now, as its end would have.
+            if (_replacementsOpenElsewhere?.ContainsKey((batch, key)) == true)
                 continue;
 
             // As in the copy: what was added since lies on top of the batch's value.

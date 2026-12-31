@@ -61,7 +61,7 @@ internal sealed partial class SnapshotProjectionFolder
             if (!_whatStays.TryGetValue((batch, key), out var told) || told.OnRow != before)
                 continue;
             _whatStays[(batch, key)] = changedAt < told.ReplacesAt ? told with { OnRow = left, HoldsOlder = true }
-                : told with { OnRow = left, Added = new() { Value = AddTo(crdtShapes.TryGet(_shapeTreeId, mode)!, told.Added?.Value, delta), ExpiresAtTicks = told.Added?.ExpiresAtTicks ?? 0 } };
+                : told with { OnRow = left, Added = new() { Value = AddTo(crdtShapes.TryGet(_shapeTreeId, mode)!, told.Added?.Value, delta), ExpiresAtTicks = told.Added?.ExpiresAtTicks ?? 0 }, AddedAs = mode };
         }
     }
 
@@ -75,7 +75,7 @@ internal sealed partial class SnapshotProjectionFolder
         var stamp = TreeShardConsolidationGrain.JustAbove(row.Timestamp);
         if (told.Added is { } added)
         {
-            if (GetMode(key) is not { } mode || Joined(under, added.Value!, mode) is not { } sum)
+            if ((told.AddedAs ?? GetMode(key)) is not { } mode || Joined(under, added.Value!, mode) is not { } sum)
                 return false;
             StorePlainValue(key, under with { Timestamp = stamp });
             stamp = TreeShardConsolidationGrain.JustAbove(stamp);
@@ -91,7 +91,7 @@ internal sealed partial class SnapshotProjectionFolder
         {
             if (_whatStays.TryGetValue((other, key), out var open) && open.OnRow == row.Timestamp)
                 _whatStays[(other, key)] = open.ReplacesAt > replaces.Timestamp ? open with { OnRow = stamp }
-                    : open with { Under = under with { Timestamp = stamp }, Added = told.Added, HoldsOlder = false, OnRow = stamp };
+                    : open with { Under = under with { Timestamp = stamp }, Added = told.Added, AddedAs = told.AddedAs, HoldsOlder = false, OnRow = stamp };
         }
 
         return true;
@@ -288,6 +288,51 @@ internal sealed partial class SnapshotProjectionFolder
                 ? PartsOf(record.Key, before) with { Row = row.Timestamp } : new(row, row.Timestamp, row.Timestamp, []);
         }
     }
+
+    /// <summary>As on the live leaf: what this shard has done to a key itself, where another shard's record is in the row too.</summary>
+    private readonly Dictionary<string, (LwwValue<byte[]> Row, LatticeMergeMode Kind, HybridLogicalClock? Under)> _ownPartsOfRows = new(StringComparer.Ordinal);
+
+    private void KeepOwnRowApart(in LatticeMutation record)
+    {
+        if (record is { Kind: MutationKind.Set, IsPrepared: false, IsTombstone: false } and ({ Delta: not null } or { JoinedAs: not LatticeMergeMode.LwwRegister })
+            && DeclaredKind is null && !_rowsOfOtherShards.Contains(record.Key) && !_ownPartsOfRows.ContainsKey(record.Key) && _entries.TryGetValue(record.Key, out var row) && !row.IsTombstone)
+            _ownPartsOfRows[record.Key] = (row, GetMode(record.Key) ?? LatticeMergeMode.LwwRegister, _deletesUnderRows.TryGetValue(record.Key, out var under) ? under : null);
+    }
+
+    /// <summary>As on the live leaf: a page that says what was deleted or written over, and the row that a batch's end has left, are all that this shard had, but for what it has logged beside them.</summary>
+    private void DropWhatOthersAdded(in LatticeMutation record)
+    {
+        var key = record.Key;
+        var isKept = _ownPartsOfRows.Remove(key, out var own);
+        if ((!isKept && !_rowsOfOtherShards.Contains(key)) || DeclaredKind is not null || record.IsTombstone || !_entries.TryGetValue(key, out var row) || row.IsTombstone)
+            return;
+        if ((OtherShardsCopies.IsCopy(record) || record.IsRowLeftByCommit) && !record.IsBackstop)
+        {
+            if (record is not { KnowsDeletes: true, JoinedAs: { } and not LatticeMergeMode.LwwRegister } || (!isKept && row.Timestamp > record.Timestamp))
+                return;
+            _wasACopy = LeavesACopy(record);
+            _entries.Remove(key);
+            _modes.Remove(key);
+            _deletesUnderRows.Remove(key);
+            if (own.Row.Timestamp == default)
+                return;
+            if (own.Under is { } under)
+                _deletesUnderRows[key] = under;
+            MergeIntoEntries(key, own.Row);
+            if (own.Kind != LatticeMergeMode.LwwRegister)
+                RecordMode(key, own.Kind);
+            return;
+        }
+
+        var kind = record is { IsBackstop: true, JoinedAs: { } joinedAs } ? joinedAs : record.Delta is not null ? record.Mode : LatticeMergeMode.LwwRegister;
+        if (kind == LatticeMergeMode.LwwRegister || (own.Kind != kind && own.Kind != LatticeMergeMode.LwwRegister) || crdtShapes.TryGet(_shapeTreeId, kind) is not { } shape)
+            return;
+        var state = record.IsBackstop ? record.Value : AddTo(shape, null, record.Delta!);
+        if (state is not null && Joined(own.Row, state, kind) is { } before)
+            _ownPartsOfRows[key] = (row with { Value = before }, kind, record.BuildsOnDelete > (own.Under ?? default) ? record.BuildsOnDelete : own.Under);
+    }
+
+    private bool _wasACopy;
 
     /// <summary>What a copied row tells of open deletes and plain values whose prepare is in the log of another shard or tree.</summary>
     private readonly NotesByBatch<BatchOpenElsewhere> _toldByCopies = new();

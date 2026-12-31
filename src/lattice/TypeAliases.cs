@@ -356,6 +356,7 @@ internal static class TypeAliases
 
     // Raw-entry bulk load (snapshot TTL preservation)
     internal const string LwwEntry = "ol.lwe";
+    internal const string LwwEntryNotes = "ol.len";
 
     // Retroactive shadow-forward of in-flight prepared mutations.
     // Per-(txid, key) snapshot of a leaf's pending-tx map filtered by

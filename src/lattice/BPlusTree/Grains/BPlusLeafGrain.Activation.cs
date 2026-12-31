@@ -6534,6 +6534,7 @@ internal sealed partial class BPlusLeafGrain
         // as before.
         if (!isReadOn)
         {
+            await ForgetRestoredPreparesOfOtherOwnersAsync(treeId);
             await SelfTerminaliseResolvedPreparesAsync(cancellationToken);
             NoteDoubtsBesideGap();
             await SettleBeforeDecidedDeletesElsewhereAsync();
@@ -6545,6 +6546,7 @@ internal sealed partial class BPlusLeafGrain
         _endsOfPlainValues = null;
         _mapOfReading = null;
         _changedByOtherShards = null;
+        _ownPartsOfRows = null;
         if (!isReadOn)
             SettleLateChangesOnceRead(opens: !_replayBarrierSatisfied);
 

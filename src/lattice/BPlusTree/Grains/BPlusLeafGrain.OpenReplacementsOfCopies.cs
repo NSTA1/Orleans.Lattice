@@ -222,22 +222,24 @@ internal sealed partial class BPlusLeafGrain
         if (told.OnRow is null || mine is null || mine.LaterUnder?.Timestamp != told.Under?.Timestamp || LeftBy(mine, told.Key, null, told.OnRow.Value) is not { } own)
             return null;
         if (own.Added is not { } here || told.Added is not { } there)
-            return told with { Added = own.Added ?? told.Added, HoldsOlder = told.HoldsOlder || own.HoldsOlder };
-        if (kind is not { } known)
+            return told with { Added = own.Added ?? told.Added, AddedAs = own.AddedAs ?? told.AddedAs, HoldsOlder = told.HoldsOlder || own.HoldsOlder };
+        if ((kind ?? told.AddedAs ?? own.AddedAs) is not { } known)
             return null;
         var added = here with { Value = JoinedStates(RequireShape(told.Key, known), here.Value!, there.Value!), ExpiresAtTicks = Math.Max(here.ExpiresAtTicks, there.ExpiresAtTicks) };
-        return told with { Added = added, HoldsOlder = told.HoldsOlder || own.HoldsOlder };
+        return told with { Added = added, AddedAs = known, HoldsOlder = told.HoldsOlder || own.HoldsOlder };
     }
 
-    /// <summary>The record of a copied row says it too, if the row is logged as it was sent. An opening and a backup read it there.</summary>
+    /// <summary>
+    /// The record of a copied row says it too, if the row is logged as it was sent. An opening and a backup read it there. A copied delete that says nothing of what is open goes by its stamp alone, and is left so.
+    /// </summary>
     private WalRecord WithToldReplacements(in WalRecord record, in LwwValue<byte[]> sent, in SplitTransferScope.Notes notes)
     {
-        if (notes.OpenReplacements?.GetValueOrDefault(record.Key) is not { } told || record.Value is null || sent.Value is null || !record.Value.AsSpan().SequenceEqual(sent.Value))
+        if (notes.OpenReplacements?.GetValueOrDefault(record.Key) is not { } told || record.IsTombstone != sent.IsTombstone || record is { IsTombstone: true, DeleteScope: null } || !(record.Value ?? []).AsSpan().SequenceEqual(sent.Value ?? []))
             return record;
         var stamp = record.Timestamp;
         BatchOpenElsewhere[] open = [.. told.Where(one => IsOpenHere(one) || IsNotKnownHere(one)).Select(one => one.OnRow is null ? one : one with { OnRow = stamp })];
         // A record has to fit into one append with all it says.
-        return open.Length == 0 ? record : record with { DeleteScope = (record.DeleteScope ?? new()) with { WhatStays = WithinLimit([.. open], MaxRecordBytesWithWhatStays - record.Value.Length) } };
+        return open.Length == 0 ? record : record with { DeleteScope = (record.DeleteScope ?? new()) with { WhatStays = WithinLimit([.. open], MaxRecordBytesWithWhatStays - (record.Value?.Length ?? 0)) } };
     }
 
     /// <summary>
@@ -323,7 +325,7 @@ internal sealed partial class BPlusLeafGrain
             if (last is not { } ended)
                 continue;
             var under = ended.Under is { IsTombstone: false } later ? later.Value : null;
-            var kind = notes.KindOf(key);
+            var kind = notes.KindOf(key) ?? ended.AddedAs;
             var value = ended.Added?.Value is not { } added ? under : under is null || kind is null ? added : JoinedStates(RequireShape(key, kind.Value), under, added);
             changed ??= new(entries, StringComparer.Ordinal);
             if (ended is { Under: null, DeletedAt: null })

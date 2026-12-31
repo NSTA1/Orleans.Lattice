@@ -128,10 +128,15 @@ internal sealed partial class BPlusLeafGrain
     private bool HoldsPrepares => _pendingTx is { Count: > 0 } || _preparesBeingLogged is { Count: > 0 } || HasMarkers;
 
     /// <summary>What the delete of one key has to record. Call as it is stamped, with no await between.</summary>
-    private DeleteScope ScopeOfDelete(string key, HybridLogicalClock stamp, List<Guid>? settled = null)
+    private DeleteScope ScopeOfDelete(string key, HybridLogicalClock stamp, List<Guid>? settled = null) =>
+        IsOutlivedByCrdtRow(key, stamp) ? new() { SparedKeys = [key] } : ScopeOfOpenBatches(key, settled);
+
+    /// <summary>
+    /// The same for a copy whose value is joined with the row. A row that is as new, or newer, does not keep it out: the leaf can hold the row
+    /// from a change whose record does not say so to an opening, and the copy is all that does.
+    /// </summary>
+    private DeleteScope ScopeOfOpenBatches(string key, List<Guid>? settled = null)
     {
-        if (IsOutlivedByCrdtRow(key, stamp))
-            return new() { SparedKeys = [key] };
         if (!HoldsPrepares && _carriedPreparesUpTo is null)
             return DeleteScope.NoneOpen;
         return WithOpenBatches(new() { CarriedPreparesUpTo = CaptureCarriedPreparesUpTo() }, new HashSet<string> { key }, settled ?? []);
