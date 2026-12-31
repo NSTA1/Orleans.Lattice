@@ -170,6 +170,9 @@ public partial class BPlusLeafGrainTests
         /// <summary>Called with the name of each call from outside, before it is made.</summary>
         internal Action<string>? BeforeCall { get; set; }
 
+        /// <summary>What a caller does once the end of a batch has been told from outside, before the one who told it goes on.</summary>
+        internal Func<Task>? AfterEnd { get; set; }
+
         /// <summary>For a coordinator that works on this shard and on the one it is copied to.</summary>
         internal IGrainFactory ForCoordinator()
         {
@@ -185,9 +188,18 @@ public partial class BPlusLeafGrainTests
             foreach (var note in NotesLeftOut.Concat(LeftOutOfSweep))
                 RequestContext.Remove(note);
             BeforeCall?.Invoke(method.Name);
-            return method.Invoke(Root, BindingFlags.DoNotWrapExceptions, null, [.. args.Select(arg => arg is null or string or ValueType ? arg
+            var answer = method.Invoke(Root, BindingFlags.DoNotWrapExceptions, null, [.. args.Select(arg => arg is null or string or ValueType ? arg
                 : arg is Dictionary<string, LwwValue<byte[]>> rows && GetsSilentRows ? copier.Copy(rows.ToDictionary(static row => row.Key, static row => row.Value with { VectorClock = null }))
                 : copier.Copy(arg))], null);
+            return answer is Task<WalRecord?> end && method.Name == nameof(IShardRootGrain.AppendTxTerminalAsync) && AfterEnd is { } next ? ThenAsync(end, next) : answer;
+
+            static async Task<WalRecord?> ThenAsync(Task<WalRecord?> end, Func<Task> next)
+            {
+                var record = await end;
+                RequestContext.Clear();
+                await next();
+                return record;
+            }
         });
 
         /// <summary>The tree declares a kind of value while its log is kept. The leaves hear of it when they open.</summary>

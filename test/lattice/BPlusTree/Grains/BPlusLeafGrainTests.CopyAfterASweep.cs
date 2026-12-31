@@ -377,6 +377,73 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A page names a batch as open (p). While it is on its way the batch ends, and what the source has written since (w, d, a) keeps its value back, so its end has nothing for the key at the new shard.
+    /// That shard's leaf stores a snapshot, its log is trimmed (T), and then the page arrives. Nobody waits for the batch, also after an opening.
+    /// </summary>
+    [Test]
+    public Task A_batch_that_has_ended_before_the_page_came_is_not_waited_for_after_the_log_was_trimmed(
+        [Values("pcgqwTe>", "pcgqweT>", "pcgqdeT>", "pcwgqweT>", "pcagqweT>", "pcgqeT>", "pcgqaeT>", "pcgqaTe>", "pcgaqeT>", "pcagqaeT>", "pcgqaeTa>", "pcagqdaeT>", "pcagqwaeT>", "PcqSg>T!e")] string order) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize: false, tellsAll: false);
+        var expected = await AmountAsync(from, "m11k");
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.That(await AmountAsync(to, "m11k"), Is.EqualTo(expected), $"after {i} openings");
+            Crash(to);
+        }
+    });
+
+    /// <summary>
+    /// A batch also has a key that is at the new shard already, and that shard hears the end for it first (n). A row that comes from the old shard after that names the batch as open (g, a). The end that
+    /// brings the change of this key comes last (e), and it counts, also when the leaf has stored a snapshot and opened between.
+    /// </summary>
+    [Test]
+    public Task An_end_that_came_for_another_key_first_does_not_lose_the_change(
+        [Values("pcgqn>e", "pcgqn>!e", "pcgqnT>e", "pcgqnT>!e", "pcqna!e", "pcqnae", "pcqnaT!e", "pcgqnae>", "pcgqna!e>", "pcgqnaeT>", "pcgqnTa!e>", "pcg|qn>e", "pc|gqna!e>")] string order, [Values] bool isResize) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize);
+        await StaysAsync(from, to, "m11k", order.Contains('a') ? 11 : 10, opens: true);
+    });
+
+    /// <summary>
+    /// The same with the real sweep (S). It finds the batch decided and tells its end key by key. The key is increased by 1 between the two, and the row that the source passes on names the batch as open.
+    /// </summary>
+    [Test]
+    public Task An_increase_between_two_keys_of_a_sweep_does_not_lose_the_change([Values("PcaqSg>e", "PcaqSeg>", "PcaqS!g>e", "Pcag>qSe", "PcoqSg>e", "PcoqSeg>", "PcoqS!g>e", "Pcog>qSe", "cPqSg>e", "PcqSg>e")] string order, [Values] bool isResize) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize);
+        await StaysAsync(from, to, "m11k", order.Contains('a') ? 12 : 11, opens: true);
+    });
+
+    /// <summary>
+    /// A page names a batch as open (p). The batch is aborted while the page is on its way, and its end has nothing for the key at the new shard. The page arrives, and the leaf knows that the batch is
+    /// over. It knows it too once it has opened again and the registry has long forgotten the batch, whether the end is in its log or not: nobody would tell it any more.
+    /// </summary>
+    [Test]
+    public Task A_batch_that_was_aborted_before_the_page_came_is_not_waited_for_after_an_opening([Values("pcgx>", "pcwgx>", "pcagx>")] string order, [Values] bool isLogged) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(isLogged ? order.Replace('x', 'z') : order, "m11k", isResize: false, tellsAll: false);
+        var expected = await AmountAsync(from, "m11k");
+        Crash(to);
+        foreach (var batch in from.Wal.SelectMany(static wal => wal.Records).Select(static record => record.TransactionId).Where(static id => id != Guid.Empty).ToHashSet())
+            await from.Registry.ForgetAsync(batch);
+        from.Clock.Advance(TimeSpan.FromDays(2));
+        // The next batch that ends clears what the registry has forgotten.
+        var next = Guid.NewGuid();
+        await from.Registry.MarkCommittedAsync(next);
+        await from.Registry.ForgetAsync(next);
+        foreach (var batch in from.Wal.SelectMany(static wal => wal.Records).Select(static record => record.TransactionId).Where(static id => id != Guid.Empty).ToHashSet())
+            Assert.That(await from.Registry.GetRecordedStatusAsync(batch), Is.Not.EqualTo(TxStatus.Aborted), "nobody knows of the abort any more");
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.That(await AmountAsync(to, "m11k"), Is.EqualTo(expected), $"after {i + 1} openings");
+            Crash(to);
+        }
+
+        Assert.That(expected, Is.EqualTo(order.Contains('w') ? 16 : order.Contains('a') ? 9 : 8));
+    });
+
+    /// <summary>
     /// The same with a second batch that writes 4 or deletes the key (X) and ends first. The page is read before the sweep, as after a coordinator has stopped. In the first the older batch was prepared
     /// before the copy began and the newer one after, in the others the newer one first.
     /// </summary>
@@ -659,6 +726,22 @@ public partial class BPlusLeafGrainTests
                 case 'p':
                     await PrepareAsync("qe", 2, isChange: true);
                     break;
+                // Another key of the same leaf is written, so the copy has a leaf before the sweep comes.
+                case 'o':
+                    await from.Root.SetAsync("m11z", [1]);
+                    break;
+                // The same for a batch that changes another key too, which comes first.
+                case 'P':
+                    await PrepareAsync("qe", 2, isChange: true, other: "m11a");
+                    break;
+                // A sweep that tells the end of a decided batch key by key. The key is increased by 1 when the first has been told.
+                case 'S':
+                    var told = 0;
+                    to.AfterEnd = () => ++told == 1 ? AddAsync("s1", 1) : Task.CompletedTask;
+                    await PreparedBucketSweep.RunAsync(coordinator, MaterialiserTreeId, (await from.Root.GetLeftmostLeafIdAsync())!.Value, target, slots, slotCount, new(), carryOriginalStamps: true);
+                    to.AfterEnd = null;
+                    Assert.That(told, Is.EqualTo(2), "one end for each key");
+                    break;
                 case 'v':
                     await PrepareAsync("uf", 4, valueIsAChange);
                     break;
@@ -737,6 +820,26 @@ public partial class BPlusLeafGrainTests
                 case 'a':
                     await AddAsync("r1", 1);
                     break;
+                // The copy's leaf stores a snapshot, and its log is trimmed.
+                case 'T':
+                    foreach (var stored in to.Leaves.Values.Where(static stored => stored.Row.TreeId is { Length: > 0 }).ToArray())
+                    {
+                        await stored.Grain.DriveStarvedCheckpointAsync();
+                        await stored.Grain.CaptureSnapshotAsync();
+                    }
+
+                    to.Trim();
+                    break;
+                // The batch has another key at the new shard, and that shard hears the end for it first.
+                case 'n':
+                    await to.Root.AppendTxTerminalAsync(batches['q'].Id, committed: true, new Dictionary<string, byte[]> { ["m11x"] = [1] }, CancellationToken.None, inlineWalAppend: false);
+                    break;
+                // The batch is aborted, and both shards hear of it.
+                case 'z':
+                    await from.DecideAsync(batches['q'], committed: false);
+                    await from.EndAsync(batches['q'], logs: true);
+                    await to.EndAsync(batches['q'], logs: true);
+                    break;
                 // The source's leaf is on a silo of v10.6.0 from here on: its rows say nothing.
                 case 'k':
                     (to.NotesLeftOut, to.GetsSilentRows) = (NotesOfACopy, true);
@@ -799,12 +902,15 @@ public partial class BPlusLeafGrainTests
 
         Task AddAsync(string replica, int amount) => from.Root.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes(replica, amount));
 
-        async Task PrepareAsync(string steps, int amount, bool isChange, bool isDelete = false, string? replica = null)
+        async Task PrepareAsync(string steps, int amount, bool isChange, bool isDelete = false, string? replica = null, string? other = null)
         {
             var held = isChange && await from.Root.GetAsync(key) is { } value ? (GCounter)CrdtShape.ForGCounter().DeserializeState(value) : new GCounter();
             replica ??= $"r{amount}";
             held.Increment(replica, amount);
-            var batch = new StoryBatch(amount) { Values = { [key] = CrdtShape.ForGCounter().SerializeState(held) } };
+            var batch = new StoryBatch(amount);
+            if (other is not null)
+                batch.Values[other] = CrdtShape.ForGCounter().SerializeState(new GCounter());
+            batch.Values[key] = CrdtShape.ForGCounter().SerializeState(held);
             if (isChange)
                 batch.Changes[key] = (GCounterDeltaBytes(replica, amount), LatticeMergeMode.GCounter);
             if (isDelete)

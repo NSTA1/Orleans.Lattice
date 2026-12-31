@@ -2701,7 +2701,7 @@ internal sealed partial class BPlusLeafGrain
     /// The leaf that has a key now settles it like any other delivery, so a repeat changes nothing.
     /// It gets the stamp that is in the log already: a later write there must be above it.
     /// </summary>
-    private async Task PassOnStrandedTerminalAsync(Guid transactionId, Dictionary<string, LwwValue<byte[]>> stranded, DeliveredChanges changes, bool isAheadOfItsEnd)
+    private async Task PassOnStrandedTerminalAsync(Guid transactionId, Dictionary<string, LwwValue<byte[]>> stranded, DeliveredChanges changes)
     {
         var deletes = stranded.Where(static row => row.Value.IsTombstone).ToDictionary(static row => row.Key, static _ => false);
         using (LatticeOriginalPrepareStampContext.With(stranded.ToDictionary(static row => row.Key, static row => row.Value.Timestamp)))
@@ -2709,18 +2709,15 @@ internal sealed partial class BPlusLeafGrain
         using (changes.For(stranded.Keys))
         {
             await ApplyTxTerminalAsync(transactionId, committed: true,
-                stranded.Where(static row => !row.Value.IsTombstone).ToDictionary(static row => row.Key, static row => row.Value.Value!), isAheadOfItsEnd);
+                stranded.Where(static row => !row.Value.IsTombstone).ToDictionary(static row => row.Key, static row => row.Value.Value!));
         }
     }
 
     /// <inheritdoc />
-    public Task ApplyTxTerminalAsync(
+    public async Task ApplyTxTerminalAsync(
         Guid transactionId,
         bool committed,
-        IReadOnlyDictionary<string, byte[]>? committedValues = null) => ApplyTxTerminalAsync(transactionId, committed, committedValues, isAheadOfItsEnd: false);
-
-    /// <summary>The same. If the leaf does it by itself, <paramref name="isAheadOfItsEnd"/>, the end is still to come, with what the batch did to keys that this leaf knows by name only.</summary>
-    private async Task ApplyTxTerminalAsync(Guid transactionId, bool committed, IReadOnlyDictionary<string, byte[]>? committedValues, bool isAheadOfItsEnd)
+        IReadOnlyDictionary<string, byte[]>? committedValues = null)
     {
         await AwaitReplayBarrierAsync();
 
@@ -2754,7 +2751,7 @@ internal sealed partial class BPlusLeafGrain
         if (_pendingTx is not null && _pendingTx.TryGetValue(transactionId, out var existingBucket))
             bucket = existingBucket;
         var hadPending = bucket is not null;
-        string[] carriedOut = isAheadOfItsEnd ? [.. bucket?.Keys ?? Enumerable.Empty<string>()] : [];
+        var named = committed ? NamedKeysOf(transactionId, bucket, committedValues) : null;
 
         var alreadyFlipped = _recentlyTerminal is not null && _recentlyTerminal.Contains(transactionId);
 
@@ -2958,7 +2955,7 @@ internal sealed partial class BPlusLeafGrain
             if (hadPending && !alreadyFlipped && HasNewlyStrandedPrepare(transactionId, strandedPrepared, committedValues))
             {
                 using (changes.For(changes.Keys))
-                    await ApplyTxTerminalAsync(transactionId, committed, committedValues, isAheadOfItsEnd);
+                    await ApplyTxTerminalAsync(transactionId, committed, committedValues);
                 return;
             }
         }
@@ -3389,27 +3386,33 @@ internal sealed partial class BPlusLeafGrain
                 perTxBackstopped = new HashSet<string>(StringComparer.Ordinal);
                 _backstoppedTerminals[transactionId] = perTxBackstopped;
             }
-            var wasNamed = false;
             foreach (var kvp in missingKeys)
             {
                 if (passedOn?.ContainsKey(kvp.Key) == true)
                     continue;
                 perTxBackstopped.Add(kvp.Key);
-                var isNamed = _openElsewhere?.GetValueOrDefault(kvp.Key)?.Contains(transactionId) == true;
-                wasNamed |= isNamed;
                 // A backstop that carried the prepare's stamp P installed the key
                 // at P, which the read gate's self-check recognises; only a
                 // backstop without one needs the witness (issue #4545). A leaf that
                 // passes a key on may have sent its own stamp, so those get it too.
                 if (missingStamps is null || !missingStamps.ContainsKey(kvp.Key) || WalForwardChain.Current is not null
-                    || HasUnstampedMarker(transactionId, kvp.Key) || isNamed
+                    || HasUnstampedMarker(transactionId, kvp.Key)
                     || (missingDeletes?.Contains(kvp.Key) != true && KindDelivered(kvp.Key, changes) != LatticeMergeMode.LwwRegister))
                     RecordTerminalWitness(transactionId, kvp.Key);
             }
 
-            // A copied row names the batch, and the log has it. If the end did nothing, only this says that it came, and a leaf that opens would refuse the key for ever.
-            if (wasNamed)
-                await FlushTerminalWitnessAsync();
+        }
+
+        // A snapshot or the log can name the batch for these keys, and what this end did for them need not say so. Without a record a leaf that opens would refuse them for ever.
+        if (named is not null)
+        {
+            foreach (var key in named)
+            {
+                if (passedOn?.ContainsKey(key) != true && DeclaresKey(key))
+                    RecordTerminalWitness(transactionId, key);
+            }
+
+            await FlushTerminalWitnessAsync();
         }
 
         // Mark the saga's pending-flip dedup. _backstoppedTerminals is
@@ -3433,11 +3436,12 @@ internal sealed partial class BPlusLeafGrain
         // on the (committed, aborted) axis - both terminate the saga's
         // visibility window for this leaf, and any shadow marker
         // installed for a different saga's txid is untouched.
-        if (isAheadOfItsEnd)
-            // Reads of its other keys still wait for what the end brings.
-            ClearSagaShadow(transactionId, carriedOut);
-        else
+        // A commit clears only those of the keys that it brings or that have its prepare here: it comes in parts,
+        // and without its marker the part for another key would be taken for one that was over long ago.
+        if (!committed)
             ClearSagaShadow(transactionId);
+        else if (named is not null)
+            ClearSagaShadow(transactionId, named);
 
         await LogRowsLeftByCommitsAsync();
 
@@ -3451,7 +3455,7 @@ internal sealed partial class BPlusLeafGrain
         await PublishDigestUpwardInlineAsync();
 
         if (passedOn is not null)
-            await PassOnStrandedTerminalAsync(transactionId, passedOn, changes, isAheadOfItsEnd);
+            await PassOnStrandedTerminalAsync(transactionId, passedOn, changes);
     }
 
     /// <summary>

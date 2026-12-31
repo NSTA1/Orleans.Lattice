@@ -507,7 +507,7 @@ public partial class BPlusLeafGrainTests
     /// </summary>
     [Test]
     public Task A_change_known_by_name_counts_although_the_leaf_carried_the_batch_out_before_for_another_key(
-        [Values("write", "delete", "none")] string first, [Values] bool isChangedHere, [Values] bool isResize, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+        [Values("write", "delete", "none")] string first, [Values] bool isChangedHere, [Values] bool isInSnapshot, [Values] bool isResize, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
     {
         var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
         await it.OpenAsync();
@@ -528,6 +528,9 @@ public partial class BPlusLeafGrainTests
         Assert.That(async () => await it.ReadAsync(it.Key), Throws.TypeOf<StaleShardRoutingException>(), "the batch is committed, and its change has not come");
         if (isChangedHere)
             await it.WriteAsync(it.Key, 32);
+        // The snapshot names the batch for this key, and an opening after the end can start from it.
+        if (isInSnapshot)
+            await it.Leaf.Grain.CaptureSnapshotAsync();
         await EndAsync(it, batch, (GCounterState(("p1", 1), ("r2", 2)), GCounterDeltaBytes("r2", 2)), stamp: Later(at, 1));
 
         var expected = 10 + (isChangedHere ? 32 : 0);

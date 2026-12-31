@@ -52,20 +52,50 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Notes the batches that a copy of <paramref name="key"/> names and that this leaf has not heard of. They come after what the copy says was deleted or written,
-    /// also one that is decided by the time it is passed on: without the note it would be taken for one that was over before. Not one whose end has been here, although it had
-    /// nothing for the key: nothing would remove the note any more, and reads would wait for it. If the copy says when they were prepared, a delete or value of a batch that was prepared later removes them.
+    /// also one that is decided by the time it is passed on: without the note it would be taken for one that was over before. Not one that is over for this key (<see cref="IsHereOrOver"/>): nothing would
+    /// remove the note any more, and reads would wait for it. If the copy says when they were prepared, a delete or value of a batch that was prepared later removes them.
     /// </summary>
-    private void MarkOpenWhereItComesFrom(string key, HybridLogicalClock copiedAt, in SplitTransferScope.Notes notes)
+    private void MarkOpenWhereItComesFrom(string key, HybridLogicalClock copiedAt, HybridLogicalClock? removed, in SplitTransferScope.Notes notes)
     {
         foreach (var batch in NamedOpen(key, notes) ?? [])
         {
-            if (!IsHereOrOver(batch, key))
-                AddOpenElsewhere(key, batch, notes.OpenChangePreparedAt(key, batch), copiedAt);
+            var preparedAt = notes.OpenChangePreparedAt(key, batch);
+            if (!IsHereOrOver(batch, key, preparedAt ?? copiedAt, removed))
+                AddOpenElsewhere(key, batch, preparedAt, copiedAt);
         }
     }
 
-    private bool IsHereOrOver(Guid batch, string key) =>
-        _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) == true || IsTerminalWitnessed(batch, key) || IsRecentlyTerminal(batch);
+    /// <summary>
+    /// Whether a batch that a copy of <paramref name="key"/> names as open need not be noted: its prepare is here, or it is over for this key. Only two things say that it is over: what this leaf has recorded
+    /// for the batch and this very key, and a delete that came here from where the copy comes from, is newer than what the copy knows of, and did not name the batch. That an end of the batch
+    /// has been here says nothing: it comes in parts, one for each key when a sweep finds the batch decided, and the part for this key can still be on its way.
+    /// </summary>
+    /// <param name="batch">The batch.</param>
+    /// <param name="key">The key.</param>
+    /// <param name="openedBy">When the batch was prepared at the latest.</param>
+    /// <param name="removed">Up to where the copy knows of what was deleted or written.</param>
+    private bool IsHereOrOver(Guid batch, string key, HybridLogicalClock openedBy, HybridLogicalClock? removed) =>
+        _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) == true || IsTerminalWitnessed(batch, key)
+        || (RemovedHere(key) is { } newer && openedBy < newer && !(removed >= newer) && _openElsewhere?.GetValueOrDefault(key)?.Contains(batch) != true);
+
+    /// <summary>The keys that an end of the batch brings, or that have its prepare here, as far as this leaf has the batch noted as open elsewhere for them. Nearly always none.</summary>
+    private List<string>? NamedKeysOf(Guid batch, Dictionary<string, LwwValue<byte[]>>? bucket, IReadOnlyDictionary<string, byte[]>? values)
+    {
+        if (_openElsewhere is not { Count: > 0 } && _shadowedSagas is not { Count: > 0 })
+            return null;
+        List<string>? named = null;
+        foreach (var key in (bucket?.Keys ?? Enumerable.Empty<string>()).Union(values?.Keys ?? []).Union(LatticeTerminalDeleteContext.Current?.Keys ?? Enumerable.Empty<string>()))
+        {
+            if (TryGetShadowedSagas(key, out var open) && open.Contains(batch))
+                (named ??= []).Add(key);
+        }
+
+        return named;
+    }
+
+    /// <summary>The newest delete that this leaf's row is or stands on.</summary>
+    private HybridLogicalClock? RemovedHere(string key) =>
+        Cache.TryPeekRow(key, out var row, out _) && row.IsTombstone ? row.Timestamp : NotedDeleteUnder(key);
 
     /// <summary>
     /// The same from the log, for a copied delete or plain value: the leaf that logged it knew the batches. Not for one whose end has been read already, as it can lie
@@ -78,16 +108,18 @@ internal sealed partial class BPlusLeafGrain
         var named = scope.OpenBatches ?? NoOpenChanges;
         // A row of v10.6.0 stands for all that is older where no kind is declared.
         var isWhole = copy is { IsTombstone: true } or { JoinedAs: null or LatticeMergeMode.LwwRegister } || (!copy.KnowsDeletes && !IsCrdtTree);
-        if ((isWhole ? copy.Timestamp : copy.BuildsOnDelete) is { } removed)
+        var removed = isWhole ? copy.Timestamp : copy.BuildsOnDelete;
+        if (removed is { } settledUpTo)
         {
-            foreach (var batch in NamesOver(copy.Key, removed, named))
+            foreach (var batch in NamesOver(copy.Key, settledUpTo, named))
                 SettleElsewhere(batch, copy.Key);
         }
 
         foreach (var batch in named)
         {
-            if (!IsHereOrOver(batch, copy.Key))
-                AddOpenElsewhere(copy.Key, batch, scope.OpenBatchesPreparedAt is { } stamps ? RowNotes.PreparedAt(batch, named, stamps) : null, copy.Timestamp);
+            var preparedAt = scope.OpenBatchesPreparedAt is { } stamps ? RowNotes.PreparedAt(batch, named, stamps) : null;
+            if (!IsHereOrOver(batch, copy.Key, preparedAt ?? copy.Timestamp, removed))
+                AddOpenElsewhere(copy.Key, batch, preparedAt, copy.Timestamp);
         }
     }
 
