@@ -148,9 +148,9 @@ internal sealed partial class BPlusLeafGrain
         _pendingTx?.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true && !IsCrdtChange(batch, key)
         && !WasChangeCancelled(batch, key) && !IsPrepareOfOtherShards(batch, key) ? prepared : null;
 
-    /// <summary>Only the leaf the key came from has the prepare, and has told of it.</summary>
+    /// <summary>Only the leaf the key came from has the prepare, and has told of it. It is open until its end has come for this key: one that has been here for another key says nothing.</summary>
     private LwwValue<byte[]>? ReplacementElsewhere(Guid batch, string key, HybridLogicalClock at) =>
-        _recentlyTerminal?.Contains(batch) != true && _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true
+        _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true
             ? new() { Timestamp = at, IsTombstone = _preparesOpenElsewhere?.GetValueOrDefault((batch, key)).Deletes == true } : null;
 
     /// <summary>
@@ -506,6 +506,12 @@ internal sealed partial class BPlusLeafGrain
             AdvanceProjectionClock(stamp);
             PublishVersionAdvance(stamp);
         }
+    }
+
+    private void ForgetChangesBeside(Guid batch, IEnumerable<string> keys)
+    {
+        foreach (var key in keys)
+            _changesBeside?.Remove((batch, key));
     }
 
     private void ForgetChangesBeside(Guid batch)

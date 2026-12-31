@@ -170,6 +170,79 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// The row cannot be logged when the batch ends, so the end is not confirmed. The leaf stops, and the prepare is trimmed. Nothing here has what the batch did then, and the leaf must not have noted that
+    /// the batch is over for the key: a read waits until the end is sent again. That one, and the same end once more, count once.
+    /// </summary>
+    [Test]
+    public async Task What_an_old_prepare_did_is_not_passed_over_if_it_could_not_be_logged(
+        [Values("value", "change", "delete")] string kind, [Values] bool isStamped, [Values] bool trimmed, [Values] bool isToldTwice)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 1, 1) { Undeclared = true };
+        await it.OpenAsync();
+        it.Leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
+        var batch = Guid.NewGuid();
+        if (kind == "value")
+        {
+            using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
+            using var order = LatticeAtomicBatchContext.With((1, 0), null, null, null);
+            LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
+            await PrepareAsync(it.Leaf.Grain, batch, GCounterState(("r4", 4)), it.Key);
+        }
+        else
+        {
+            await StageOnAsync(it.Leaf.Grain, batch, kind == "change" ? 4 : null, it.Key);
+        }
+
+        var at = (await it.Leaf.Grain.GetPendingMutationsForSlotsAsync([.. Enumerable.Range(0, 64)], 64)).Single().Timestamp;
+        var wal = it.Leaf.Wal[WalPartitionHash.Compute(it.Key, it.Leaf.Wal.Length)];
+        var prepare = wal.NewestOffset;
+        var known = new BatchOpenElsewhere(it.Key, batch, null);
+        if (isStamped)
+            known = kind switch { "value" => known with { PreparedAt = at }, "change" => known with { ChangedAt = at }, _ => known with { DeletedAt = at } };
+        it.Leaf.EditRow(row => (row.BatchesOpenAtBirth, row.LogEndsAtBirth) = ([known], [.. it.Leaf.Wal.Select(static log => log.NewestOffset)]));
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        it.Leaf.Writer!.HoldAppends = new();
+        it.Leaf.Writer.HoldAppends.SetException(new TimeoutException("not appended"));
+        await Assert.ThatAsync(SendEndAsync, Throws.InstanceOf<TimeoutException>());
+        it.Leaf.Writer.HoldAppends = null;
+        int? expected = kind == "delete" ? null : 4;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "precondition: the leaf has it");
+
+        it.Leaf.Crash();
+        if (trimmed)
+            wal.TrimThrough(prepare);
+        await it.Leaf.ActivateAsync();
+        if (trimmed && kind != "delete")
+            await Assert.ThatAsync(() => it.ReadAsync(it.Key), Throws.InstanceOf<StaleShardRoutingException>(), "it is missing");
+        for (var sent = 0; sent < (isToldTwice ? 2 : 1); sent++)
+        {
+            await SendEndAsync();
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), $"the end is sent again, {sent}");
+        }
+
+        for (var opening = 1; opening <= 3; opening++)
+        {
+            it.Leaf.Crash();
+            await it.Leaf.ActivateAsync();
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), $"after opening {opening}");
+        }
+
+        async Task SendEndAsync()
+        {
+            if (kind != "delete")
+            {
+                await EndAsync(it, batch, (GCounterState(("r4", 4)), GCounterDeltaBytes("r4", 4)), saysChange: kind == "change", stamp: at);
+                return;
+            }
+
+            it.LogCommit(batch);
+            using var stamps = LatticeOriginalPrepareStampContext.With(new() { [it.Key] = at });
+            using var deletes = LatticeTerminalDeleteContext.With(new() { [it.Key] = false });
+            await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true);
+        }
+    }
+    /// <summary>
     /// The new leaf has the change from a prepare that is older than its birth, and stops before the batch's end has come and
     /// the change is logged. The end that is sent again has to bring it exactly once, whether or not the prepare is still
     /// there, and not at all once the counter was deleted.

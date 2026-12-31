@@ -1134,7 +1134,9 @@ internal sealed partial class BPlusLeafGrain
         if (fromOtherShards is { Length: > 0 })
             (_rowsOfOtherShards ??= []).UnionWith(fromOtherShards);
 
-        ForgetChangesBeside(transactionId);
+        // Of a key that this leaf knows the batch by name for, what was changed beside it still counts when the end brings what the batch did there.
+        if (_changesBeside is { Count: > 0 })
+            ForgetChangesBeside(transactionId, bucket.Keys.Concat(skipKeys ?? Enumerable.Empty<string>()));
         var oldPrepares = KeysOfOldPrepares(transactionId, bucket.Keys);
         RemovePendingTxOffsetsForTransaction(transactionId, committed: true);
         // Durable, per-key record of what this terminal settled here without a
@@ -2752,6 +2754,7 @@ internal sealed partial class BPlusLeafGrain
             bucket = existingBucket;
         var hadPending = bucket is not null;
         var named = committed ? NamedKeysOf(transactionId, bucket, committedValues) : null;
+        HashSet<string>? logged = null;
 
         var alreadyFlipped = _recentlyTerminal is not null && _recentlyTerminal.Contains(transactionId);
 
@@ -3277,6 +3280,8 @@ internal sealed partial class BPlusLeafGrain
                     {
                         backstopOffset = await AppendRoutedAsync(writer, entry, backstopAdmission);
                         backstopEntry = entry;
+                        if (named is not null)
+                            (logged ??= []).Add(kvp.Key);
                         NoteDeleteNamed(kvp.Key, buildsOnDelete);
                     }
                     finally
@@ -3400,19 +3405,6 @@ internal sealed partial class BPlusLeafGrain
                     || (missingDeletes?.Contains(kvp.Key) != true && KindDelivered(kvp.Key, changes) != LatticeMergeMode.LwwRegister))
                     RecordTerminalWitness(transactionId, kvp.Key);
             }
-
-        }
-
-        // A snapshot or the log can name the batch for these keys, and what this end did for them need not say so. Without a record a leaf that opens would refuse them for ever.
-        if (named is not null)
-        {
-            foreach (var key in named)
-            {
-                if (passedOn?.ContainsKey(key) != true && DeclaresKey(key))
-                    RecordTerminalWitness(transactionId, key);
-            }
-
-            await FlushTerminalWitnessAsync();
         }
 
         // Mark the saga's pending-flip dedup. _backstoppedTerminals is
@@ -3421,11 +3413,29 @@ internal sealed partial class BPlusLeafGrain
         // continue to do real work for keys they haven't covered yet.
         (_recentlyTerminal ??= new HashSet<Guid>()).Add(transactionId);
         RecordTerminalLanded(transactionId);
-        ForgetChangesBeside(transactionId);
+        if (!committed)
+            ForgetChangesBeside(transactionId);
+        else if (named is not null)
+            ForgetChangesBeside(transactionId, named);
 
         // First of all, since the row then no longer names the batch. If it throws, the batch is not confirmed and
         // its end comes again (issue #7091).
         await LogRowsOfOldPreparesAsync(transactionId);
+
+        // A snapshot or the log can name the batch for these keys, and what this end did for them need not say so. Without a record a leaf that opens would refuse them for ever.
+        // Not before the values above are logged: a leaf that stopped in between would pass them over.
+        if (named is not null)
+        {
+            foreach (var key in named)
+            {
+                if (passedOn?.ContainsKey(key) != true && DeclaresKey(key))
+                    RecordTerminalWitness(transactionId, key);
+            }
+
+            // The prepare here, or the record, says it to an opening as well.
+            if (named.Exists(key => bucket?.ContainsKey(key) != true && logged?.Contains(key) != true))
+                await FlushTerminalWitnessAsync();
+        }
 
         // Clear any destination-side shadow marker installed by the
         // split coordinator for this saga. Once the terminal has been
