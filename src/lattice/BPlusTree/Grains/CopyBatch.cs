@@ -22,6 +22,7 @@ internal sealed class CopyBatch(int capacity)
     private Dictionary<string, HybridLogicalClock[]>? _openChangesPreparedAt;
     private bool _saysWhatIsOpen;
     private HashSet<string>? _silent;
+    private bool _anySpeaks;
     private long _noteBytes;
 
     internal Dictionary<string, LwwValue<byte[]>> Rows { get; } = new(capacity, StringComparer.Ordinal);
@@ -48,14 +49,32 @@ internal sealed class CopyBatch(int capacity)
             entry.DeletedUpTo is { } delete && delete != default ? delete : null, entry.MergeMode);
     }
 
-    /// <summary>A leaf of v10.6.0 says nothing of its rows. That is passed on, as from a coordinator of v10.6.0: "not known" would mean something else.</summary>
+    /// <summary>
+    /// A leaf of v10.6.0 says nothing of its rows. That is passed on, as from a coordinator of v10.6.0: "not known" would mean something else. The rows are listed only beside others,
+    /// so that a page of such a leaf costs nothing (<see cref="IsSilent"/>).
+    /// </summary>
     private void AddSilence(string key, bool isSilent)
     {
+        if (!isSilent && !_anySpeaks)
+        {
+            _anySpeaks = true;
+            foreach (var silent in Rows.Keys)
+                List(silent);
+        }
+
         if (!isSilent)
             _silent?.Remove(key);
-        else if ((_silent ??= new(StringComparer.Ordinal)).Add(key))
-            _noteBytes += LeafEntryCache.EntryBytes(key, null);
+        else if (_anySpeaks)
+            List(key);
+
+        void List(string silent)
+        {
+            if ((_silent ??= new(StringComparer.Ordinal)).Add(silent))
+                _noteBytes += LeafEntryCache.EntryBytes(silent, null);
+        }
     }
+
+    private bool IsSilent(string key) => !_anySpeaks || _silent?.Contains(key) == true;
 
     /// <summary>
     /// Notes the rows that have an open change, and those that do not say. For the others it is enough that one of the batch says it.
@@ -95,7 +114,7 @@ internal sealed class CopyBatch(int capacity)
             return;
 
         // A leaf of v10.6.0 says nothing, and then its row is named as silent. That must not hide what is known of the others.
-        if (_silent?.Contains(key) != true && (unknownUpTo is not { } said || row.Timestamp <= said) && row.Timestamp > _deletesUnknownUpTo)
+        if (!IsSilent(key) && (unknownUpTo is not { } said || row.Timestamp <= said) && row.Timestamp > _deletesUnknownUpTo)
             _deletesUnknownUpTo = row.Timestamp;
         if (delete is { } under)
         {
@@ -150,13 +169,28 @@ internal sealed class CopyBatch(int capacity)
     {
         await SendLastAsync(merge);
         Rows.Clear();
-        (_deletes, _kinds, _treeKind, _deletesUnknownUpTo, _openChanges, _openChangesPreparedAt, _saysWhatIsOpen, _silent, _noteBytes) = (null, null, null, default, null, null, false, null, 0);
+        (_deletes, _kinds, _treeKind, _deletesUnknownUpTo, _openChanges, _openChangesPreparedAt, _saysWhatIsOpen, _silent, _anySpeaks, _noteBytes) = (null, null, null, default, null, null, false, null, false, 0);
     }
 
     /// <summary>Sends the rows with their notes, and leaves it as it is.</summary>
     private Task SendLastAsync(Func<Dictionary<string, LwwValue<byte[]>>, Task> merge) =>
-        RunAsync(() => merge(Rows), new(_deletes, _deletesUnknownUpTo, _kinds, _treeKind, OpenChanges: _saysWhatIsOpen ? _openChanges ?? [] : null,
-            Silent: _silent is { Count: > 0 } ? _silent : null, OpenChangesPreparedAt: _openChangesPreparedAt is { Count: > 0 } ? _openChangesPreparedAt : null));
+        !_anySpeaks && _kinds is null && _treeKind is null ? SayNothingAsync(merge) : RunAsync(() => merge(Rows), new(_deletes, _deletesUnknownUpTo, _kinds, _treeKind, OpenChanges: _saysWhatIsOpen ? _openChanges ?? [] : null,
+            Silent: !_anySpeaks ? [.. Rows.Keys] : _silent is { Count: > 0 } ? _silent : null, OpenChangesPreparedAt: _openChangesPreparedAt is { Count: > 0 } ? _openChangesPreparedAt : null));
+
+    /// <summary>Not even that nothing is known (<see cref="SayNotKnown"/>), if a caller has said that for all its rows.</summary>
+    private async Task SayNothingAsync(Func<Dictionary<string, LwwValue<byte[]>>, Task> merge)
+    {
+        var before = RequestContext.Get(LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey);
+        Set(default);
+        try
+        {
+            await merge(Rows);
+        }
+        finally
+        {
+            Set(LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey, before);
+        }
+    }
 
     private static readonly AsyncLocal<SplitTransferScope.Notes> Held = new();
 
