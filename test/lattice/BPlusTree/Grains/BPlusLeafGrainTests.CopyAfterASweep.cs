@@ -222,9 +222,8 @@ public partial class BPlusLeafGrainTests
         [Values] bool isDelete, [Values("ours", "names none", "silent", "read by us")] string source) => EachWayAsync(async isResize =>
     {
         var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, leftOut: source == "names none" ? NotesOfACopy : null, isSourceOld: source is "silent" or "read by us", isSourceReadByUs: source == "read by us");
-        // A real leaf of v10.6.0 sends 16 there. This one only keeps quiet, and has added the 2 by itself before it is read.
         if (order == "pXwq|geuf>" && source is "silent" or "read by us")
-            return;
+            Assert.Ignore("A real leaf of v10.6.0 sends 16 there. This one only keeps quiet, and has added the 2 by itself before it is read.");
         int? expected = order.Contains('w') ? 16 : order.Contains('d') ? null : order.Contains('a') ? isDelete ? 1 : 5 : isDelete ? null : 4;
         await StaysAsync(from, to, "m11k", expected, opens: true);
     });
@@ -280,6 +279,31 @@ public partial class BPlusLeafGrainTests
         for (var i = 0; i < 3; i++)
         {
             Assert.That(await AmountAsync(shard, "m11k"), Is.EqualTo(isAbove ? addsSomething ? 3 : 2 : (long?)null), $"after {i} openings");
+            Assert.That(FoldOf(shard.Wal, "m11k", clusterId: "here", declared: LatticeMergeMode.GCounter) is { } folded ? ((GCounter)CrdtShape.ForGCounter().DeserializeState(folded)).Value : (long?)null,
+                Is.EqualTo(isAbove ? addsSomething ? 3 : 2 : (long?)null), "a backup");
+            Crash(shard);
+        }
+    });
+
+    /// <summary>
+    /// The tree declares a counter. A leaf of v10.6.0 sends a row that has no more than what is here, but an expiry, and the row here has none. The key expires in the copy too.
+    /// </summary>
+    [Test]
+    public Task An_older_leafs_row_that_brings_only_an_expiry_brings_that([Values] bool isResize, [Values] bool isNewer) => OneTurnAtATimeAsync(async () =>
+    {
+        var shard = new StoryShard(maxLeafKeys: 64, LatticeMergeMode.GCounter) { GetsSilentRows = true, NotesLeftOut = NotesOfACopy };
+        await shard.OpenRootAsync();
+        await shard.Root.ApplyCrdtDeltaAsync("m11k", LatticeMergeMode.GCounter, GCounterDeltaBytes("r2", 2));
+        var here = shard.Wal.SelectMany(static wal => wal.Records).Single(static record => record.Key == "m11k").Timestamp;
+        var expiry = DateTimeOffset.UtcNow.AddHours(1).UtcTicks;
+        var row = LwwValue<byte[]>.CreateWithExpiry(GCounterState(("r2", 2)), isNewer ? TreeShardConsolidationGrain.JustAbove(here) : here, expiry);
+        using (isResize ? LatticeCrdtJoinMergeContext.BeginScope() : null)
+            await shard.FromOutside().MergeManyAsync(new() { ["m11k"] = row }, isCrossShardMigration: !isResize);
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.That(await AmountAsync(shard, "m11k"), Is.EqualTo(2));
+            var leaf = shard.LeafOf((await shard.Root.GetLeafIdForKeyAsync("m11k"))!.Value).Grain;
+            Assert.That((await leaf.GetRawEntryAsync("m11k"))?.ExpiresAtTicks, Is.EqualTo(expiry), $"after {i} openings");
             Crash(shard);
         }
     });

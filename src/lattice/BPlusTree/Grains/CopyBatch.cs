@@ -177,7 +177,10 @@ internal sealed class CopyBatch(int capacity)
         !_anySpeaks && _kinds is null && _treeKind is null ? SayNothingAsync(merge) : RunAsync(() => merge(Rows), new(_deletes, _deletesUnknownUpTo, _kinds, _treeKind, OpenChanges: _saysWhatIsOpen ? _openChanges ?? [] : null,
             Silent: !_anySpeaks ? [.. Rows.Keys] : _silent is { Count: > 0 } ? _silent : null, OpenChangesPreparedAt: _openChangesPreparedAt is { Count: > 0 } ? _openChangesPreparedAt : null));
 
-    /// <summary>Not even that nothing is known (<see cref="SayNotKnown"/>), if a caller has said that for all its rows.</summary>
+    /// <summary>
+    /// Not even that nothing is known (<see cref="SayNotKnown"/>), if a caller has said that for all its rows. What is held of another call does not matter: the shard root that gets this one
+    /// holds nothing then (<see cref="HoldNotes"/>).
+    /// </summary>
     private async Task SayNothingAsync(Func<Dictionary<string, LwwValue<byte[]>>, Task> merge)
     {
         var before = RequestContext.Get(LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey);

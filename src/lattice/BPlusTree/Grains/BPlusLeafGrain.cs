@@ -5846,7 +5846,13 @@ internal sealed partial class BPlusLeafGrain(
             {
                 // Under a new stamp the row would outlive an open batch's delete that it is older than, and under its own an opening would drop it.
                 if (IsCrdtTree && notes.IsSilent(key) && incoming.Timestamp <= existing.Timestamp && joined.Value.AsSpan().SequenceEqual(existing.Value))
-                    continue;
+                {
+                    if (joined.ExpiresAtTicks == existing.ExpiresAtTicks)
+                        continue;
+                    // Only a later expiry comes with it.
+                    joined = joined with { Timestamp = TreeShardConsolidationGrain.JustAbove(existing.Timestamp) };
+                }
+
                 // Issue #4613: a CRDT key whose copy here took its own
                 // contribution (the saga terminal's fold, a backstop, a direct
                 // apply after the swap) is joined with the imported state, never
