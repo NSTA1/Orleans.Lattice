@@ -25,8 +25,10 @@ internal sealed partial class BPlusLeafGrain
         if (!HasOpenChangeOf(key))
             return NoOpenChanges;
         var open = WithOpenBatches(DeleteScope.NoneOpen, new HashSet<string> { key }, []).OpenBatches ?? NoOpenChanges;
-        // Of one that is open on the leaf this one came from it may only know that it deletes the key or writes it.
-        open = Array.FindAll(open, batch => _replacementsOpenElsewhere?.ContainsKey((batch, key)) != true && _preparesOpenElsewhere?.GetValueOrDefault((batch, key)).Deletes != true);
+        // Of one that is open on the leaf this one came from it may only know that it deletes the key or writes it. A sweep marks every batch it hands on, also one whose prepare says that:
+        // named as a change it would never come, and the key could not be read where the copy goes.
+        open = Array.FindAll(open, batch => _replacementsOpenElsewhere?.ContainsKey((batch, key)) != true && _preparesOpenElsewhere?.GetValueOrDefault((batch, key)).Deletes != true
+            && PreparedReplacement(batch, key) is null);
         return open.Length <= MaxOpenChangesNamed ? open : null;
     }
 
@@ -486,7 +488,9 @@ internal sealed partial class BPlusLeafGrain
             return null;
         if (_endedSinceCopy?.TryGetValue(key, out var ended) != true || ended.Row != held.Timestamp || copy.Timestamp < ended.Copy.Stamp)
         {
-            if (removed is not null && IsAllInReturningCopy(key, copy, notes, withEnds))
+            // The very row that left is back. It stays as it is: the other shard may have forgotten that it is a counter, set or map.
+            var isUnchanged = copiedAt == held.Timestamp && held.Value.AsSpan().SequenceEqual(copy.Value);
+            if (removed is not null && !isUnchanged && IsAllInReturningCopy(key, copy, notes, withEnds))
             {
                 isOutdated = true;
                 // A plain value is made anew also if it is the newer one: the log then says that it has replaced the counter that was here.

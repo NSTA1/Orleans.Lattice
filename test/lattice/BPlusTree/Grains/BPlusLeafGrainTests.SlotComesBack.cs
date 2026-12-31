@@ -290,4 +290,60 @@ public partial class BPlusLeafGrainTests
 
         await HoldsAsync(home, what switch { "deleted" => null, "replaced" => 16, _ => (wasDeletedAway ? 32 : 36) + 64 }, how);
     }
+
+    /// <summary>
+    /// The very row that left comes back. The shard in between was not told that it is a counter or set. This leaf knows it, and passes it on as one:
+    /// as a plain value it would replace what a third shard adds.
+    /// </summary>
+    [Test]
+    public async Task A_row_that_comes_back_unchanged_is_still_known_as_what_it_was(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode,
+        [ValueSource(nameof(ClosingsWhileAway))] string closing, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var (home, away) = (CounterLeaf(mode, undeclared: true), CounterLeaf(mode, undeclared: true));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        await home.Leaf.Grain.SetAsync(home.Key, await PlainAsync(mode, 4));
+        var batch = Guid.NewGuid();
+        await StageDeleteAsync(home, batch);
+        await home.WriteAsync(home.Key, 32);
+        await home.CommitAsync(batch);
+        await SendPageAsync(home, away);
+        Assert.That((await away.Leaf.Grain.GetRawEntryAsync(away.Key))!.Value.MergeMode, Is.Null, "precondition: the other shard does not know the kind");
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        await CloseWhileAwayAsync(home, closing, how);
+        var closed = (await home.Leaf.Grain.GetRawEntryAsync(home.Key))!.Value;
+
+        await ComeBackAsync(away, home);
+
+        var after = (await home.Leaf.Grain.GetRawEntryAsync(home.Key))!.Value;
+        Assert.That((after.MergeMode, after.Timestamp), Is.EqualTo((closed.MergeMode, closed.Timestamp)));
+        await HoldsAsync(home, 32, how);
+    }
+
+    /// <summary>
+    /// A sweep marks the key for each batch that it hands on. This leaf has the prepare too and knows that it is a plain value, which a newer write has replaced already. A copy that named it as an
+    /// open change would make the next shard wait for it, and nobody would bring it.
+    /// </summary>
+    [Test]
+    public async Task A_batchs_plain_value_that_was_handed_on_is_not_named_as_an_open_change([Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool deletes)
+    {
+        var leaf = CounterLeaf(mode, undeclared: true);
+        await leaf.OpenAsync();
+        await leaf.WriteAsync(leaf.Key, 8);
+        var (batch, at) = (Guid.NewGuid(), await NextStampAsync(leaf));
+        using (LatticeOriginalPrepareStampContext.WithoutPreparedRoute())
+        using (LatticeOriginalPrepareStampContext.With(new() { [leaf.Key] = at }))
+        {
+            if (deletes)
+                await StageDeleteAsync(leaf, batch);
+            else
+                await PrepareAsync(leaf.Leaf.Grain, batch, await PlainAsync(mode, 4), leaf.Key);
+            await leaf.Leaf.Grain.MarkSagaShadowAsync(batch, [leaf.Key]);
+        }
+
+        await leaf.Leaf.Grain.SetAsync(leaf.Key, await PlainAsync(mode, 16));
+
+        Assert.That((await leaf.Leaf.Grain.GetRawEntryAsync(leaf.Key))!.Value.OpenChanges, Is.Empty);
+    }
 }
