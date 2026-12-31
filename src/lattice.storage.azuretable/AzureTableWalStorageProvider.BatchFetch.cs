@@ -50,7 +50,6 @@ public sealed partial class AzureTableWalStorageProvider
     /// <param name="manifestPartitionKey">The shard's manifest partition.</param>
     /// <param name="firstWantedOffset">The first offset the window wants, already clamped to the trim watermark.</param>
     /// <param name="toOffsetInclusive">The window's last offset, or <see cref="long.MaxValue"/> for an open window.</param>
-    /// <param name="upperRowKeyClause">The batch query's row-key upper bound clause.</param>
     /// <param name="maxEntries">The most rows to yield.</param>
     /// <param name="cancellationToken">Cancels the read.</param>
     private async IAsyncEnumerable<AzureTableWalEntity> ReadWindowRowsAsync(
@@ -60,7 +59,6 @@ public sealed partial class AzureTableWalStorageProvider
         string manifestPartitionKey,
         long firstWantedOffset,
         long toOffsetInclusive,
-        string upperRowKeyClause,
         int maxEntries,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
@@ -109,7 +107,10 @@ public sealed partial class AzureTableWalStorageProvider
                             .ConfigureAwait(false);
                     }
 
-                    // The manifest row's Offset column is the batch's last offset.
+                    // The manifest row's Offset column is the batch's last offset, and the rows
+                    // after it are of no batch: a trim that has deleted the batch's rows and not yet
+                    // its manifest row leaves a place in which a refused batch can store more.
+                    // A candidate row of another silo's shorter batch does the same: v10.6.0 commits its end.
                     var lower = Math.Max(firstWantedOffset, startOffset);
                     var upper = Math.Min(manifestRow.Offset, toOffsetInclusive);
                     var extent = upper >= lower ? upper - lower + 1 : 0;
@@ -121,7 +122,7 @@ public sealed partial class AzureTableWalStorageProvider
                                 table,
                                 BuildBatchPartitionKey(treeId, shardIndex, startOffset),
                                 BuildEntryRowKey(lower),
-                                upperRowKeyClause,
+                                BuildEntryRowKey(upper),
                                 maxEntries - consumed,
                                 fetchCancellation.Token),
                         extent));
@@ -262,18 +263,18 @@ public sealed partial class AzureTableWalStorageProvider
 
     /// <summary>
     /// Reads at most <paramref name="cap"/> entry rows of one batch partition from
-    /// <paramref name="lowerRowKey"/>, in row-key order.
+    /// <paramref name="lowerRowKey"/> to <paramref name="upperRowKey"/>, both included, in row-key order.
     /// </summary>
     private static async Task<List<AzureTableWalEntity>> FetchBatchRowsAsync(
         TableClient table,
         string batchPartitionKey,
         string lowerRowKey,
-        string upperRowKeyClause,
+        string upperRowKey,
         int cap,
         CancellationToken cancellationToken)
     {
         var filter =
-            $"PartitionKey eq '{Escape(batchPartitionKey)}' and RowKey ge '{lowerRowKey}' and {upperRowKeyClause}";
+            $"PartitionKey eq '{Escape(batchPartitionKey)}' and RowKey ge '{lowerRowKey}' and RowKey le '{upperRowKey}'";
         var rows = new List<AzureTableWalEntity>();
         await foreach (var entity in table
             .QueryAsync<AzureTableWalEntity>(filter, maxPerPage: Math.Min(cap, 1000), cancellationToken: cancellationToken)

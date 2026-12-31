@@ -2045,8 +2045,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         // offset; the rest are yielded in order, a few at a time
         // (QueryManifestRowsAsync).
         //
-        // Each batch's rows are bracketed by `lt 'F'`, the whole E-prefix space:
-        // every row in a batch partition is an entry row (no HEAD sentinel in the
+        // Every row in a batch partition is an entry row (no HEAD sentinel in the
         // per-batch schema). Batches are fetched ahead concurrently but consumed
         // in offset order (issue #5877).
         await foreach (var entity in ReadWindowRowsAsync(
@@ -2056,7 +2055,6 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
             manifestPartitionKey,
             firstWantedOffset,
             long.MaxValue,
-            "RowKey lt 'F'",
             maxEntries,
             cancellationToken).ConfigureAwait(false))
         {
@@ -2158,7 +2156,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
             var batchPartitionKey = BuildBatchPartitionKey(treeId, shardIndex, startOffset);
             var batchLowerInclusiveRowKey = BuildEntryRowKey(Math.Max(firstWantedOffset, startOffset));
             var batchFilter =
-                $"PartitionKey eq '{Escape(batchPartitionKey)}' and RowKey ge '{batchLowerInclusiveRowKey}' and RowKey lt 'F'";
+                $"PartitionKey eq '{Escape(batchPartitionKey)}' and RowKey ge '{batchLowerInclusiveRowKey}' and RowKey le '{BuildEntryRowKey(manifestRow.Offset)}'";
 
             await foreach (var entity in table
                 .QueryAsync<AzureTableWalEntity>(batchFilter, maxPerPage: Math.Min(maxEntries - segments.Count, 1000), cancellationToken: cancellationToken)
