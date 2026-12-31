@@ -223,6 +223,18 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A batch increases by 4 (v) and is decided. Before its end comes the key is deleted, which removes that too, and only then the copy begins. A page of a resize has no deleted keys, and the end
+    /// brings the increase along. It is not in the copy, but what is added after the delete (a: 1) is.
+    /// </summary>
+    [Test]
+    public Task What_was_deleted_before_a_copy_began_does_not_come_back_with_a_batchs_end(
+        [Values("vudc|gf>", "vudc|g>f", "vudcf|g>", "vuddc|gf>", "vudc|gf>a", "vudc|gfa>", "vudac|gf>", "vudac|g>f", "vudac|g>!f", "pvudc|gf>")] string order, [Values] bool isMiddleOld) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, valueIsAChange: true, leftOut: isMiddleOld ? NotesOfACopy : null);
+        await StaysAsync(from, to, "m11k", order.Contains('a') ? 1 : null, opens: true);
+    });
+
+    /// <summary>
     /// A coordinator that stopped reads or sends a page once more, so the copy gets the same row twice. In between a batch ends whose change is in the row (p: 2), or it had ended before the first page
     /// arrived. A batch prepared before it, that writes the value 4 or deletes the key (X), ends last and removes the 8 from before.
     /// </summary>

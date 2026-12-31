@@ -136,32 +136,38 @@ internal sealed partial class ShardRootGrain
     }
 
     /// <summary>
-    /// The keys that a committed batch deletes or writes as a plain value, with the stamps of its prepares. <see langword="null"/> if there are none, or if no resize mirror is active.
+    /// The keys that a committed batch writes, with the stamps of its prepares if it deletes them or writes a plain value, and none if it changes them. <see langword="null"/> if there are none,
+    /// or if no resize mirror is active.
     /// </summary>
-    private Dictionary<string, HybridLogicalClock>? ReplacedByMirroredBatch(IReadOnlyDictionary<string, byte[]>? committedValues)
+    private Dictionary<string, HybridLogicalClock?>? WrittenByMirroredBatch(IReadOnlyDictionary<string, byte[]>? committedValues)
     {
-        if (!LatticeOriginalPrepareStampContext.HasStamps || !HasShadowTarget())
+        if (!HasShadowTarget())
             return null;
         var changes = LatticeTerminalChangeContext.Current;
-        Dictionary<string, HybridLogicalClock>? replaced = null;
+        Dictionary<string, HybridLogicalClock?>? written = null;
         foreach (var key in (committedValues?.Keys ?? Enumerable.Empty<string>()).Concat(LatticeTerminalDeleteContext.Current?.Keys ?? Enumerable.Empty<string>()))
         {
-            if (changes?.ContainsKey(key) != true && LatticeOriginalPrepareStampContext.TryGetStamp(key, out var preparedAt))
-                (replaced ??= new(StringComparer.Ordinal))[key] = preparedAt;
+            if (changes?.ContainsKey(key) == true)
+                (written ??= new(StringComparer.Ordinal))[key] = null;
+            else if (LatticeOriginalPrepareStampContext.TryGetStamp(key, out var preparedAt))
+                (written ??= new(StringComparer.Ordinal))[key] = preparedAt;
         }
 
-        return replaced;
+        return written;
     }
 
     /// <summary>
     /// Call once a batch's end has been applied here and mirrored. If the key was written or changed directly while the batch was open, the row is newer than the prepare, and the end takes only
     /// a part out of it: what came before. The page of the copy may have been read before that, and the destination cannot tell from the row which part it is (issue #7131). So it gets what is
     /// left, as after any other write, and passes over a page that comes later.
+    /// <para>
+    /// A key that is deleted here stays deleted there, also if the batch has changed it: the delete can have come before the copy began, and a page has no deleted keys.
+    /// </para>
     /// </summary>
-    private async Task MirrorRowsNewerThanTheirBatchAsync(Dictionary<string, HybridLogicalClock> preparedAt)
+    private async Task MirrorRowsNewerThanTheirBatchAsync(Dictionary<string, HybridLogicalClock?> preparedAt)
     {
         var rows = await AppliedRowsAsync(preparedAt.Keys, MissingRow.Omit);
-        await CopyBatch.SendAsync([.. rows.Values.Where(row => row.Timestamp > preparedAt[row.Key])], int.MaxValue, copied => MirrorRowsAsync(copied));
+        await CopyBatch.SendAsync([.. rows.Values.Where(row => preparedAt[row.Key] is { } at ? row.Timestamp > at : row.IsTombstone)], int.MaxValue, copied => MirrorRowsAsync(copied));
     }
 
     /// <summary>

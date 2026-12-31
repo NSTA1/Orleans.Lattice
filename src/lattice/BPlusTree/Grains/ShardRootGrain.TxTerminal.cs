@@ -424,7 +424,7 @@ internal sealed partial class ShardRootGrain
         // collapse to a single-hop parallel fan-out at the saga
         // layer.
         var fanOutStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-        var replacedAt = committed ? ReplacedByMirroredBatch(committedValues) : null;
+        var written = committed ? WrittenByMirroredBatch(committedValues) : null;
         try
         {
             var leafFanOut = BroadcastTerminalToLeavesAsync(
@@ -451,8 +451,8 @@ internal sealed partial class ShardRootGrain
                 closureState: static state => (state.transactionId, state.committed, null, state.cancellationToken));
 
             await Task.WhenAll(leafFanOut, shadowForward);
-            if (replacedAt is not null)
-                await MirrorRowsNewerThanTheirBatchAsync(replacedAt);
+            if (written is not null)
+                await MirrorRowsNewerThanTheirBatchAsync(written);
         }
         finally
         {
