@@ -2943,7 +2943,10 @@ internal sealed partial class WalShardGrain(
             // that applied its acks was removed with them.
             //
             // Recycle the per-flush lists into the per-grain pool only
-            // when the failure latch is clear - in the failure path,
+            // when the failure latch is clear and no handler has marked
+            // this slot: with two failures at once the handler of the later
+            // one clears the latch while that of the earlier one still waits
+            // for this slot, and has its callers to fault. In the failure path,
             // HandleFlushFailureAsync (the failed slot's own handler or
             // a predecessor's, depending on which threw) still
             // references slot.Acks via failedAcks / laterSlots until it
@@ -2957,7 +2960,7 @@ internal sealed partial class WalShardGrain(
                 {
                     _inFlight.Remove(node);
                 }
-                if (_stickyFailure is null)
+                if (_stickyFailure is null && !slot.FaultedByFailure)
                 {
                     // Return rented byte arrays to the ArrayPool before
                     // clearing the segment list so the pool sees them
