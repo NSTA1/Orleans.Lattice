@@ -88,6 +88,7 @@ public sealed class MissingValueWaitTests
             RequestContext.Clear();
         }
     }
+
     [Test]
     public void RunAsync_refusal_names_a_slot_is_passed_on() =>
         Assert.That(async () => await Wait(TimeSpan.FromSeconds(10)).RunAsync<int>(() => throw new StaleShardRoutingException(3, 0, 1)),

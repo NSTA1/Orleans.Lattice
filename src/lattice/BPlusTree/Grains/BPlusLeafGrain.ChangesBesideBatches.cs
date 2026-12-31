@@ -196,16 +196,20 @@ internal sealed partial class BPlusLeafGrain
             var isKnown = string.IsNullOrEmpty(prepared.OriginClusterId) && at != prepared.Timestamp;
             var isAfter = theirs is { } change ? !IsBeforeBatchDelete(named, change, prepared) : at > prepared.Timestamp;
             var isLater = hasRow && row.Timestamp >= prepared.Timestamp && !HoldsOnlyWhatIsBelow(key, prepared.Timestamp);
+            // A row that the list does not know may hold what is older than the batch. If the prepare was passed on to this leaf, the one it comes from knows, and passes on the row
+            // that the batch leaves. This one must not store its own above that.
+            var staysUnder = isLater && (!prepared.IsMigrated || row.IsTombstone || Cache.GetMergeMode(key) is null);
             // An opening has not read the row yet that the list was told for.
             if (_changesBeside?.TryGetValue((batch, key), out var told) == true && told.Row.Number == ToldOnly && !(hasRow && row.Timestamp >= told.Row.Stamp))
                 return;
             // A list without a change begins anew if the row is another one: an earlier batch that has ended may have stored it below this one.
             if (_changesBeside?.TryGetValue((batch, key), out var beside) != true || beside!.PreparedAt != prepared.Timestamp
-                || (((!beside.IsGivenUp && !beside.HasChanges) || isLater) && !IsRowOf(beside, key)))
+                || (((!beside.IsGivenUp && !beside.HasChanges) || staysUnder) && !IsRowOf(beside, key)))
             {
                 (_changesBeside ??= [])[(batch, key)] = beside = new(batch, prepared.Timestamp)
                 {
-                    LaterUnder = isLater ? row : null,
+                    IsGivenUp = isLater && !staysUnder,
+                    LaterUnder = staysUnder ? row : null,
                 };
             }
             else if (!IsRowOf(beside, key))

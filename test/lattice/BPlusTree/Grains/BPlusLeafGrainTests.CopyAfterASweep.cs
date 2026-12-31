@@ -423,6 +423,17 @@ public partial class BPlusLeafGrainTests
         Assert.That(await AmountAsync(to, "m11k"), Is.Null);
     });
 
+    /// <summary>
+    /// A row with 8. A batch that adds 2 and one that replaces the key (v) or deletes it (r) are prepared, then 1 is added. The copy gets that as the whole row, with the 8 in it, before the
+    /// batches end there. It does not know what in it is older than the second batch, so what the source leaves has to win over what it makes of the row itself.
+    /// </summary>
+    [Test]
+    public Task A_copy_takes_the_row_that_the_source_leaves_when_a_batch_ends_on_a_passed_on_row(
+        [Values("c|pvaqeufg>", "c|pvaqeg>uf", "c|g>pvaqeuf", "pcvaqeufg|>", "cpvauq|egf>", "pvc|aqug>ef")] string order, [Values] bool deletes, [Values] bool isResize) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(deletes ? order.Replace('v', 'r') : order, "m11k", isResize);
+        await StaysAsync(from, to, "m11k", deletes ? 1 : 5, opens: true);
+    });
     private static async Task StaysAsync(StoryShard from, StoryShard to, string key, long? expected, bool opens)
     {
         Assert.That((await AmountAsync(from, key), await AmountAsync(to, key)), Is.EqualTo((expected, expected)), "at once: the source and the copy");
