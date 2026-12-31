@@ -223,6 +223,19 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A coordinator that stopped reads or sends a page once more, so the copy gets the same row twice. In between a batch ends whose change is in the row (p: 2), or it had ended before the first page
+    /// arrived. A batch prepared before it, that writes the value 4 or deletes the key (X), ends last and removes the 8 from before.
+    /// </summary>
+    [Test]
+    public Task A_row_that_is_copied_once_more_still_loses_what_a_batchs_value_or_delete_removes(
+        [Values("Xpc|gqe>g>uf", "Xcp|gqe>g>uf", "cXp|gqe>g>uf", "Xpc|gqe>g>!uf", "Xpc|g>qeg>uf", "Xpc|g>qeg>!uf", "Xcp|g>qeg>!uf", "cXp|g>qeg>!uf", "Xpc|gqe>g>ug>f")] string order,
+        [Values] bool isDelete, [Values] bool isMiddleOld) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, leftOut: isMiddleOld ? NotesOfACopy : null);
+        await StaysAsync(from, to, "m11k", isDelete ? 2 : 6, opens: true);
+    });
+
+    /// <summary>
     /// The tree declares a counter, and a batch on a silo of v10.6.0 writes the plain value 4. The leaf there says nothing of its row but the kind. The copy shows the value, also after it has opened.
     /// </summary>
     [Test]
