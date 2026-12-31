@@ -2834,7 +2834,13 @@ internal sealed partial class BPlusLeafGrain
             {
                 if (IsSettledHere(transactionId, kvp.Key, bucket, strandedPrepared, alreadyBackstoppedKeys, alreadyFlipped)
                     || (carriedDeletes?.ContainsKey(kvp.Key) != true && IsChangeSettledHere(transactionId, kvp.Key, changes)))
+                {
+                    // A row that was sent on after another part of the end has the batch's value and does not name it. A page that was read before can still come, and does.
+                    if (alreadyFlipped && MayNameInRows && named?.Contains(kvp.Key) != true && !IsTerminalWitnessed(transactionId, kvp.Key))
+                        (named ??= []).Add(kvp.Key);
                     continue;
+                }
+
                 (missingKeys ??= []).Add(kvp);
                 // A saga of an older build does not say that it deletes the key; the prepare does.
                 if (carriedDeletes?.ContainsKey(kvp.Key) == true
