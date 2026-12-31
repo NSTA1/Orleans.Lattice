@@ -59,6 +59,13 @@ internal sealed partial class BPlusLeafGrain
         return known;
     }
 
+    /// <summary>
+    /// What the prepare of a CRDT change that is logged now names. One that a copy brings with its own stamp does not name what is newer than that: it was prepared before, and comes again
+    /// or late, after the batch that replaced the row here has ended.
+    /// </summary>
+    private HybridLogicalClock NamedByChange(string key, HybridLogicalClock stamp, bool isCarried) =>
+        DeleteUnderPrepare(key) is { } delete && !(isCarried && delete > stamp) ? delete : HybridLogicalClock.Zero;
+
     private static HybridLogicalClock? DeleteNamed(Dictionary<string, HybridLogicalClock>? named, string key) =>
         named?.TryGetValue(key, out var delete) == true ? delete : null;
 

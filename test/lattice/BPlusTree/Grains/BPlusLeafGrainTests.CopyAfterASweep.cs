@@ -201,6 +201,7 @@ public partial class BPlusLeafGrainTests
     [Test]
     public Task What_a_decided_value_or_delete_removes_is_not_added_in_the_copy(
         [Values("cpXu|qg>ef", "cpXuq|ge>f", "pcXuq|ge>f", "pcXqu|gef>", "cpXuq|g!e>f", "cpXuq|ge>!f", "cpXqG>ef", "pcXqG>ef", "pcXG>qef", "cpXd|qugfe>", "pcwqXuf|g>e", "pcwqX!uf|g>!e", "pcwqXuf|g>!e",
+            "cpXu|gqe>f", "pcXu|gqf>e", "cpXu|g>qfe", "pcXu|qegf>",
             "Xpqcuf|g>e", "Xpquc|gf>e")] string order,
         [Values] bool isDelete, [Values] bool isMiddleOld) => EachWayAsync(async isResize =>
     {

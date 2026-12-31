@@ -1438,7 +1438,7 @@ internal sealed partial class BPlusLeafGrain(
         using var beingLogged = isPrepared
             ? BeginLoggingPrepare(key, replaces: stampOriginal && LatticeAtomicBatchContext.ChangeOf(key) is null ? new() { Timestamp = stamp, OriginClusterId = LatticeOriginContext.Current } : null)
             : null;
-        HybridLogicalClock? deleteUnder = isPrepared && LatticeAtomicBatchContext.ChangeOf(key) is not null ? DeleteUnderPrepare(key) ?? HybridLogicalClock.Zero : null;
+        HybridLogicalClock? deleteUnder = isPrepared && LatticeAtomicBatchContext.ChangeOf(key) is not null ? NamedByChange(key, stamp, stampCarried) : null;
         var named = isPrepared && deleteUnder is null ? NamedByPlainPrepare(key, stampCarried) : deleteUnder;
         if (!isPrepared)
             PublishVersionAdvance(stamp);
@@ -2108,7 +2108,7 @@ internal sealed partial class BPlusLeafGrain(
                 StagedAs = isPrepared && atomicBatchDeltaMap?.ContainsKey(key) == true ? StagedAs(key) : null,
                 ValueOrder = isPrepared && !lww.IsTombstone && atomicBatchDeltaMap?.ContainsKey(key) != true ? OrderToLog(key, orderToSay) : null,
                 BuildsOnDelete = !isPrepared ? null
-                    : atomicBatchDeltaMap?.ContainsKey(key) == true ? DeleteUnderPrepare(key) ?? HybridLogicalClock.Zero
+                    : atomicBatchDeltaMap?.ContainsKey(key) == true ? NamedByChange(key, lww.Timestamp, stampCarried)
                     : lww.IsTombstone ? null : NamedByPlainPrepare(key, stampCarried),
                 DeleteScope = isPrepared || lww.IsTombstone ? null : ScopeOfPlainWrite(key, stamp, isNewest: stamp == state.State.Clock),
             };
