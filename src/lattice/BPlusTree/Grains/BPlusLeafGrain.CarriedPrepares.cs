@@ -150,7 +150,12 @@ internal sealed partial class BPlusLeafGrain
         {
             foreach (var batch in open)
             {
-                if (Described(key, batch, ShadowMarkerStamp(key, batch) ?? StampAtBirth(key, batch), moves: false) is { } known && known != new BatchOpenElsewhere(key, batch, null))
+                var atBirth = AtBirth(key, batch);
+                var known = Described(key, batch, ShadowMarkerStamp(key, batch) ?? atBirth.PreparedAt, moves: false);
+                // The leaf forgets what the batch does as it reads its log anew. Its row still says it, and without that an opening could not tell which of two batches removes the other's change.
+                if (known is { DeletedAt: null, ChangedAt: null, ReplacesAt: null })
+                    known = known with { DeletedAt = atBirth.DeletedAt, ChangedAt = atBirth.ChangedAt, ReplacesAt = atBirth.ReplacesAt };
+                if (known != new BatchOpenElsewhere(key, batch, null))
                     (stamps ??= []).Add(known);
             }
         }
@@ -163,8 +168,8 @@ internal sealed partial class BPlusLeafGrain
 
         return stamps?.ToArray();
 
-        HybridLogicalClock? StampAtBirth(string key, Guid batch) =>
-            Array.Find(state.State.BatchesOpenAtBirth ?? [], open => open.Key == key && open.Batch == batch).PreparedAt;
+        BatchOpenElsewhere AtBirth(string key, Guid batch) =>
+            Array.Find(state.State.BatchesOpenAtBirth ?? [], open => open.Key == key && open.Batch == batch);
     }
 
     /// <summary>

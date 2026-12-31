@@ -27,7 +27,7 @@ internal sealed partial class BPlusLeafGrain
         var open = WithOpenBatches(DeleteScope.NoneOpen, new HashSet<string> { key }, []).OpenBatches ?? NoOpenChanges;
         // Of one that is open on the leaf this one came from it may only know that it deletes the key or writes it. A sweep marks every batch it hands on, also one whose prepare says that:
         // named as a change it would never come, and the key could not be read where the copy goes.
-        open = Array.FindAll(open, batch => _replacementsOpenElsewhere?.ContainsKey((batch, key)) != true && _preparesOpenElsewhere?.GetValueOrDefault((batch, key)).Deletes != true
+        open = Array.FindAll(open, batch => _replacementsOpenElsewhere?.ContainsKey((batch, key)) != true && IsKnownChange(batch, key)
             && PreparedReplacement(batch, key) is null);
         return open.Length <= MaxOpenChangesNamed ? open : null;
     }

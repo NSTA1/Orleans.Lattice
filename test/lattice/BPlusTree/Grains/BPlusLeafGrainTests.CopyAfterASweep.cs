@@ -716,7 +716,7 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>Two shard roots. What happens on the source once it passes on is passed on by the real code, and so are the sweep and the page of rows.</summary>
     private static async Task<(StoryShard From, StoryShard To)> CopyBesideBatchesAsync(
-        string order, string key, bool isResize, LatticeMergeMode? declared = null, bool valueIsAChange = false, bool opensBeforeDelete = false, bool stops = false, string[]? leftOut = null, bool tellsAll = true, bool isSweepOld = false, bool isSourceOld = false, bool isSourceReadByUs = false, bool endsBringValues = true, int maxLeafKeys = 64, bool storesRowsLate = false)
+        string order, string key, bool isResize, LatticeMergeMode? declared = null, bool valueIsAChange = false, bool opensBeforeDelete = false, bool stops = false, string[]? leftOut = null, bool tellsAll = true, bool isSweepOld = false, bool isSourceOld = false, bool isSourceReadByUs = false, bool endsBringValues = true, int maxLeafKeys = 64, bool storesRowsLate = false, bool startsEmpty = false, Action<Dictionary<char, StoryBatch>>? whenDone = null)
     {
         const int slotCount = 64;
         int[] slots = [.. Enumerable.Range(0, slotCount)];
@@ -726,7 +726,8 @@ public partial class BPlusLeafGrainTests
         await to.OpenRootAsync();
         await from.OpenRootAsync();
         var (coordinator, target) = (from.ForCoordinator(), to.FromOutside());
-        await AddAsync("r8", 8);
+        if (!startsEmpty)
+            await AddAsync("r8", 8);
         var (passesOn, page) = (false, (Func<Task>?)null);
         var batches = new Dictionary<char, StoryBatch>();
         List<StoryBatch> toldOnlyHere = [];
@@ -864,6 +865,13 @@ public partial class BPlusLeafGrainTests
                         await from.Root.SetAsync(step == 'H' ? $"a{i:D2}" : $"z{i:D2}", [1]);
                     Assert.That((await from.Root.GetLeafIdForKeyAsync(key) == home, from.Leaves.Count > leaves), Is.EqualTo((step == 'I', true)), "the division");
                     break;
+                // The new shard's leaf divides, and the key goes to the new one.
+                case 'h':
+                    var there = await to.Root.GetLeafIdForKeyAsync(key);
+                    for (var i = 0; i < 20 && await to.Root.GetLeafIdForKeyAsync(key) == there; i++)
+                        await to.Root.SetAsync($"b{i:D2}", [1]);
+                    Assert.That(await to.Root.GetLeafIdForKeyAsync(key), Is.Not.EqualTo(there), "the division");
+                    break;
                 // Much later: the registry has forgotten the batch, once another one is over, and then the witness of its end goes too.
                 case 'W':
                     from.Clock.Advance(TimeSpan.FromDays(2));
@@ -937,6 +945,7 @@ public partial class BPlusLeafGrainTests
 
         foreach (var batch in toldOnlyHere)
             await from.EndAsync(batch, logs: true, to);
+        whenDone?.Invoke(batches);
         return (from, to);
 
         Task AddAsync(string replica, int amount) => from.Root.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes(replica, amount));

@@ -53,4 +53,59 @@ public partial class BPlusLeafGrainTests
             ? [.. (await home.Grain.GetLiveRawEntriesAndNextSiblingAsync()).Entries.Where(static row => row.OpenChanges is { Length: > 0 }).Select(static row => row.Key)]
             : [.. ((await home.Grain.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), [.. Enumerable.Range(0, 64)], 64)).Delta.OpenChanges ?? []).Where(static named => named.Value is { Length: > 0 }).Select(static named => named.Key)];
     });
+
+    /// <summary>
+    /// The leaf opens between the batch's decision and its end, or the batch deletes a key that never existed. Then all that the leaf still knows of it is the stamp of its prepare, and no more that it
+    /// was a value or a delete. A name with a stamp is never that of a change, and the copy must not say so.
+    /// </summary>
+    [Test]
+    public Task A_key_can_be_read_after_a_copy_of_a_leaf_that_knows_only_the_stamp_of_a_batchs_prepare(
+        [Values("vHdu!f!c!|!g!>", "vHwu!f!c!|!g!>", "vHwu!fc!|!g!>", "rHwu!f!c!|!g!>", "vHwu!fc|g>", "vHw!uf!c!|!g!>", "vHwu!!f!c!|!g!>", "rHuwf!c!|!g!>")] string order, [Values] bool startsEmpty) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, maxLeafKeys: 6, storesRowsLate: true, startsEmpty: startsEmpty);
+        await StaysAsync(from, to, "m11k", order.Contains('w') ? 16 : startsEmpty ? 4 : null, opens: true);
+    });
+
+    /// <summary>
+    /// A change of an older batch (p) and the delete or value of a newer one (X) are open when the new shard's leaf divides, and the newer one ends first, so the change never counts. The leaf then reads
+    /// its log anew and stores a snapshot (T). The snapshot has to say which of the two removes the other's change: an opening that knew only their names refused the key, and then added the change.
+    /// </summary>
+    [Test]
+    public Task An_older_change_stays_removed_if_the_leaf_reads_its_log_anew_after_a_division(
+        [Values("pc|g>wXqhuTe", "pc|g>wXqhuTef", "pc|g>wXqhuT", "pc|g>wXhquTe", "pc|g>dXqhuTe")] string order, [Values] bool isDelete) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, maxLeafKeys: 6);
+        await StaysAsync(from, to, "m11k", isDelete ? null : 4, opens: true);
+    });
+
+    /// <summary>
+    /// The new shard's leaf has divided (h) since the sweep told it of the batch, and the key was written, so the end brings no value for it and only says that the key was left out. The leaf that has the key
+    /// now has to hear that.
+    /// </summary>
+    [Test]
+    public Task An_end_that_only_leaves_a_key_out_reaches_the_leaf_that_has_the_key_since_a_division(
+        [Values("vHwc|hg>uTf", "rHwc|hg>uTf", "vHwc|hg>Tuf", "vHwc|g>huTf", "vwc|g>huf")] string order) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, maxLeafKeys: 6);
+        await StaysAsync(from, to, "m11k", 16, opens: true);
+    });
+
+    /// <summary>
+    /// The shard has given the key's slot away when the batch ends. An opening passes over what the end logs for the key, and its snapshot claims to have read it. So the end is not confirmed before the witness
+    /// is stored: if the slot comes back, nothing else says that the batch is over. As long as the shard has the slot the record is enough, and the end makes no call for it.
+    /// </summary>
+    [Test]
+    public Task An_end_stores_the_witness_of_a_key_whose_slot_is_away([Values("vHc|g>", "rHc|g>", "pHc|g>")] string order, [Values] bool isAway) => OneTurnAtATimeAsync(async () =>
+    {
+        StoryBatch? batch = null;
+        var (from, _) = await CopyBesideBatchesAsync(order, "m11k", isResize: false, maxLeafKeys: 6, storesRowsLate: true, whenDone: open => batch = open[order[0] == 'p' ? 'q' : 'u']);
+        var home = from.LeafOf((await from.Root.GetLeafIdForKeyAsync("m11k"))!.Value);
+        if (isAway)
+            await home.Grain.MarkSlotsMovedAwayAsync([.. Enumerable.Range(0, 64)], 64);
+        await from.DecideAsync(batch!, committed: true);
+
+        await from.EndAsync(batch!, logs: true);
+
+        Assert.That(home.Witnesses.GetValueOrDefault(batch!.Id)?.Contains("m11k") == true, Is.EqualTo(isAway));
+    });
 }

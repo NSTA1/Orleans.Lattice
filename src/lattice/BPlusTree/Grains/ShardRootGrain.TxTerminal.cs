@@ -843,7 +843,8 @@ internal sealed partial class ShardRootGrain
             }
         }
 
-        if (nothing is not null && state.State.RootNodeId is { } root)
+        // Also if they are all that the end speaks of: since the prepare a division may have taken such a key to a leaf that is not among these.
+        if ((nothing is not null || leafTargets is not null) && state.State.RootNodeId is { } root)
         {
             foreach (var key in LatticeTerminalReplacedContext.Current ?? [])
                 (leafTargets ??= []).TryAdd(RootIsLeafTyped ? root : await TraverseToLeafAsync(key), null);

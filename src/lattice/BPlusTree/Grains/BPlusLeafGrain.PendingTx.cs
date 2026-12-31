@@ -3462,8 +3462,8 @@ internal sealed partial class BPlusLeafGrain
                     RecordTerminalWitness(transactionId, key);
             }
 
-            // The prepare here, or the record, says it to an opening as well.
-            if (named.Exists(key => bucket?.ContainsKey(key) != true && logged?.Contains(key) != true))
+            // The prepare here, or the record, says it to an opening as well. Not if the shard has given the key's slot away: an opening passes over both, and the snapshot it stores claims to have read them.
+            if (named.Exists(key => IsKeyMovedAway(key) || (bucket?.ContainsKey(key) != true && logged?.Contains(key) != true)))
                 await FlushTerminalWitnessAsync();
         }
 
