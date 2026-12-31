@@ -31,6 +31,7 @@ public sealed class ScanMarkIntegrationTests
         s_calls.Clear();
 
         var read = 0;
+        // raw-enumeration-ok: the marks of the scan itself are counted
         await foreach (var _ in tree.KeysAsync())
         {
             // The scan is open, and has its first pages.
@@ -38,6 +39,7 @@ public sealed class ScanMarkIntegrationTests
                 await tree.SetAsync("k05", [2]);
         }
 
+        // raw-enumeration-ok: the marks of the scan itself are counted
         await foreach (var _ in tree.EntriesAsync())
             read++;
         read += await tree.CountAsync();
