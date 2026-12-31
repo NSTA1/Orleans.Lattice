@@ -450,6 +450,37 @@ public partial class BPlusLeafGrainTests
         await ShowsInEveryWayAsync(it, 36);
     });
 
+    /// <summary>
+    /// A coordinator of v10.6.0 passes a prepare on only from the shard that took it. After a second move the batch is known here by its name, and the copy does not say that the
+    /// change is not in it. The leaf reads the first owner's prepare when it opens, and took the change for done in the copy: a confirmed increase was lost, 32 for 36.
+    /// </summary>
+    [Test]
+    public Task A_change_that_is_open_here_by_name_counts_over_a_copy_that_says_nothing([Values] bool isDeclared, [Values("an increase", "a value")] string copied, [Values] bool opensFromASnapshot) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = !isDeclared };
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        Log(it.Leaf, 1, BuildPreparedSet(batch, it.Key, HeldAs(it, 4)) with
+        {
+            Timestamp = at, ShardIndex = 1, PrepareStampOriginal = true, Delta = GCounterDeltaBytes("r4", 4), Mode = LatticeMergeMode.GCounter,
+        });
+        await it.Leaf.Grain.MarkSagaShadowAsync(batch, [it.Key]);
+        await CopyHereAsync(it, copied, Later(at, 5), says: false);
+        if (opensFromASnapshot)
+        {
+            await StoreSnapshotAsync(it);
+            await OpenOnceMoreAsync(it);
+        }
+
+        it.LogCommit(batch);
+        using (LatticeOriginalPrepareStampContext.With(new() { [it.Key] = at }))
+        using (LatticeTerminalChangeContext.With(new() { [it.Key] = (GCounterDeltaBytes("r4", 4), LatticeMergeMode.GCounter) }))
+            await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = HeldAs(it, 4) });
+
+        await ShowsInEveryWayAsync(it, copied == "a value" ? 20 : 36);
+    });
+
     /// <summary>The shard 1 has logged the prepare of a batch that writes 4 and is open, and the slot is here now.</summary>
     private static async Task<(DeletedBatchLeaf It, Guid Batch, HybridLogicalClock PreparedAt)> LeafThatWasGivenASlotAsync()
     {

@@ -195,6 +195,13 @@ internal sealed partial class BPlusLeafGrain
             if (change.IsTombstone || change.Timestamp > copy.Timestamp
                 || (IsPlainPrepare(batch, copy.Key) && OtherShardsCopies.MayCountUnder(copy, change.Timestamp, ResolveMergeMode())))
                 continue;
+            // A coordinator of v10.6.0 does not pass a prepare on that the source knows by its name only, and its copy does not say what is missing. Counted twice, a change adds nothing.
+            if (!copy.KnowsDeletes && IsChangeNamedOpen(batch, copy.Key))
+            {
+                (_changesNotInCopy ??= []).Add((batch, copy.Key));
+                continue;
+            }
+
             // The copy is the batch's very value, and need not say that it is a plain one. What is older here goes, as when the batch ended, and so does a row with its stamp
             // that has more in it: the copy of a shard in between was joined with what is older. That row's mark stays, since a copy that comes back need not have it.
             if (change.Timestamp == copy.Timestamp && IsPlainPrepare(batch, copy.Key) && copy.Value is { } sent && sent.AsSpan().SequenceEqual(change.Value)
@@ -220,9 +227,10 @@ internal sealed partial class BPlusLeafGrain
             return;
         foreach (var (key, change) in prepared)
         {
-            if (change.IsTombstone || !prepares.Contains((batch, key)) || _rowsOfOtherShards?.Contains(key) == true
+            if (_changesNotInCopy?.Contains((batch, key)) == true || change.IsTombstone || !prepares.Contains((batch, key)) || _rowsOfOtherShards?.Contains(key) == true
                 || !Cache.TryPeekRow(key, out var row, out _) || row.Timestamp < change.Timestamp)
                 continue;
+
             // As in the copy: what was added since lies on top of the batch's value.
             if (IsPlainPrepare(batch, key) && !row.IsTombstone && row.Timestamp > change.Timestamp && IsCrdtRow(key))
             {
@@ -254,6 +262,15 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>Whether the batch writes a plain value. A change that was cancelled is none, although its whole value is held on.</summary>
     private bool IsPlainPrepare(Guid batch, string key) => !IsCrdtChange(batch, key) && !WasChangeCancelled(batch, key);
+
+    /// <summary>
+    /// The changes of open batches that count over a copy that did not say that they were missing. The row that is left at the batch's end is logged
+    /// (<see cref="NoteRowLeftByCommit"/>): whoever reads the log alone, as a backup does, takes the change for done in the copy.
+    /// </summary>
+    private HashSet<(Guid Batch, string Key)>? _changesNotInCopy;
+
+    /// <summary>Whether the batch changes a counter, set or map and was named to this shard as open on the key, which a move does before it copies the row.</summary>
+    private bool IsChangeNamedOpen(Guid batch, string key) => IsCrdtChange(batch, key) && TryGetShadowedSagas(key, out var open) && open.Contains(batch);
 
     /// <summary>
     /// Whether another shard's <paramref name="delete"/> says nothing over the row that is here. What it removes of that shard's prepares is taken out by itself then

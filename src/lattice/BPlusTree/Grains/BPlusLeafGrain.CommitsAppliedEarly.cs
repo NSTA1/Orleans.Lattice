@@ -154,12 +154,16 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Call once a commit has added its change to the row of <paramref name="key"/>. If the row stands on a delete that
-    /// the prepare did not name, it has to be logged, with <see cref="LogRowsLeftByCommitsAsync"/>. The record names the
+    /// the prepare did not name, or on a copy that did not say that the change was missing, it has to be logged, with <see cref="LogRowsLeftByCommitsAsync"/>. The record names the
     /// <paramref name="batch"/>, so that a reader can tell as well which open deletes come after the change.
     /// </summary>
     private void NoteRowLeftByCommit(Guid batch, string key, LatticeMergeMode kind, HybridLogicalClock? named)
     {
-        if (!_replayBarrierSatisfied || NotedDeleteUnder(key) is not { } delete || named >= delete
+        var isNotInCopy = _changesNotInCopy?.Remove((batch, key)) == true;
+        if (!_replayBarrierSatisfied)
+            return;
+        var delete = NotedDeleteUnder(key);
+        if (((delete is null || named >= delete) && !isNotInCopy)
             || !Cache.TryGetRow(key, out var row) || row.IsTombstone || IsRowInDoubt(key))
             return;
 
