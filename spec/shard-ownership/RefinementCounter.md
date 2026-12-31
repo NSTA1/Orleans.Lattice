@@ -200,10 +200,11 @@ whole log.
   follows without. `ShardOwnershipRangeDelete` has such a write for a plain value that is not copied.
   Production symbols: `BPlusLeafGrain.AboveDeletes`, `BPlusLeafGrain.DeleteRangeCoreAsync`.
 - **The exception of #7052.** Another shard's range delete leaves alone what this shard has
-  logged, but not a counter that was copied here and not changed since
-  (`BPlusLeafGrain.IsOutOfReach`). The model has the exception, and no run needs it: the last
+  logged, but not a counter that was copied here and not changed since, as long as the slot is
+  still on its way here (`BPlusLeafGrain.IsOutOfReach`): the leaf goes by the map it reads under, and
+  the map changes only after the last copy. The model has the exception for good, and no run needs it: the last
   copy always brings the tombstone. Only a test covers it,
-  `BPlusLeafGrainTests.A_copied_counter_is_deleted_by_the_other_shard_until_this_one_increases_it`.
+  `BPlusLeafGrainTests.A_copied_counter_is_deleted_by_the_other_shard_only_while_the_slot_moves`.
   Production symbols: `BPlusLeafGrain.IsOutOfReach`.
 - **What a leaf knows of the kind.** A record that was logged as joined says itself that the key
   holds a counter. So whether its amounts were deleted since is checked whatever the row knows
@@ -215,7 +216,7 @@ whole log.
 - **Three shards.** The rig that found #7077 had moved the key from one shard to a second and on to
   a third, and the third read the second's joined record. Here the counter goes there, back and
   there again between two shards, which meets the same rule. A leaf cannot tell the shard a counter
-  was copied from from any other, so a range delete that a third shard logged also removes a copied
+  was copied from from any other, so while the slot is on its way here a range delete that a third shard logged also removes a copied
   counter that has not been changed here since (`BPlusLeafGrain.IsOutOfReach`). The model has no
   third shard.
   Production symbols: `BPlusLeafGrain.IsOutOfReach`.

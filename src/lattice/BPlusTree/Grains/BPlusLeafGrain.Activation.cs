@@ -6382,7 +6382,7 @@ internal sealed partial class BPlusLeafGrain
             if (!windowEmpty && replayOwnership is null)
             {
                 census?.Lap(ActivationReplayCensus.Phase.Partitions);
-                replayOwnership = LeafReplayOwnership.Capture(state.State, await ResolveReplayShardMapAsync(treeId));
+                replayOwnership = LeafReplayOwnership.Capture(state.State, _mapOfReading = await ResolveReplayShardMapAsync(treeId));
                 census?.Lap(ActivationReplayCensus.Phase.ShardMap);
             }
 
@@ -6421,7 +6421,7 @@ internal sealed partial class BPlusLeafGrain
                 NoteReadOwedAboveGap(partition, partitionCount, replayCut);
                 if (replayCut.HighestStored > perPartitionMaxScanned[partition])
                 {
-                    replayOwnership ??= LeafReplayOwnership.Capture(state.State, await ResolveReplayShardMapAsync(treeId));
+                    replayOwnership ??= LeafReplayOwnership.Capture(state.State, _mapOfReading = await ResolveReplayShardMapAsync(treeId));
                     if (await ReplaySettledAboveGapAsync(
                         treeId, partition, perPartitionMaxScanned[partition] + 1, replayCut, replayOwnership.Value, deferredTerminals, resolvedOptions, cancellationToken))
                         NotePass(partition, partitionCount, replayCut.HighestStored.Value, replayOwnership.Value.Map, judgedFrom);
@@ -6437,7 +6437,7 @@ internal sealed partial class BPlusLeafGrain
                 var through = Math.Min(cut.HighestStored ?? -1, owed[partition]);
                 if (through > perPartitionMaxScanned[partition])
                 {
-                    replayOwnership ??= LeafReplayOwnership.Capture(state.State, await ResolveReplayShardMapAsync(treeId));
+                    replayOwnership ??= LeafReplayOwnership.Capture(state.State, _mapOfReading = await ResolveReplayShardMapAsync(treeId));
                     if (IsMergedInto(replayOwnership.Value.Map))
                     {
                         _owedReadIncomplete = true;
@@ -6494,6 +6494,9 @@ internal sealed partial class BPlusLeafGrain
         // discarding all of it. Both safety clamps still bound every flush:
         // the ceiling stays below the next unresolved deferred offset in that
         // partition and below any unresolved prepare in it.
+        // A range delete that another shard has logged goes by the map (IsOutOfReach), and a leaf that found nothing new to read has not asked for it.
+        if (_mapOfReading is null && deferredTerminals.Exists(held => held.Mutation.Kind == MutationKind.DeleteRange && IsOtherShards(held.Mutation)))
+            _mapOfReading = await ResolveReplayShardMapAsync(treeId);
         _commitsRead = [.. deferredTerminals.Where(static read => read.Mutation.Kind == MutationKind.TxCommit).Select(static read => read.Mutation.TransactionId)];
         foreach (var terminal in isReadOn ? [] : InApplyOrder(deferredTerminals))
         {
@@ -6540,6 +6543,7 @@ internal sealed partial class BPlusLeafGrain
         _changesRemovedByBatches = null;
         _commitsRead = null;
         _endsOfPlainValues = null;
+        _mapOfReading = null;
         if (!isReadOn)
             SettleLateChangesOnceRead(opens: !_replayBarrierSatisfied);
 

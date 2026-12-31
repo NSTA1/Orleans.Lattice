@@ -10,7 +10,8 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// is stored, three times, and from a backup, which folds the whole log.
 /// </summary>
 /// <remarks>
-/// C own copy (2), L the late record, K a late delete that is newer than L, N and R a further own copy (4), newer than all and older than L,
+/// C own copy (2), L the late record, K a late delete that is newer than L, G a late RANGE delete of the other shard that is newer still and says nothing here but over
+/// what is known only from there, N and R a further own copy (4), newer than all and older than L,
 /// s the leaf stores a snapshot and goes on, S it stores one and opens, O it opens, W it changes the key, U the same by a call that brings a stamp
 /// below the late one's, p and then e or a: a batch prepares that, and is committed or aborted.
 /// </remarks>
@@ -63,11 +64,11 @@ public partial class BPlusLeafGrainTests
 
             var stamp = step switch
             {
-                'C' => 0, 'R' => 0.5, 'U' => lateAt > 1 ? 500 : 0.7, 'L' => lateAt, 'K' => lateAt + 0.25, 'N' => 2000,
+                'C' => 0, 'R' => 0.5, 'U' => lateAt > 1 ? 500 : 0.7, 'L' => lateAt, 'K' => lateAt + 0.25, 'G' => lateAt + 0.5, 'N' => 2000,
                 'W' or 'J' => ++_clock, 'p' => _preparedAt = ++_clock, _ => _preparedAt,
             };
             _log.Add((step, stamp));
-            if (step is 'L' or 'K')
+            if (step is 'L' or 'K' or 'G')
                 return;
             _live = After(_live, step, stamp);
             _clock = Math.Max(_clock, step is 'N' or 'U' ? stamp : 0);
@@ -80,19 +81,19 @@ public partial class BPlusLeafGrainTests
                 _stored = (_live, _log.Count);
             _live = Read(_stored?.Row ?? default, _stored?.Records ?? 0);
             foreach (var (what, stamp) in _log)
-                _clock = Math.Max(_clock, what is 'L' or 'K' ? stamp : 0);
+                _clock = Math.Max(_clock, what is 'L' or 'K' or 'G' ? stamp : 0);
         }
 
         internal int? Backup() => Read(default, 0).Value;
 
-        /// <summary>The end of a batch comes after all other records, wherever it stands.</summary>
+        /// <summary>A range delete comes after all other records, wherever it stands, and the end of a batch after that.</summary>
         private Row Read(Row row, int known)
         {
-            foreach (var isEnd in new[] { false, true })
+            foreach (var turn in new[] { ' ', 'G', 'e' })
             for (var at = 0; at < _log.Count; at++)
             {
                 var (what, stamp) = _log[at];
-                if ((what == 'e') == isEnd && (at >= known || what is 'L' or 'K'))
+                if ((what is 'G' or 'e' ? what : ' ') == turn && (at >= known || what is 'L' or 'K' or 'G'))
                     row = After(row, what, stamp);
             }
 
@@ -104,6 +105,7 @@ public partial class BPlusLeafGrainTests
             'J' => new(5, Math.Max(stamp, row.Stamp), Whose.Own, true, true),
             'C' or 'R' or 'N' => row.Whose == Whose.Nobody || (row.Whose != Whose.Own && stamp > row.Stamp) ? new(what == 'C' ? 2 : 4, stamp, Whose.Copy, true) : row,
             'L' or 'K' when row.Whose == Whose.Own || (row.Whose != Whose.Nobody && stamp <= row.Stamp) => row,
+            'G' => row.Whose == Whose.Other && stamp > row.Stamp ? row with { Value = null, Stamp = stamp } : row,
             // All that is in a late counter had been copied here before.
             'L' when lateIsValue && isCounter && row.Whose == Whose.Copy => row,
             'L' when lateIsValue => new(late, stamp, Whose.Other, true),
@@ -117,13 +119,16 @@ public partial class BPlusLeafGrainTests
 
     private static IEnumerable<string> LateStories(bool isPlain)
     {
-        foreach (var more in isPlain ? "sSOKNR" : "sSOK")
+        foreach (var more in isPlain ? "sSOKGNR" : "sSOKG")
         foreach (var does in isPlain ? new[] { "", "W", "U", "UW", "pe", "pa", "p" } : ["", "W", "pe", "pa", "p"])
         {
             foreach (var order in InAnyOrder($"L{more}{does}").Distinct())
             {
                 // A further copy comes before the shard changes the key itself, and would not be taken after it.
                 if (more == 'N' && does is not ("" or "pa" or "p"))
+                    continue;
+                // A shard does not take a row that is older than a range delete it has logged.
+                if (more == 'G' && order.IndexOf('G') < order.IndexOf('L'))
                     continue;
                 // Whether an opening has stored what a batch did just before is not for this test to say: with it the increase counts as done before
                 // the delete is read, 5, and without it after that, 3. Both are told, by s and S and by the direct increase.
@@ -213,6 +218,13 @@ public partial class BPlusLeafGrainTests
                         : BuildDelete(it.Key, treeId: MaterialiserTreeId);
                     // A shard that had written the row itself logs the copy of it without the mark.
                     Log(it.Leaf, 1, late with { Timestamp = step == 'K' ? Later(at, 0.25) : at, ShardIndex = step == 'K' ? 2 : 1, IsMerge = true, IsMigrated = isPlain || !isValue });
+                    break;
+                case 'G':
+                    var from = isAhead ? copied with { WallClockTicks = copied.WallClockTicks + TimeSpan.FromMinutes(1).Ticks } : Later(copied, 1);
+                    Log(it.Leaf, 1, BuildDeleteRange(it.RangeStart, it.Neighbour + "\0", treeId: MaterialiserTreeId) with
+                    {
+                        Timestamp = Later(from, 0.5), ShardIndex = 1, DeleteScope = tells ? DeleteScope.NoneOpen : null, MatchedKeys = tells ? [it.Key] : null,
+                    });
                     break;
                 case 's':
                     await StoreSnapshotAsync(it);

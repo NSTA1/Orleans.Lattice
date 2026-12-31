@@ -395,6 +395,7 @@ internal sealed class SnapshotProjectionFolder(
     /// <param name="offset">Its offset there, or -1 if that is not known.</param>
     public void Apply(in LatticeMutation mutation, int partition = 0, long offset = -1)
     {
+        var isAnotherShards = _rowsOfOtherShards.Contains(mutation.Key);
         if (mutation.Kind is MutationKind.Set or MutationKind.Delete)
             NoteWhoseRecord(mutation);
         var isRow = mutation is { Kind: MutationKind.Set, IsPrepared: false };
@@ -402,10 +403,15 @@ internal sealed class SnapshotProjectionFolder(
         var isCopy = OtherShardsCopies.IsCopy(mutation)
             ? OtherShardsCopies.LeavesACopy(mutation, IsOtherShards(mutation), _entries.TryGetValue(mutation.Key, out var found), IsStillACopy(mutation.Key, found), found.Timestamp)
             : mutation is { Kind: MutationKind.Set or MutationKind.Delete, IsPrepared: false, IsMigrated: true };
-        ApplyKind(mutation);
-        // Not before: a record is judged by the row it finds.
-        if (isRow && !isCopy && !isOver)
+        // A change counts a plain value that was copied here as one that has replaced all that is older. Not one of another shard that came late: its stamp
+        // can be above the change's, and the change goes on top of it all the same.
+        var isOwn = isRow && !isCopy && !isOver;
+        if (isOwn && !isAnotherShards)
             _copiedRows.Remove(mutation.Key);
+        ApplyKind(mutation);
+        if (isOwn)
+            _copiedRows.Remove(mutation.Key);
+        // Not before: a copy is judged by the row it finds.
         if (isRow && isCopy && !isOver)
             _copiedRows.Add(mutation.Key);
         if (isCopy && !isOver && (mutation.Kind == MutationKind.Delete || mutation.IsTombstone))
@@ -843,10 +849,8 @@ internal sealed class SnapshotProjectionFolder(
     private bool HoldsUntoldCopy(string key, in LwwValue<byte[]> row) =>
         _copiesUnderRows.ContainsKey(key) || row.Timestamp <= _deletesUnknownUpTo;
 
-    private bool IsOutOfReach(in LatticeMutation delete, string key) =>
-        IsOtherShards(delete) && !_rowsOfOtherShards.Contains(key)
-        && !(_entries.TryGetValue(key, out var row) && IsStillACopy(key, row) && GetMode(key) is not null
-            && HoldsUntoldCopy(key, row));
+    // The exception that a leaf makes for a copied counter is for a move that is under way. A backup is made by the shard that has the slot.
+    private bool IsOutOfReach(in LatticeMutation delete, string key) => IsOtherShards(delete) && !_rowsOfOtherShards.Contains(key);
 
     /// <summary>
     /// As on the live leaf (issue #7067): a copy that another shard logged says nothing about what this one has written or deleted.
@@ -854,7 +858,7 @@ internal sealed class SnapshotProjectionFolder(
     /// </summary>
     private bool IsOverOwnRow(in LatticeMutation record) =>
         record.IsMerge && IsOtherShards(record) && !_rowsOfOtherShards.Contains(record.Key)
-        && OtherShardsCopies.IsPassedOver(record, _entries.TryGetValue(record.Key, out var row), IsStillACopy(record.Key, row), GetMode(record.Key) is not null, row.Timestamp);
+        && OtherShardsCopies.IsPassedOver(record, _entries.TryGetValue(record.Key, out var row), IsStillACopy(record.Key, row), GetMode(record.Key) is not null, row);
 
     private bool IsUnderNewerDelete(in LatticeMutation record) =>
         OtherShardsCopies.IsCopy(record) && IsOtherShards(record) && _entries.TryGetValue(record.Key, out var row) && row.IsTombstone && record.Timestamp < row.Timestamp;

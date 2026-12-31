@@ -146,12 +146,17 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Whether the row of <paramref name="key"/> is out of reach for <paramref name="delete"/>, because
-    /// another shard logged it. A counter that was copied here without a word on what had been deleted under
-    /// it, and not changed here since, is not: the next copy would be added to the deleted amount.
+    /// another shard logged it. While the slot is still moving here, a counter that was copied without a word on what had been deleted under
+    /// it, and not changed here since, is not: the next copy would be added to the deleted amount. Once the map gives the slot to this shard the last
+    /// copy has come, and it had all that the other shard deleted before.
     /// </summary>
     private bool IsOutOfReach(in LatticeMutation delete, string key) =>
         IsOtherShards(delete) && _rowsOfOtherShards?.Contains(key) != true
-        && !(Cache.TryPeekRow(key, out var row, out _) && row.IsMigrated && HoldsUntoldCopy(key, row) && IsCrdtRow(key));
+        && (_mapOfReading?.Resolve(key) == LogsAsShard
+            || !(Cache.TryPeekRow(key, out var row, out _) && row.IsMigrated && HoldsUntoldCopy(key, row) && IsCrdtRow(key)));
+
+    /// <summary>The map that the leaf judges records by while it reads the log. Let go once it has, since it has a number for each slot of the tree.</summary>
+    private ShardMap? _mapOfReading;
 
     /// <summary>
     /// Whether a single row that another shard logged as a copy says nothing here, since this shard has
@@ -162,7 +167,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private bool IsOverOwnRow(in LatticeMutation record) =>
         record.IsMerge && IsOtherShards(record) && _rowsOfOtherShards?.Contains(record.Key) != true
-        && OtherShardsCopies.IsPassedOver(record, Cache.TryPeekRow(record.Key, out var row, out _), IsStillACopy(row), IsCrdtRow(record.Key), row.Timestamp);
+        && OtherShardsCopies.IsPassedOver(record, Cache.TryPeekRow(record.Key, out var row, out _), IsStillACopy(row), IsCrdtRow(record.Key), row);
 
     /// <summary>
     /// Call when this shard's <paramref name="copy"/> of a row is read. What another shard has prepared for the key before it is done in the copy, and the

@@ -32,21 +32,27 @@ internal static class OtherShardsCopies
     /// or be added to a plain value that replaced them. If this shard has the slot again, the copy it came back with is newer still.
     /// </para>
     /// A record with the stamp of the <paramref name="row"/> is that very row: the other shard has taken it over, and since this one has the slot, it is a copy that came back.
+    /// Unless the two cannot be one row. A shard gives a late counter the next stamp above its own row, and this shard, whose clock goes on from there too, can have given
+    /// the same one to a write.
     /// </summary>
-    internal static bool IsPassedOver(in LatticeMutation record, bool hasRow, bool isStillACopy, bool isCrdt, HybridLogicalClock row)
+    internal static bool IsPassedOver(in LatticeMutation record, bool hasRow, bool isStillACopy, bool isCrdt, in LwwValue<byte[]> row)
     {
-        if (!record.IsMerge || !hasRow || record.Timestamp == row)
+        if (!record.IsMerge || !hasRow)
+            return false;
+        var isCounter = record.JoinedAs is not (null or LatticeMergeMode.LwwRegister);
+        if (record.Timestamp == row.Timestamp && (isStillACopy || !IsCopy(record)
+            || (row.IsTombstone == (record.IsTombstone || record.Kind == MutationKind.Delete) && (isCrdt ? !IsToldPlainValue(record) : !isCounter))))
             return false;
         if (!IsCopy(record))
             return !isStillACopy && !isCrdt;
-        return !isStillACopy || (record is { Kind: MutationKind.Set, IsTombstone: false } && (isCrdt || record.JoinedAs is not (null or LatticeMergeMode.LwwRegister)));
+        return !isStillACopy || (record is { Kind: MutationKind.Set, IsTombstone: false } && (isCrdt || isCounter));
     }
 
     /// <summary>
     /// Whether this shard's own write or delete had lost to a newer row when it was logged. One that brings its stamp along, as a call that is repeated does, can lose to a late
     /// copy that the leaf had read. Without the word it would look like one that was taken by a leaf that had not read it, and that counts.
     /// </summary>
-    internal static bool HadLost(in LatticeMutation record) => record.DeleteScope?.SparedKeys is not null && record.Kind is MutationKind.Set or MutationKind.Delete;
+    internal static bool HadLost(in LatticeMutation record) => record is { IsMerge: false, DeleteScope.SparedKeys: not null, Kind: MutationKind.Set or MutationKind.Delete };
 
     /// <summary>
     /// Whether the row is a copy once a copy, <paramref name="record"/>, has been applied to it. The record's own mark does not say so in two cases. A slot

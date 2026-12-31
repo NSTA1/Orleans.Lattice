@@ -316,12 +316,12 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(7));
     }
 
-    /// <summary>What a reader gets for the key once the leaf has read its log in this way.</summary>
-    private static async Task<int?> ReadAfterAsync(DeletedBatchLeaf it, string how, string key) =>
-        await ReadBytesAfterAsync(it, how, key) is { } value ? it.Decode(value) : null;
+    /// <summary>What a reader gets for the key once the leaf has read its log in this way, with the <paramref name="map"/>, or one that gives all to this shard.</summary>
+    private static async Task<int?> ReadAfterAsync(DeletedBatchLeaf it, string how, string key, ShardMap? map = null) =>
+        await ReadBytesAfterAsync(it, how, key, map) is { } value ? it.Decode(value) : null;
 
     /// <summary>The same as it is stored.</summary>
-    private static async Task<byte[]?> ReadBytesAfterAsync(DeletedBatchLeaf it, string how, string key)
+    private static async Task<byte[]?> ReadBytesAfterAsync(DeletedBatchLeaf it, string how, string key, ShardMap? map = null)
     {
         switch (how)
         {
@@ -347,7 +347,7 @@ public partial class BPlusLeafGrainTests
                 if (how.EndsWith("less"))
                     it.Leaf.Stored!.SnapshotOffset = (it.Leaf.Stored.SnapshotOffsetsByPartition = [-1, -1])[0];
                 it.Leaf.Crash();
-                it.Leaf.Map = ShardMap.CreateDefault(1, 1);
+                it.Leaf.Map = map ?? ShardMap.CreateDefault(1, 1);
                 await it.Leaf.ActivateAsync();
                 break;
         }
@@ -500,21 +500,81 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
-    /// A split does not send the old shard's range delete along. A copied counter that this shard has
-    /// not changed is still deleted by it, or the next copy would be added to the deleted amount.
+    /// A split does not send the old shard's range delete along. While the slot is still moving, a copied counter that this shard has
+    /// not changed is deleted by it too, or the next copy would be added to the deleted amount. Once the map gives the slot to this shard the last copy
+    /// has come, and a range delete that the old shard logs later says nothing here.
     /// </summary>
     [Test]
-    public async Task A_copied_counter_is_deleted_by_the_other_shard_until_this_one_increases_it(
-        [Values] bool increasedHere, [Values("reads on", "opens from the log")] string how, [Values(0, 1)] int rangeIn, [Values] bool scoped)
+    public async Task A_copied_counter_is_deleted_by_the_other_shard_only_while_the_slot_moves(
+        [Values("moves", "is here", "is here, and increased")] string slot, [Values(0, 1)] int rangeIn, [Values] bool scoped)
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, rangeIn, 1);
         await it.OpenAsync();
         await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = await RowOfAnotherShardAsync(it, 2) }, isCrossShardMigration: true);
-        if (increasedHere)
+        if (slot.EndsWith("increased"))
             await it.WriteAsync(it.Key, 5);
+        await it.PadAsync();
+        // While shard 1 is merged into this one the map still routes to it, and notes the merge.
+        it.Leaf.Map = RoutedToShard(it.Key, slot == "moves" ? 1 : 0);
+        it.Leaf.Map.FoldNotes = slot == "moves" ? [new(1, 0)] : null;
+        await OpenAgainAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(slot.EndsWith("increased") ? 7 : 2), "precondition: the copy is read");
         await LogDeleteOfAnotherShardAsync(it, rangeIn, scoped);
+
+        // A range delete that lists its keys does not even get here: the key is still the other shard's by the map.
+        int? right = slot switch { "moves" => scoped ? 2 : null, "is here" => 2, _ => 7 };
+        for (var i = 0; i < 3; i++)
+        {
+            await OpenAgainAsync();
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(right), $"opening {i}");
+        }
+
+        if (slot != "moves")
+        {
+            Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null) is { } value ? it.Decode(value) : (int?)null, Is.EqualTo(right), "a backup");
+            return;
+        }
+
+        // The last copy has the delete, and the map changes after it.
+        await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Tombstone(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync())) }, isCrossShardMigration: true);
+        await it.PadAsync();
+        it.Leaf.Map = RoutedToShard(it.Key, 0);
+        for (var i = 0; i < 3; i++)
+        {
+            await OpenAgainAsync();
+            Assert.That(await it.ReadAsync(it.Key), Is.Null, $"moved, opening {i}");
+        }
+
+        Task OpenAgainAsync()
+        {
+            it.Leaf.Crash();
+            return it.Leaf.ActivateAsync();
+        }
+    }
+
+    /// <summary>
+    /// The other shard gives a late counter the next stamp above its own row, and this shard's clock goes on from the same one. The two can be equal, and are not
+    /// the same row all the same.
+    /// </summary>
+    [Test]
+    public async Task A_late_counter_with_the_stamp_of_an_own_write_is_not_that_write([Values] bool isDelete, [Values] bool copyTells)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = true };
+        await it.OpenAsync();
+        var copied = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Create(HeldAs(it, 2), copied) }, isCrossShardMigration: true);
+        if (isDelete)
+            await it.Leaf.Grain.DeleteAsync(it.Key);
+        else
+            await it.Leaf.Grain.SetAsync(it.Key, HeldAs(it, 9));
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, HeldAs(it, 2)) with
+        {
+            Timestamp = await it.Leaf.Grain.GetClockAsync(), ShardIndex = 1, IsMerge = true, IsMigrated = true, JoinedAs = LatticeMergeMode.GCounter, KnowsDeletes = copyTells,
+        });
         await it.PadAsync();
 
-        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(increasedHere ? 7 : (int?)null));
+        int? right = isDelete ? null : 9;
+        Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null) is { } value ? it.Decode(value) : (int?)null, Is.EqualTo(right), "a backup");
+        Assert.That(await ReadAfterAsync(it, "opens from the log", it.Key), Is.EqualTo(right), "an opening");
     }
 }
