@@ -316,6 +316,65 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The leaf also held a newer batch's value or delete, which replaces the older one's change when it ends. The page says both after the opening, just as before: of the change alone the new owner would add it for good.
+    /// </summary>
+    [Test]
+    public Task A_former_owner_that_opens_says_of_its_row_what_it_said_before([Values] bool isDelete) => OneTurnAtATimeAsync(async () =>
+    {
+        var home = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await home.OpenAsync();
+        var (older, newer) = (Guid.NewGuid(), Guid.NewGuid());
+        await StageChangeAndReplacementAsync(home, null, older, newer, isDelete);
+        await home.Leaf.Grain.SetAsync(home.Key, GCounterState(("t", 4)));
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        await home.Leaf.Grain.DriveStarvedCheckpointAsync();
+        await StoreSnapshotAsync(home);
+        var before = await SaidAsync();
+        home.Leaf.Crash();
+        home.Leaf.Map = RoutedToShard(home.Key, 1);
+        await home.Leaf.ActivateAsync();
+
+        Assert.That(before, Is.EqualTo(($"{older}", $"{newer}")), "precondition");
+        Assert.That(await SaidAsync(), Is.EqualTo(before));
+
+        async Task<(string, string)> SaidAsync()
+        {
+            var page = (await home.Leaf.Grain.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), SlotOf(home), ConsolidationVirtualShardCount)).Delta;
+            return (string.Join(' ', page.OpenChanges?.GetValueOrDefault(home.Key) ?? []), string.Join(' ', page.OpenReplacements?.GetValueOrDefault(home.Key)?.Select(static one => one.Batch) ?? []));
+        }
+    });
+
+    /// <summary>
+    /// The same leaf has the prepare from another shard's record too, in the log that both share, and its stored row can hold that one. What it keeps when it opens was open here all the same: its end counts, and the row does
+    /// not have the change yet.
+    /// </summary>
+    [Test]
+    public Task A_change_that_a_former_owner_keeps_is_its_own([Values] bool undeclared) => OneTurnAtATimeAsync(async () =>
+    {
+        var (home, away) = (CounterLeaf(LatticeMergeMode.GCounter, undeclared), CounterLeaf(LatticeMergeMode.GCounter, undeclared));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        var (batch, at) = (Guid.NewGuid(), await NextStampAsync(home));
+        await PrepareChangeAsync(away, batch, LatticeMergeMode.GCounter, 4, at, isPassedOn: true);
+        Log(home.Leaf, 1, away.Leaf.Wal.SelectMany(static log => log.Entries).Last(static record => record.Mutation.IsPrepared).Mutation with { ShardIndex = 1 });
+        await OpenOnceMoreAsync(home);
+        await PrepareChangeAsync(home, batch, LatticeMergeMode.GCounter, 4, at, isPassedOn: true);
+        await away.WriteAsync(away.Key, 32);
+        await SendPageAsync(away, home);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        await home.Leaf.Grain.DriveStarvedCheckpointAsync();
+        await StoreSnapshotAsync(home);
+        home.Leaf.Crash();
+        home.Leaf.Map = RoutedToShard(home.Key, 1);
+        await home.Leaf.ActivateAsync();
+
+        await home.CommitAsync(batch);
+        await home.Leaf.Grain.UnmarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+
+        Assert.That(await home.ReadAsync(home.Key), Is.EqualTo(36));
+    });
+
+    /// <summary>
     /// The slot comes back with a batch still open. This leaf had opened in between and read the other shard's prepare in the log that both share. The sweep then brings it the prepare as well, and it logs that itself: the
     /// change is not in the copied row, whatever the other shard has added there.
     /// </summary>

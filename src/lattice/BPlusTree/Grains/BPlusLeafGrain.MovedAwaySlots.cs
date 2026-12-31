@@ -175,7 +175,8 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// An opening passes over what the log holds of a key whose slot another shard has now, but a prepare that was still open is restored from the leaf's row. By itself, without what the log says beside it, its change would look like all
-    /// that the key holds, and the last page of the move would bring it to the new owner (issue #7131). That one has been told of it before the slot went over.
+    /// that the key holds, and the last page of the move would bring it to the new owner (issue #7131). That one has been told of it before the slot went over. Where the leaf still has the key's row, from its snapshot, the page
+    /// brings that, and has to say of it what it said before the opening: which changes it lacks, and which open values and deletes will replace them.
     /// </summary>
     private async ValueTask ForgetRestoredPreparesOfOtherOwnersAsync(string treeId)
     {
@@ -189,6 +190,13 @@ internal sealed partial class BPlusLeafGrain
             {
                 if (!IsKeyMovedAway(key) || map.Resolve(key) == LogsAsShard)
                     continue;
+                if (Cache.ContainsKey(key))
+                {
+                    // It was open here, whichever shard's record of it the leaf's row had kept.
+                    _preparesOfOtherShards?.Remove((batch, key));
+                    continue;
+                }
+
                 if (IsCrdtChange(batch, key))
                     (_changesPassedOver ??= [])[(batch, key)] = prepared[key].Timestamp;
                 prepared.Remove(key);
