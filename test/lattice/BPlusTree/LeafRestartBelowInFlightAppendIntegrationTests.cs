@@ -39,10 +39,10 @@ public sealed partial class LeafRestartBelowInFlightAppendIntegrationTests
     /// <summary>What decides whether a write may pass a flush in flight.</summary>
     public enum Limit
     {
-        /// <summary>v10.6.0's default: fewer than four flushes in flight.</summary>
+        /// <summary>The default: fewer than four flushes in flight.</summary>
         FourInFlight,
 
-        /// <summary>Only a full flush passes: the default since #6896.</summary>
+        /// <summary>Only a full flush passes.</summary>
         FullOnly,
 
         /// <summary>One flush at a time.</summary>

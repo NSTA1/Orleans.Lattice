@@ -2957,69 +2957,48 @@ public class LatticeOptions
     public const int DefaultWalMaxPendingBatches = 16;
 
     /// <summary>
-    /// In-flight depth at or above which a per-partition WAL append stops
-    /// opening a flush of its own and instead coalesces into the pending
-    /// batch, to be drained by the follow-on kick that fires when an
-    /// existing flush settles ("group commit").
+    /// How many flushes that are not full one WAL partition may have in
+    /// flight at once. An append that arrives while that many are in flight
+    /// joins the pending batch, which leaves when one of them settles
+    /// ("group commit").
     /// </summary>
     /// <remarks>
     /// <para>
     /// A <c>SetManyAsync</c> fans out over shards and then over each
     /// shard's WAL partitions, so a batch arrives at any one
     /// <c>WalShardGrain</c> already divided down to a handful of entries
-    /// (4096 keys over 64 shards over 16 partitions is four). Because a
-    /// batch's final entry always kicks a flush - the latency-floor
-    /// guarantee that a lone entry must not wait for a future cutover -
-    /// each of those tiny slices pays a full provider round trip of its
-    /// own, and offering more load buys more concurrent small appends
-    /// rather than fuller ones. Append cost therefore never amortises
-    /// with load.
+    /// (4096 keys over 64 shards over 16 partitions is four). If each of
+    /// those slices opened a flush, each would pay a provider round trip
+    /// of its own, and append cost would never amortise with load.
     /// </para>
     /// <para>
-    /// Setting this to <c>N &gt;= 1</c> suppresses that final-entry kick
-    /// once <c>N</c> flushes are already in flight, so arrivals
-    /// accumulate into the pending batch while the provider is busy and
-    /// settle as one larger append. Latency is not at risk: suppression
-    /// can only engage while at least one flush is outstanding, and the
-    /// completion path already kicks a follow-on flush whenever a
-    /// pending batch is waiting and the chain has spare capacity. The
-    /// accumulated batch stays bounded by
-    /// <see cref="WalMaxBatchEntries"/> and
-    /// <see cref="WalMaxBatchBytes"/>.
+    /// Below the limit, such flushes start at least one eighth of a
+    /// storage call apart, which the partition measures itself, and at
+    /// most 25 ms. So slices that arrive together share a flush, and a
+    /// write that arrives later opens its own instead of waiting for the
+    /// flush before it. A slower store widens the distance by itself.
+    /// A write to a partition with nothing in flight always leaves at once,
+    /// and a batch that reaches <see cref="WalMaxBatchEntries"/> or
+    /// <see cref="WalMaxBatchBytes"/> opens its flush regardless, up to
+    /// <see cref="WalMaxPendingBatches"/>.
     /// </para>
     /// <para>
-    /// This is enabled by default because the deployments that suffer
-    /// the pathology are precisely those that would never think to opt
-    /// in. It is safe to enable by default because it never delays an
-    /// arrival at a quiet partition: with no flush in flight the
-    /// final-entry kick is unconditional exactly as before, so a lone
-    /// write still opens its own flush at once. Nothing about ordering,
-    /// durability, or offset assignment changes - coalescing only alters
-    /// how many entries share one flush window.
+    /// A waiting batch cannot be stranded: it waits only behind a flush in
+    /// flight, and that flush starts the next one when it settles. Nothing
+    /// about ordering, durability, or offset assignment depends on this
+    /// option; it only decides how many entries share a flush.
     /// </para>
     /// <para>
-    /// The default of <c>1</c> is group commit: an arrival behind an
-    /// outstanding flush joins the next one rather than paying a round
-    /// trip of its own. It does not cap pipeline depth for full batches,
-    /// since a batch that reaches <see cref="WalMaxBatchEntries"/> or
-    /// <see cref="WalMaxBatchBytes"/> opens its flush regardless of this
-    /// threshold, up to <see cref="WalMaxPendingBatches"/>. Raising it lets
-    /// partially filled batches pipeline as well, which on the multi-silo
-    /// rig (issue #6896) cost throughput for every write workload
-    /// measured: against the previous default of <c>4</c>, a threshold of
-    /// <c>1</c> raised 64-key atomic saga throughput by about 30% and
-    /// cross-tree saga throughput by about 35%, with batched writes no
-    /// worse.
-    /// </para>
-    /// <para>
-    /// Set to <c>0</c> to disable coalescing entirely and restore the
-    /// historical unconditional final-entry kick.
+    /// Lower it to <c>1</c> for one such flush at a time: fewest storage
+    /// calls and least processor time, but a write behind a flush waits for
+    /// the whole of it. Set it to <c>0</c> to gather nothing, so that every
+    /// append call opens a flush of its own.
     /// </para>
     /// </remarks>
     public int WalAppendCoalescingInFlightThreshold { get; set; } = DefaultWalAppendCoalescingInFlightThreshold;
 
-    /// <summary>Default value for <see cref="WalAppendCoalescingInFlightThreshold"/> (<c>1</c>): an arrival behind any outstanding flush coalesces into the next one, while a partition with nothing in flight still flushes at once and full batches still pipeline up to <see cref="WalMaxPendingBatches"/>. Was <c>4</c> before issue #6896 measured it. <c>0</c> disables.</summary>
-    public const int DefaultWalAppendCoalescingInFlightThreshold = 1;
+    /// <summary>Default value for <see cref="WalAppendCoalescingInFlightThreshold"/> (<c>4</c>).</summary>
+    public const int DefaultWalAppendCoalescingInFlightThreshold = 4;
 
     /// <summary>
     /// When <c>true</c> (the default), every single-entry WAL append - a
