@@ -73,6 +73,9 @@ internal sealed partial class SnapshotProjectionFolder(
     private readonly HashSet<string> _rowsOfOtherShards = new(StringComparer.Ordinal);
     private readonly HashSet<(Guid TxId, string Key)> _preparesOfOtherShards = [];
 
+    /// <summary>This shard's own prepares among <see cref="_preparesOfOtherShards"/>: another one has told their end first. What they leave is this shard's row all the same.</summary>
+    private readonly HashSet<(Guid TxId, string Key)> _ownPreparesToldByOthers = [];
+
     /// <summary>As on the live leaf: prepares that another shard's record has ended already.</summary>
     private readonly HashSet<(Guid TxId, string Key)> _endedByOtherShards = [];
 
@@ -469,6 +472,7 @@ internal sealed partial class SnapshotProjectionFolder(
                 else if (isToldByAnother)
                 {
                     _preparesOfOtherShards.Add((mutation.TransactionId, mutation.Key));
+                    _ownPreparesToldByOthers.Add((mutation.TransactionId, mutation.Key));
                 }
                 else if (mutation.Delta is null && (IsOverOwnRow(mutation) || IsUnderNewerDelete(mutation)))
                 {
@@ -1270,7 +1274,7 @@ internal sealed partial class SnapshotProjectionFolder(
             // The rows here do not say that they are copies. That a prepare was passed on counts only beside another one.
             var value = prepared with { IsMigrated = false };
             var isOtherShards = _preparesOfOtherShards.Remove((txId, key));
-            if (!isOtherShards)
+            if (_ownPreparesToldByOthers.Remove((txId, key)) || !isOtherShards)
                 _rowsOfOtherShards.Remove(key);
             else if (!_entries.ContainsKey(key))
                 _rowsOfOtherShards.Add(key);

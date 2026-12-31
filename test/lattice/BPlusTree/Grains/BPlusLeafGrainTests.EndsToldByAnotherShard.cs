@@ -130,6 +130,37 @@ public partial class BPlusLeafGrainTests
         Assert.That(how == "is folded" ? await FoldFromStartAsync(it) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(deletes ? 2 : 6));
     }
     /// <summary>
+    /// A batch deletes the key, a later one increases it by 2, and both are passed on to this shard with the slot. The old owner hears of the later one's end first and logs what that leaves. Then this shard logs both ends. The
+    /// increase was prepared here, so the row is this shard's own. The tree declares a counter: the older delete goes by its stamp and leaves the row alone.
+    /// </summary>
+    [Test]
+    public async Task A_change_whose_end_another_shard_told_first_is_not_taken_away_by_an_older_delete(
+        [Values] bool isDeleteEndedFirst, [Values("opens from the log", "opens from a snapshot", "is folded")] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0);
+        await it.OpenAsync();
+        var (deletes, changes) = (Guid.NewGuid(), Guid.NewGuid());
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        foreach (var shard in new[] { 1, 0 })
+        {
+            Log(it.Leaf, 1, BuildPreparedDelete(deletes, it.Key) with { Timestamp = at, ShardIndex = shard, PrepareStampOriginal = true });
+            Log(it.Leaf, 1, BuildPreparedSet(changes, it.Key, HeldAs(it, 2)) with
+            {
+                Timestamp = Later(at, 3), ShardIndex = shard, PrepareStampOriginal = true, Delta = GCounterDeltaBytes("r2", 2), Mode = LatticeMergeMode.GCounter, BuildsOnDelete = HybridLogicalClock.Zero,
+            });
+        }
+
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, HeldAs(it, 2)) with { Timestamp = Later(at, 9), ShardIndex = 1, TransactionId = changes, IsBackstop = true, JoinedAs = LatticeMergeMode.GCounter });
+        foreach (var batch in isDeleteEndedFirst ? new[] { deletes, changes } : [changes, deletes])
+        {
+            Log(it.Leaf, 0, BuildTerminal(batch, committed: true));
+            it.Decide(batch);
+        }
+
+        await it.PadAsync();
+        Assert.That(how == "is folded" ? await FoldFromStartAsync(it) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(2));
+    }
+    /// <summary>
     /// The batch's change was passed on to this shard, its end has added it to the row, and then the key was deleted. The leaf has opened during the move, so the end's record says nothing of deletes, and the delete does not
     /// know the prepare. The change is in the row that the delete removed all the same, and a backup that reads the end later must not add it once more.
     /// </summary>

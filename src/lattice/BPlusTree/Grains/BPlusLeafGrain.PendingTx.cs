@@ -1138,7 +1138,8 @@ internal sealed partial class BPlusLeafGrain
         }
 
         if (fromOtherShards is { Length: > 0 })
-            (_rowsOfOtherShards ??= []).UnionWith(fromOtherShards);
+            (_rowsOfOtherShards ??= []).UnionWith(fromOtherShards.Where(key => _ownPreparesToldByOthers?.Contains((transactionId, key)) != true));
+        _ownPreparesToldByOthers?.RemoveWhere(prepare => prepare.Batch == transactionId);
 
         // Of a key that this leaf knows the batch by name for, what was changed beside it still counts when the end brings what the batch did there.
         if (_changesBeside is { Count: > 0 })
@@ -1354,6 +1355,7 @@ internal sealed partial class BPlusLeafGrain
         _pendingTxBatches?.Remove(transactionId);
         _preparesOfOtherShards?.RemoveWhere(prepare => prepare.Batch == transactionId);
         _endedByOtherShards?.RemoveWhere(prepare => prepare.Batch == transactionId);
+        _ownPreparesToldByOthers?.RemoveWhere(prepare => prepare.Batch == transactionId);
         _changesNotInCopy?.RemoveWhere(change => change.Batch == transactionId);
         RemovePendingTxOffsetsForTransaction(transactionId, committed: false);
         (_recentlyTerminal ??= new HashSet<Guid>()).Add(transactionId);

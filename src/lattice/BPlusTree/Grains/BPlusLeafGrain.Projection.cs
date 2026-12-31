@@ -1491,6 +1491,7 @@ internal sealed partial class BPlusLeafGrain
         if (IsOwnChangeToldByAnotherShard(mutation))
         {
             (_preparesOfOtherShards ??= []).Add((mutation.TransactionId, mutation.Key));
+            (_ownPreparesToldByOthers ??= []).Add((mutation.TransactionId, mutation.Key));
             AdvanceProjectionClock(mutation.Timestamp);
             return;
         }

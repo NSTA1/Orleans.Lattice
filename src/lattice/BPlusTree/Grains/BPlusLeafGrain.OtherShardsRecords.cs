@@ -19,6 +19,9 @@ internal sealed partial class BPlusLeafGrain
 {
     private HashSet<string>? _rowsOfOtherShards;
 
+    /// <summary>This shard's own prepares among <see cref="_preparesOfOtherShards"/>: another one has told their end first (<see cref="IsOwnChangeToldByAnotherShard"/>). What they leave is this shard's row all the same.</summary>
+    private HashSet<(Guid Batch, string Key)>? _ownPreparesToldByOthers;
+
     /// <summary>The prepares of this shard that another shard's record has ended already.</summary>
     private HashSet<(Guid Batch, string Key)>? _endedByOtherShards;
 
