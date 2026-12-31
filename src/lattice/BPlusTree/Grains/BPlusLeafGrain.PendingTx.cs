@@ -475,6 +475,10 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
+        // This shard has logged it itself now, as a reading of the log finds: a copied row that did not name the batch does not have the change (issue #7131).
+        if (replayedFromShard is null)
+            _preparesOfOtherShards?.Remove((transactionId, key));
+
         var isValue = !incoming.IsTombstone && (delta is null || mode == LatticeMergeMode.LwwRegister);
         var pending = _pendingTx ??= new Dictionary<Guid, Dictionary<string, LwwValue<byte[]>>>();
         if (!pending.TryGetValue(transactionId, out var bucket))

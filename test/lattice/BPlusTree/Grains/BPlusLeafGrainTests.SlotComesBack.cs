@@ -163,6 +163,30 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The slot comes back with a batch still open. This leaf had opened in between and read the other shard's prepare in the log that both share. The sweep then brings it the prepare as well, and it logs that itself: the
+    /// change is not in the copied row, whatever the other shard has added there.
+    /// </summary>
+    [Test]
+    public async Task A_change_that_comes_back_open_counts_although_the_leaf_had_read_the_other_shards_prepare(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool undeclared, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var (home, away) = (CounterLeaf(mode, undeclared), CounterLeaf(mode, undeclared));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        var (batch, at) = (Guid.NewGuid(), await NextStampAsync(home));
+        await PrepareChangeAsync(away, batch, mode, 4, at, isPassedOn: true);
+        Log(home.Leaf, 1, away.Leaf.Wal.SelectMany(static log => log.Entries).Last(static record => record.Mutation.IsPrepared).Mutation with { ShardIndex = 1 });
+        await OpenOnceMoreAsync(home);
+        await PrepareChangeAsync(home, batch, mode, 4, at, isPassedOn: true);
+        await away.WriteAsync(away.Key, 32);
+        await SendPageAsync(away, home);
+
+        await home.CommitAsync(batch);
+
+        await HoldsAsync(home, 36, how);
+    }
+
+    /// <summary>
     /// The shard in between has not heard that the batch was aborted, so its delete names the batch as open. This leaf has, also if it has opened since, and
     /// although the registry has forgotten the batch. Nothing of the batch is in its row, so the delete counts.
     /// </summary>
