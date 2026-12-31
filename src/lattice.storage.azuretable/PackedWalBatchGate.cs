@@ -7,8 +7,13 @@ namespace Orleans.Lattice.Storage.AzureTable;
 
 /// <summary>
 /// Whether a packed batch may be written (epic #7131): every silo in the cluster manifest hosts
-/// <see cref="IPackedWalBatchSupportGrain"/>, and no active silo is missing from the manifest.
+/// <see cref="IPackedWalBatchSupportGrain"/>, and so did every other silo that is still running.
 /// Closed until a log shard has told the provider about its cluster.
+/// <para>
+/// A silo that is shutting down leaves the manifest at once, but goes on reading and writing its
+/// log shards until it has stopped, for as long as a minute. So it counts until then, unless it
+/// has been seen in a manifest with the marker.
+/// </para>
 /// <para>
 /// Every silo that can write a packed batch reads both forms, so two such silos may disagree
 /// about the gate at any time. Only a silo of an older build is at risk, and it fails on a
@@ -20,7 +25,7 @@ internal sealed class PackedWalBatchGate
 {
     private sealed record Cluster(IClusterManifestProvider Manifests, GrainInterfaceTypeResolver Interfaces, IClusterMembershipService? Membership);
 
-    private sealed record Verdict(ClusterManifest Manifest, ClusterMembershipSnapshot? Members, bool Open);
+    private sealed record Verdict(ClusterManifest Manifest, ClusterMembershipSnapshot? Members, ImmutableHashSet<SiloAddress> Readers, bool Open);
 
     private Cluster? _cluster;
     private Verdict? _verdict;
@@ -54,7 +59,11 @@ internal sealed class PackedWalBatchGate
             var verdict = Volatile.Read(ref _verdict);
             if (verdict is null || !ReferenceEquals(verdict.Manifest, manifest) || !ReferenceEquals(verdict.Members, members))
             {
-                verdict = new Verdict(manifest, members, Decide(manifest, members, cluster.Interfaces.GetGrainInterfaceType(typeof(IPackedWalBatchSupportGrain))));
+                verdict = Decide(
+                    manifest,
+                    members,
+                    cluster.Interfaces.GetGrainInterfaceType(typeof(IPackedWalBatchSupportGrain)),
+                    verdict?.Readers ?? []);
                 Volatile.Write(ref _verdict, verdict);
             }
 
@@ -62,29 +71,43 @@ internal sealed class PackedWalBatchGate
         }
     }
 
-    private static bool Decide(ClusterManifest manifest, ClusterMembershipSnapshot? members, GrainInterfaceType marker)
+    private static Verdict Decide(
+        ClusterManifest manifest,
+        ClusterMembershipSnapshot? members,
+        GrainInterfaceType marker,
+        ImmutableHashSet<SiloAddress> knownReaders)
     {
-        if (manifest.Silos.Count == 0)
+        var readers = ImmutableHashSet.CreateBuilder<SiloAddress>();
+        var open = manifest.Silos.Count > 0;
+        foreach (var (silo, hosted) in manifest.Silos)
         {
-            return false;
-        }
-
-        foreach (var silo in manifest.Silos.Values)
-        {
-            if (!silo.Interfaces.ContainsKey(marker))
+            if (hosted.Interfaces.ContainsKey(marker))
             {
-                return false;
+                readers.Add(silo);
+            }
+            else
+            {
+                open = false;
             }
         }
 
-        foreach (var member in members?.Members ?? ImmutableDictionary<SiloAddress, ClusterMember>.Empty)
+        foreach (var (silo, member) in members?.Members ?? ImmutableDictionary<SiloAddress, ClusterMember>.Empty)
         {
-            if (member.Value.Status == SiloStatus.Active && !manifest.Silos.ContainsKey(member.Key))
+            if (member.Status is not (SiloStatus.Active or SiloStatus.ShuttingDown or SiloStatus.Stopping))
             {
-                return false;
+                continue;
+            }
+
+            if (knownReaders.Contains(silo))
+            {
+                readers.Add(silo);
+            }
+            else if (!readers.Contains(silo))
+            {
+                open = false;
             }
         }
 
-        return true;
+        return new Verdict(manifest, members, readers.ToImmutable(), open);
     }
 }

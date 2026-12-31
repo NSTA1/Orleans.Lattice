@@ -77,6 +77,35 @@ public sealed class PackedWalBatchGateTests
         Assert.That(gate.IsOpen, Is.True, "a dead silo reads nothing");
     }
 
+    /// <summary>It is out of the manifest at once then, but reads and writes the log until it has stopped.</summary>
+    [TestCase(SiloStatus.ShuttingDown)]
+    [TestCase(SiloStatus.Stopping)]
+    public void It_stays_closed_until_a_silo_of_an_older_build_has_stopped(SiloStatus leaving)
+    {
+        var gate = Bound();
+        See((SiloA, true), (SiloB, false));
+        Assert.That(gate.IsOpen, Is.False);
+        See((SiloA, true));
+        _membership.CurrentSnapshot.Returns(Members((SiloA, SiloStatus.Active), (SiloB, leaving)));
+        Assert.That(gate.IsOpen, Is.False, "it is still running");
+        _membership.CurrentSnapshot.Returns(Members((SiloA, SiloStatus.Active), (SiloB, SiloStatus.Dead)));
+        Assert.That(gate.IsOpen, Is.True, "it has stopped");
+    }
+
+    [Test]
+    public void It_stays_open_while_a_silo_that_reads_packed_batches_leaves()
+    {
+        var gate = Bound();
+        See((SiloA, true), (SiloB, true));
+        Assert.That(gate.IsOpen, Is.True);
+        foreach (var leaving in new[] { SiloStatus.ShuttingDown, SiloStatus.Stopping, SiloStatus.Dead })
+        {
+            See((SiloA, true));
+            _membership.CurrentSnapshot.Returns(Members((SiloA, SiloStatus.Active), (SiloB, leaving)));
+            Assert.That(gate.IsOpen, Is.True, $"{leaving}");
+        }
+    }
+
     [Test]
     public void It_is_closed_while_no_silo_is_known()
     {
