@@ -689,6 +689,8 @@ internal sealed partial class BPlusLeafGrain
         if (transactionId == Guid.Empty)
             return;
 
+        EndWhatIsOtherShards(transactionId);
+        DropPreparesUnderOwnRows(transactionId);
         CancelChangesBelowLandedDeletes(transactionId);
         CancelChangesBelowLandedValues(transactionId);
         DropSettledChangesReplacedSince(transactionId);

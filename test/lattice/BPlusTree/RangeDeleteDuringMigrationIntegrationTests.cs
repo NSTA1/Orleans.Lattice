@@ -435,18 +435,15 @@ public sealed class RangeDeleteDuringMigrationIntegrationTests
                     await tree.SetAsync(key, "later"u8.ToArray());
             }
 
-            var closing = new List<IBPlusLeafGrain>();
+            var closing = new List<GrainId>();
             for (var next = await Shard(id, 0).GetLeftmostLeafIdAsync(); next is { } leafId;)
             {
                 var leaf = _cluster.Client.GetGrain<IBPlusLeafGrain>(leafId);
                 next = await leaf.GetNextSiblingAsync();
-                await leaf.ForceDeactivateAsync();
-                closing.Add(leaf);
+                closing.Add(leafId);
             }
 
-            var management = _cluster.Client.GetGrain<IManagementGrain>(0);
-            foreach (var leaf in closing)
-                await TestPoll.UntilAsync(async () => await management.GetActivationAddress(leaf) is null, "the leaf to close", timeout: Limit);
+            await _cluster.Client.CloseLeavesAsync(closing);
             await split.RunSplitPassAsync().WaitAsync(Limit);
         }
         finally

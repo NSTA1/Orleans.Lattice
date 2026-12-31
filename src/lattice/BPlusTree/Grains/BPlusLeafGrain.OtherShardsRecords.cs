@@ -48,17 +48,90 @@ internal sealed partial class BPlusLeafGrain
 
         if (record.Kind is not (MutationKind.Set or MutationKind.Delete))
             return;
+        // A batch can still be aborted, and has done nothing then.
         if (record.IsPrepared)
+        {
             _preparesOfOtherShards?.Remove((record.TransactionId, record.Key));
-        if (_rowsOfOtherShards?.Remove(record.Key) == true && Cache.TryPeekRow(record.Key, out var row, out _) && row.IsTombstone)
-            RemoveEntry(record.Key);
+            return;
+        }
+
+        if (OtherShardsCopies.HadLost(record))
+            return;
+        if (OtherShardsCopies.IsCopy(record))
+        {
+            DropPreparesInCopy(record);
+            if (IsBelowLateCopy(record.Key, record.IsMigrated, record.Timestamp))
+                return;
+        }
+
+        EndWhatIsOtherShards(record.Key, record.Timestamp, isPlain: !record.IsMerge && record is { Delta: null, JoinedAs: null }, isIncrease: record.Delta is not null);
     }
 
-    /// <summary>Call before a row is stored.</summary>
-    private void NoteWhoseRow(string key)
+    /// <summary>
+    /// This shard has written, changed or deleted <paramref name="key"/> itself with this <paramref name="stamp"/>, or logged a copy that counts:
+    /// what was known only from another shard ends (<see cref="OtherShardsCopies"/>).
+    /// </summary>
+    private void EndWhatIsOtherShards(string key, HybridLogicalClock stamp, bool isPlain, bool isIncrease)
+    {
+        if (_rowsOfOtherShards?.Remove(key) != true || !Cache.TryPeekRow(key, out var row, out _) || !OtherShardsCopies.EndsBefore(stamp, isPlain, row))
+            return;
+        RemoveEntry(key);
+        if (isIncrease && row.IsTombstone)
+            NoteDeleteUnder(key, OtherShardsCopies.DeleteUnder(stamp, row.Timestamp));
+    }
+
+    /// <summary>Call before a batch's commit that is read is applied: the same for what this shard had prepared in it.</summary>
+    private void EndWhatIsOtherShards(Guid batch)
+    {
+        if (_rowsOfOtherShards is not { Count: > 0 } || _pendingTx?.TryGetValue(batch, out var prepared) != true)
+            return;
+        foreach (var (key, value) in prepared!)
+        {
+            if (!IsPrepareOfOtherShards(batch, key))
+                EndWhatIsOtherShards(key, value.Timestamp, isPlain: !IsCrdtChange(batch, key), isIncrease: IsCrdtChange(batch, key));
+        }
+    }
+
+    /// <summary>
+    /// Call before a <paramref name="record"/> that is read is applied to its row. If another shard's late copy replaces one of this shard, the
+    /// row is known only from the other from then on.
+    /// </summary>
+    private void NoteCopyReplacedBy(in LatticeMutation record)
+    {
+        if (record.IsMerge && IsOtherShards(record) && Cache.TryPeekRow(record.Key, out var row, out _) && IsStillACopy(row) && record.Timestamp > row.Timestamp)
+            (_rowsOfOtherShards ??= []).Add(record.Key);
+    }
+
+    /// <summary>Whether the row is a copy once <paramref name="record"/> has been applied to it. Nearly every record is no copy, and then the row is not looked up.</summary>
+    private bool LeavesACopy(in LatticeMutation record) => !OtherShardsCopies.IsCopy(record)
+        ? record.IsMigrated
+        : OtherShardsCopies.LeavesACopy(record, IsOtherShards(record), Cache.TryPeekRow(record.Key, out var row, out _), IsStillACopy(row), row.Timestamp);
+
+    /// <summary>
+    /// Whether the row is another shard's single copy that is newer than a copy of this shard with this <paramref name="stamp"/>. The newer of the two
+    /// counts, whichever was logged first. What a range delete left is no copy: one that follows was sent after it. If the leaf started with the
+    /// tombstone it does not know, and the older copy that came was refused by the open leaf.
+    /// </summary>
+    private bool IsBelowLateCopy(string key, bool isMigrated, HybridLogicalClock stamp) =>
+        isMigrated && _rowsOfOtherShards?.Contains(key) == true && Cache.TryPeekRow(key, out var late, out _) && stamp < late.Timestamp && late.IsMigrated
+        && !(late.IsTombstone && _rangeDeletesOfOthers?.TryGetValue(key, out var at) == true && at == late.Timestamp);
+
+    /// <summary>
+    /// The stamps of the range deletes of other shards that this activation has read and applied to rows of theirs. The tombstone does not say what left it,
+    /// and it matters for an older copy that follows: under a single delete that came late it stays deleted, but after a range delete it was sent and counts.
+    /// </summary>
+    private Dictionary<string, HybridLogicalClock>? _rangeDeletesOfOthers;
+
+    /// <summary>Call before a <paramref name="row"/> is stored.</summary>
+    private void NoteWhoseRow(string key, in LwwValue<byte[]> row)
     {
         if (!_appliesOtherShardsRecord)
-            _rowsOfOtherShards?.Remove(key);
+        {
+            // Under a newer copy of the other shard the row stays that one's, and so it does if this shard's write has lost to it.
+            if (_rowsOfOtherShards?.Contains(key) == true && !IsBelowLateCopy(key, row.IsMigrated, row.Timestamp)
+                && !(Cache.TryPeekRow(key, out var held, out _) && held.Timestamp > row.Timestamp))
+                _rowsOfOtherShards.Remove(key);
+        }
         else if (!Cache.ContainsKey(key))
             (_rowsOfOtherShards ??= []).Add(key);
     }
@@ -73,22 +146,149 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Whether the row of <paramref name="key"/> is out of reach for <paramref name="delete"/>, because
-    /// another shard logged it. A counter that was copied here without a word on what had been deleted under
-    /// it, and not changed here since, is not: the next copy would be added to the deleted amount.
+    /// another shard logged it. While the slot is still moving here, a counter that was copied without a word on what had been deleted under
+    /// it, and not changed here since, is not: the next copy would be added to the deleted amount. Once the map gives the slot to this shard the last
+    /// copy has come, and it had all that the other shard deleted before.
     /// </summary>
     private bool IsOutOfReach(in LatticeMutation delete, string key) =>
         IsOtherShards(delete) && _rowsOfOtherShards?.Contains(key) != true
-        && !(Cache.TryPeekRow(key, out var row, out _) && row.IsMigrated && HoldsUntoldCopy(key, row) && IsCrdtRow(key));
+        && (_mapOfReading?.Resolve(key) == LogsAsShard
+            || !(Cache.TryPeekRow(key, out var row, out _) && row.IsMigrated && HoldsUntoldCopy(key, row) && IsCrdtRow(key)));
+
+    /// <summary>The map that the leaf judges records by while it reads the log. Let go once it has, since it has a number for each slot of the tree.</summary>
+    private ShardMap? _mapOfReading;
 
     /// <summary>
     /// Whether a single row that another shard logged as a copy says nothing here, since this shard has
-    /// logged the key itself. When a slot comes here, this shard has logged all there was in it as copies.
-    /// The other shard can have logged one that came to it late, with a stamp above what was written
-    /// here since (issue #7067). Copies only: older silos logged every other single delete as shard 0's
+    /// written or deleted the key itself. The other shard can have logged one that came to it late, with a stamp
+    /// above what was written here since (issue #7067). Where this shard has no more than a copy too, the newer of
+    /// the two counts, as anywhere. Copies only: older silos logged every other single delete as shard 0's
     /// (issue #4929), and it can be this shard's.
     /// </summary>
     private bool IsOverOwnRow(in LatticeMutation record) =>
-        record.IsMerge && Cache.ContainsKey(record.Key) && IsOutOfReach(record, record.Key);
+        (record.IsMerge || record.IsRowLeftByCommit) && IsOtherShards(record) && _rowsOfOtherShards?.Contains(record.Key) != true
+        && OtherShardsCopies.IsPassedOver(record, Cache.TryPeekRow(record.Key, out var row, out _), IsStillACopy(row), IsCrdtRow(record.Key), row);
+
+    /// <summary>
+    /// Call when this shard's <paramref name="copy"/> of a row is read. What another shard has prepared for the key before it is done in the copy, and the
+    /// batch's end, which can be read much later, must not do it once more (issue #7131). At once and not at that end: the leaf can store its row in
+    /// between, and its next opening then takes the prepare and the end from there without reading the copy. A batch that was still open is none of
+    /// these: a move passes on every open prepare before it copies a row (<see cref="PreparedBucketSweep"/>, and the forward of each later one), as
+    /// v10.6.0 did, and this shard has logged that prepare itself then. Not so a delete: releases before 10.2.0 logged every one as
+    /// shard 0's (issue #4929), and it can be this shard's.
+    /// </summary>
+    private void DropPreparesInCopy(in LatticeMutation copy)
+    {
+        if (_preparesOfOtherShards is not { Count: > 0 } prepares || _batchesByKey.Of(copy.Key) is not { } batches)
+            return;
+        foreach (var batch in batches.ToArray())
+        {
+            if (!prepares.Contains((batch, copy.Key)) || _pendingTx?.GetValueOrDefault(batch) is not { } prepared || !prepared.TryGetValue(copy.Key, out var change))
+                continue;
+            // The copy says that the batch was open when it was made. Its end counts here then, as if this shard had logged the prepare too.
+            if (copy.DeleteScope?.OpenBatches?.AsSpan().Contains(batch) == true)
+            {
+                prepares.Remove((batch, copy.Key));
+                continue;
+            }
+
+            if (change.IsTombstone || change.Timestamp > copy.Timestamp
+                || (IsPlainPrepare(batch, copy.Key) && OtherShardsCopies.MayCountUnder(copy, change.Timestamp, ResolveMergeMode())))
+                continue;
+            // The copy is the batch's very value, and need not say that it is a plain one. What is older here goes, as when the batch ended, and so does a row with its stamp
+            // that has more in it: the copy of a shard in between was joined with what is older. That row's mark stays, since a copy that comes back need not have it.
+            if (change.Timestamp == copy.Timestamp && IsPlainPrepare(batch, copy.Key) && copy.Value is { } sent && sent.AsSpan().SequenceEqual(change.Value)
+                && Cache.TryPeekRow(copy.Key, out var row, out _) && !row.IsTombstone
+                && (row.Timestamp < change.Timestamp || (row.Timestamp == change.Timestamp && !sent.AsSpan().SequenceEqual(row.Value))))
+            {
+                RemoveEntry(copy.Key);
+                if (row.Timestamp == change.Timestamp)
+                    MergeIntoProjection(copy.Key, change with { IsMigrated = IsStillACopy(row) });
+            }
+
+            DropPrepareInCopy(batch, copy.Key, prepared);
+        }
+    }
+
+    /// <summary>
+    /// Call before the end of a <paramref name="batch"/> is applied. The same for a leaf that has been open and reads the other shard's prepare behind its own copy:
+    /// its row is newer and its own, so the copy it was made on had what the batch did.
+    /// </summary>
+    private void DropPreparesUnderOwnRows(Guid batch)
+    {
+        if (_preparesOfOtherShards is not { Count: > 0 } prepares || _pendingTx?.GetValueOrDefault(batch) is not { } prepared)
+            return;
+        foreach (var (key, change) in prepared)
+        {
+            if (change.IsTombstone || !prepares.Contains((batch, key)) || _rowsOfOtherShards?.Contains(key) == true
+                || !Cache.TryPeekRow(key, out var row, out _) || row.Timestamp < change.Timestamp)
+                continue;
+            // As in the copy: what was added since lies on top of the batch's value.
+            if (IsPlainPrepare(batch, key) && !row.IsTombstone && row.Timestamp > change.Timestamp && IsCrdtRow(key))
+            {
+                if (!IsCrdtTree)
+                    continue;
+                JoinUnderSum(batch, key, change, row);
+            }
+
+            DropPrepareInCopy(batch, key, prepared);
+        }
+    }
+
+    /// <summary>
+    /// A batch's plain <paramref name="value"/> in a tree that declares a counter, set or map, as only a silo of v10.6.0 takes one, ends under a <paramref name="row"/> that is newer. It is joined
+    /// with that, as one is that comes with the end, unless something under the row has replaced it. By the newer stamp alone it would be lost. A replay does the same
+    /// again. An open leaf logs the row too, since a backup or another owner need not have the prepare.
+    /// </summary>
+    private void JoinUnderSum(Guid batch, string key, in LwwValue<byte[]> value, in LwwValue<byte[]> row)
+    {
+        var kind = ResolveMergeMode();
+        if (NotedDeleteUnder(key) >= value.Timestamp || !TryJoinCrdtStateIntoRow(key, kind, value.Value!, out var joined) || joined.AsSpan().SequenceEqual(row.Value))
+            return;
+        var sum = row with { Value = joined, Timestamp = row.Timestamp with { Counter = row.Timestamp.Counter + 1 } };
+        MergeIntoProjection(key, sum);
+        Cache.SetMergeMode(key, kind);
+        if (_replayBarrierSatisfied)
+            (_rowsToTell ??= []).Add(RowLeftByCommit(key, sum, kind, NotedDeleteUnder(key)) with { TransactionId = batch });
+    }
+
+    /// <summary>Whether the batch writes a plain value. A change that was cancelled is none, although its whole value is held on.</summary>
+    private bool IsPlainPrepare(Guid batch, string key) => !IsCrdtChange(batch, key) && !WasChangeCancelled(batch, key);
+
+    /// <summary>
+    /// Whether another shard's <paramref name="delete"/> says nothing over the row that is here. What it removes of that shard's prepares is taken out by itself then
+    /// (<see cref="DropPrepareInCopy"/>), and the row stays.
+    /// </summary>
+    private bool IsPassedOverHere(in LatticeMutation delete, string key) =>
+        IsOtherShards(delete) && Cache.ContainsKey(key) && (delete.Kind == MutationKind.DeleteRange ? IsOutOfReach(delete, key) : IsOverOwnRow(delete));
+
+    private void DropPrepareInCopy(Guid batch, string key, Dictionary<string, LwwValue<byte[]>> prepared)
+    {
+        if (IsCrdtChange(batch, key))
+        {
+            CancelChange(batch, key);
+            return;
+        }
+
+        SettleReplayWorkOfPrepare(batch, key);
+        // The batch can have been open still: a plain value under a newer row is not passed on by a move. Nothing else says that its end does nothing here, and
+        // a snapshot can name the batch, so every leaf that opens from it would refuse to read the key (issue #7131).
+        RecordTerminalWitness(batch, key);
+        prepared.Remove(key);
+        _preparesOfOtherShards?.Remove((batch, key));
+        _batchesByKey.Remove(key, batch);
+    }
+
+    /// <summary>
+    /// What a direct write or delete of <paramref name="key"/> stamped <paramref name="stamp"/> has to record if it loses to a row that is known only from another shard
+    /// (<see cref="OtherShardsCopies.HadLost"/>); <see langword="null"/> as good as always.
+    /// </summary>
+    private DeleteScope? ScopeIfLostToOtherShard(string key, HybridLogicalClock stamp) =>
+        _rowsOfOtherShards is { Count: > 0 } rows && rows.Contains(key) && Cache.TryPeekRow(key, out var row, out _) && row.Timestamp > stamp ? new() { SparedKeys = [key] } : null;
+
+    /// <summary>Whether another shard's copy is older than the delete that the row is: it says nothing, and does not make a counter of the row.</summary>
+    private bool IsUnderNewerDelete(in LatticeMutation record) =>
+        OtherShardsCopies.IsCopy(record) && IsOtherShards(record) && Cache.TryPeekRow(record.Key, out var row, out _) && row.IsTombstone && record.Timestamp < row.Timestamp;
 
     private bool IsPrepareOfOtherShards(Guid batch, string key) => _preparesOfOtherShards?.Contains((batch, key)) == true;
 }

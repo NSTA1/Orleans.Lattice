@@ -71,10 +71,7 @@ public sealed class RowsAboveRangeIntegrationTests
             catch (Exception) when (s_failBirths) { break; }
         }
 
-        var management = cluster.Client.GetGrain<IManagementGrain>(0);
-        await first.ForceDeactivateAsync();
-        for (var wait = 0; wait < 200 && await management.GetActivationAddress(first) is not null; wait++) await Task.Delay(50);
-        Assert.That(await management.GetActivationAddress(first), Is.Null, "precondition: the leaf is closed");
+        await first.CloseAsync(first.ForceDeactivateAsync, "the leaf to close (precondition)", TimeSpan.FromSeconds(30));
         s_failBirths = false;
         await Report("opened again"); 
         await tree.SetAsync(inFirst[0], [3]);
@@ -159,9 +156,7 @@ public sealed class RowsAboveRangeIntegrationTests
         Assert.That(nextBound, Is.Not.Null.And.LessThan("k140"), "precondition: the next leaf has divided, below a row the first one keeps");
 
         s_shardRootIsSilent = true;
-        var management = cluster.Client.GetGrain<IManagementGrain>(0);
-        await first.ForceDeactivateAsync();
-        await TestPoll.UntilAsync(async () => await management.GetActivationAddress(first) is null, "the leaf is closed", TimeSpan.FromSeconds(30));
+        await first.CloseAsync(first.ForceDeactivateAsync, "the leaf is closed", TimeSpan.FromSeconds(30));
         var kept = (await first.GetLiveRawEntriesAndNextSiblingAsync()).Entries.Select(e => e.Key).Where(k => string.CompareOrdinal(k, bound) >= 0).ToArray();
         Assert.That(kept, Has.Member("k150"), "precondition: the leaf has opened with the rows it had given away");
 

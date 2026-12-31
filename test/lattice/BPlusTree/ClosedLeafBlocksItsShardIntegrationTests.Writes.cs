@@ -110,10 +110,16 @@ public sealed partial class ClosedLeafBlocksItsShardIntegrationTests
         using var origin = LatticeAccessGateContext.EnterSystemOrigin();
         var tree = _cluster.GrainFactory.GetGrain<ILattice>($"applied-{Guid.NewGuid():N}");
         await tree.SetAsync(InClosed, Old);
+        var shards = tree.GetPrimaryKeyString() + "/";
+        // Leaves and the registry call shard roots in the background at any time, so only the write itself counts.
+        bool IsTheWrite(IIncomingGrainCallContext call) => call.InterfaceMethod.Name == method
+            && call.TargetId.Key.ToString()!.StartsWith(shards, StringComparison.Ordinal)
+            && key.Equals(call.Request.GetArgument(0));
+
         var shardCalls = 0;
         _onShard = async call =>
         {
-            if (call.InterfaceMethod.Name != method || !key.Equals(call.Request.GetArgument(0)))
+            if (!IsTheWrite(call))
             {
                 await call.Invoke();
                 return;
@@ -127,7 +133,8 @@ public sealed partial class ClosedLeafBlocksItsShardIntegrationTests
                 await tree.SetAsync(key, Newer);
             _onShard = async again =>
             {
-                Interlocked.Increment(ref shardCalls);
+                if (IsTheWrite(again))
+                    Interlocked.Increment(ref shardCalls);
                 await again.Invoke();
             };
             throw new LatticeSaturatedException("nothing was applied", tree.GetPrimaryKeyString(), LatticeSaturationSource.ReplayPermitAdmission);

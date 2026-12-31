@@ -1602,12 +1602,14 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
-        if (IsOverOwnRow(mutation) && !IsCrdtRow(mutation.Key))
+        if (IsOverOwnRow(mutation) || IsUnderNewerDelete(mutation))
         {
             AdvanceProjectionClock(mutation.Timestamp);
             NoteBackstopRead(mutation);
             return;
         }
+
+        NoteCopyReplacedBy(mutation);
 
         if (IsPlainWrite(mutation))
         {
@@ -1629,7 +1631,7 @@ internal sealed partial class BPlusLeafGrain
             ExpiresAtTicks = mutation.ExpiresAtTicks,
             OriginClusterId = RowOrigin(mutation.OriginClusterId),
             VectorClock = mutation.VectorClock,
-            IsMigrated = mutation.IsMigrated,
+            IsMigrated = LeavesACopy(mutation),
         };
         DropWhatWasDeletedUnder(mutation);
         // A copy that found no row to join does not know the kind of value; the row does.
@@ -1775,10 +1777,14 @@ internal sealed partial class BPlusLeafGrain
             ExpiresAtTicks = 0,
             OriginClusterId = RowOrigin(mutation.OriginClusterId),
             VectorClock = mutation.VectorClock,
-            IsMigrated = mutation.IsMigrated,
+            IsMigrated = LeavesACopy(mutation),
         };
         if (mutation.DeleteScope?.Covers(mutation, mutation.Key) != false && !IsOverOwnRow(mutation))
+        {
+            NoteCopyReplacedBy(mutation);
             StoreReplayedDelete(mutation, mutation.Key, tombstone);
+        }
+
         AdoptWhatStays(mutation);
         // The leaf that handed the row over had deleted a counter (issue #7169).
         if (mutation is { IsMerge: true, BuildsOnDelete: not null })
@@ -1933,12 +1939,16 @@ internal sealed partial class BPlusLeafGrain
     /// stamp along; while a prepare without it is open on the key, the tombstone stays unmarked.
     /// </para>
     /// </summary>
-    private LwwValue<byte[]> MarkedAsItsRow(string key, in LatticeMutation rangeDelete, in LwwValue<byte[]> tombstone) =>
-        IsOtherShards(rangeDelete)
-        && (Cache.TryGetRow(key, out var row) ? row.IsMigrated || _rowsOfOtherShards?.Contains(key) == true : _appliesOtherShardsRecord)
-        && _unmarkedPrepares?.Values.Any(keys => keys.Contains(key)) != true
-            ? tombstone with { IsMigrated = true }
-            : tombstone;
+    private LwwValue<byte[]> MarkedAsItsRow(string key, in LatticeMutation rangeDelete, in LwwValue<byte[]> tombstone)
+    {
+        if (!IsOtherShards(rangeDelete)
+            || !(Cache.TryGetRow(key, out var row) ? row.IsMigrated || _rowsOfOtherShards?.Contains(key) == true : _appliesOtherShardsRecord)
+            || _unmarkedPrepares?.Values.Any(keys => keys.Contains(key)) == true)
+            return tombstone;
+        if (rangeDelete.EndExclusiveKey is not null)
+            (_rangeDeletesOfOthers ??= new(StringComparer.Ordinal))[key] = tombstone.Timestamp;
+        return tombstone with { IsMigrated = true };
+    }
 
     private void MergeIntoProjection(string key, LwwValue<byte[]> incoming)
     {

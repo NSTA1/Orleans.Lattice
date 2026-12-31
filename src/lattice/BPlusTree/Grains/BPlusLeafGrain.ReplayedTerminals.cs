@@ -7,6 +7,8 @@ internal sealed partial class BPlusLeafGrain
         NoteReplayBarrierProgress();
         NoteEndRead(mutation);
         NoteEndOfWholeValues(mutation);
+        if (mutation.Kind == MutationKind.TxCommit)
+            EndWhatIsOtherShards(mutation.TransactionId);
         CancelChangesReplacedAfterEnd(mutation);
         if (mutation.Kind == MutationKind.TxCommit)
         {

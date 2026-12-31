@@ -508,9 +508,9 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>What a backup shows of <paramref name="key"/> that reads the log from its start, as <see cref="SnapshotLeafGrain"/> does it.</summary>
-    private static byte[]? FoldOf(IReadOnlyList<GrowingWal> logs, string key, string? clusterId, IEnumerable<int>? order = null, LatticeMergeMode? declared = null, int summedFrom = 128)
+    private static byte[]? FoldOf(IReadOnlyList<GrowingWal> logs, string key, string? clusterId, IEnumerable<int>? order = null, LatticeMergeMode? declared = null, int summedFrom = 128, CrdtShapeRegistry? shapes = null)
     {
-        var folder = new SnapshotProjectionFolder(MaterialiserTreeId, new(), localOriginClusterId: clusterId) { Shard = 0, MaxChangesKeptSingly = summedFrom, DeclaredKind = declared ?? (string.IsNullOrEmpty(clusterId) ? null : LatticeMergeMode.GCounter) };
+        var folder = new SnapshotProjectionFolder(MaterialiserTreeId, shapes ?? new(), localOriginClusterId: clusterId) { Shard = 0, MaxChangesKeptSingly = summedFrom, DeclaredKind = declared ?? (string.IsNullOrEmpty(clusterId) ? null : LatticeMergeMode.GCounter) };
         List<LatticeMutation> deferred = [];
         foreach (var partition in order ?? Enumerable.Range(0, logs.Count))
         {

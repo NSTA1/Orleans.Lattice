@@ -304,12 +304,12 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
-    /// Another shard's range delete says nothing about what this shard holds, if the copy said what had been deleted
-    /// (issue #7054). If it did not, the delete is all there is to go by (issue #7052).
+    /// While its slot is still on its way here, another shard's range delete says nothing about what this shard holds if the copy said what had been deleted
+    /// (issue #7054). If it did not, the delete is all there is to go by (issue #7052). Once the slot is here the last copy has come, and it says nothing in either case.
     /// </summary>
     [Test]
     public async Task Another_shards_range_delete_removes_only_a_copy_that_does_not_say_what_was_deleted(
-        [Values] bool undeclared, [Values] bool saysDeletes, [Values] bool divided, [Values("opens from the log", "opens from a snapshot that claims less")] string how)
+        [Values] bool undeclared, [Values] bool saysDeletes, [Values] bool divided, [Values] bool isHere, [Values("opens from the log", "opens from a snapshot that claims less")] string how)
     {
         var (from, to) = (CounterLeaf(LatticeMergeMode.GCounter, undeclared), CounterLeaf(LatticeMergeMode.GCounter, undeclared));
         await from.OpenAsync();
@@ -328,15 +328,18 @@ public partial class BPlusLeafGrainTests
             to = newLeaf;
         }
 
+        // Shard 2 is merged into this one. Its delete does not list the keys, as of v10.6.0: a listed key that the map still gives to it is not even read here.
         var stamp = HybridLogicalClock.Tick(await to.Leaf.Grain.GetClockAsync()) with { Counter = 100 };
         Log(to.Leaf, 1, BuildDeleteRange(to.RangeStart, to.Neighbour + "\0", stamp.WallClockTicks, treeId: MaterialiserTreeId) with
         {
-            Timestamp = stamp, ShardIndex = 2, DeleteScope = DeleteScope.NoneOpen, MatchedKeys = [to.Key],
+            Timestamp = stamp, ShardIndex = 2, DeleteScope = isHere ? DeleteScope.NoneOpen : null, MatchedKeys = isHere ? [to.Key] : null,
         });
         await to.PadAsync();
         Assert.That(await to.ReadAsync(to.Key), Is.EqualTo(3), "precondition: the open leaf");
+        var map = RoutedToShard(to.Key, isHere ? 0 : 2);
+        map.FoldNotes = isHere ? null : [new(2, 0)];
 
-        Assert.That(await ReadAfterAsync(to, how, to.Key), saysDeletes || undeclared ? Is.EqualTo(3) : Is.Null);
+        Assert.That(await ReadAfterAsync(to, how, to.Key, map), isHere || saysDeletes || undeclared ? Is.EqualTo(3) : Is.Null);
     }
 
     /// <summary>A row that came without a word on its deletes is passed on without one.</summary>

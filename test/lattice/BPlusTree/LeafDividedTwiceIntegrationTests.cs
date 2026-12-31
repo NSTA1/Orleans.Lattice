@@ -27,7 +27,6 @@ public sealed class LeafDividedTwiceIntegrationTests
     private const int MaxLeafKeys = 16;
     private static readonly InMemoryWalStorageProvider SharedWal = new();
     private static readonly ConcurrentDictionary<GrainId, Action<LeafNodeState>> s_rowEdits = new();
-    private static readonly ConcurrentDictionary<GrainId, int> s_openings = new();
     private static readonly ConcurrentDictionary<Guid, LeafSnapshotBlob> s_lastSnapshots = new();
     private static readonly ConcurrentDictionary<Guid, LeafSnapshotBlob> s_snapshotRows = new();
     private TestCluster _cluster = null!;
@@ -502,21 +501,7 @@ public sealed class LeafDividedTwiceIntegrationTests
         ((GCounter)CrdtShape.ForGCounter().DeserializeState((await Leaf(leaf).GetAsync(counter))!)).Value;
 
     /// <summary>Returns once each leaf has closed. Something may have opened it again already.</summary>
-    private async Task ReopenAsync(params GrainId[] leaves)
-    {
-        var management = _cluster.Client.GetGrain<IManagementGrain>(0);
-        var opened = leaves.Select(static leaf => s_openings.GetValueOrDefault(leaf)).ToArray();
-        foreach (var leaf in leaves)
-            await Leaf(leaf).ForceDeactivateAsync();
-        for (var i = 0; i < leaves.Length; i++)
-        {
-            var (leaf, before) = (leaves[i], opened[i]);
-            await TestPoll.UntilAsync(
-                async () => s_openings.GetValueOrDefault(leaf) > before || await management.GetActivationAddress(Leaf(leaf)) is null,
-                $"leaf {leaf} to close",
-                timeout: TimeSpan.FromSeconds(30));
-        }
-    }
+    private Task ReopenAsync(params GrainId[] leaves) => _cluster.Client.CloseLeavesAsync(leaves);
 
     private sealed class Configurator : ISiloConfigurator
     {
@@ -539,8 +524,6 @@ public sealed class LeafDividedTwiceIntegrationTests
         public async Task ReadStateAsync<T>(string stateName, GrainId grainId, IGrainState<T> grainState)
         {
             await _inner.ReadStateAsync(stateName, grainId, grainState);
-            if (grainState.State is LeafNodeState)
-                s_openings.AddOrUpdate(grainId, 1, static (_, count) => count + 1);
             if (grainState.State is LeafNodeState row && s_rowEdits.TryRemove(grainId, out var edit))
             {
                 edit(row);

@@ -1493,7 +1493,7 @@ internal sealed partial class BPlusLeafGrain(
                 StagedAs = isPrepared && LatticeAtomicBatchContext.ChangeOf(key) is not null ? StagedAs(key) : null,
                 ValueOrder = valueOrder,
                 BuildsOnDelete = named,
-                DeleteScope = isPrepared ? null : ScopeOfPlainWrite(key, stamp, isNewest: stamp == state.State.Clock),
+                DeleteScope = isPrepared ? null : ScopeIfLostToOtherShard(key, stamp) ?? ScopeOfPlainWrite(key, stamp, isNewest: stamp == state.State.Clock),
             };
             appendedOffset = await AppendRoutedAsync(writer, entry, routing);
             appendedEntry = entry;
@@ -2111,7 +2111,7 @@ internal sealed partial class BPlusLeafGrain(
                 BuildsOnDelete = !isPrepared ? null
                     : atomicBatchDeltaMap?.ContainsKey(key) == true ? NamedByChange(key, lww.Timestamp, stampCarried)
                     : lww.IsTombstone ? null : NamedByPlainPrepare(key),
-                DeleteScope = isPrepared || lww.IsTombstone ? null : ScopeOfPlainWrite(key, stamp, isNewest: stamp == state.State.Clock),
+                DeleteScope = isPrepared ? null : ScopeIfLostToOtherShard(key, lww.Timestamp) ?? (lww.IsTombstone ? null : ScopeOfPlainWrite(key, stamp, isNewest: stamp == state.State.Clock)),
             };
         }
 
@@ -2499,7 +2499,7 @@ internal sealed partial class BPlusLeafGrain(
         using var beingLogged = isPrepared ? BeginLoggingPrepare(key, replaces: LwwValue<byte[]>.Tombstone(stamp) with { OriginClusterId = LatticeOriginContext.Current }) : null;
         using var deleteBeingLogged = isPrepared ? null : BeginLoggingDelete(key, endExclusive: null);
         var deletesCrdt = deleteBeingLogged is not null && IsCrdtRow(key);
-        var scope = isPrepared ? null : ScopeOfDelete(key, stamp, confirmedElsewhere);
+        var scope = isPrepared ? null : ScopeIfLostToOtherShard(key, stamp) ?? ScopeOfDelete(key, stamp, confirmedElsewhere);
         // Prepared deletes route to the pending-tx map and skip the
         // Version publication for the same reason as CommitSetAsync (see
         // the build-step comment there for the cache-callerClock argument).

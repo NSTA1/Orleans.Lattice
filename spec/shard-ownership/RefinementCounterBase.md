@@ -30,7 +30,7 @@ each has a module:
 | Joined with | every live row that stands on the base; the copy says that it is a counter | a row that this leaf knows as a counter |
 | Stamp when joined | `BPlusLeafGrain.JoinedStamp`: that of the newer part, or one step above | a new time of the leaf's clock |
 | The first copy that comes back | nothing special | `BPlusLeafGrain.NoteWhatWasPassedOver` |
-| Another shard's range delete | does not reach it | reaches it (`BPlusLeafGrain.HoldsUntoldCopy`, #7052) |
+| Another shard's range delete | does not reach it | reaches it while the slot is on its way here (`BPlusLeafGrain.HoldsUntoldCopy`, #7052) |
 | Read again, as old as the delete | gone (`BPlusLeafGrain.IsRemovedBy`) | stays |
 
 **Copies of both kinds for one row are in neither module.** By reading, and by a test for each order:
@@ -217,7 +217,7 @@ whole log.
   Production symbols: `BPlusLeafGrain.AboveDeletes`, `BPlusLeafGrain.DeleteRangeCoreAsync`.
 - **The exception of #7052.** Another shard's range delete leaves alone what this shard has
   logged. In production there is an exception for a counter that was copied here and not changed since
-  (`BPlusLeafGrain.IsOutOfReach`), for copies that do not name their base. The model has no such copies
+  (`BPlusLeafGrain.IsOutOfReach`), for copies that do not name their base, until the map gives the slot to this shard. The model has no such copies
   and no exception, and `OthersDeleteReachesACopy` shows what it would cost: without the exception #7052 returns
   for silent copies, and with it for all copies an increase is lost (#7054).
   Production symbols: `BPlusLeafGrain.IsOutOfReach`, `BPlusLeafGrain.HoldsUntoldCopy`.
@@ -227,7 +227,7 @@ whole log.
 - **Three shards.** The rig that found #7077 had moved the key from one shard to a second and on to
   a third, and the third read the second's joined record. Here the counter goes there, back and
   there again between two shards, which meets the same rule. A leaf cannot tell the shard a counter
-  was copied from from any other, so a range delete that a third shard logged also removes a copied
+  was copied from from any other, so while the slot is on its way here a range delete that a third shard logged also removes a copied
   counter that has not been changed here since (`BPlusLeafGrain.IsOutOfReach`). The model has no
   third shard.
   Production symbols: `BPlusLeafGrain.IsOutOfReach`.
