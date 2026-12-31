@@ -161,13 +161,14 @@ internal sealed partial class ShardRootGrain
     /// a part out of it: what came before. The page of the copy may have been read before that, and the destination cannot tell from the row which part it is (issue #7131). So it gets what is
     /// left, as after any other write, and passes over a page that comes later.
     /// <para>
-    /// A key that is deleted here stays deleted there, also if the batch has changed it: the delete can have come before the copy began, and a page has no deleted keys.
+    /// A key that is deleted here stays deleted there, also if the batch has changed it: the delete can have come before the copy began, and a page has no deleted keys. By now another batch can have
+    /// changed it since, so a row that stands on a delete or value goes too.
     /// </para>
     /// </summary>
     private async Task MirrorRowsNewerThanTheirBatchAsync(Dictionary<string, HybridLogicalClock?> preparedAt)
     {
         var rows = await AppliedRowsAsync(preparedAt.Keys, MissingRow.Omit);
-        await CopyBatch.SendAsync([.. rows.Values.Where(row => preparedAt[row.Key] is { } at ? row.Timestamp > at : row.IsTombstone)], int.MaxValue, copied => MirrorRowsAsync(copied));
+        await CopyBatch.SendAsync([.. rows.Values.Where(row => preparedAt[row.Key] is { } at ? row.Timestamp > at : row.IsTombstone || row.DeletedUpTo > default(HybridLogicalClock))], int.MaxValue, copied => MirrorRowsAsync(copied));
     }
 
     /// <summary>
