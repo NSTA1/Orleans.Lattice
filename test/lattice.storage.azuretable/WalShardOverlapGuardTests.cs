@@ -105,12 +105,21 @@ public sealed class WalShardOverlapGuardTests
     }
 
     [Test]
-    public void Claim_leaves_a_same_start_re_append_to_the_storage_check()
+    public void Claim_leaves_a_same_start_re_append_to_the_storage_check_once_the_first_is_released()
     {
         var guard = new WalShardOverlapGuard();
         guard.RaiseBound(-1L);
         Assert.That(guard.TryClaimAboveWritten(0L, 2L), Is.True);
 
+        Assert.That(guard.Claim(0L, 2L, out var first), Is.EqualTo(WalShardOverlapGuard.ClaimOutcome.Conflict));
+        Assert.That(first, Is.Zero);
+
+        // An append that returned while its commit goes on keeps a claim of its own.
+        guard.Retain(0L, 2L);
+        guard.Release(0L, 2L);
+        Assert.That(guard.Claim(0L, 0L, out _), Is.EqualTo(WalShardOverlapGuard.ClaimOutcome.Conflict));
+
+        guard.Release(0L, 2L);
         Assert.That(
             guard.Claim(0L, 2L, out _),
             Is.EqualTo(WalShardOverlapGuard.ClaimOutcome.NeedsStorageCheck));

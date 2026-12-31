@@ -87,6 +87,37 @@ public sealed partial class AzureTableWalPackedBatchTests
         Assert.That(await ReadAsync(successor), Is.EqualTo(new[] { "0:k0", "1:new1" }));
     }
 
+    /// <summary>
+    /// Two activations of the shard on one silo share the provider, and with it the commit fence. A packed batch
+    /// leaves nothing in the table until it is committed, so the second append must not go by the table alone: in the
+    /// other form its manifest row has another key, and one place in the log would be there twice.
+    /// </summary>
+    [Test]
+    public async Task Two_batches_at_one_place_through_one_provider(
+        [Values] bool firstGivesUp, [Values(1, 2)] int secondStart, [Values] bool secondPacks)
+    {
+        var provider = await SeededAsync();
+        var release = new TaskCompletionSource();
+        var held = Hold(a => IsCommitOf(a, 1), release);
+        using var patience = new CancellationTokenSource();
+        var first = provider.AppendBatchAsync(Tree, Shard, [Entry(1), Entry(2), Entry(3)], patience.Token);
+        await held.WaitAsync(Limit);
+        if (firstGivesUp)
+        {
+            await patience.CancelAsync();
+            await Assert.ThatAsync(() => first, Throws.InstanceOf<OperationCanceledException>(), "precondition: its commit is still under way");
+        }
+
+        provider.PackedBatchesForTesting = secondPacks;
+        var second = AppendAsync(provider, secondStart, 1, "second");
+        await Task.WhenAny(second, Task.Delay(200));
+        release.SetResult();
+
+        await Assert.ThatAsync(() => second, Throws.InstanceOf<TimeoutException>().Or.InstanceOf<InvalidOperationException>());
+        Assert.That(firstGivesUp || await ConfirmsAsync(first), Is.True);
+        Assert.That(await ReadAsync(Create(packs: true)), Is.EqualTo(Records(0, 4)));
+    }
+
     /// <summary>D, before the successor has written: the resync alone has to keep the late commit out.</summary>
     [Test]
     public async Task A_packed_batch_that_commits_after_the_resync_is_refused()

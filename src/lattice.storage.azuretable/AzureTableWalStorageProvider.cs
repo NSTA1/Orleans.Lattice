@@ -516,7 +516,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         EncodeEntriesForBatch(batchPartitionKey, entries, phaseOneActions, out var compressionStats);
         if (PackOrRefuse(phaseOneActions, packHere, treeId, shardIndex, firstOffset) is { } packed)
         {
-            await AppendPackedAsync(treeId, shardIndex, firstOffset, endOffsetInclusive, packed, compressionStats, generation, cancellationToken)
+            await AppendPackedAsync(activity, treeId, shardIndex, firstOffset, endOffsetInclusive, packed, compressionStats, generation, cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -668,7 +668,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         var phaseOneActions = BuildEncodedBatchActions(batchPartitionKey, encodedEntries.Span, offsets.Span, out var compressionStats);
         if (PackOrRefuse(phaseOneActions, packHere, treeId, shardIndex, firstOffset) is { } packed)
         {
-            await AppendPackedAsync(treeId, shardIndex, firstOffset, endOffsetInclusive, packed, compressionStats, generation, cancellationToken)
+            await AppendPackedAsync(activity, treeId, shardIndex, firstOffset, endOffsetInclusive, packed, compressionStats, generation, cancellationToken)
                 .ConfigureAwait(false);
             return;
         }
@@ -700,9 +700,12 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     /// Stores and commits a packed batch in one manifest transaction of the shard's worker,
     /// which it may share with other batches of either form. Nothing of the batch is stored
     /// before, so a fault leaves nothing for a reconciliation to settle. A wait the caller
-    /// gives up leaves the commit with the worker, where a reconciliation waits for it.
+    /// gives up leaves the commit with the worker, where a reconciliation waits for it. The
+    /// batch then stays claimed until the worker has settled it: storage does not show it yet,
+    /// and another append over its offsets could be committed after it.
     /// </summary>
     private async Task AppendPackedAsync(
+        WalShardActivity activity,
         string treeId,
         int shardIndex,
         long firstOffset,
@@ -712,10 +715,27 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         long generation,
         CancellationToken cancellationToken)
     {
-        await GetOrCreatePhaseTwoWorker(treeId, shardIndex)
-            .EnqueueAsync(firstOffset, endOffsetInclusive, hasCandidateRow: false, compressionStats.StoredBytes, generation, packed)
-            .WaitAsync(cancellationToken)
-            .ConfigureAwait(false);
+        var commit = GetOrCreatePhaseTwoWorker(treeId, shardIndex)
+            .EnqueueAsync(firstOffset, endOffsetInclusive, hasCandidateRow: false, compressionStats.StoredBytes, generation, packed);
+        try
+        {
+            await commit.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch when (!commit.IsCompleted)
+        {
+            activity.Overlap.Retain(firstOffset, endOffsetInclusive);
+            _ = commit.ContinueWith(
+                settled =>
+                {
+                    _ = settled.Exception;
+                    activity.Overlap.Release(firstOffset, endOffsetInclusive);
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
+            throw;
+        }
+
         RecordWalCompressionMetrics(treeId, in compressionStats);
     }
 

@@ -45,7 +45,7 @@ internal sealed class WalShardOverlapGuard
         /// <summary>The batch does not overlap any in-motion batch, but may overlap a written one; storage must be checked.</summary>
         NeedsStorageCheck,
 
-        /// <summary>The batch overlaps an in-motion batch that starts at a different offset.</summary>
+        /// <summary>The batch overlaps an in-motion batch.</summary>
         Conflict,
     }
 
@@ -85,7 +85,9 @@ internal sealed class WalShardOverlapGuard
 
     /// <summary>
     /// Claims <c>[start, endInclusive]</c> unless it overlaps an
-    /// in-motion batch that starts at a different offset. Anything but
+    /// in-motion batch, also one at the same start: a packed batch shows
+    /// nothing in storage before its commit, so only its release tells what
+    /// is there (epic #7131). Anything but
     /// <see cref="ClaimOutcome.Conflict"/> leaves the batch claimed, and
     /// the caller must <see cref="Release"/> it.
     /// </summary>
@@ -117,7 +119,7 @@ internal sealed class WalShardOverlapGuard
 
             foreach (var (otherStart, otherEnd) in _inMotion)
             {
-                if (otherStart != start && otherStart <= endInclusive && otherEnd >= start)
+                if (otherStart <= endInclusive && otherEnd >= start)
                 {
                     conflictingStart = otherStart;
                     releaseSignal = _released.Task;
@@ -132,6 +134,18 @@ internal sealed class WalShardOverlapGuard
             }
 
             return ClaimOutcome.NeedsStorageCheck;
+        }
+    }
+
+    /// <summary>
+    /// Holds a second claim on a batch that is claimed, for work that goes on after its append has
+    /// returned. It takes a <see cref="Release"/> of its own.
+    /// </summary>
+    internal void Retain(long start, long endInclusive)
+    {
+        lock (_gate)
+        {
+            _inMotion.Add((start, endInclusive));
         }
     }
 
