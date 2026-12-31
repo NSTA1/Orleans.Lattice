@@ -89,6 +89,8 @@ benchmark/
 |                                    # README).
 |-- split-write-budget/              # In-process harness for the grain-state writes behind
 |                                    # leaf splits and range deletes (own README).
+|-- upgrade-on-tables/               # Rolling upgrade from v10.6.0 on real Azure tables, with a
+|                                    # check of every confirmed write (own README).
 |-- diagnostic-reports/              # Dated diagnostic write-ups (retrospective).
 `-- .run/                            # Per-run output: <scenario>/<run_id>/results.json
                                      # plus comparison.{md,csv} when `-Compare` is used.
