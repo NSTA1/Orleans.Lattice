@@ -185,10 +185,13 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// The newest delete or plain value that the open change of <paramref name="key"/> will stand on when its batch ends: what its prepare names, or what this leaf's row is or stands on. A change
-    /// that was removed is not handed on as one (<see cref="AsHandedOn"/>).
+    /// that was removed is not handed on as one (<see cref="AsHandedOn"/>). Not in a tree that may be replicated: a plain value there, which only v10.6.0 writes, is joined with the counter and does not
+    /// replace it, so it still has to come.
     /// </summary>
     private HybridLogicalClock? DeleteUnderChange(Guid batch, string key)
     {
+        if (MayBeReplicated)
+            return null;
         var (named, here) = (DeleteNamedBy(batch, key).GetValueOrDefault(), RemovedHere(key).GetValueOrDefault());
         var newest = named > here ? named : here;
         return newest == default ? null : newest;
