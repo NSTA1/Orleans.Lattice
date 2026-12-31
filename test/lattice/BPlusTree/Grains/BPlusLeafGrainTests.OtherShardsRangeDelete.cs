@@ -355,14 +355,21 @@ public partial class BPlusLeafGrainTests
     /// <summary>
     /// This shard changed the key in a batch, gave the slot away and got it back. The batch is in the row that came back, or what the other shard did has replaced it.
     /// A leaf reads the batch's end after everything else, and it does nothing more.
+    /// <para>
+    /// The other shard can log a delete late, a copy from the first move. It is older than what came back: the last page of a move is read once the slot is sealed, so the other shard had all of
+    /// it, and everything that it did itself is newer. No sender brings one that is newer than the row that came back.
+    /// </para>
     /// </summary>
     [Test]
     public async Task What_a_batch_did_here_before_the_slot_went_away_is_not_done_again(
-        [Values("adds", "writes", "deletes")] string batch, [Values("nothing", "deletes", "writes", "adds")] string there, [Values("nothing", "a delete")] string late,
+        [Values("adds", "adds, as v10.6.0 prepared it", "writes", "deletes")] string prepares, [Values("nothing", "deletes", "writes", "adds")] string there, [Values("nothing", "a delete")] string late,
         [Values] bool undeclared, [ValueSource(nameof(WaysToReadTheLog))] string how)
     {
         if (how == "reads on")
             Assert.Ignore("the records are only in the log here");
+        if (there == "writes" && !undeclared)
+            Assert.Ignore("a tree that declares a counter refuses a plain value");
+        var batch = prepares.Split(',')[0];
         var it = undeclared ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = true } : new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0);
         await it.OpenAsync();
         var id = Guid.NewGuid();
@@ -372,7 +379,12 @@ public partial class BPlusLeafGrainTests
             Log(it.Leaf, 1, Change(7) with { Timestamp = start, ShardIndex = 0 });
         Log(it.Leaf, 1, batch switch
         {
-            "adds" => BuildPreparedSet(id, it.Key, HeldAs(it, 2)) with { Delta = GCounterDeltaBytes("r2", 2), Mode = LatticeMergeMode.GCounter, Timestamp = prepared, ShardIndex = 0, PrepareStampOriginal = true },
+            // This build's change says that it was made on nothing.
+            "adds" => BuildPreparedSet(id, it.Key, HeldAs(it, 2)) with
+            {
+                Delta = GCounterDeltaBytes("r2", 2), Mode = LatticeMergeMode.GCounter, Timestamp = prepared, ShardIndex = 0, PrepareStampOriginal = true,
+                BuildsOnDelete = prepares == batch ? HybridLogicalClock.Zero : null,
+            },
             "writes" => BuildPreparedSet(id, it.Key, HeldAs(it, 2)) with { Timestamp = prepared, ShardIndex = 0, PrepareStampOriginal = true },
             _ => BuildDelete(it.Key, treeId: MaterialiserTreeId) with { Timestamp = prepared, ShardIndex = 0, IsPrepared = true, TransactionId = id, PrepareStampOriginal = true },
         });
@@ -394,10 +406,7 @@ public partial class BPlusLeafGrainTests
 
         Log(it.Leaf, 1, Copy(now, at, there == "writes" || (isPlain && there == "nothing")) with { ShardIndex = 0 });
         if (late == "a delete")
-        {
-            Log(it.Leaf, 1, Copy(null, At(30), isPlain: false) with { ShardIndex = 1 });
-            now = null;
-        }
+            Log(it.Leaf, 1, Copy(null, At(5), isPlain: false) with { ShardIndex = 1 });
 
         await it.PadAsync();
 
@@ -423,7 +432,12 @@ public partial class BPlusLeafGrainTests
             {
                 JoinedAs = isPlain && undeclared ? LatticeMergeMode.LwwRegister : LatticeMergeMode.GCounter, KnowsDeletes = true,
                 BuildsOnDelete = isPlain ? stamp : batch == "deletes" && there == "adds" ? prepared : null,
-            }) with { Timestamp = stamp, IsMerge = true, IsMigrated = true };
+            }) with
+            {
+                Timestamp = stamp, IsMerge = true, IsMigrated = true,
+                // As the leaf logs it: a copied delete over a counter, and a copied plain value, say which batches are open.
+                DeleteScope = amount is null || isPlain ? DeleteScope.NoneOpen : null,
+            };
     }
 
     /// <summary>
