@@ -262,12 +262,25 @@ internal sealed partial class BPlusLeafGrain
         using var _mutationScope = EnterMutationScope();
 
         var records = new List<WalRecord>(preparedMutations.Count + 1);
+        var isPassedOver = false;
         foreach (var mutation in preparedMutations)
         {
-            if (IsTerminalWitnessed(transactionId, mutation.Key)
-                || (mutation.StampIsOriginal && mutation.Mode == LatticeMergeMode.LwwRegister
-                    && IsRowAtOrAboveOriginalStamp(mutation.Key, mutation.Timestamp)))
+            if (IsTerminalWitnessed(transactionId, mutation.Key))
                 continue;
+            // The row is newer. If it holds what was changed beside the value, that comes under it. If not, the batch is over for this key, and that is noted: the leaf before can
+            // hand it on once more when it opens, and then as a change that counts, although it was replaced (issue #7131).
+            if (mutation.StampIsOriginal && mutation.Mode == LatticeMergeMode.LwwRegister
+                && IsRowAtOrAboveOriginalStamp(mutation.Key, mutation.Timestamp) && !ChangesNewerRow(transactionId, mutation.Key))
+            {
+                // The row can stand here by what this leaf was told, and not be in the log. A key that is passed over logs nothing, and an earlier snapshot names the batch as open.
+                var isToldOpen = TryGetShadowedSagas(mutation.Key, out var open) && open.Contains(transactionId);
+                SettleElsewhere(transactionId, mutation.Key);
+                if (isToldOpen)
+                    TellRowAgain(mutation.Key);
+                isPassedOver = true;
+                continue;
+            }
+
             records.Add(new WalRecord
             {
                 TreeId = state.State.TreeId ?? string.Empty,
@@ -292,6 +305,13 @@ internal sealed partial class BPlusLeafGrain
                 IsMigrated = mutation.StampIsOriginal,
             });
         }
+
+        if (isPassedOver)
+        {
+            await LogRowsLeftByCommitsAsync();
+            await FlushTerminalWitnessAsync();
+        }
+
         if (records.Count == 0)
         {
             // Each key has the value already or something newer. A marker left behind would refuse every read of it.
