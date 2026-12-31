@@ -367,6 +367,7 @@ internal sealed partial class ShardRootGrain
                 CrossTreeOperationId = LatticeCrossTreeTerminalContext.Current?.OperationId,
                 CrossTreeParticipants = LatticeCrossTreeTerminalContext.Current?.Participants,
                 TakesWholeValues = committed && DeclaredMergeMode() == LatticeMergeMode.LwwRegister,
+                EndsAllKeys = committed && BPlusLeafGrain.SaysNoKeys(committedValues is { Count: 0 } ? null : committedValues),
             };
 
                 if (inlineWalAppend)

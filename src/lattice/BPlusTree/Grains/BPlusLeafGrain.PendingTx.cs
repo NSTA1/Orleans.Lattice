@@ -2886,7 +2886,7 @@ internal sealed partial class BPlusLeafGrain
             }
 
             if (isWholeEnd)
-                ClearSagaShadowOfWholeEnd(transactionId, committed);
+                ClearSagaShadow(transactionId);
             else if (named is not null)
                 ClearSagaShadow(transactionId, named);
             await LogRowsLeftByCommitsAsync();
@@ -3469,7 +3469,7 @@ internal sealed partial class BPlusLeafGrain
         // A commit that says its keys clears only the markers of those and of the keys that have its prepare here: it comes in parts,
         // and without its marker the part for another key would be taken for one that was over long ago.
         if (isWholeEnd)
-            ClearSagaShadowOfWholeEnd(transactionId, committed);
+            ClearSagaShadow(transactionId);
         else if (named is not null)
             ClearSagaShadow(transactionId, named);
 

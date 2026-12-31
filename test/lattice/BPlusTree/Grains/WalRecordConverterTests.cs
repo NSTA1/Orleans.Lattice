@@ -268,12 +268,13 @@ public class WalRecordConverterTests
     public void Conversion_keeps_what_a_batchs_end_says_and_a_copied_deletes_true_stamp()
     {
         var stamp = HybridLogicalClock.Tick(HybridLogicalClock.Zero);
-        var end = new LatticeMutation { TreeId = "t", Kind = MutationKind.TxCommit, Key = "0", Timestamp = stamp, TransactionId = Guid.NewGuid(), TakesWholeValues = true };
+        var end = new LatticeMutation { TreeId = "t", Kind = MutationKind.TxCommit, Key = "0", Timestamp = stamp, TransactionId = Guid.NewGuid(), TakesWholeValues = true, EndsAllKeys = true };
         var delete = new LatticeMutation { TreeId = "t", Kind = MutationKind.Delete, Key = "k", Timestamp = HybridLogicalClock.Tick(stamp), IsTombstone = true, ReplacedAt = stamp };
 
         var (endRecord, deleteRecord) = (WalRecordConverter.ToWalRecord(end, LatticeMergeMode.LwwRegister, "a"), WalRecordConverter.ToWalRecord(delete, LatticeMergeMode.LwwRegister, "a"));
 
         Assert.That((endRecord.TakesWholeValues, deleteRecord.TakesWholeValues), Is.EqualTo((true, false)));
+        Assert.That((endRecord.EndsAllKeys, deleteRecord.EndsAllKeys, WalRecordConverter.FromWalRecord(endRecord).EndsAllKeys), Is.EqualTo((true, false, true)));
         Assert.That((endRecord.ReplacedAt, deleteRecord.ReplacedAt), Is.EqualTo(((HybridLogicalClock?)null, (HybridLogicalClock?)stamp)));
         Assert.That(WalRecordConverter.FromWalRecord(endRecord).TakesWholeValues);
         Assert.That(WalRecordConverter.FromWalRecord(deleteRecord).ReplacedAt, Is.EqualTo(stamp));

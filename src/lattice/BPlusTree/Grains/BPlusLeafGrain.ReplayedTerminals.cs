@@ -9,7 +9,12 @@ internal sealed partial class BPlusLeafGrain
         NoteEndOfWholeValues(mutation);
         CancelChangesReplacedAfterEnd(mutation);
         if (mutation.Kind == MutationKind.TxCommit)
+        {
+            // Nothing more comes of the batch, so no read has to wait for what the copies read so far have named.
+            if (mutation.EndsAllKeys)
+                ClearSagaShadow(mutation.TransactionId);
             return new ValueTask(ApplyReplayTxCommitAsync(mutation.TransactionId, mutation.Timestamp));
+        }
 
         ((ILeafProjection)this).Apply(mutation);
         NoteBatchesNamedByCopy(mutation);

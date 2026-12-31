@@ -432,6 +432,11 @@ public readonly record struct LatticeMutation
     [Newtonsoft.Json.JsonProperty]
     internal bool TakesWholeValues { get; init; }
 
+    /// <summary>Mirrors <see cref="WalRecord.EndsAllKeys"/> (issue #7131).</summary>
+    [Id(36)]
+    [Newtonsoft.Json.JsonProperty]
+    internal bool EndsAllKeys { get; init; }
+
     /// <summary>The kind of the CRDT change the record carries. What the tree declares goes before what the record says.</summary>
     internal LatticeMergeMode ChangeKind => Mode != LatticeMergeMode.LwwRegister ? Mode : StagedAs ?? LatticeMergeMode.LwwRegister;
 }

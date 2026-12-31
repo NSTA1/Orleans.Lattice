@@ -308,6 +308,15 @@ public partial class ShardRootGrainTxTerminalTests
         Assert.That(h.Writer!.Appended[0].TakesWholeValues, Is.EqualTo(expected));
     }
 
+    [Test]
+    public async Task AppendTxTerminalAsync_says_whether_the_end_is_over_for_all_keys([Values] bool committed, [Values("nothing", "no values", "a value", "a replaced delete")] string brings)
+    {
+        var h = CreateHarness([new HybridLogicalClock { WallClockTicks = 50, Counter = 0 }]);
+        using (LatticeTerminalDeleteContext.With(brings == "a replaced delete" ? new Dictionary<string, bool> { ["k"] = false } : null))
+            await h.Grain.AppendTxTerminalAsync(Guid.NewGuid(), committed, brings switch { "no values" => new Dictionary<string, byte[]>(), "a value" => new Dictionary<string, byte[]> { ["k"] = [1] }, _ => null });
+        Assert.That(h.Writer!.Appended[0].EndsAllKeys, Is.EqualTo(committed && (brings is "nothing" or "no values")));
+    }
+
     // --- Typed shard-index slot ---
 
     [Test]

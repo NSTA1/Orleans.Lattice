@@ -630,6 +630,14 @@ public readonly record struct WalRecord
     internal bool TakesWholeValues { get; init; }
 
     /// <summary>
+    /// On the end of a committed batch: the shard was told of the end alone, and of no key what became of it, so it is over for all keys (issue #7131). Otherwise a leaf waits for the keys that
+    /// a copied row has named. <see langword="false"/> from a build that does not say it. An older decoder skips it.
+    /// </summary>
+    [Id(41)]
+    [Newtonsoft.Json.JsonProperty]
+    internal bool EndsAllKeys { get; init; }
+
+    /// <summary>
     /// Whether this is the row a batch's commit has left above a delete that its prepare did not name (issue #7031). It
     /// tells only an opening of this leaf something new: the change itself was logged with the prepare.
     /// </summary>

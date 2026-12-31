@@ -506,7 +506,7 @@ public partial class BPlusLeafGrainTests
     /// left out: the old shard has a newer row for it. Nobody waits for the batch then, neither here nor after an opening.
     /// </summary>
     [Test]
-    public Task An_end_that_is_told_again_ends_the_name([Values] bool saysItsKeys, [Values] bool isInSnapshot, [Values] bool isResize, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    public Task An_end_that_is_told_again_ends_the_name([Values] bool saysItsKeys, [Values] bool standsOnADelete, [Values] bool isInSnapshot, [Values] bool isResize, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
     {
         var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
         await it.OpenAsync();
@@ -516,7 +516,7 @@ public partial class BPlusLeafGrainTests
         it.Decide(batch);
         await TellAsync();
         using (isResize ? LatticeCrdtJoinMergeContext.BeginScope() : null)
-            await CopyBatch.SendAsync(new LwwEntry(it.Key, LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 8), Later(at, 3)), LatticeMergeMode.GCounter) { DeletedUpTo = default(HybridLogicalClock), OpenChanges = [batch] },
+            await CopyBatch.SendAsync(new LwwEntry(it.Key, LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 8), Later(at, 3)), LatticeMergeMode.GCounter) { DeletedUpTo = standsOnADelete ? Later(at, 2) : default(HybridLogicalClock), OpenChanges = [batch] },
                 rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: !isResize));
         Assert.That(async () => await it.ReadAsync(it.Key), Throws.TypeOf<StaleShardRoutingException>(), "precondition: the row names the batch");
         if (isInSnapshot)
@@ -524,16 +524,74 @@ public partial class BPlusLeafGrainTests
         await TellAsync();
 
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(8), "the open leaf");
-        if (!saysItsKeys)
-            return;
         for (var opening = 1; opening <= 3; opening++)
             Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(8), $"{how}, opening {opening}");
 
         Task TellAsync()
         {
+            // The shard logs the end each time before it tells its leaves.
+            it.Leaf.Wal[0].GrowTo(Math.Max(1, it.Leaf.Wal[0].NewestOffset + 1), _ => BuildTerminal(batch, committed: true) with { EndsAllKeys = !saysItsKeys });
             using var replaced = LatticeTerminalReplacedContext.With(saysItsKeys ? [it.Key] : null);
             return it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, saysItsKeys ? new Dictionary<string, byte[]> { [other] = [1] } : null);
         }
+    });
+
+    /// <summary>
+    /// A copied row names the batch as open. A later copy has a delete or plain value, or stands on one, and does not say what is open: there are too many. The batch may be one of them, so the leaf waits for it, and
+    /// does so after an opening too. Its confirmed change counts.
+    /// </summary>
+    [Test]
+    public Task A_copy_that_does_not_say_what_is_open_ends_no_name(
+        [Values("a delete", "a plain value", "stands on a delete")] string then, [Values] bool isResize, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -10);
+        var batch = Guid.NewGuid();
+        await SendAsync(LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 8), Later(at, 3)), LatticeMergeMode.GCounter, Later(at, 2), [batch]);
+        it.Decide(batch);
+        await SendAsync(then == "a delete" ? LwwValue<byte[]>.Tombstone(Later(at, 5)) : LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 16), Later(at, 5)),
+            then == "stands on a delete" ? LatticeMergeMode.GCounter : null, Later(at, then == "stands on a delete" ? 4 : 5), names: null);
+
+        await ReadAfterAsync(it, how, DeferredWorkKey(1, 30));
+        await EndAsync(it, batch, (GCounterState(("p1", 1), ("r2", 2)), GCounterDeltaBytes("r2", 2)), stamp: Later(at, 1));
+        // Its stamp is older than the delete, so without the name it would count as deleted.
+        var expected = then == "a delete" ? 2 : 18;
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the end has come");
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected), $"{how}, after the end");
+
+        async Task SendAsync(LwwValue<byte[]> row, LatticeMergeMode? kind, HybridLogicalClock? deletedUpTo, Guid[]? names)
+        {
+            using (isResize ? LatticeCrdtJoinMergeContext.BeginScope() : null)
+                await CopyBatch.SendAsync(new LwwEntry(it.Key, row, kind) { DeletedUpTo = deletedUpTo, OpenChanges = names }, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: !isResize));
+        }
+    });
+
+    /// <summary>
+    /// A copied row names the batch as open, and stands on a delete that is newer than the batch's change. The batch's end comes in parts, and the first is for another key. The leaf opens before the one for this key
+    /// comes: that change has been confirmed and counts.
+    /// </summary>
+    [Test]
+    public Task A_name_outlives_the_part_of_an_end_that_is_for_another_key([Values] bool isInSnapshot, [Values] bool isResize, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var other = DeferredWorkKey(1, 30);
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -10);
+        var batch = Guid.NewGuid();
+        using (isResize ? LatticeCrdtJoinMergeContext.BeginScope() : null)
+            await CopyBatch.SendAsync(new LwwEntry(it.Key, LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 8), Later(at, 3)), LatticeMergeMode.GCounter) { DeletedUpTo = Later(at, 2), OpenChanges = [batch] },
+                rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: !isResize));
+        it.Decide(batch);
+        if (isInSnapshot)
+            await it.Leaf.Grain.CaptureSnapshotAsync();
+        it.Leaf.Wal[0].GrowTo(Math.Max(1, it.Leaf.Wal[0].NewestOffset + 1), _ => BuildTerminal(batch, committed: true));
+        await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [other] = await PlainAsync(LatticeMergeMode.GCounter, 1) });
+
+        await ReadAfterAsync(it, how, other);
+        await EndAsync(it, batch, (GCounterState(("p1", 1), ("r2", 2)), GCounterDeltaBytes("r2", 2)), stamp: Later(at, 1));
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(10), "the end has come");
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(10), $"{how}, after the end");
     });
 
     /// <summary>
