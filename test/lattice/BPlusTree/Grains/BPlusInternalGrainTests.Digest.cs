@@ -100,6 +100,27 @@ public partial class BPlusInternalGrainTests
         Assert.That(state.WriteCount, Is.EqualTo(writes));
     }
 
+    /// <summary>The same for a report that waited for another one's store while the node was cleared.</summary>
+    [Test]
+    public async Task OnChildDigestPublishedAsync_that_was_parked_does_not_bring_a_cleared_node_back()
+    {
+        var (grain, state, _) = CreateDigestGrain();
+        await grain.InitializeAsync("fox", DigestChild0, DigestChild1, childrenAreLeaves: true);
+        var store = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        state.BeforeWrite = () => store.Task;
+
+        var first = grain.OnChildDigestPublishedAsync(DigestChild0, new ChildDigestSnapshot { EntryCount = 1, PublishSequence = 9 });
+        await grain.OnChildDigestPublishedAsync(DigestChild1, new ChildDigestSnapshot { EntryCount = 1, PublishSequence = 9 });
+        await grain.ClearGrainStateAsync();
+        var writes = state.WriteCount;
+        state.BeforeWrite = null;
+        store.SetException(new IOException("the row is gone"));
+
+        await Assert.ThatAsync(() => first, Throws.InstanceOf<IOException>());
+        Assert.That(state.WriteCount, Is.EqualTo(writes));
+        Assert.That(state.RecordExists, Is.False);
+    }
+
     [Test]
     public async Task OnChildDigestPublishedAsync_folds_first_child_into_subtree_aggregate()
     {

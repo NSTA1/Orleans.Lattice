@@ -189,7 +189,7 @@ internal sealed partial class BPlusInternalGrain
             // This node has been cleared, by a purge or after a load that broke off, and a leaf of it reports
             // late. Storing that would bring back a row that nothing clears any more (issue #7139). A node that
             // is being made holds the gate until it has its children.
-            if (state.State.Children.Count == 0 && !state.RecordExists)
+            if (IsCleared)
                 return;
 
             await ApplyChildSnapshotAsync(childId, newSnapshot);
@@ -335,6 +335,9 @@ internal sealed partial class BPlusInternalGrain
     /// </remarks>
     private void MarkUpwardPublishPending() => _upwardPublishPending = true;
 
+    /// <summary>Whether this node has no children and no stored row, so that a report must not make one.</summary>
+    private bool IsCleared => state.State.Children.Count == 0 && !state.RecordExists;
+
     /// <summary>
     /// Parks a child publish that found <c>_splitGate</c> held, or one whose fold
     /// could not be stored, keeping only the freshest snapshot per child. The current holder folds it before
@@ -374,6 +377,13 @@ internal sealed partial class BPlusInternalGrain
         {
             while (_deferredChildSnapshots is { Count: > 0 } parked)
             {
+                // As in OnChildDigestPublishedAsync: these waited while the node was cleared.
+                if (IsCleared)
+                {
+                    _deferredChildSnapshots = null;
+                    break;
+                }
+
                 // Those that arrive during the store are parked anew.
                 _deferredChildSnapshots = null;
                 try
