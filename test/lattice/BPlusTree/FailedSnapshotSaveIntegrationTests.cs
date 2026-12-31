@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.Fakes;
 using Orleans.Lattice.Tests.Wal;
 using Orleans.Runtime;
@@ -58,8 +59,7 @@ public sealed class FailedSnapshotSaveIntegrationTests
         await WriteAsync(tree, 20, 40);
         RefusingStorage.RefuseSnapshots = true;
         Assert.That(async () => await CaptureThroughTheHeadAsync(leaf, treeId), Throws.Exception, "precondition: the save fails");
-        await leaf.ForceDeactivateAsync();
-        await Task.Delay(500);
+        await leaf.CloseAsync(leaf.ForceDeactivateAsync, "the leaf to close", TimeSpan.FromSeconds(60));
         Assert.That(await tree.GetAsync(Key(0)), Is.Not.Null, "the leaf opens again");
         if (aLaterSaveSucceeds)
         {
@@ -67,11 +67,14 @@ public sealed class FailedSnapshotSaveIntegrationTests
             await CaptureThroughTheHeadAsync(leaf, treeId);
         }
 
-        // The next write publishes the leaf's pin, and the pass trims as far as it allows.
+        // The next write publishes the leaf's pin, in its own time, and the pass trims as far as it allows.
         await WriteAsync(tree, 40, 41);
-        await Task.Delay(500);
-        var report = await SiloServiceProviderCaptureForWalTests.Captured!.GetRequiredService<ILatticeWalGc>().RunOnceAsync(treeId);
-        Assert.That(report.EntriesTrimmed, Is.GreaterThan(0), "precondition: the first snapshot alone lets the log be trimmed");
+        var trimmer = SiloServiceProviderCaptureForWalTests.Captured!.GetRequiredService<ILatticeWalGc>();
+        await TestPoll.UntilAsync(
+            async () => (await trimmer.RunOnceAsync(treeId)).EntriesTrimmed > 0,
+            "the log to be trimmed, which the first snapshot alone allows",
+            timeout: TimeSpan.FromSeconds(60),
+            cadence: TimeSpan.FromMilliseconds(100));
 
         // Every activation goes, the snapshot store's included, as when the silos restart.
         await _cluster.Client.GetGrain<IManagementGrain>(0).ForceActivationCollection(TimeSpan.Zero);
