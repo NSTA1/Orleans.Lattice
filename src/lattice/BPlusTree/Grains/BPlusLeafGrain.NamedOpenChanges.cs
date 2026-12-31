@@ -92,16 +92,19 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// The same from the log, for a copied delete or plain value: the leaf that logged it knew the batches. Not for one whose end has been read already, as it can lie
-    /// in another part of the log, nor from a record that is older than any batch can be open.
+    /// in another part of the log, nor from a record that is older than any batch can be open. What an earlier copy named and this one does not is over (<see cref="SettledWhereItComesFrom"/>).
     /// </summary>
     private void NoteBatchesNamedByCopy(in LatticeMutation copy)
     {
-        if (copy is not { IsMerge: true, IsPrepared: false, DeleteScope.OpenBatches: { Length: > 0 } named } || !DeclaresKey(copy.Key) || copy.Timestamp < OldestBatchStillOpen())
+        if (copy is not { IsMerge: true, IsPrepared: false, DeleteScope: { } scope } || !DeclaresKey(copy.Key) || copy.Timestamp < OldestBatchStillOpen())
             return;
+        var named = scope.OpenBatches ?? NoOpenChanges;
+        if ((copy is { IsTombstone: false, JoinedAs: not null and not LatticeMergeMode.LwwRegister } ? copy.BuildsOnDelete : copy.Timestamp) is { } removed)
+            SettleBatchesOpenElsewhereBefore(copy.Key, LwwValue<byte[]>.Tombstone(removed), named);
         foreach (var batch in named)
         {
             if (!IsHereOrOver(batch, copy.Key))
-                AddOpenElsewhere(copy.Key, batch, copy.DeleteScope.OpenBatchesPreparedAt is { } stamps ? RowNotes.PreparedAt(batch, named, stamps) : null);
+                AddOpenElsewhere(copy.Key, batch, scope.OpenBatchesPreparedAt is { } stamps ? RowNotes.PreparedAt(batch, named, stamps) : null);
         }
     }
 
@@ -252,13 +255,13 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// The batches this leaf has open on <paramref name="key"/> that were settled where <paramref name="copy"/> comes from: another shard passed their
-    /// prepares on, they are older than what the copy says was deleted or written, and the copy does not name them.
+    /// prepares on, they are older than what the copy says was deleted or written, and the copy does not name them. Also those that this leaf knows only from an earlier copy that named them.
     /// </summary>
     private List<Guid>? SettledWhereItComesFrom(string key, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes)
     {
         // A silent delete as well: one of this build that finds a change open names it.
         var isWhole = IsWhole(key, copy with { IsTombstone = false }, notes);
-        if ((isWhole ? NoOpenChanges : NamedOpen(key, notes)) is not { } named || _batchesByKey.Of(key) is not { } batches
+        if ((isWhole ? NoOpenChanges : NamedOpen(key, notes)) is not { } named || (_batchesByKey.Of(key) is null && _preparesOpenElsewhere is not { Count: > 0 })
             || (isWhole ? copy.Timestamp : RemovedUpTo(key, copy, notes)) is not { } removed)
             return null;
         // A silent row that this leaf has already, by the ends it has heard of itself, tells nothing of the others.
@@ -266,10 +269,16 @@ internal sealed partial class BPlusLeafGrain
             return null;
 
         List<Guid>? settled = null;
-        foreach (var batch in batches)
+        foreach (var batch in _batchesByKey.Of(key) ?? [])
         {
             if (IsCrdtChange(batch, key) && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var change) == true && change.IsMigrated
                 && change.Timestamp < removed && !named.Contains(batch))
+                (settled ??= []).Add(batch);
+        }
+
+        foreach (var ((batch, of), (at, deletes)) in isWhole ? [] : _preparesOpenElsewhere ?? [])
+        {
+            if (of == key && !deletes && at < removed && !named.Contains(batch) && _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true)
                 (settled ??= []).Add(batch);
         }
 

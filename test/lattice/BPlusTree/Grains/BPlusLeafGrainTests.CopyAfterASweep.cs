@@ -318,6 +318,44 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The same with a second batch that writes 4 or deletes the key (X) and ends first. The page is read before the sweep, as after a coordinator has stopped. In the first the older batch was prepared
+    /// before the copy began and the newer one after, in the others the newer one first.
+    /// </summary>
+    [Test]
+    public Task A_key_can_be_read_after_both_batches_have_ended_whenever_the_page_comes(
+        [Values("aqug|>", "aqug>|", "auqg|>", "auqg>|", "augq|>", "augq>|", "aug|q>", "aug|>q", "aug>q|", "aug>|q", "aqug>f|", "aqug>|f", "auqg>f|", "augq>f|", "aug|>fq", "aug>qf|", "aug>fq|", "aug>f|q", "aug>|fq")] string order,
+        [Values("pcX", "pXc")] string begin, [Values] bool isDelete) => EachWayAsync(async isResize =>
+    {
+        var story = begin + order + (order.Contains('f') ? "e" : "fe");
+        var (from, to) = await CopyBesideBatchesAsync(story.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize);
+        await StaysAsync(from, to, "m11k", isDelete ? 1 : 5, opens: true);
+    });
+
+    /// <summary>
+    /// The key is deleted after one batch (p: 2) was decided and while another (v: 4) is open. The resize begins after that, and the ends of the two cross. When the source looks what is left of the
+    /// first one's change, its row is no longer deleted: it has the 4, on top of the delete. The 2 is gone in the copy as well.
+    /// </summary>
+    [Test]
+    public Task A_deleted_change_does_not_come_back_when_two_ends_cross([Values("pvqducE|g>", "pvqducE", "pvqducEa|g>", "pvqducEg|>", "pvqduc|Eg>", "pvqduc|gE>", "pvqduc|g>E", "pvqduc|g>E!")] string order) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize: true, valueIsAChange: true);
+        await StaysAsync(from, to, "m11k", order.Contains('a') ? 5 : 4, opens: true);
+    });
+
+    /// <summary>
+    /// The copy hears of a batch (p: 2) from the row of a direct increase (a: 1) that names it as open, before the sweep brings its prepare. The batch is decided, and then the key is written (w: 16) or
+    /// deleted (d) directly, which removes both. That row names nothing any more, so the copy does not wait for the batch, does not add its change at its end, and can be read after an opening.
+    /// </summary>
+    [Test]
+    public Task A_batch_that_the_newest_row_no_longer_names_is_over_in_the_copy(
+        [Values("pcaqXe|g>", "pcaqX|eg>", "pcaqX|ge>", "pcaqX|g>e", "pcaqXeg|>", "pca|gqXe>", "pca|qgXe>", "pca|gqX>e", "pcaqXeag|>", "pcaqXa|g>e", "pcaq!Xe|g>", "pcaqX!e|g>")] string order, [Values] bool isDelete) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'd' : 'w'), "m11k", isResize);
+        var since = order.LastIndexOf('a') > order.IndexOf('X') ? 1 : 0;
+        await StaysAsync(from, to, "m11k", isDelete ? since > 0 ? since : null : 16 + since, opens: true);
+    });
+
+    /// <summary>
     /// A coordinator that stopped reads or sends a page once more, so the copy gets the same row twice. In between a batch ends whose change is in the row (p: 2), or it had ended before the first page
     /// arrived. A batch prepared before it, that writes the value 4 or deletes the key (X), ends last and removes the 8 from before.
     /// </summary>
@@ -614,6 +652,20 @@ public partial class BPlusLeafGrainTests
                     break;
                 case 'e' or 'f':
                     await EndAsync(batches[step]);
+                    break;
+                // The end of q is on its way to the copy when that of u reaches the source.
+                case 'E':
+                    var other = Task.CompletedTask;
+                    to.BeforeCall = call =>
+                    {
+                        if (call != nameof(IShardRootGrain.AppendTxTerminalAsync))
+                            return;
+                        to.BeforeCall = null;
+                        other = EndAsync(batches['f']);
+                    };
+                    await EndAsync(batches['e']);
+                    Assert.That(to.BeforeCall, Is.Null, "the two ends have crossed");
+                    await other;
                     break;
                 case 'x' or 'X' or 'Y':
                     await from.DecideAsync(batches['q'], committed: step == 'Y');

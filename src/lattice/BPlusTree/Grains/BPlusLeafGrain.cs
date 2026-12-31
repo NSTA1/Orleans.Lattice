@@ -6022,7 +6022,13 @@ internal sealed partial class BPlusLeafGrain(
         // we iterate `entries` directly to avoid the per-batch work
         // list allocation.
         foreach (var (batch, key) in settledElsewhere ?? [])
-            CancelChange(batch, key);
+        {
+            if (IsCrdtChange(batch, key))
+                CancelChange(batch, key);
+            else
+                SettleElsewhere(batch, key);
+        }
+
         if (accepted is not null)
         {
             if (accepted.Count > 0)

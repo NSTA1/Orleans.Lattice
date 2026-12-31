@@ -167,6 +167,9 @@ public partial class BPlusLeafGrainTests
         /// <summary>The same for a sweep that is under way.</summary>
         internal string[] LeftOutOfSweep { get; set; } = [];
 
+        /// <summary>Called with the name of each call from outside, before it is made.</summary>
+        internal Action<string>? BeforeCall { get; set; }
+
         /// <summary>For a coordinator that works on this shard and on the one it is copied to.</summary>
         internal IGrainFactory ForCoordinator()
         {
@@ -181,6 +184,7 @@ public partial class BPlusLeafGrainTests
             var copier = Serialization.GetRequiredService<DeepCopier>();
             foreach (var note in NotesLeftOut.Concat(LeftOutOfSweep))
                 RequestContext.Remove(note);
+            BeforeCall?.Invoke(method.Name);
             return method.Invoke(Root, BindingFlags.DoNotWrapExceptions, null, [.. args.Select(arg => arg is null or string or ValueType ? arg
                 : arg is Dictionary<string, LwwValue<byte[]>> rows && GetsSilentRows ? copier.Copy(rows.ToDictionary(static row => row.Key, static row => row.Value with { VectorClock = null }))
                 : copier.Copy(arg))], null);
