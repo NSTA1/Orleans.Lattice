@@ -140,6 +140,7 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
 
         ForwardedReply.Watch(held.Donor, lose: true);
         var second = WriteCrdtAsync(held.Lattice, key, write);
+        await ForwardedReply.DonorCalled.WaitAsync(HoldReachedTimeout);
         await Task.Delay(500);
         ReadWindowHold.Release();
         if (write == CrdtWrite.CounterBatch)
@@ -289,14 +290,26 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
 
         internal static bool Seen => Volatile.Read(ref _seen) == 1;
 
+        /// <summary>Done once a delta is on its way to the watched leaf.</summary>
+        internal static Task DonorCalled => _donorCalled.Task;
+
+        private static TaskCompletionSource _donorCalled = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
         internal static void Watch(GrainId donor, bool lose)
         {
             Volatile.Write(ref _seen, 0);
+            _donorCalled = new(TaskCreationOptions.RunContinuationsAsynchronously);
             _lose = lose;
             _donor = donor;
         }
 
         internal static void Disarm() => _donor = default;
+
+        internal static void ObserveCall(IOutgoingGrainCallContext context)
+        {
+            if (context.TargetId == _donor && context.InterfaceMethod is { } method && method.Name.StartsWith("ApplyCrdtDelta", StringComparison.Ordinal))
+                _donorCalled.TrySetResult();
+        }
 
         internal static void Observe(IOutgoingGrainCallContext context)
         {
@@ -317,6 +330,7 @@ public sealed partial class LeafSplitPointReadWindowIntegrationTests
         public async Task Invoke(IOutgoingGrainCallContext context)
         {
             ArgumentNullException.ThrowIfNull(context);
+            ForwardedReply.ObserveCall(context);
             await AppendHold.InvokeAsync(context);
             ForwardedReply.Observe(context);
         }
