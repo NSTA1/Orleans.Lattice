@@ -266,10 +266,9 @@ public sealed class BatchThatEndsDuringATakeoverIntegrationTests
         await Log.TrimAsync(tree, partition, through, CancellationToken.None);
 
         var reader = _cluster.Client.GetGrain<ILeafReplayCoordinatorGrain>($"{tree}/{partition}");
-        await reader.AsReference<IGrainManagementExtension>().DeactivateOnIdle();
-        await TestPoll.UntilAsync(
-            async () => await _cluster.Client.GetGrain<IManagementGrain>(0).GetActivationAddress(reader) is null,
-            "the partition's reader to close (precondition)", TimeSpan.FromSeconds(30), TimeSpan.FromMilliseconds(20));
+        await reader.CloseAsync(
+            () => reader.AsReference<IGrainManagementExtension>().DeactivateOnIdle().AsTask(),
+            "the partition's reader to close (precondition)", TimeSpan.FromSeconds(30));
     }
 
     private static Task<long[]> LogEndsAsync(string tree) => Task.WhenAll(Enumerable.Range(0, Partitions)

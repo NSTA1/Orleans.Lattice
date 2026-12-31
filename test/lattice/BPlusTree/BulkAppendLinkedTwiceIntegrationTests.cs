@@ -101,9 +101,7 @@ public sealed class BulkAppendLinkedTwiceIntegrationTests
         var parentDivided = LastLink.FailWritesAfterAParentDivides();
         Assert.That(async () => await tree.SetAsync(keys[13] + "x", "x"u8.ToArray()).WaitAsync(Limit), Throws.Exception, "precondition: the write broke off");
         Assert.That(parentDivided.IsCompletedSuccessfully, Is.True, "precondition: the parent has divided");
-        await shard.ForceDeactivateAsync();
-        var management = _cluster.GrainFactory.GetGrain<IManagementGrain>(0);
-        await TestPoll.UntilAsync(async () => await management.GetActivationAddress(shard) is null, "the shard root to have stopped", timeout: Limit);
+        await shard.CloseAsync(shard.ForceDeactivateAsync, "the shard root to have stopped", Limit);
         LastLink.Disarm();
 
         await tree.SetAsync(keys[13] + "x", Encoding.UTF8.GetBytes(keys[13] + "x")).WaitAsync(Limit);
