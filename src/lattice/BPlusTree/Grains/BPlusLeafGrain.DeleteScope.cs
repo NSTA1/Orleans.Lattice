@@ -201,7 +201,12 @@ internal sealed partial class BPlusLeafGrain
         {
             if (IsCrdtChange(batch, write.Key) && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(write.Key, out var change) == true
                 && WasSettledBefore(scoped, batch, write.Key, change))
+            {
                 CancelChange(batch, write.Key);
+                // As on the leaf that wrote it: the shard the row goes to may still get that change, and must not add it to the value.
+                if (!IsOtherShards(write))
+                    (_deletedCounters ??= []).Add(write.Key);
+            }
         }
     }
 
@@ -487,6 +492,9 @@ internal sealed partial class BPlusLeafGrain
         // change would be added with a new stamp; without its delta it is a plain value with an
         // old one.
         MergeIntoProjection(key, tombstone);
+        // A plain value that is written over the delete replaced the change too, and the page of a copy has to say so.
+        if (IsCrdtChange(batch, key))
+            (_deletedCounters ??= []).Add(key);
         CancelChange(batch, key);
     }
 

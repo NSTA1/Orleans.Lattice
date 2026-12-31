@@ -12,12 +12,12 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 public partial class BPlusLeafGrainTests
 {
     /// <summary>The batch's end as its coordinator sends it to a shard whose leaf may lack the prepare.</summary>
-    private static async Task EndAsync(DeletedBatchLeaf it, Guid batch, (byte[] Value, byte[] Delta) staged, bool saysChange = true, HybridLogicalClock? stamp = null)
+    private static async Task EndAsync(DeletedBatchLeaf it, Guid batch, (byte[] Value, byte[] Delta) staged, bool saysChange = true, HybridLogicalClock? stamp = null, LatticeMergeMode kind = LatticeMergeMode.GCounter)
     {
         it.LogCommit(batch);
         using var stamps = LatticeOriginalPrepareStampContext.With(stamp is { } at ? new() { [it.Key] = at } : null);
         using var changes = LatticeTerminalChangeContext.With(
-            saysChange ? new() { [it.Key] = (staged.Delta, it.Leaf.MergeMode is null ? LatticeMergeMode.GCounter : LatticeMergeMode.LwwRegister) } : null);
+            saysChange ? new() { [it.Key] = (staged.Delta, it.Leaf.MergeMode is null ? kind : LatticeMergeMode.LwwRegister) } : null);
         await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = staged.Value });
     }
 
@@ -60,6 +60,33 @@ public partial class BPlusLeafGrainTests
             return;
         await EndAsync(it, batch, staged);
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the end once more");
+    }
+
+    /// <summary>
+    /// The batch was confirmed, and a plain value replaced what it had added. Its end has not come to this shard yet when the slot moves on, and it comes to the next shard later. That shard has to
+    /// know that the change is not missing in the value, but replaced by it: also from a leaf that has opened since and found both in its log.
+    /// </summary>
+    [Test]
+    public async Task A_value_that_replaced_a_batchs_change_says_so_to_the_next_shard(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool isDeletedFirst,
+        [Values("stays open", "opens from the log", "opens from a snapshot")] string closing, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var (home, away) = (CounterLeaf(mode, undeclared: true), CounterLeaf(mode, undeclared: true));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        var (batch, at) = (Guid.NewGuid(), await NextStampAsync(home));
+        await PrepareChangeAsync(home, batch, mode, 4, at, isPassedOn: false);
+        home.Decide(batch);
+        if (isDeletedFirst)
+            await home.Leaf.Grain.DeleteAsync(home.Key);
+        await home.Leaf.Grain.SetAsync(home.Key, await PlainAsync(mode, 16));
+        await CloseWhileAwayAsync(home, closing, how);
+        await SendPageAsync(home, away);
+        await away.WriteAsync(away.Key, 32);
+
+        await EndAsync(away, batch, (await PlainAsync(mode, 4), ChangeBy(mode, 4)), stamp: at, kind: mode);
+
+        await HoldsAsync(away, 48, how);
     }
 
     /// <summary>
