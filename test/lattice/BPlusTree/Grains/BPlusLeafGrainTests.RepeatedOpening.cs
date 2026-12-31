@@ -60,7 +60,8 @@ public partial class BPlusLeafGrainTests
             };
         }
 
-        Assert.That(async () => await leaf.ActivateAsync(), Throws.InstanceOf<OperationCanceledException>());
+        // As in a silo: the replay that an opening starts never runs beside the rest of the opening. On the thread pool it changed the rows while the other went through them.
+        Assert.That(() => OneTurnAtATimeAsync(leaf.ActivateAsync), Throws.InstanceOf<OperationCanceledException>());
         var named = leaf.Stored!.UnappliedReplayRecords!;
         Assert.That(
             Enumerable.Range(0, RepeatedOpeningBatches).Where(i => named.Contains(new UnappliedReplayRecord(1, 2 + i))),
@@ -75,11 +76,15 @@ public partial class BPlusLeafGrainTests
         var activation = leaf.Grain;
         var lost = new List<string> { $"second attempt: {await LostBatchesAsync(leaf)}" };
         Assert.That(leaf.Grain, Is.SameAs(activation));
-        foreach (var cleanly in new[] { true, false })
+        // As in a silo: the replay that an opening starts never runs beside the rest of the opening.
+        await OneTurnAtATimeAsync(async () =>
         {
-            await leaf.RestartAsync(cleanly);
-            lost.Add($"{(cleanly ? "clean restart" : "crash")}: {await LostBatchesAsync(leaf)}");
-        }
+            foreach (var cleanly in new[] { true, false })
+            {
+                await leaf.RestartAsync(cleanly);
+                lost.Add($"{(cleanly ? "clean restart" : "crash")}: {await LostBatchesAsync(leaf)}");
+            }
+        });
 
         Assert.That(lost, Is.EqualTo(new[] { "second attempt: ", "clean restart: ", "crash: " }), "batches lost");
 
@@ -131,14 +136,14 @@ public partial class BPlusLeafGrainTests
             if (reads++ == cutAfter - stored[0])
                 throw new OperationCanceledException("the opening was cancelled");
         };
-        Assert.That(async () => await leaf.ActivateAsync(), Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(() => OneTurnAtATimeAsync(leaf.ActivateAsync), Throws.InstanceOf<OperationCanceledException>());
         Assert.That(leaf.Stored.SnapshotOffsetsByPartition![1], Is.EqualTo(leaf.Wal[1].NewestOffset), "precondition: the opening's snapshot claims past every prepare");
 
         commits.OnRead = null;
         leaf.OnSave = null;
         Assert.That(async () => await leaf.Grain.GetAsync("any"), Throws.InstanceOf<LatticeSaturatedException>(), "the failed opening is reported once");
         Assert.That(await LostAsync(), Is.Empty, "second attempt");
-        await leaf.RestartAsync(cleanly: true);
+        await OneTurnAtATimeAsync(() => leaf.RestartAsync(cleanly: true));
         Assert.That(await LostAsync(), Is.Empty, "after a restart");
 
         async Task CommitAsync(string name, int n, bool appliedLive)
