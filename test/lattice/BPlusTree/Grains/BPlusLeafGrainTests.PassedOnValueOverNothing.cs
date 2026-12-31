@@ -75,4 +75,25 @@ public partial class BPlusLeafGrainTests
         for (var opening = 1; opening <= 3; opening++)
             Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(36), $"{how}, opening {opening}");
     });
+
+    /// <summary>
+    /// The batch's value (4) is the row here, and the last page of a move brings an older amount (8) that it had not replaced where the slot was. The two are joined, and then the counter is increased by 32. The increase
+    /// names the value as what it was made on. The page's record has to name it too: an opening would find the joined row older than that, and drop all but the 32.
+    /// </summary>
+    [Test]
+    public Task An_amount_that_a_page_adds_to_a_batchs_value_stays_under_a_later_increase([ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0);
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        await StageWholeCounterAsync(it, batch, 4);
+        await it.CommitAsync(batch);
+        await CopyBatch.SendAsync([new LwwEntry(it.Key, LwwValue<byte[]>.Create(GCounterState(("r8", 8)), Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60)), LatticeMergeMode.GCounter) { DeletedUpTo = default(HybridLogicalClock), OpenChanges = [] }], 1,
+            rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(12), "precondition: the page is joined with the value");
+        await it.WriteAsync(it.Key, 32);
+
+        await HoldsAsync(it, 44, how);
+        Assert.That(await FoldFromStartAsync(it), Is.EqualTo(44), "in a backup of the whole log");
+    });
 }

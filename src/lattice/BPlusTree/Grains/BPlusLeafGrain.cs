@@ -5879,6 +5879,9 @@ internal sealed partial class BPlusLeafGrain(
                 // apply after the swap) is joined with the imported state, never
                 // replaced by it nor kept in its place - each copy can hold a
                 // contribution the other lacks.
+                // What is changed after this names the plain value that is here. An opening has to find it under the joined row then, or it drops that as older.
+                if (existing.Timestamp > (buildsOnDelete ?? default) && !existing.IsTombstone && HasReplacedWhatIsOlder(key, existing))
+                    buildsOnDelete = existing.Timestamp;
                 toStore = joined;
                 joinedAs = joinedMode;
                 (joinedModes ??= new(StringComparer.Ordinal))[key] = joinedMode;
