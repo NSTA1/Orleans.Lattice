@@ -290,13 +290,13 @@ internal sealed partial class SnapshotProjectionFolder
     }
 
     /// <summary>As on the live leaf: what this shard has done to a key itself, where another shard's record is in the row too.</summary>
-    private readonly Dictionary<string, (LwwValue<byte[]> Row, LatticeMergeMode Kind)> _ownPartsOfRows = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (LwwValue<byte[]> Row, LatticeMergeMode Kind, HybridLogicalClock? Under)> _ownPartsOfRows = new(StringComparer.Ordinal);
 
     private void KeepOwnRowApart(in LatticeMutation record)
     {
         if (record is { Kind: MutationKind.Set, IsPrepared: false, IsTombstone: false } and ({ Delta: not null } or { JoinedAs: not LatticeMergeMode.LwwRegister })
             && DeclaredKind is null && !_rowsOfOtherShards.Contains(record.Key) && !_ownPartsOfRows.ContainsKey(record.Key) && _entries.TryGetValue(record.Key, out var row) && !row.IsTombstone)
-            _ownPartsOfRows[record.Key] = (row, GetMode(record.Key) ?? LatticeMergeMode.LwwRegister);
+            _ownPartsOfRows[record.Key] = (row, GetMode(record.Key) ?? LatticeMergeMode.LwwRegister, _deletesUnderRows.TryGetValue(record.Key, out var under) ? under : null);
     }
 
     /// <summary>As on the live leaf: a page that says what was deleted or written over, and the row that a batch's end has left, are all that this shard had, but for what it has logged beside them.</summary>
@@ -313,8 +313,11 @@ internal sealed partial class SnapshotProjectionFolder
             _wasACopy = LeavesACopy(record);
             _entries.Remove(key);
             _modes.Remove(key);
+            _deletesUnderRows.Remove(key);
             if (own.Row.Timestamp == default)
                 return;
+            if (own.Under is { } under)
+                _deletesUnderRows[key] = under;
             MergeIntoEntries(key, own.Row);
             if (own.Kind != LatticeMergeMode.LwwRegister)
                 RecordMode(key, own.Kind);
@@ -326,7 +329,7 @@ internal sealed partial class SnapshotProjectionFolder
             return;
         var state = record.IsBackstop ? record.Value : AddTo(shape, null, record.Delta!);
         if (state is not null && Joined(own.Row, state, kind) is { } before)
-            _ownPartsOfRows[key] = (row with { Value = before }, kind);
+            _ownPartsOfRows[key] = (row with { Value = before }, kind, record.BuildsOnDelete > (own.Under ?? default) ? record.BuildsOnDelete : own.Under);
     }
 
     private bool _wasACopy;

@@ -259,6 +259,35 @@ public partial class BPlusLeafGrainTests
             Assert.That(opening == 0 ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(2), $"opening {opening}");
     });
 
+    /// <summary>
+    /// A former owner logs an old page late, a value (128) that says that nothing is open. It has never heard of the batch that this shard has prepared itself since, so an opening that reads the page does not take that for ended.
+    /// </summary>
+    [Test]
+    public async Task A_former_owners_late_page_does_not_end_what_this_shard_has_prepared([Values] bool isPrepareFirst, [Values] bool opensBetween, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        if (how == "reads on")
+            Assert.Ignore("the records are only in the log here");
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var (batch, at) = (Guid.NewGuid(), HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()));
+        var prepare = BuildPreparedSet(batch, it.Key, GCounterState(("base", 8), ("r64", 64))) with { Timestamp = at, ShardIndex = 0, Delta = GCounterDeltaBytes("r64", 64), Mode = LatticeMergeMode.GCounter };
+        var page = BuildCommittedSet(it.Key, GCounterState(("late", 128))) with
+        {
+            Timestamp = Later(at, 5), ShardIndex = 1, IsMerge = true, IsMigrated = true, JoinedAs = LatticeMergeMode.LwwRegister, KnowsDeletes = true, BuildsOnDelete = Later(at, 5), DeleteScope = DeleteScope.NoneOpen,
+        };
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, GCounterState(("base", 8))) with { Timestamp = Later(at, -5), ShardIndex = 0, IsMerge = true, IsMigrated = true, JoinedAs = LatticeMergeMode.LwwRegister, KnowsDeletes = true });
+        Log(it.Leaf, 1, isPrepareFirst ? prepare : page);
+        Log(it.Leaf, 1, isPrepareFirst ? page : prepare);
+        if (opensBetween)
+            await OpenOnceMoreAsync(it);
+        Log(it.Leaf, 0, BuildTerminal(batch, committed: true) with { ShardIndex = 0, Timestamp = Later(at, 9) });
+        it.Decide(batch);
+        await it.PadAsync();
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(192));
+        Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null) is { } value ? it.Decode(value) : (int?)null, Is.EqualTo(192), "a backup");
+    }
+
     /// <summary>What a leaf keeps of the ends that stored a value above later changes goes with the row: when the key is compacted away, or goes to a new leaf.</summary>
     [Test]
     public Task What_is_kept_of_an_end_goes_with_the_row([Values("compacted", "divided")] string how) => OneTurnAtATimeAsync(async () =>

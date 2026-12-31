@@ -76,7 +76,7 @@ internal sealed partial class BPlusLeafGrain
     /// What this shard has done to a key itself, where another shard's record has been applied to the row too. A running leaf does not read the other's records, so it held this alone, until a page of the row came. <c>Row</c> is empty as long
     /// as this shard had nothing.
     /// </summary>
-    private Dictionary<string, (LwwValue<byte[]> Row, LatticeMergeMode Kind)>? _ownPartsOfRows;
+    private Dictionary<string, (LwwValue<byte[]> Row, LatticeMergeMode Kind, HybridLogicalClock? Under)>? _ownPartsOfRows;
 
     /// <summary>
     /// Call before a <paramref name="record"/> of another shard that is read is applied to a row of this one: what that adds is not noted anywhere in the row.
@@ -86,7 +86,7 @@ internal sealed partial class BPlusLeafGrain
         if (record is { Kind: MutationKind.Set, IsPrepared: false, IsTombstone: false } and ({ Delta: not null } or { JoinedAs: not LatticeMergeMode.LwwRegister })
             && !MayBeReplicated && _rowsOfOtherShards?.Contains(record.Key) != true && _ownPartsOfRows?.ContainsKey(record.Key) != true
             && Cache.TryPeekRow(record.Key, out var row, out _) && !row.IsTombstone)
-            (_ownPartsOfRows ??= new(StringComparer.Ordinal))[record.Key] = (row, Cache.GetMergeMode(record.Key) ?? LatticeMergeMode.LwwRegister);
+            (_ownPartsOfRows ??= new(StringComparer.Ordinal))[record.Key] = (row, Cache.GetMergeMode(record.Key) ?? LatticeMergeMode.LwwRegister, NotedDeleteUnder(record.Key));
     }
 
     /// <summary>
@@ -96,7 +96,7 @@ internal sealed partial class BPlusLeafGrain
     private void DropWhatOthersAdded(in LatticeMutation record)
     {
         var key = record.Key;
-        (LwwValue<byte[]> Row, LatticeMergeMode Kind) own = default;
+        (LwwValue<byte[]> Row, LatticeMergeMode Kind, HybridLogicalClock? Under) own = default;
         var isKept = _ownPartsOfRows?.Remove(key, out own) == true;
         var isOthers = _rowsOfOtherShards?.Contains(key) == true;
         if ((!isKept && !isOthers) || MayBeReplicated || record.IsTombstone || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone)
@@ -107,8 +107,12 @@ internal sealed partial class BPlusLeafGrain
                 return;
             _wasACopy = LeavesACopy(record);
             RemoveEntry(key);
+            // What the other shard had deleted goes too: this one's page can stand on less.
+            _deletesUnderRows?.Remove(key);
             if (own.Row.Timestamp == default)
                 return;
+            if (own.Under is { } under)
+                NoteDeleteUnder(key, under);
             MergeIntoProjection(key, own.Row);
             if (own.Kind != LatticeMergeMode.LwwRegister)
                 Cache.SetMergeMode(key, own.Kind);
@@ -124,7 +128,7 @@ internal sealed partial class BPlusLeafGrain
         if (state is null || (own.Kind != kind && own.Kind != LatticeMergeMode.LwwRegister))
             return;
         var before = own.Row.Value is { Length: > 0 } held ? JoinedStates(RequireShape(key, kind), held, state) : state;
-        (_ownPartsOfRows ??= new(StringComparer.Ordinal))[key] = (row with { Value = before }, kind);
+        (_ownPartsOfRows ??= new(StringComparer.Ordinal))[key] = (row with { Value = before }, kind, record.BuildsOnDelete > (own.Under ?? default) ? record.BuildsOnDelete : own.Under);
     }
 
     /// <summary>Whether the record that is applied leaves a copy, as the row said that has just gone (<see cref="DropWhatOthersAdded"/>).</summary>

@@ -125,13 +125,14 @@ internal sealed partial class BPlusLeafGrain
         foreach (var batch in NamesOver(copy.Key, removed, copy.Timestamp, named, saysWhatIsOpen: copy.KnowsDeletes))
             SettleElsewhere(batch, copy.Key);
         // The record lists all that was open here as well. So a change that is older than what it stands on, and is not listed, had ended by then and was removed: its end is read later.
-        // One that has no list, but tells of open values, was not asked for the changes.
+        // One that has no list, but tells of open values, was not asked for the changes. Another shard's record says nothing of what this one has prepared itself: a former owner can log one late.
+        var isOthers = IsOtherShards(copy);
         if (copy.KnowsDeletes && removed is not null && (scope.OpenBatches is not null || scope.WhatStays is null))
         {
             foreach (var batch in _batchesByKey.Of(copy.Key)?.ToArray() ?? [])
             {
                 if (IsCrdtChange(batch, copy.Key) && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(copy.Key, out var change) == true && change.Timestamp < removed
-                    && string.IsNullOrEmpty(change.OriginClusterId) && !named.Contains(batch) && !HoldsChange(copy, batch))
+                    && string.IsNullOrEmpty(change.OriginClusterId) && !named.Contains(batch) && (!isOthers || IsPrepareOfOtherShards(batch, copy.Key)) && !HoldsChange(copy, batch))
                     CancelChange(batch, copy.Key);
             }
         }
