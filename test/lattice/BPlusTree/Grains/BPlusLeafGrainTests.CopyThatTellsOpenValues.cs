@@ -210,6 +210,55 @@ public partial class BPlusLeafGrainTests
             Assert.That(opening == 0 ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(4), $"opening {opening}");
     });
 
+    /// <summary>
+    /// A row is copied as a plain value, although it is a counter: 4, an older batch's 2, and 32 that was added beside an open batch's value (4). It says what stays when that batch ends, and of which kind that is.
+    /// Without the kind the end was left to the stamps, and the row stayed 38.
+    /// </summary>
+    [Test]
+    public Task What_an_open_batch_leaves_of_a_copied_row_says_its_kind([ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var (batch, at) = (Guid.NewGuid(), HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()));
+        var row = new LwwEntry(it.Key, LwwValue<byte[]>.Create(GCounterState(("t", 4), ("i", 32), ("b", 2)), Later(at, 5)), null)
+        {
+            OpenChanges = [],
+            OpenReplacements = [new(it.Key, batch, null, ReplacesAt: at, OnRow: Later(at, 5), Added: LwwValue<byte[]>.Create(GCounterState(("i", 32)), Later(at, 5)), HoldsOlder: true) { AddedAs = LatticeMergeMode.GCounter }],
+        };
+        await CopyBatch.SendAsync(row, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+        it.LogCommit(batch);
+        using (LatticeOriginalPrepareStampContext.With(new() { [it.Key] = at }))
+            await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = GCounterState(("v", 4)) });
+
+        for (var opening = 0; opening <= 2; opening++)
+            Assert.That(opening == 0 ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(36), $"opening {opening}");
+    });
+
+    /// <summary>
+    /// A leaf has a batch's confirmed change in its row, from the prepare, but the batch's end is not in its log yet. The slot comes back with the same row. Its record said that it had changed nothing, and that the
+    /// batch was over: an opening then found neither, and the 2 was lost.
+    /// </summary>
+    [Test]
+    public Task A_page_with_the_row_that_is_here_already_is_not_logged_as_one_that_changed_nothing([Values] bool isEndLogged, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var (deletes, adds) = (Guid.NewGuid(), Guid.NewGuid());
+        await PrepareDeleteAsync(it, deletes);
+        var at = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        await PrepareChangeAsync(it, adds, LatticeMergeMode.GCounter, 2, at, isPassedOn: false);
+        await it.CommitAsync(deletes);
+        await it.Leaf.Grain.ApplyTxTerminalAsync(adds, committed: true);
+        var held = (await it.Leaf.Grain.GetRawEntryAsync(it.Key))!.Value;
+        await CopyBatch.SendAsync(held with { OpenChanges = [], OpenChangesPreparedAt = [] }, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+        Assert.That((await LogOfAsync(it, 0)).Concat(await LogOfAsync(it, 1)).Count(static record => record is { IsMerge: true, DeleteScope.SparedKeys: not null }), Is.Zero, "what the log says of the page");
+        if (isEndLogged)
+            it.LogCommit(adds);
+
+        for (var opening = 0; opening <= 2; opening++)
+            Assert.That(opening == 0 ? await it.ReadAsync(it.Key) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(2), $"opening {opening}");
+    });
+
     /// <summary>What a leaf keeps of the ends that stored a value above later changes goes with the row: when the key is compacted away, or goes to a new leaf.</summary>
     [Test]
     public Task What_is_kept_of_an_end_goes_with_the_row([Values("compacted", "divided")] string how) => OneTurnAtATimeAsync(async () =>

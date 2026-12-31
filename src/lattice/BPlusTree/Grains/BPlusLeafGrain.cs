@@ -5964,7 +5964,7 @@ internal sealed partial class BPlusLeafGrain(
                         || (joinCrdt && joinedAs is null or LatticeMergeMode.LwwRegister && NamedOpen(key, notes) is { Length: > 0 })
                         || ((joinCrdt ? toStore.IsTombstone : !string.IsNullOrEmpty(toStore.OriginClusterId))
                             && under is { IsTombstone: false } && under.Timestamp != default && (IsCrdtRow(key) || Cache.HasReplacedCrdtRow(key)))
-                        ? WithNamedOpen(ScopeOfDelete(key, toStore.Timestamp, settled), key, notes) : null,
+                        ? WithNamedOpen(!toStore.IsTombstone && joinedAs is not (null or LatticeMergeMode.LwwRegister) ? ScopeOfOpenBatches(key, settled) : ScopeOfDelete(key, toStore.Timestamp, settled), key, notes) : null,
                 };
                 walEntries[walCount - 1] = WithToldReplacements(walEntries[walCount - 1], entries[key], notes);
             }
