@@ -861,7 +861,7 @@ public partial class BPlusLeafGrainTests
         async Task ReadAsync()
         {
             var held = scans
-                ? Held((await LatticeMissingValueContext.AskAsync(() => born.Grain.GetEntriesAsync("m", "n"))).SingleOrDefault().Value, what)
+                ? Held((await AskAgain.AskAsync(() => born.Grain.GetEntriesAsync("m", "n"))).SingleOrDefault().Value, what)
                 : await HeldAsync(shard, what);
             Assert.That(held, Is.EqualTo(right));
         }

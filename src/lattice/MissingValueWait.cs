@@ -29,7 +29,9 @@ internal sealed class MissingValueWait(TimeSpan budget, string treeId, ILogger l
             {
                 try
                 {
-                    return await LatticeMissingValueContext.AskAsync(page);
+                    // Set in this method's own flow, so it ends with it.
+                    LatticeMissingValueContext.Mark();
+                    return await page();
                 }
                 catch (StaleShardRoutingException refusal) when (refusal.VirtualSlot < 0)
                 {
@@ -62,6 +64,7 @@ internal sealed class MissingValueWait(TimeSpan budget, string treeId, ILogger l
                 _waited.Stop();
         }
 
+        LatticeMissingValueContext.Unmark();
         return await page();
     }
 }

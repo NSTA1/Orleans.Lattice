@@ -20,11 +20,35 @@ internal static class LatticeMissingValueContext
     /// <summary>Whether the current call comes from a caller that asks again.</summary>
     public static bool IsActive => RequestContext.Get(LatticeEventConstants.MissingValueRequestContextKey) is true;
 
-    /// <summary>Asks for <paramref name="page"/> as a caller that asks again.</summary>
-    public static async Task<T> AskAsync<T>(Func<Task<T>> page)
+    private static readonly object Yes = true;
+
+    /// <summary>
+    /// Marks the calls that the calling async method makes from here on, unless whoever started it has marked them already. Each entry that is set in the request context copies all of them,
+    /// and a scan of few rows starts a page on every shard.
+    /// </summary>
+    public static void Mark()
     {
-        // Set in this method's own flow, so it ends with it.
-        RequestContext.Set(LatticeEventConstants.MissingValueRequestContextKey, true);
-        return await page();
+        if (!IsActive)
+            RequestContext.Set(LatticeEventConstants.MissingValueRequestContextKey, Yes);
+    }
+
+    /// <summary>For a page that is not asked for again.</summary>
+    public static void Unmark() => RequestContext.Remove(LatticeEventConstants.MissingValueRequestContextKey);
+
+    /// <summary>Marks all pages that are started until the scope is disposed. They keep the mark, and nothing else has it.</summary>
+    public static Scope BeginScope()
+    {
+        var isOuter = !IsActive;
+        Mark();
+        return new Scope(isOuter);
+    }
+
+    internal readonly struct Scope(bool isOuter) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (isOuter)
+                Unmark();
+        }
     }
 }

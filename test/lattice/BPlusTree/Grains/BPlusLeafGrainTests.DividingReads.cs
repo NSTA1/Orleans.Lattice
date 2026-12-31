@@ -58,7 +58,7 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task A_dividing_leaf_answers_for_the_moving_half_and_its_own_rows_decide()
     {
-        using var understood = LatticeDividingReadContext.BeginScope();
+        LatticeDividingReadContext.Mark();
         var (leaf, _) = DividingLeaf();
 
         var entries = await leaf.GetEntriesAsync();
@@ -101,7 +101,7 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task A_dividing_leaf_passes_the_bounds_and_the_predicate_on_and_asks_nothing_below_the_moving_half()
     {
-        using var understood = LatticeDividingReadContext.BeginScope();
+        LatticeDividingReadContext.Mark();
         var (leaf, sibling) = DividingLeaf();
         LatticePredicateNode predicate = default;
 
@@ -116,7 +116,7 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task A_dividing_leaf_does_not_call_a_sibling_the_chain_does_not_name_yet()
     {
-        using var understood = LatticeDividingReadContext.BeginScope();
+        LatticeDividingReadContext.Mark();
         var (leaf, sibling) = DividingLeaf(next: GrainId.Create("leaf", "old-successor"));
 
         Assert.That(await leaf.GetKeysAsync(), Is.EqualTo(new[] { "b", "p" }));
@@ -126,7 +126,7 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task A_dividing_leaf_whose_sibling_has_divided_in_turn_asks_the_next_one_too()
     {
-        using var understood = LatticeDividingReadContext.BeginScope();
+        LatticeDividingReadContext.Mark();
         var beyond = Substitute.For<IBPlusLeafGrain>();
         beyond.GetKeysAndNextSiblingAsync(Arg.Any<string?>(), Arg.Any<string?>()).Returns(_ => (["s"], default));
         var (leaf, _) = DividingLeaf(siblingHigh: "r", beyond: (GrainId.Create("leaf", "beyond"), beyond));
@@ -141,7 +141,7 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task A_dividing_leaf_asks_its_sibling_once_and_sends_a_count_on_past_it()
     {
-        using var understood = LatticeDividingReadContext.BeginScope();
+        LatticeDividingReadContext.Mark();
         var successor = GrainId.Create("leaf", "old-successor");
         var (leaf, sibling) = DividingLeaf(beyond: (successor, Substitute.For<IBPlusLeafGrain>()));
 

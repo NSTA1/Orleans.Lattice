@@ -98,7 +98,6 @@ internal sealed partial class ShardRootGrain
     /// <inheritdoc />
     public Task<ShardDiagnosticsPage> GetDiagnosticsBoundedAsync(bool deep, string? resumeFromInclusive)
     {
-        using var understood = LatticeDividingReadContext.BeginScope();
         var scan = BeginScanPage(nameof(GetDiagnosticsBoundedAsync));
         return GuardScanPageAsync(scan, GetDiagnosticsBoundedCoreAsync(deep, resumeFromInclusive, scan));
     }
@@ -108,6 +107,7 @@ internal sealed partial class ShardRootGrain
         string? resumeFromInclusive,
         ScanPageWalk scan)
     {
+        LatticeDividingReadContext.Mark();
         // Ensure persistent state is loaded before inspection.
         if (state.RecordExists == false)
         {

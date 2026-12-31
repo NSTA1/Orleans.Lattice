@@ -209,7 +209,7 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
 
         var count = await shard.CountBoundedAsync(Key, null).WaitAsync(Limit);
         var keys = await shard.GetSortedKeysBatchAsync(Key, null, 10, null, null, null).WaitAsync(Limit);
-        Assert.That(async () => await LatticeMissingValueContext.AskAsync(() => shard.CountBoundedAsync(Key, null)),
+        Assert.That(async () => await AskAgain.AskAsync(() => shard.CountBoundedAsync(Key, null)),
             Throws.TypeOf<StaleShardRoutingException>(), "the same call of a caller that asks again");
         end.LetGo();
         await batch.WaitAsync(Limit);
@@ -401,7 +401,7 @@ public sealed class BatchBesideALeafDivisionIntegrationTests
         Assert.That(await shard.GetLeafIdForKeyAsync(Moving), Is.EqualTo(leaf), "precondition: the leaf has the marker and the prepare");
 
         var status = HeldCall.OfRegistry(nameof(ITxRegistryGrain.GetStatusAsync), call => call.SourceId == leaf);
-        var asked = LatticeMissingValueContext.AskAsync(
+        var asked = AskAgain.AskAsync(
             () => _cluster.GrainFactory.GetGrain<IBPlusLeafGrain>(leaf).GetKeysAndNextSiblingAsync(null, null));
         await status.Reached.WaitAsync(Limit);
 

@@ -146,15 +146,19 @@ internal sealed partial class LatticeGrain
         {
             cursors = new List<IEntriesCursor>(physicalShards.Count);
             var initTasks = new Task[physicalShards.Count];
-            for (int i = 0; i < physicalShards.Count; i++)
+            using (LatticeMissingValueContext.BeginScope())
             {
-                var sc = new EntriesCursor(
-                    GetShardGrainByIndex(physicalTreeId, physicalShards[i]), physicalShards[i], shardMap0,
-                    startInclusive, endExclusive, pageSize, reverse, usePrefetch, movedReported, predicate, missingValues);
-                cursors.Add(sc);
-                initTasks[i] = ShardActivationRetry.RunAsync(
-                    () => sc.MoveNextAsync());
+                for (int i = 0; i < physicalShards.Count; i++)
+                {
+                    var sc = new EntriesCursor(
+                        GetShardGrainByIndex(physicalTreeId, physicalShards[i]), physicalShards[i], shardMap0,
+                        startInclusive, endExclusive, pageSize, reverse, usePrefetch, movedReported, predicate, missingValues);
+                    cursors.Add(sc);
+                    initTasks[i] = ShardActivationRetry.RunAsync(
+                        () => sc.MoveNextAsync());
+                }
             }
+
             try
             {
                 await Task.WhenAll(initTasks);

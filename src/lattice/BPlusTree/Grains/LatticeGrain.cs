@@ -4571,11 +4571,15 @@ internal sealed partial class LatticeGrain(
         // atomic visibility flows through this one call chain. Pushing the loop
         // out to the caller would lose the pin and with it the guarantee.
         var tasks = new Task<int>[physicalShards.Count];
-        for (int i = 0; i < physicalShards.Count; i++)
+        using (LatticeMissingValueContext.BeginScope())
         {
-            var shard = GetShardGrainByIndex(physicalTreeId, physicalShards[i]);
-            tasks[i] = DriveShardCountAsync(shard, startInclusive, endExclusive, missingValues);
+            for (int i = 0; i < physicalShards.Count; i++)
+            {
+                var shard = GetShardGrainByIndex(physicalTreeId, physicalShards[i]);
+                tasks[i] = DriveShardCountAsync(shard, startInclusive, endExclusive, missingValues);
+            }
         }
+
         await Task.WhenAll(tasks);
         var total = 0;
         for (int i = 0; i < tasks.Length; i++) total += tasks[i].Result;

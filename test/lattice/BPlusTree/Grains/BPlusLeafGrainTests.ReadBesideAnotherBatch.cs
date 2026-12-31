@@ -61,8 +61,8 @@ public partial class BPlusLeafGrainTests
             "many" => (await born.GetManyAsync([key])).ContainsKey(key),
             "raw" => (await born.GetVisibleRawEntriesAsync([key]))[0] is { } row && !row.ToLwwValue().IsTombstone,
             "conditional" => (await born.SetIfVersionAsync(key, [1], new() { WallClockTicks = 1 })).CurrentVersion != HybridLogicalClock.Zero,
-            "entries" => (await LatticeMissingValueContext.AskAsync(() => born.GetEntriesAsync("m06w", "m06y"))).Count > 0,
-            _ => await LatticeMissingValueContext.AskAsync(() => born.CountAsync("m06w", "m06y")) > 0,
+            "entries" => (await AskAgain.AskAsync(() => born.GetEntriesAsync("m06w", "m06y"))).Count > 0,
+            _ => await AskAgain.AskAsync(() => born.CountAsync("m06w", "m06y")) > 0,
         };
     }
 }

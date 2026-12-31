@@ -10,35 +10,17 @@ namespace Orleans.Lattice;
 /// leaf from a reverse scan. Stripped from external clients.
 /// </summary>
 /// <remarks>
-/// Set once per page and restored before the page method returns, so it covers the page's own
-/// calls and nothing the caller does afterwards. A leaf may report to its shard root under it,
+/// Set once per page, in the page's own async method: it covers the calls that method makes, and is gone
+/// with it, so nothing the caller does afterwards has it. A leaf may report to its shard root under it,
 /// but no such report reads a leaf's range, so an older shard root never passes it on.
 /// </remarks>
 internal static class LatticeDividingReadContext
 {
+    private static readonly object Yes = true;
+
     /// <summary>Whether the current call comes from a shard root that understands.</summary>
     public static bool IsActive => RequestContext.Get(LatticeEventConstants.DividingReadRequestContextKey) is true;
 
-    /// <summary>Marks the calls started until the returned scope is disposed.</summary>
-    public static Scope BeginScope()
-    {
-        var previous = RequestContext.Get(LatticeEventConstants.DividingReadRequestContextKey);
-        RequestContext.Set(LatticeEventConstants.DividingReadRequestContextKey, true);
-        return new Scope(previous);
-    }
-
-    internal readonly struct Scope(object? previous) : IDisposable
-    {
-        public void Dispose()
-        {
-            if (previous is null)
-            {
-                RequestContext.Remove(LatticeEventConstants.DividingReadRequestContextKey);
-            }
-            else
-            {
-                RequestContext.Set(LatticeEventConstants.DividingReadRequestContextKey, previous);
-            }
-        }
-    }
+    /// <summary>Marks the calls that the calling async method makes from here on.</summary>
+    public static void Mark() => RequestContext.Set(LatticeEventConstants.DividingReadRequestContextKey, Yes);
 }
