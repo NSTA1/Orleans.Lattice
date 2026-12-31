@@ -34,7 +34,7 @@ internal sealed class CopyBatch(int capacity)
     internal void Add(string key, in LwwValue<byte[]> row, StateDelta page)
     {
         _treeKind ??= page.TreeKind;
-        AddSilence(key, page.DeletesUnknownUpTo is null);
+        AddSilence(key, page is { DeletesUnknownUpTo: null, OpenChanges: null });
         AddOpenChanges(key, page.OpenChanges is not { } open ? null : open.TryGetValue(key, out var named) ? named : [], page.OpenChanges is not null, page.OpenChangesPreparedAt?.GetValueOrDefault(key));
         Add(key, row, page.DeletesUnknownUpTo, page.DeletesUnderRows?.TryGetValue(key, out var delete) == true ? delete : null,
             page.Kinds?.TryGetValue(key, out var kind) == true ? kind : null);
