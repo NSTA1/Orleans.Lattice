@@ -574,7 +574,8 @@ internal sealed partial class BPlusLeafGrain
                 && TryJoinMigratedCrdtRow(key, held, copy, told: null, knowsDeletes: false, out var joined, out _) && !joined.Value.AsSpan().SequenceEqual(copy.Value))
                 return copy;
             // The row of a resize's copy has nothing that the source did not have, and the source names no batch that it lacks. So all of the row that is older than what the source's row stands on now is gone.
-            if (isBehindSource && named is { Length: 0 } && !copy.IsTombstone && copiedAt >= held.Timestamp && !isUnchanged && IsCrdtRow(key))
+            // Not in a tree that can be replicated: the copy may be held for a bootstrap, whose rows come to it alone.
+            if (isBehindSource && !MayBeReplicated && named is { Length: 0 } && !copy.IsTombstone && copiedAt >= held.Timestamp && !isUnchanged && IsCrdtRow(key))
                 return MadeFrom(copy, held, [], notes.KindOf(key) ?? LatticeMergeMode.LwwRegister, removed, copy.Value, out kind, out replaces);
             // It is not known what the row holds. A batch that is open there and over here may be in it.
             isOutdated = isOutdated && (!notes.SaysWhatIsOpen(key) || !IsAnyOverHere(key, named, withEnds));
