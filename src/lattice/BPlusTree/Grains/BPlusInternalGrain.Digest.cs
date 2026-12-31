@@ -215,7 +215,16 @@ internal sealed partial class BPlusInternalGrain
     /// a topology rotation, so the seeding path can fold without a
     /// reentrant self-call into the non-reentrant internal grain.
     /// </summary>
-    internal async Task ApplyChildSnapshotAsync(GrainId childId, ChildDigestSnapshot newSnapshot)
+    internal Task ApplyChildSnapshotAsync(GrainId childId, ChildDigestSnapshot newSnapshot) =>
+        FoldChildSnapshot(childId, newSnapshot) ? StoreFoldedChildSnapshotsAsync() : Task.CompletedTask;
+
+    /// <summary>
+    /// The in-memory half of <see cref="ApplyChildSnapshotAsync"/>: takes <paramref name="newSnapshot"/> into the
+    /// per-child table and returns whether the table has to be stored. The aggregates are derived again by
+    /// <see cref="StoreFoldedChildSnapshotsAsync"/>, which the caller runs with no await in between, so several
+    /// children cost one derivation and one store.
+    /// </summary>
+    private bool FoldChildSnapshot(GrainId childId, ChildDigestSnapshot newSnapshot)
     {
         EnsureSubtreeHashInitialized();
 
@@ -238,13 +247,7 @@ internal sealed partial class BPlusInternalGrain
         // before its snapshot is folded here.
         if (state.State.Children.Count > 0 && !OwnsChild(childId))
         {
-            if (state.State.ChildDigests.Remove(childId))
-            {
-                RecomputeSubtreeAggregatesFromChildDigests();
-                await TopologySeedPersist.WriteRecoveringLandedConflictAsync(state, ResolveLogger(), context);
-                MarkUpwardPublishPending();
-            }
-            return;
+            return state.State.ChildDigests.Remove(childId) || _childDigestWriteOwed;
         }
 
         // Monotonic-sequence staleness guard. Under the [AlwaysInterleave]
@@ -264,7 +267,7 @@ internal sealed partial class BPlusInternalGrain
         if (state.State.ChildDigests.TryGetValue(childId, out var existing)
             && newSnapshot.PublishSequence < existing.PublishSequence)
         {
-            return;
+            return false;
         }
 
         // #6944: the table already holds this content - typically the digest a link
@@ -278,50 +281,23 @@ internal sealed partial class BPlusInternalGrain
         {
             state.State.ChildDigests[childId] = newSnapshot;
             MarkUpwardPublishPending();
-            return;
+            return false;
         }
 
-        // Update the per-child snapshot table first - it is the single
-        // source of truth for every aggregate derived below.
+        // The table is the single source of truth for every aggregate.
         state.State.ChildDigests[childId] = newSnapshot;
-        // Re-derive every aggregate (hash, entry count, max checkpoint)
-        // from the persisted dictionary on every apply. The prior
-        // incremental shape (`hash ^= prior; hash ^= new;
-        // SubtreeEntryCount -= prior; SubtreeEntryCount += new`)
-        // gated BOTH the hash XOR-out AND the EntryCount subtract on
-        // the prior snapshot having a well-formed length-16 Hash; a
-        // prior with a null-or-wrong-length Hash silently skipped
-        // the entry-count subtract too, so the new count was added
-        // to a stale count that should have been subtracted. Each
-        // re-publish for that child compounded the drift, and the
-        // CI-only flake on the digest-coalescing integration test
-        // (post-split chained fold over-counting by exactly N for N
-        // splits) was the visible symptom. Per-child fanout is
-        // bounded by <c>MaxInternalChildren</c> (default 128) so
-        // recomputing from the table is cheap, and the
-        // single-source-of-truth shape leaves no incremental-
-        // arithmetic invariant left to violate under topology
-        // rewrites, legacy persisted state, or any interleave that
-        // could otherwise eat a prior contribution. The shape
-        // mirrors how <see cref="SubtreeHighestCheckpointOffset"/>
-        // was already recomputed before this fix.
-        var hash = state.State.SubtreeProjectionHash!;
-        Array.Clear(hash, 0, SubtreeHashSize);
-        long entryCount = 0;
-        long maxCheckpoint = 0;
-        foreach (var kvp in state.State.ChildDigests)
-        {
-            entryCount += kvp.Value.EntryCount;
-            if (kvp.Value.CheckpointOffset > maxCheckpoint)
-                maxCheckpoint = kvp.Value.CheckpointOffset;
-            if (kvp.Value.Hash is { Length: SubtreeHashSize } childHash)
-            {
-                for (var i = 0; i < SubtreeHashSize; i++) hash[i] ^= childHash[i];
-            }
-        }
-        state.State.SubtreeEntryCount = entryCount;
-        state.State.SubtreeHighestCheckpointOffset = maxCheckpoint;
+        return true;
+    }
 
+    /// <summary>
+    /// Derives the aggregates from the per-child table, stores the node once and leaves an upward publish pending.
+    /// Every aggregate comes from the whole table on every store: an incremental one drifted when a prior row had
+    /// no well-formed hash, by exactly that row's entries at each publish. The fanout is bounded by
+    /// <see cref="LatticeOptions.MaxInternalChildren"/>, so this is cheap.
+    /// </summary>
+    private async Task StoreFoldedChildSnapshotsAsync()
+    {
+        RecomputeSubtreeAggregatesFromChildDigests();
         _childDigestWriteOwed = true;
         await TopologySeedPersist.WriteRecoveringLandedConflictAsync(state, ResolveLogger(), context);
         _childDigestWriteOwed = false;
@@ -359,8 +335,8 @@ internal sealed partial class BPlusInternalGrain
     private void MarkUpwardPublishPending() => _upwardPublishPending = true;
 
     /// <summary>
-    /// Parks a child publish that found <c>_splitGate</c> held, keeping only the
-    /// freshest snapshot per child. The current holder folds it before
+    /// Parks a child publish that found <c>_splitGate</c> held, or one whose fold
+    /// could not be stored, keeping only the freshest snapshot per child. The current holder folds it before
     /// releasing the gate (<see cref="ReleaseSplitGateAsync"/>).
     /// </summary>
     private void DeferChildSnapshot(GrainId childId, ChildDigestSnapshot snapshot)
@@ -384,7 +360,10 @@ internal sealed partial class BPlusInternalGrain
     /// Grain turns are single-threaded, so the emptiness check and the release
     /// run with no await between them: a publish either parks before the check,
     /// and is folded here, or arrives after the release and takes the gate
-    /// itself. A fold that faults is re-parked and logged rather than thrown,
+    /// itself. All that are parked are folded together and stored once: a hundred
+    /// leaves that a bulk load has made, or that close with the silo, report within
+    /// one store's time, and with a store for each the last one waited for a hundred
+    /// (epic #7131). A fold that faults is re-parked as a whole and logged rather than thrown,
     /// because the caller's own mutation is already durable and the digest is
     /// staleness-tolerant - the next holder folds it again.
     /// </remarks>
@@ -392,29 +371,31 @@ internal sealed partial class BPlusInternalGrain
     {
         try
         {
-            while (_deferredChildSnapshots is { Count: > 0 } deferred)
+            while (_deferredChildSnapshots is { Count: > 0 } parked)
             {
-                GrainId childId = default;
-                ChildDigestSnapshot snapshot = default;
-                foreach (var kvp in deferred)
-                {
-                    (childId, snapshot) = (kvp.Key, kvp.Value);
-                    break;
-                }
-
-                deferred.Remove(childId);
+                // Those that arrive during the store are parked anew.
+                _deferredChildSnapshots = null;
                 try
                 {
-                    await ApplyChildSnapshotAsync(childId, snapshot);
+                    var isStoreOwed = false;
+                    foreach (var (childId, snapshot) in parked)
+                        isStoreOwed |= FoldChildSnapshot(childId, snapshot);
+                    if (isStoreOwed)
+                        await StoreFoldedChildSnapshotsAsync();
                 }
                 catch (Exception ex)
                 {
-                    DeferChildSnapshot(childId, snapshot);
+                    foreach (var (childId, snapshot) in parked)
+                    {
+                        if (_deferredChildSnapshots?.ContainsKey(childId) != true)
+                            DeferChildSnapshot(childId, snapshot);
+                    }
+
                     ResolveLogger()?.LogWarning(
                         ex,
-                        "Internal node {GrainId} of tree {TreeId}: folding a parked child digest publish failed; "
-                        + "it stays parked and the next gate holder re-drives it.",
-                        context.GrainId, state.State.TreeId ?? "<unknown>");
+                        "Internal node {GrainId} of tree {TreeId}: folding {Count} parked child digest publishes failed; "
+                        + "they stay parked and the next gate holder re-drives them.",
+                        context.GrainId, state.State.TreeId ?? "<unknown>", parked.Count);
                     break;
                 }
             }

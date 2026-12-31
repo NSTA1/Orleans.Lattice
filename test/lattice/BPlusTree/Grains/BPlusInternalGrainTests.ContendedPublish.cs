@@ -178,4 +178,45 @@ public partial class BPlusInternalGrainTests
 
         ((IGrainBase)grain).GrainContext.DidNotReceive().Deactivate(Arg.Any<DeactivationReason>(), Arg.Any<CancellationToken>());
     }
+
+    /// <summary>
+    /// The leaves that a bulk load has made, or that close with the silo, report at the same time. With a store for
+    /// each parked publish the holder waited for as many stores as there are leaves, one after the other (epic #7131).
+    /// </summary>
+    [Test]
+    public async Task All_parked_publishes_are_folded_with_one_store([Values] bool theirStoreFaults)
+    {
+        var (grain, state, _) = CreateDigestGrain();
+        await grain.InitializeAsync("fox", Child0, Child1, childrenAreLeaves: true);
+        await grain.AcceptSplitAsync("zebra", Child3);
+        var children = new[] { Child0, Child1, Child3 };
+        var stores = 0;
+        var firstStore = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        state.BeforeWrite = () => ++stores == 1 ? firstStore.Task
+            : stores == 2 && theirStoreFaults ? Task.FromException(new IOException("storage unavailable")) : Task.CompletedTask;
+
+        var holder = grain.OnChildDigestPublishedAsync(Child0, Reported(0, 10));
+        foreach (var (child, i) in children.Select((child, i) => (child, i)))
+            await grain.OnChildDigestPublishedAsync(child, Reported(i, 20));
+        Assert.That((holder.IsCompleted, stores), Is.EqualTo((false, 1)), "precondition: the first one is being stored");
+        firstStore.SetResult();
+        await holder.WaitAsync(TimeSpan.FromSeconds(10));
+        Assert.That(stores, Is.EqualTo(2), "one store for the three that waited");
+
+        if (theirStoreFaults)
+        {
+            // They are in the table already, so the next store has them too, and an older one does not undo it.
+            await grain.OnChildDigestPublishedAsync(Child1, Reported(1, 30));
+            Assert.That(stores, Is.EqualTo(3));
+        }
+
+        var newest = theirStoreFaults ? 30 : 20;
+        Assert.That(
+            children.Select(child => state.State.ChildDigests[child].PublishSequence),
+            Is.EqualTo(new[] { 20L, newest, 20L }));
+        Assert.That(state.State.SubtreeEntryCount, Is.EqualTo(20 + (newest + 1) + 22));
+
+        static ChildDigestSnapshot Reported(int child, long sequence) =>
+            DeferredSnapshot with { PublishSequence = sequence, EntryCount = sequence + child };
+    }
 }

@@ -35,6 +35,7 @@ public partial class BPlusInternalGrainTests
         await grain.InitializeWithChildrenForTreeAsync(
             "seed-tree", ids.Select((_, i) => i == 0 ? null : "m").ToList(), ids, leaves);
 
+        Assert.That(state.WriteCount, Is.EqualTo(3), "the tree id, the children, and all their digests at once (epic #7131)");
         Assert.That(state.State.SubtreeEntryCount, Is.EqualTo(snapshots.Sum(s => s.EntryCount)));
         Assert.That(state.State.SubtreeHighestCheckpointOffset, Is.EqualTo(snapshots.Max(s => s.CheckpointOffset)));
         Assert.That(state.State.SubtreeProjectionHash, Is.EqualTo(Bytes16(count == 1 ? (byte)1 : (byte)3)));
@@ -50,6 +51,27 @@ public partial class BPlusInternalGrainTests
             await nodeStubs[i].DidNotReceiveWithAnyArgs().SetParentAsync(default);
             await nodeStubs[i].DidNotReceive().GetChildDigestSnapshotAsync();
         }
+    }
+
+    [Test]
+    public async Task A_child_that_does_not_answer_leaves_no_digest_behind_and_the_retry_has_all()
+    {
+        var (grain, state, factory) = CreateDigestGrain();
+        var (left, right) = (Substitute.For<IBPlusLeafGrain>(), Substitute.For<IBPlusLeafGrain>());
+        factory.GetGrain<IBPlusLeafGrain>(Child0).Returns(left);
+        factory.GetGrain<IBPlusLeafGrain>(Child1).Returns(right);
+        left.SetParentAndGetChildDigestSnapshotAsync(Arg.Any<GrainId?>())
+            .Returns(new ChildDigestSnapshot { Hash = Bytes16(1), EntryCount = 2, PublishSequence = 1 });
+        right.SetParentAndGetChildDigestSnapshotAsync(Arg.Any<GrainId?>()).Returns(
+            _ => Task.FromException<ChildDigestSnapshot>(new TimeoutException()),
+            _ => Task.FromResult(new ChildDigestSnapshot { Hash = Bytes16(2), EntryCount = 3, PublishSequence = 1 }));
+
+        await Assert.ThatAsync(() => grain.InitializeWithChildrenForTreeAsync("t", [null, "m"], [Child0, Child1], true), Throws.InstanceOf<TimeoutException>());
+        Assert.That(state.State.ChildDigests, Is.Empty);
+
+        await grain.InitializeWithChildrenForTreeAsync("t", [null, "m"], [Child0, Child1], true);
+        Assert.That((state.State.SubtreeEntryCount, state.State.ChildDigests.Count), Is.EqualTo((5, 2)));
+        Assert.That(state.State.SubtreeProjectionHash, Is.EqualTo(Bytes16(3)));
     }
 
     [Test]

@@ -182,9 +182,7 @@ internal sealed partial class BPlusInternalGrain(
         //
         // Overlapped: the two children are distinct grains and the seed
         // calls touch only the child, so the two combined seed RPCs
-        // are mutually independent. Each fold into THIS node's aggregates
-        // still runs strictly in left-then-right order - see
-        // SeedChildrenAsync.
+        // are mutually independent. See SeedChildrenAsync.
         await SeedChildrenAsync([leftChild, rightChild], childrenAreLeaves);
     }
 
@@ -250,7 +248,7 @@ internal sealed partial class BPlusInternalGrain(
     /// folds each child's returned <see cref="ChildDigestSnapshot"/> into this
     /// node's aggregates.
     /// <para>
-    /// <b>Why this is split into an overlapped read and a serial fold.</b> The
+    /// <b>Why this is split into an overlapped read and one fold.</b> The
     /// per-child half persists the parent and reads its digest through one
     /// combined call, independently of every other child.
     /// <see cref="BoundedFanOut.ReadAheadAsync"/> issues N calls in
@@ -258,12 +256,10 @@ internal sealed partial class BPlusInternalGrain(
     /// and yields the snapshots strictly in input order.
     /// </para>
     /// <para>
-    /// The fold half is <b>not</b> overlapped, and must not be:
-    /// <see cref="ApplyChildSnapshotAsync"/> mutates this node's shared
-    /// <c>ChildDigests</c> map and subtree aggregates and persists them, so it
-    /// stays a sequential in-order walk. Because <c>ReadAheadAsync</c> preserves
-    /// input order, the sequence of folds is byte-for-byte the one the serial
-    /// loop produced - the persisted aggregate is unchanged.
+    /// The snapshots are folded together and stored once, when the last one is
+    /// there. A store for each made the children of a bulk load wait for as many
+    /// stores in a row as the node has children (epic #7131). A read that faults leaves
+    /// the table as it was, and the caller's retry asks all children again.
     /// </para>
     /// </summary>
     private async Task SeedChildrenAsync(IReadOnlyList<GrainId> childIds, bool childrenAreLeaves)
@@ -276,14 +272,20 @@ internal sealed partial class BPlusInternalGrain(
             return;
         }
 
-        var index = 0;
+        var snapshots = new List<ChildDigestSnapshot>(childIds.Count);
         await foreach (var snapshot in BoundedFanOut.ReadAheadAsync(
             childIds,
             BoundedFanOut.DefaultWidth,
             id => SeedChildParentReadAsync(id, childrenAreLeaves)))
         {
-            await ApplyChildSnapshotAsync(childIds[index++], snapshot);
+            snapshots.Add(snapshot);
         }
+
+        var isStoreOwed = false;
+        for (var i = 0; i < snapshots.Count; i++)
+            isStoreOwed |= FoldChildSnapshot(childIds[i], snapshots[i]);
+        if (isStoreOwed)
+            await StoreFoldedChildSnapshotsAsync();
     }
 
     /// <summary>
