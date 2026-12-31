@@ -6081,13 +6081,12 @@ internal sealed partial class LatticeGrain(
                     invalidOpRetried = true;
                 }
             }
-    
         }
         finally
         {
             openingWait?.Dispose();
         }
-}
+    }
 
     /// <summary>
     /// Non-generic overload of <see cref="RetryOnStaleRoutingAsync{TResult, TState}(TState, Func{TState, Task{TResult}}, CancellationToken, bool)"/>
