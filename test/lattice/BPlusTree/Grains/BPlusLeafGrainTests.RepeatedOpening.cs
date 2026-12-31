@@ -256,25 +256,28 @@ public partial class BPlusLeafGrainTests
     // Long enough for the first attempt to reach the call that is held, also on a busy host.
     private static readonly TimeSpan GiveUpBudget = TimeSpan.FromMilliseconds(400);
 
+    // Never over by itself: a row write that came early would leave none for the end of the attempt.
+    private static readonly TimeSpan BetweenRowWrites = TimeSpan.FromMinutes(1);
+
     [Test]
     [NonParallelizable]
     public Task Opening_a_caller_gave_up_on_does_not_open_the_leaf_over_the_rows_of_the_next() => OneTurnAtATimeAsync(async () =>
     {
-        var leaf = await StopWithBatchesInTheLogAsync(persistInterval: TimeSpan.FromMilliseconds(20), waitBudget: GiveUpBudget);
+        var leaf = await StopWithBatchesInTheLogAsync(persistInterval: BetweenRowWrites, waitBudget: GiveUpBudget);
         leaf.Wal[1].GrowTo(2 + RepeatedOpeningBatches, _ => BuildPreparedSet(
             Guid.NewGuid(), DeferredWorkKey(1, 9), DeferredWorkValue("undecided"), hlcPhysical: 400));
         leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
         var slow = new HeldRead();
-        leaf.Registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns(async _ =>
+        leaf.Registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns(_ =>
         {
             // Everything is applied; what is left is the row write that ends the attempt.
-            await Task.Delay(TimeSpan.FromMilliseconds(40));
+            leaf.Grain.AgeLastCheckpointPersistForTest(BetweenRowWrites);
             leaf.State.BeforeWrite = () =>
             {
                 leaf.State.BeforeWrite = null;
                 return slow.HoldAsync();
             };
-            return TxStatus.InFlight;
+            return Task.FromResult(TxStatus.InFlight);
         });
         var opening = leaf.ActivateAsync();
         await slow.Entered;
@@ -304,7 +307,7 @@ public partial class BPlusLeafGrainTests
     public Task Plain_write_that_an_opening_a_caller_gave_up_on_had_read_is_read_again_by_the_next() => OneTurnAtATimeAsync(async () =>
     {
         var key = DeferredWorkKey(1, 20);
-        var leaf = new DeferredWorkLeaf { PersistInterval = TimeSpan.FromMilliseconds(20), WaitBudget = GiveUpBudget };
+        var leaf = new DeferredWorkLeaf { PersistInterval = BetweenRowWrites, WaitBudget = GiveUpBudget };
         await StoreFirstSnapshotAsync(leaf);
         leaf.Wal[1].GrowTo(4, o => o switch
         {
@@ -318,16 +321,16 @@ public partial class BPlusLeafGrainTests
 
         leaf.OnSave = _ => LeafSnapshotSaveOutcome.Declined;
         var slow = new HeldRead();
-        leaf.Registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns(async _ =>
+        leaf.Registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns(_ =>
         {
             // Everything is applied; what is left is the row write that ends the attempt.
-            await Task.Delay(TimeSpan.FromMilliseconds(40));
+            leaf.Grain.AgeLastCheckpointPersistForTest(BetweenRowWrites);
             leaf.State.BeforeWrite = () =>
             {
                 leaf.State.BeforeWrite = null;
                 return slow.HoldAsync();
             };
-            return TxStatus.InFlight;
+            return Task.FromResult(TxStatus.InFlight);
         });
         var opening = leaf.ActivateAsync();
         await slow.Entered;
@@ -556,15 +559,15 @@ public partial class BPlusLeafGrainTests
     [NonParallelizable]
     public Task Leaf_ends_its_activation_when_an_opening_a_caller_gave_up_on_never_ends() => OneTurnAtATimeAsync(async () =>
     {
-        var leaf = await StopWithBatchesInTheLogAsync(persistInterval: TimeSpan.FromMilliseconds(20), waitBudget: GiveUpBudget);
+        var leaf = await StopWithBatchesInTheLogAsync(persistInterval: BetweenRowWrites, waitBudget: GiveUpBudget);
         leaf.Wal[1].GrowTo(2 + RepeatedOpeningBatches, _ => BuildPreparedSet(
             Guid.NewGuid(), DeferredWorkKey(1, 9), DeferredWorkValue("undecided"), hlcPhysical: 400));
         var slow = new HeldRead();
-        leaf.Registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns(async _ =>
+        leaf.Registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns(_ =>
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(40));
+            leaf.Grain.AgeLastCheckpointPersistForTest(BetweenRowWrites);
             leaf.State.BeforeWrite = slow.HoldAsync;
-            return TxStatus.InFlight;
+            return Task.FromResult(TxStatus.InFlight);
         });
         var opening = leaf.ActivateAsync();
         await slow.Entered;
@@ -590,20 +593,20 @@ public partial class BPlusLeafGrainTests
     [NonParallelizable]
     public Task Wait_for_an_opening_a_caller_gave_up_on_is_logged_with_its_length() => OneTurnAtATimeAsync(async () =>
     {
-        var leaf = await StopWithBatchesInTheLogAsync(persistInterval: TimeSpan.FromMilliseconds(20), waitBudget: GiveUpBudget);
+        var leaf = await StopWithBatchesInTheLogAsync(persistInterval: BetweenRowWrites, waitBudget: GiveUpBudget);
         leaf.Wal[1].GrowTo(2 + RepeatedOpeningBatches, _ => BuildPreparedSet(
             Guid.NewGuid(), DeferredWorkKey(1, 9), DeferredWorkValue("undecided"), hlcPhysical: 400));
         var slow = new HeldRead();
-        leaf.Registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns(async _ =>
+        leaf.Registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns(_ =>
         {
             // A read ends when it is cancelled; a write that has begun does not.
-            await Task.Delay(TimeSpan.FromMilliseconds(40));
+            leaf.Grain.AgeLastCheckpointPersistForTest(BetweenRowWrites);
             leaf.State.BeforeWrite = () =>
             {
                 leaf.State.BeforeWrite = null;
                 return slow.HoldAsync();
             };
-            return TxStatus.InFlight;
+            return Task.FromResult(TxStatus.InFlight);
         });
         var opening = leaf.ActivateAsync();
         await slow.Entered;
