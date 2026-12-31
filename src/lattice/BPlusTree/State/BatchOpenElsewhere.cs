@@ -63,4 +63,10 @@ internal readonly record struct BatchOpenElsewhere(
     /// that is told may never see one of its changes. <see langword="null"/> if nothing was added.
     /// </summary>
     [Id(12)] public LatticeMergeMode? AddedAs { get; init; }
+
+    /// <summary>
+    /// Whether the leaf that says it had only read so in the record of a copied row, and does not make a read wait for the batch.
+    /// No more does the leaf that is told: the batch can have ended long ago, and nobody would tell it.
+    /// </summary>
+    [Id(13)] public bool IsOnlyTold { get; init; }
 }

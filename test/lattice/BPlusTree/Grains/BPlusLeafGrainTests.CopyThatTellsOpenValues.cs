@@ -320,6 +320,34 @@ public partial class BPlusLeafGrainTests
         Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null) is { } value ? it.Decode(value) : (int?)null, Is.EqualTo(192), "a backup");
     }
 
+    /// <summary>
+    /// A copied delete or value says that a batch's older delete was open where it comes from. An opening knows that from the record alone, and no read waits for the batch. If the leaf divides then, no read of the new leaf waits either: the batch
+    /// can have ended long ago, and its end does not come once more. The key was refused for good.
+    /// </summary>
+    [Test]
+    public Task A_new_leaf_does_not_wait_for_a_batch_that_only_a_copied_row_told_of([Values] bool isDelete, [Values] bool opensAgain) => OneTurnAtATimeAsync(async () =>
+    {
+        var shard = new StoryShard(maxLeafKeys: 8, null);
+        await shard.OpenRootAsync();
+        await shard.Root.SetAsync("a", [1]);
+        var (batch, at) = (new StoryBatch(4), HybridLogicalClock.Tick(default));
+        var row = new LwwEntry("m11k", isDelete ? LwwValue<byte[]>.Tombstone(Later(at, 5)) : LwwValue<byte[]>.Create(GCounterState(("t", 4)), Later(at, 5)), null)
+        {
+            DeletedUpTo = isDelete ? null : default(HybridLogicalClock), OpenChanges = [], OpenChangesPreparedAt = [],
+            OpenReplacements = [new("m11k", batch.Id, null, DeletedAt: at, ReplacesAt: at)],
+        };
+        await CopyBatch.SendAsync(row, rows => shard.Root.MergeManyAsync(rows, isCrossShardMigration: true));
+        await shard.DecideAsync(batch, committed: true);
+        Crash(shard);
+        var leaf = await shard.Root.GetLeafIdForKeyAsync("m11k");
+        for (var i = 0; await shard.Root.GetLeafIdForKeyAsync("m11k") == leaf; i++)
+            await shard.Root.SetAsync($"b{i:D3}", [1]);
+        if (opensAgain)
+            Crash(shard);
+
+        Assert.That(await AmountAsync(shard, "m11k"), Is.EqualTo(isDelete ? null : 4));
+    });
+
     /// <summary>What a leaf keeps of the ends that stored a value above later changes goes with the row: when the key is compacted away, or goes to a new leaf.</summary>
     [Test]
     public Task What_is_kept_of_an_end_goes_with_the_row([Values("compacted", "divided")] string how) => OneTurnAtATimeAsync(async () =>

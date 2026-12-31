@@ -1622,7 +1622,7 @@ internal sealed partial class BPlusLeafGrain
         }
         var spanRouting = SpanRoutingForSibling();
         var besideABatch = HoldsUndecidedWorkFrom(splitKey);
-        var openAtBirth = BatchesOpenFrom(splitKey);
+        var openAtBirth = BatchesOpenFrom(splitKey, alsoTold: true);
         var waiting = OldestWaiting(openAtBirth);
         var stillNeeded = ChangesStillNeeded(splitKey, openAtBirth, waiting);
         if (stillNeeded is { Length: > 0 })

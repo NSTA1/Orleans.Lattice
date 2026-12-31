@@ -189,6 +189,8 @@ internal sealed partial class BPlusLeafGrain
             {
                 if (!IsKeyMovedAway(key) || map.Resolve(key) == LogsAsShard)
                     continue;
+                if (IsCrdtChange(batch, key))
+                    (_changesPassedOver ??= [])[(batch, key)] = prepared[key].Timestamp;
                 prepared.Remove(key);
                 _pendingTxDeltas?.GetValueOrDefault(batch)?.Remove(key);
                 _batchesByKey.Remove(key, batch);
@@ -200,6 +202,12 @@ internal sealed partial class BPlusLeafGrain
             _pendingTxDeltas?.Remove(batch);
         }
     }
+
+    /// <summary>
+    /// The changes forgotten so, with the stamps of their prepares. The log still has those: if the slot comes back with a row that replaced such a change, the record of that row has to say that the batch is over,
+    /// or a later opening adds the change (<see cref="SettledWhereItComesFrom"/>).
+    /// </summary>
+    private Dictionary<(Guid Batch, string Key), HybridLogicalClock>? _changesPassedOver;
 
     /// <summary>
     /// Whether the row of <paramref name="key"/> is what this shard had when it gave the slot away. Nobody has written here since, and what came after was

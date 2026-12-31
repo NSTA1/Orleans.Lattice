@@ -354,7 +354,7 @@ internal sealed partial class BPlusLeafGrain
     {
         // A silent delete as well: one of this build that finds a change open names it.
         var isWhole = IsWhole(key, copy with { IsTombstone = false }, notes);
-        if ((isWhole ? NoOpenChanges : NamedOpen(key, notes)) is not { } named || (_batchesByKey.Of(key) is null && _openElsewhere?.ContainsKey(key) != true))
+        if ((isWhole ? NoOpenChanges : NamedOpen(key, notes)) is not { } named || (_batchesByKey.Of(key) is null && _openElsewhere?.ContainsKey(key) != true && _changesPassedOver is not { Count: > 0 }))
             return null;
         var removed = isWhole ? copy.Timestamp : RemovedUpTo(key, copy, notes);
         // A silent row that this leaf has already, by the ends it has heard of itself, tells nothing of the others.
@@ -368,6 +368,12 @@ internal sealed partial class BPlusLeafGrain
         {
             if (IsCrdtChange(batch, key) && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var change) == true && (change.IsMigrated || wasGivenAway)
                 && change.Timestamp < removed && !named.Contains(batch))
+                (settled ??= []).Add(batch);
+        }
+
+        foreach (var ((batch, of), preparedAt) in wasGivenAway && _changesPassedOver is { Count: > 0 } passedOver ? passedOver : [])
+        {
+            if (of == key && preparedAt < removed && !named.Contains(batch))
                 (settled ??= []).Add(batch);
         }
 

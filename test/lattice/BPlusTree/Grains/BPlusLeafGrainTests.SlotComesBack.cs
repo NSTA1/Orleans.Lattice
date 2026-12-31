@@ -111,6 +111,34 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The same leaf gets the slot back. A value (4) that replaced the open change where the slot was comes with it, and does not name the batch any more. The log of this shard still has the prepare: the page's record has to say that the batch is over,
+    /// or an opening adds the 2 when it reads the end.
+    /// </summary>
+    [Test]
+    public Task A_change_that_an_opening_passed_over_does_not_come_back_with_the_slot([Values] bool isDecided, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var home = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await home.OpenAsync();
+        var (batch, at) = (Guid.NewGuid(), await NextStampAsync(home));
+        await PrepareChangeAsync(home, batch, LatticeMergeMode.GCounter, 2, at, isPassedOn: false);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        await home.Leaf.Grain.DriveStarvedCheckpointAsync();
+        await StoreSnapshotAsync(home);
+        if (isDecided)
+            home.Decide(batch);
+        home.Leaf.Crash();
+        home.Leaf.Map = RoutedToShard(home.Key, 1);
+        await home.Leaf.ActivateAsync();
+
+        await SendAsync(new LwwEntry(home.Key, LwwValue<byte[]>.Create(GCounterState(("v", 4)), Later(at, 5)), null) { DeletedUpTo = default(HybridLogicalClock), OpenChanges = [], OpenChangesPreparedAt = [] }, home);
+        await home.Leaf.Grain.UnmarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        home.Leaf.Map = RoutedToShard(home.Key, 0);
+        await home.CommitAsync(batch);
+
+        await HoldsAsync(home, 4, how);
+    });
+
+    /// <summary>
     /// This shard gave the slot away with an older batch's change (2) open. The change was removed here when a newer batch that writes 4 ended. The shard in between has not heard of that end yet, and
     /// passes the change on once more when the slot comes back. It is the same prepare, and stays removed.
     /// </summary>

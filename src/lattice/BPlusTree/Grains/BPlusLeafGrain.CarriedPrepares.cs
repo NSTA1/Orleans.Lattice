@@ -146,7 +146,7 @@ internal sealed partial class BPlusLeafGrain
     {
         Dictionary<string, Guid[]>? captured = null;
         var sinceBirth = StillOpenSinceBirth()
-            .Select(static open => KeyValuePair.Create(open.Key, new HashSet<Guid> { open.Batch }));
+            .Where(static open => !open.IsOnlyTold).Select(static open => KeyValuePair.Create(open.Key, new HashSet<Guid> { open.Batch }));
         foreach (var (key, batches) in Markers().Concat(sinceBirth))
         {
             if (!DeclaresKey(key) || batches.Where(batch => !IsTerminalWitnessed(batch, key)).ToArray() is not { Length: > 0 } open)
@@ -198,9 +198,12 @@ internal sealed partial class BPlusLeafGrain
                 : null;
 
     /// <summary>Every batch that is undecided here on a key from <paramref name="splitKey"/> on, for the new leaf to store.</summary>
-    private BatchOpenElsewhere[]? BatchesOpenFrom(string splitKey)
+    /// <param name="splitKey">Where the new leaf begins.</param>
+    /// <param name="alsoTold">Whether to name those too that no read waits for (<see cref="BatchOpenElsewhere.IsOnlyTold"/>).</param>
+    private BatchOpenElsewhere[]? BatchesOpenFrom(string splitKey, bool alsoTold = false)
     {
-        if (!HasMarkers && _pendingTx is not { Count: > 0 } && _replacementsOpenElsewhere is not { Count: > 0 })
+        alsoTold &= _replacementsOpenElsewhere is { Count: > 0 };
+        if (!HasMarkers && _pendingTx is not { Count: > 0 } && !alsoTold)
             return null;
 
         var moved = Markers().Select(static open => open.Key)
@@ -215,11 +218,11 @@ internal sealed partial class BPlusLeafGrain
         }
 
         // After an opening this leaf can know a batch from the record of the copied row alone. The new leaf has to know what the batch's end leaves of the row.
-        var named = _replacementsOpenElsewhere is { Count: > 0 } ? open?.Select(static one => (one.Batch, one.Key)).ToHashSet() : null;
-        foreach (var ((batch, key), at) in _replacementsOpenElsewhere ?? Enumerable.Empty<KeyValuePair<(Guid Batch, string Key), HybridLogicalClock>>())
+        var named = alsoTold ? open?.Select(static one => (one.Batch, one.Key)).ToHashSet() : null;
+        foreach (var ((batch, key), at) in alsoTold ? _replacementsOpenElsewhere! : Enumerable.Empty<KeyValuePair<(Guid Batch, string Key), HybridLogicalClock>>())
         {
             if (string.CompareOrdinal(key, splitKey) >= 0 && named?.Contains((batch, key)) != true && !IsTerminalWitnessed(batch, key) && ReplacementElsewhere(batch, key, at) is not null)
-                (open ??= []).Add(Described(key, batch, null, moves: true));
+                (open ??= []).Add(Described(key, batch, null, moves: true) with { IsOnlyTold = true });
         }
 
         return WithinLimit(open, MaxSettledChangeBytesAtBirth);
@@ -253,7 +256,7 @@ internal sealed partial class BPlusLeafGrain
             var (key, batch, onRow) = (told.Key, told.Batch, told.OnRow);
             if (told.HasEnded)
                 continue;
-            if (isSnapshot && batches?.GetValueOrDefault(key)?.Contains(batch) != true)
+            if (told.IsOnlyTold || (isSnapshot && batches?.GetValueOrDefault(key)?.Contains(batch) != true))
             {
                 AdoptWhatStays(told, new(onRow.GetValueOrDefault(), ToldOnly, 0, null));
                 NoteToldByCopy(told);
@@ -284,7 +287,7 @@ internal sealed partial class BPlusLeafGrain
             KeepNewer(_heldBySnapshot ??= [], (batch, key), heldAt);
         foreach (var open in atBirth ?? [])
         {
-            if (!open.HasEnded)
+            if (open is { HasEnded: false, IsOnlyTold: false })
                 AddOpenElsewhere(open.Key, open.Batch);
         }
 
