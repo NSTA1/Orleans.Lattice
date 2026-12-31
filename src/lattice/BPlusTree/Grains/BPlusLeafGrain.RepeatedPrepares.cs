@@ -28,11 +28,15 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private HashSet<(int Partition, long Offset)>? _repeatedPrepares;
 
-    /// <summary>The last recorded prepare per batch, key and partition. It may name one that has left the row.</summary>
-    private Dictionary<(Guid Transaction, string Key, int Partition), long>? _lastRecordedPrepare;
+    /// <summary>The last recorded prepare per batch, key and partition, those of this shard and those of others each by themselves. It may name one that has left the row.</summary>
+    private Dictionary<(Guid Transaction, string Key, int Partition, bool IsOtherShards), long>? _lastRecordedPrepare;
 
-    private static (Guid, string, int) PrepareIdentity(in UnresolvedReplayWorkEntry entry) =>
-        (entry.Mutation.TransactionId, entry.Mutation.Key, entry.Partition);
+    /// <summary>
+    /// What two prepares share if one repeats the other. Another shard's record repeats none of this shard, although a move passes on the same prepare: a leaf that opened from it alone would take the
+    /// change for one that is done in its row (issue #7131).
+    /// </summary>
+    private (Guid, string, int, bool) PrepareIdentity(in UnresolvedReplayWorkEntry entry) =>
+        (entry.Mutation.TransactionId, entry.Mutation.Key, entry.Partition, IsOtherShards(entry.Mutation));
 
     /// <summary>
     /// Puts <paramref name="entry"/> in the place of the record it repeats.
@@ -76,7 +80,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void DropRepeatedPrepares(List<UnresolvedReplayWorkEntry> work)
     {
-        var last = new Dictionary<(Guid, string, int), int>();
+        var last = new Dictionary<(Guid, string, int, bool), int>();
         HashSet<int>? repeated = null;
         for (var i = 0; i < work.Count; i++)
         {

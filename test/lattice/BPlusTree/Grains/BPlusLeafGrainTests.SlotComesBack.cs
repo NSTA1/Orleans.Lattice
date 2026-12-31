@@ -345,8 +345,8 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
-    /// The same leaf has the prepare from another shard's record too, in the log that both share, and its stored row can hold that one. What it keeps when it opens was open here all the same: its end counts, and the row does
-    /// not have the change yet.
+    /// The same leaf has the prepare from two other shards' records too, in the log that all share: from the one that had the key first, and from the one that has it next. Its stored row keeps its own beside those,
+    /// so what was open here is open after an opening, and its end counts. The row does not have the change yet.
     /// </summary>
     [Test]
     public Task A_change_that_a_former_owner_keeps_is_its_own([Values] bool undeclared) => OneTurnAtATimeAsync(async () =>
@@ -356,11 +356,14 @@ public partial class BPlusLeafGrainTests
         await away.OpenAsync();
         var (batch, at) = (Guid.NewGuid(), await NextStampAsync(home));
         await PrepareChangeAsync(away, batch, LatticeMergeMode.GCounter, 4, at, isPassedOn: true);
-        Log(home.Leaf, 1, away.Leaf.Wal.SelectMany(static log => log.Entries).Last(static record => record.Mutation.IsPrepared).Mutation with { ShardIndex = 1 });
+        var prepare = away.Leaf.Wal.SelectMany(static log => log.Entries).Last(static record => record.Mutation.IsPrepared).Mutation;
+        Log(home.Leaf, 1, prepare with { ShardIndex = 1, IsMigrated = false });
         await OpenOnceMoreAsync(home);
         await PrepareChangeAsync(home, batch, LatticeMergeMode.GCounter, 4, at, isPassedOn: true);
+        Log(home.Leaf, 1, prepare with { ShardIndex = 2 });
         await away.WriteAsync(away.Key, 32);
         await SendPageAsync(away, home);
+        await OpenOnceMoreAsync(home);
         await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
         await home.Leaf.Grain.DriveStarvedCheckpointAsync();
         await StoreSnapshotAsync(home);
@@ -370,8 +373,11 @@ public partial class BPlusLeafGrainTests
 
         await home.CommitAsync(batch);
         await home.Leaf.Grain.UnmarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        home.Leaf.Map = RoutedToShard(home.Key, 0);
 
         Assert.That(await home.ReadAsync(home.Key), Is.EqualTo(36));
+        await OpenOnceMoreAsync(home);
+        Assert.That(await home.ReadAsync(home.Key), Is.EqualTo(36), "after an opening");
     });
 
     /// <summary>

@@ -191,11 +191,7 @@ internal sealed partial class BPlusLeafGrain
                 if (!IsKeyMovedAway(key) || map.Resolve(key) == LogsAsShard)
                     continue;
                 if (Cache.ContainsKey(key))
-                {
-                    // It was open here, whichever shard's record of it the leaf's row had kept.
-                    _preparesOfOtherShards?.Remove((batch, key));
                     continue;
-                }
 
                 if (IsCrdtChange(batch, key))
                     (_changesPassedOver ??= [])[(batch, key)] = prepared[key].Timestamp;
