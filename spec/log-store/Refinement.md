@@ -178,9 +178,18 @@ from this specification.**
   column. At a place where a batch is stored already it takes that batch's form. The model packs any batch
   unless a silo of an older build is there. That such a silo is never shown a packed batch is the task of
   the gate, which the module does not have. It looks in each silo for `PackedWalBatchSupportGrain`, which
-  holds no state and is never called. Pinned by
-  `PackedWalBatchGateTests.It_closes_while_a_silo_of_an_older_build_is_there`.
+  holds no state and is never called. A silo that is shutting down is out of the manifest, but still uses
+  the log, so it counts until it has stopped. Pinned by
+  `PackedWalBatchGateTests.It_closes_while_a_silo_of_an_older_build_is_there` and
+  `PackedWalBatchGateTests.It_stays_closed_until_a_silo_of_an_older_build_has_stopped`.
   Production symbols: `PackedWalBatchGate.IsOpen`, `PackedWalBatchSupportGrain`, `AzureTableWalStorageProvider.PackOrRefuse`, `AzureTableWalStorageOptions.PipelinePhaseTwoCommits`.
+- **Each activation has its own view of `TAIL`.** Two activations of one log shard on one silo share the provider,
+  and with it the view: the commit of one renews it for the other, whose batch then is not refused. In the model a
+  second line at one place is impossible after that, as every batch at a place has one name. In production the two
+  forms have two names, and a packed batch shows nothing in storage before its commit. So a batch waits for any
+  other at its place on the same provider, and a packed one holds its place until its commit is settled, also when its caller has gone.
+  Pinned by `AzureTableWalPackedBatchTests.Two_batches_at_one_place_through_one_provider`.
+  Production symbols: `WalShardOverlapGuard.Claim`, `WalShardOverlapGuard.Retain`, `AzureTableWalStorageProvider.AppendPackedAsync`.
 - **Batches wait alone.** Production commits up to 49 batches in one transaction. Here each has a
   commit of its own, lowest first among those that wait, and a failure takes all that wait.
   Production symbols: `PhaseTwoWorker.CommitBatchAsync`.

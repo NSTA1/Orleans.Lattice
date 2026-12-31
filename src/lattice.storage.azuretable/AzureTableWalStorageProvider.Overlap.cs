@@ -38,10 +38,11 @@ public sealed partial class AzureTableWalStorageProvider
     /// any other could meet a batch at its own start, and one start must never carry
     /// both forms, so it is packed exactly when a packed batch is there.
     /// <para>
-    /// A batch still in motion on this instance at a different start is not
+    /// A batch still in motion on this instance is not
     /// an error: it is an append the shard's writer abandoned on its deadline
     /// or after an unknown outcome, whose provider call has not unwound yet,
-    /// and the writer has since resynced and reissued the offsets. The claim
+    /// and the writer has since resynced and reissued the offsets, or one of another
+    /// activation of the shard on this silo. The claim
     /// waits for that call to release and then claims again, bounded only by
     /// <paramref name="cancellationToken"/> - the caller's own deadline - so
     /// no wait is added beyond it. If the abandoned batch then has rows but no

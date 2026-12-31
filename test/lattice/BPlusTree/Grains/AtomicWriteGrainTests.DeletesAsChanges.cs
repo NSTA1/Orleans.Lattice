@@ -24,11 +24,12 @@ public partial class AtomicWriteGrainTests
 
     /// <summary>A batch that deletes two keys and writes a third. The leaf reports a stamp for the second delete, as v10.6.0 does for all: that one is a delete.</summary>
     private static (AtomicWriteGrain Grain, FakePersistentState<AtomicWriteState> State, IBPlusLeafGrain Leaf, IShardRootGrain Shard, List<bool> Asked, SortedSet<string> Ended)
-        CreateDeleting(string operationId = OperationId)
+        CreateDeleting(string operationId = OperationId, Action<ILattice, IGrainFactory>? configure = null)
     {
         var leafId = GrainId.Create("leaf", "one");
         var leaf = Substitute.For<IBPlusLeafGrain>();
-        var (grain, state, _, lattice, shard) = CreateGrain(configureFactory: factory => factory.GetGrain<IBPlusLeafGrain>(leafId).Returns(leaf), operationId: operationId, preparedDispatch: true);
+        IGrainFactory? grains = null;
+        var (grain, state, _, lattice, shard) = CreateGrain(configureFactory: factory => (grains = factory).GetGrain<IBPlusLeafGrain>(leafId).Returns(leaf), operationId: operationId, preparedDispatch: true);
         shard.GetLeafIdForKeyAsync(Arg.Any<string>()).Returns(leafId);
         leaf.GetPendingMutationsForSlotsAsync(default!, default).ReturnsForAnyArgs(_ => Task.FromResult<List<PendingMutationSnapshot>>([StagedOn(Guid.NewGuid(), asChange: false), StagedOn(state.State.TransactionId, asChange: true)]));
 
@@ -53,6 +54,7 @@ public partial class AtomicWriteGrainTests
 
                 return Task.FromResult<WalRecord?>(null);
             });
+        configure?.Invoke(lattice, grains!);
         return (grain, state, leaf, shard, asked, ended);
     }
 
@@ -121,6 +123,38 @@ public partial class AtomicWriteGrainTests
 
         Assert.That(asked, Is.EqualTo(new[] { true, true }));
         Assert.That(ended, Is.EqualTo(WithChange));
+    }
+
+    /// <summary>
+    /// The key's slot goes to another shard after the batch is staged. The worker that gave the old map keeps it; only one that is told to read it anew names the shard that holds the prepare now.
+    /// </summary>
+    [Test]
+    public async Task Batch_asks_the_shard_that_the_key_has_moved_to_since_it_was_staged()
+    {
+        var before = ShardMap.CreateDefault(LatticeConstants.DefaultVirtualShardCount, LatticeConstants.DefaultShardCount);
+        var (from, to) = (before.Resolve(TakenKey), (before.Resolve(TakenKey) + 1) % LatticeConstants.DefaultShardCount);
+        var after = new ShardMap { Slots = [.. before.Slots], Version = before.Version + 1 };
+        after.Slots[ShardMap.GetVirtualSlot(TakenKey, after.VirtualShardCount)] = to;
+        var moved = false;
+        var (leafThere, leafIdThere) = (Substitute.For<IBPlusLeafGrain>(), GrainId.Create("leaf", "there"));
+        var (grain, state, leaf, _, asked, ended) = CreateDeleting(configure: (lattice, grains) =>
+        {
+            ((ILatticePreparedDispatchGrain)lattice).WhenForAnyArgs(static one => one.SetManyPreparedAsync(default!)).Do(_ => moved = true);
+            lattice.GetRoutingAsync(Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(call => new RoutingInfo(TreeId, call.Arg<bool>() && moved ? after : before));
+            var there = Substitute.For<IShardRootGrain>();
+            there.GetLeafIdForKeyAsync(TakenKey).Returns(leafIdThere);
+            grains.GetGrain<IShardRootGrain>($"{TreeId}/{to}").Returns(there);
+            grains.GetGrain<IBPlusLeafGrain>(leafIdThere).Returns(leafThere);
+        });
+        leaf.GetPendingMutationsForSlotsAsync(default!, default).ReturnsForAnyArgs(static _ => Task.FromResult<List<PendingMutationSnapshot>>([]));
+        leafThere.GetPendingMutationsForSlotsAsync(default!, default).ReturnsForAnyArgs(_ => Task.FromResult<List<PendingMutationSnapshot>>([StagedOn(state.State.TransactionId, asChange: true)]));
+
+        await DeleteTwoAsync(grain);
+
+        Assert.That(from, Is.Not.EqualTo(to), "PRECONDITION: the slot moves");
+        Assert.That(asked, Is.EqualTo(new[] { true, true }), "staged once, and once more under the new map before the decision");
+        Assert.That(ended, Is.EqualTo(WithChange));
+        await leaf.DidNotReceiveWithAnyArgs().GetPendingMutationsForSlotsAsync(default!, default);
     }
 
     /// <summary>What it had asked for was nowhere stored. The batch goes on as if it had not asked.</summary>
