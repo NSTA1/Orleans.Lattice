@@ -71,28 +71,30 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>
     /// Two batches add 2 and 4, and one of the other cluster 32. The copy settles the first two before the row comes, and its own row gets the very stamp that the row has at
-    /// the source. It is not the same row: the 8 that was there before is only in the one that is sent.
+    /// the source. It is not the same row: the 8 that was there before is only in the one that is sent. In a tree of plain values the last one prepared counts, with its whole value.
     /// </summary>
     [Test]
     public Task The_amount_before_the_batches_is_in_the_copy_although_its_row_has_the_same_stamp(
-        [Values("cpvAq|geuf>", "cpvAq|gufe>", "cpvAqu|gef>")] string order, [Values] bool isResize, [Values] bool isDeclared) => OneTurnAtATimeAsync(async () =>
+        [Values("cpvAq|geuf>", "cpvAq|gufe>", "cpvAqu|gef>")] string order, [Values] bool isResize, [Values(null, LatticeMergeMode.GCounter, LatticeMergeMode.LwwRegister)] LatticeMergeMode? declared) => OneTurnAtATimeAsync(async () =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, isDeclared ? LatticeMergeMode.GCounter : null, valueIsAChange: true);
-        await StaysAsync(from, to, "m11k", 46, opens: true);
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, declared, valueIsAChange: true);
+        await StaysAsync(from, to, "m11k", declared is LatticeMergeMode.LwwRegister ? 40 : 46, opens: true);
     });
 
     /// <summary>
     /// The key is deleted while a change of 4 is open that was made on the 8 before: the change counts, the 8 does not. The delete is passed on and names the change.
-    /// The change is decided before the sweep, so the copy has it as one that is over, and more is added after the rows were read.
+    /// The change is decided before the sweep, so the copy has it as one that is over, and more is added after the rows were read. In a tree of plain values the change
+    /// counts as the whole value it brings, which the later delete removes.
     /// </summary>
     [Test]
     public Task A_change_that_was_open_at_a_delete_and_is_decided_before_the_sweep_is_in_the_copy(
         [Values("vcdu|gpfqe>", "vcdu|gpqef>", "vcdu|gfpqe>", "vcdug|pfqe>", "vcdu|gaf>", "vcdu|gf>", "cvdu|gpfqe>")] string order,
         [Values] bool isResize, [Values("m", "m11k")] string key,
-        [Values(null, LatticeMergeMode.GCounter)] LatticeMergeMode? declared) => OneTurnAtATimeAsync(async () =>
+        [Values(null, LatticeMergeMode.GCounter, LatticeMergeMode.LwwRegister)] LatticeMergeMode? declared) => OneTurnAtATimeAsync(async () =>
     {
         var (from, to) = await CopyBesideBatchesAsync(order, key, isResize, declared, valueIsAChange: true);
-        await StaysAsync(from, to, key, order.Contains('p') ? 6 : order.Contains('a') ? 5 : 4, opens: true);
+        int? since = order.Contains('p') ? 2 : order.Contains('a') ? 1 : null;
+        await StaysAsync(from, to, key, declared is LatticeMergeMode.LwwRegister ? since : 4 + (since ?? 0), opens: true);
     });
 
     /// <summary>

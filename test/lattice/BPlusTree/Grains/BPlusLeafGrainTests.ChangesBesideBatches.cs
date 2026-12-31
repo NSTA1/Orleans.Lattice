@@ -90,10 +90,17 @@ public partial class BPlusLeafGrainTests
         }
     }
 
+    private const string HoldsPlainValues = "the tree declares plain values";
+
+    /// <summary>The change was staged while the counter held <see cref="OldAmount"/>. Its whole value counts only where the tree declares plain values.</summary>
+    private static Task StageChangeAsync(DeletedBatchLeaf it, Guid batch, string part) =>
+        part == HoldsPlainValues ? StageWithWholeAsync(it, batch, 64, OldAmount + 64) : StageOnAsync(it.Leaf.Grain, batch, 64, it.Key);
+
     private static DeletedBatchLeaf LeafWith(string part) => part switch
     {
         "the tree is replicated" => new(LatticeMergeMode.GCounter, false, 1, 0) { ClusterId = "east" },
         "the tree declares its kind" => new(LatticeMergeMode.GCounter, false, 1, 0),
+        HoldsPlainValues => new(LatticeMergeMode.GCounter, false, 1, 0) { ReplicatedIn = "east" },
         _ => new(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true },
     };
 
@@ -104,20 +111,21 @@ public partial class BPlusLeafGrainTests
     [Test]
     public async Task A_conditional_write_beside_decided_batches_builds_on_what_their_ends_leave(
         [Values("a delete", "a plain value")] string with, [Values] bool changeHasEnded,
-        [Values("one cluster", "the tree is replicated", "the tree declares its kind")] string part, [Values("nothing", "the delete's or value's", "both")] string endsBetween)
+        [Values("one cluster", "the tree is replicated", "the tree declares its kind", HoldsPlainValues)] string part, [Values("nothing", "the delete's or value's", "both")] string endsBetween)
     {
         var it = LeafWith(part);
         await it.OpenAsync();
         await it.WriteAsync(it.Key, OldAmount);
         var replaces = await ReplaceAsync(it, with);
         var change = Guid.NewGuid();
-        await StageOnAsync(it.Leaf.Grain, change, 64, it.Key);
+        await StageChangeAsync(it, change, part);
         if (changeHasEnded)
             await it.CommitAsync(change);
         it.Decide(change);
         it.Decide(replaces);
         // Where clusters replicate, the change that ended first hides what replaces the counter (issue #7192).
-        var expected = changeHasEnded && part != "one cluster" ? OldAmount + 64 : 64 + (with == "a delete" ? 0 : PlainAmount);
+        // Where the tree declares plain values, the change was prepared last and counts as the whole value it brings (issue #7094).
+        var expected = (changeHasEnded && part != "one cluster") || part == HoldsPlainValues ? OldAmount + 64 : 64 + (with == "a delete" ? 0 : PlainAmount);
 
         var seen = await it.Leaf.Grain.GetWithVersionAsync(it.Key);
         if (endsBetween != "nothing")
@@ -139,7 +147,7 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>The same for a write that is made only if the key is absent.</summary>
     [Test]
-    public async Task A_write_if_absent_beside_a_decided_delete_finds_what_the_ends_leave([Values] bool isChanged, [Values("one cluster", "the tree is replicated", "the tree declares its kind")] string part)
+    public async Task A_write_if_absent_beside_a_decided_delete_finds_what_the_ends_leave([Values] bool isChanged, [Values("one cluster", "the tree is replicated", "the tree declares its kind", HoldsPlainValues)] string part)
     {
         var it = LeafWith(part);
         await it.OpenAsync();
@@ -148,7 +156,7 @@ public partial class BPlusLeafGrainTests
         var change = Guid.NewGuid();
         if (isChanged)
         {
-            await StageOnAsync(it.Leaf.Grain, change, 64, it.Key);
+            await StageChangeAsync(it, change, part);
             it.Decide(change);
         }
 
@@ -156,10 +164,11 @@ public partial class BPlusLeafGrainTests
 
         var result = await it.Leaf.Grain.GetOrSetAsync(it.Key, GCounterState(("r128", 128)));
 
-        Assert.That(result.ExistingValue is { } found ? it.Decode(found) : (int?)null, Is.EqualTo(isChanged ? 64 : (int?)null));
+        var left = part == HoldsPlainValues ? OldAmount + 64 : 64;
+        Assert.That(result.ExistingValue is { } found ? it.Decode(found) : (int?)null, Is.EqualTo(isChanged ? left : (int?)null));
         await it.CommitAsync(deletes);
         await it.CommitAsync(change);
-        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(isChanged ? 64 : 128));
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(isChanged ? left : 128));
     }
 
     /// <summary>
