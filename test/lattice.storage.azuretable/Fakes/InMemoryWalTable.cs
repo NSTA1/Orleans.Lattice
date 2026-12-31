@@ -61,6 +61,11 @@ internal sealed class InMemoryWalTable
     /// <summary>Manifest rows (row key <c>M...</c>) the pages of every query have returned.</summary>
     public int ManifestRowsReturned => Volatile.Read(ref _manifestRowsReturned);
 
+    private long _manifestPayloadBytesReturned;
+
+    /// <summary>Payload bytes on the manifest rows the pages of every query have returned.</summary>
+    public long ManifestPayloadBytesReturned => Interlocked.Read(ref _manifestPayloadBytesReturned);
+
     /// <summary>
     /// Partition keys whose <see cref="TableTransactionActionType.Add"/>
     /// actions must fail with <c>409 EntityAlreadyExists</c> even when the
@@ -235,6 +240,16 @@ internal sealed class InMemoryWalTable
                 return Task.FromResult<Response>(new FakeResponse(204));
             });
 
+        // The trim watermark row is written with these two.
+        client.AddEntityAsync(Arg.Any<AzureTableWalEntity>(), Arg.Any<CancellationToken>())
+            .Returns(call => AddOrUpdate(call.ArgAt<AzureTableWalEntity>(0), expected: null));
+        client.UpdateEntityAsync(
+                Arg.Any<AzureTableWalEntity>(),
+                Arg.Any<ETag>(),
+                Arg.Any<TableUpdateMode>(),
+                Arg.Any<CancellationToken>())
+            .Returns(call => AddOrUpdate(call.ArgAt<AzureTableWalEntity>(0), call.ArgAt<ETag>(1)));
+
         client.DeleteEntityAsync(
                 Arg.Any<string>(),
                 Arg.Any<string>(),
@@ -254,6 +269,25 @@ internal sealed class InMemoryWalTable
             });
 
         return client;
+    }
+
+    private Task<Response> AddOrUpdate(AzureTableWalEntity entity, ETag? expected)
+    {
+        lock (_gate)
+        {
+            var found = _rows.TryGetValue((entity.PartitionKey, entity.RowKey), out var current);
+            if (expected is null && found)
+            {
+                throw new RequestFailedException(409, "EntityAlreadyExists", "EntityAlreadyExists", innerException: null);
+            }
+
+            if (expected is { } eTag && (!found || eTag != current!.ETag))
+            {
+                throw new RequestFailedException(found ? 412 : 404, "UpdateConditionNotSatisfied", "UpdateConditionNotSatisfied", innerException: null);
+            }
+
+            return Task.FromResult<Response>(new FakeResponse(204, Upsert(entity)));
+        }
     }
 
     private Task<Response<AzureTableWalEntity>> GetEntity(string partitionKey, string rowKey)
@@ -610,6 +644,11 @@ internal sealed class InMemoryWalTable
                 Interlocked.Add(
                     ref owner._manifestRowsReturned,
                     slice.Count(row => row.RowKey?.StartsWith(AzureTableWalStorageProvider.ManifestRowKeyPrefix, StringComparison.Ordinal) == true));
+                Interlocked.Add(
+                    ref owner._manifestPayloadBytesReturned,
+                    slice.Sum(row => row.RowKey?.StartsWith(AzureTableWalStorageProvider.ManifestRowKeyPrefix, StringComparison.Ordinal) == true
+                        ? row.Payload?.LongLength ?? 0L
+                        : 0L));
                 yield return Page<AzureTableWalEntity>.FromValues(
                     slice,
                     more ? (i + effective).ToString(CultureInfo.InvariantCulture) : null,

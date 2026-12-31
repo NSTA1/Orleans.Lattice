@@ -41,10 +41,11 @@ internal sealed class AzureTableWalEntity : ITableEntity
     public long Offset { get; set; }
 
     /// <summary>
-    /// Orleans-binary-serialised <see cref="LatticeMutation"/> payload. Every row
-    /// the provider writes carries one; the property is nullable only for the
-    /// reserved head-sentinel key
-    /// (<see cref="AzureTableWalStorageProvider.HeadRowKey"/>), which is not written.
+    /// Orleans-binary-serialised <see cref="LatticeMutation"/> payload of an entry
+    /// row. On the manifest row of a packed batch
+    /// (<see cref="AzureTableWalStorageProvider.BuildPackedManifestRowKey"/>) it holds
+    /// all entries of the batch, each behind its stored length and its compression
+    /// tag. Every other row leaves it <see langword="null"/>.
     /// </summary>
     public byte[]? Payload { get; set; }
 

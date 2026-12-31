@@ -584,10 +584,7 @@ public sealed partial class AzureTableWalStorageProvider
             .QueryAsync<AzureTableWalEntity>(filter, select: new[] { "RowKey", "Offset" }, cancellationToken: cancellationToken)
             .ConfigureAwait(false))
         {
-            var startOffset = long.Parse(
-                row.RowKey.AsSpan(ManifestRowKeyPrefix.Length),
-                NumberStyles.None,
-                CultureInfo.InvariantCulture);
+            var startOffset = ParseManifestRowKey(row.RowKey, out _);
             committedEnds ??= new Dictionary<long, long>();
             committedEnds[startOffset] = row.Offset;
         }

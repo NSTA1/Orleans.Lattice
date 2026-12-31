@@ -64,10 +64,11 @@ public class AzureTableWalStorageProviderReplacedWriterTests
 
     [Test]
     public async Task Replaced_activation_confirms_no_write_in_a_free_place_that_readers_have_passed(
-        [Values] bool withoutCandidateRows, [Values] bool anotherCallHasReadTheTail)
+        [Values] bool withoutCandidateRows, [Values] bool anotherCallHasReadTheTail, [Values] bool oldOnePacks)
     {
         var table = new InMemoryWalTable();
         await using var old = Activation(table, withoutCandidateRows);
+        old.PackedBatchesForTesting = oldOnePacks;
         await using var replacement = Activation(table, withoutCandidateRows);
 
         // The old activation's commit is stored and its response is lost. The new one opens the shard before the old
