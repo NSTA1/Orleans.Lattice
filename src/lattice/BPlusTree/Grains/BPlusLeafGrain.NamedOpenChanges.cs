@@ -80,13 +80,41 @@ internal sealed partial class BPlusLeafGrain
         _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) == true || IsTerminalWitnessed(batch, key)
         || (RemovedHere(key) is { } newer && openedBy < newer && !(removed >= newer) && _openElsewhere?.GetValueOrDefault(key)?.Contains(batch) != true);
 
-    /// <summary>The keys that an end of the batch brings, or that have its prepare here, as far as this leaf has the batch noted as open elsewhere for them. Nearly always none.</summary>
+    /// <summary>
+    /// The names that a committed end took back although it did not say what became of the keys, with the stamps of the copies that gave them. Nobody waits for these batches, but a snapshot from before can name
+    /// them still. That they are over for the key is not stored then: the value can still come by itself. The next copy that does not name them says it, and what that leaves in the log ends the name in the snapshot too.
+    /// </summary>
+    private Dictionary<(Guid Batch, string Key), HybridLogicalClock>? _namesTakenBack;
+
+    private void ClearSagaShadowOfWholeEnd(Guid batch, bool committed)
+    {
+        if (committed && _openElsewhere is { Count: > 0 } && _namedAt is { Count: > 0 } named)
+        {
+            foreach (var (name, at) in named)
+            {
+                if (name.Batch == batch && IsKnownChange(batch, name.Key) && _openElsewhere.GetValueOrDefault(name.Key)?.Contains(batch) == true)
+                    (_namesTakenBack ??= [])[name] = at;
+            }
+        }
+
+        ClearSagaShadow(batch);
+    }
+
+    /// <summary>What a part of a committed batch's end brings to a leaf that has none of its keys. Without values at all it would be the whole end.</summary>
+    internal static readonly IReadOnlyDictionary<string, byte[]> NoValues = new Dictionary<string, byte[]>();
+
+    /// <summary>Whether a committed end says of no key what became of it. A delete whose placeholder should be among the values, and is not, does not count.</summary>
+    internal static bool SaysNoKeys(IReadOnlyDictionary<string, byte[]>? values) =>
+        values is null && LatticeTerminalDeleteContext.Current?.Values.Any(static hasPlaceholder => !hasPlaceholder) != true;
+
+    /// <summary>The keys that an end of the batch brings or leaves out as replaced, or that have its prepare here, as far as this leaf has the batch noted as open elsewhere for them. Nearly always none.</summary>
     private List<string>? NamedKeysOf(Guid batch, Dictionary<string, LwwValue<byte[]>>? bucket, IReadOnlyDictionary<string, byte[]>? values)
     {
         if (_openElsewhere is not { Count: > 0 } && _shadowedSagas is not { Count: > 0 })
             return null;
         List<string>? named = null;
-        foreach (var key in (bucket?.Keys ?? Enumerable.Empty<string>()).Union(values?.Keys ?? []).Union(LatticeTerminalDeleteContext.Current?.Keys ?? Enumerable.Empty<string>()))
+        foreach (var key in (bucket?.Keys ?? Enumerable.Empty<string>()).Union(values?.Keys ?? []).Union(LatticeTerminalDeleteContext.Current?.Keys ?? Enumerable.Empty<string>())
+            .Union(LatticeTerminalReplacedContext.Current ?? []))
         {
             if (TryGetShadowedSagas(key, out var open) && open.Contains(batch))
                 (named ??= []).Add(key);
@@ -111,11 +139,8 @@ internal sealed partial class BPlusLeafGrain
         // A row of v10.6.0 stands for all that is older where no kind is declared.
         var isWhole = copy is { IsTombstone: true } or { JoinedAs: null or LatticeMergeMode.LwwRegister } || (!copy.KnowsDeletes && !IsCrdtTree);
         var removed = isWhole ? copy.Timestamp : copy.BuildsOnDelete;
-        if (removed is { } settledUpTo)
-        {
-            foreach (var batch in NamesOver(copy.Key, settledUpTo, named))
-                SettleElsewhere(batch, copy.Key);
-        }
+        foreach (var batch in NamesOver(copy.Key, removed, copy.Timestamp, named, saysWhatIsOpen: copy.KnowsDeletes))
+            SettleElsewhere(batch, copy.Key);
 
         foreach (var batch in named)
         {
@@ -147,32 +172,47 @@ internal sealed partial class BPlusLeafGrain
         AddOpenElsewhere(key, batch);
         if (preparedAt is { } at)
             (_preparesOpenElsewhere ??= [])[(batch, key)] = (at, false);
-        else
-            (_namedWithoutStamp ??= [])[(batch, key)] = copiedAt;
+        if (!(_namedAt ??= []).TryGetValue((batch, key), out var before) || before < copiedAt)
+            _namedAt[(batch, key)] = copiedAt;
     }
 
-    /// <summary>The stamps of the copies that named a batch's open change without the stamp of its prepare. It was prepared before the copy was read.</summary>
-    private Dictionary<(Guid Batch, string Key), HybridLogicalClock>? _namedWithoutStamp;
+    /// <summary>The stamps of the newest copies that named a batch's open change. It was prepared before the copy was read, and had not ended then.</summary>
+    private Dictionary<(Guid Batch, string Key), HybridLogicalClock>? _namedAt;
 
     /// <summary>
     /// The batches that this leaf knows only by name, from an earlier copy of <paramref name="key"/>, and that are over: a later one says that all but those that it has
-    /// <paramref name="named"/> were <paramref name="removed"/>. Nobody brings anything of them any more, and a read would wait for it. Only changes: a copy does not name an open value or delete.
+    /// <paramref name="named"/> were <paramref name="removed"/>, or it is newer than the one that named them and says what is open there: they have ended there since, and it has their changes.
+    /// Nobody brings anything of them any more, and a read would wait for it. Only changes: a copy does not name an open value or delete.
     /// </summary>
-    private List<Guid> NamesOver(string key, HybridLogicalClock removed, Guid[] named)
+    private List<Guid> NamesOver(string key, HybridLogicalClock? removed, HybridLogicalClock copiedAt, Guid[] named, bool saysWhatIsOpen)
     {
         List<Guid> over = [];
+        foreach (var (name, at) in _namesTakenBack ?? [])
+        {
+            if (name.Key != key || !saysWhatIsOpen || !(at < copiedAt))
+                continue;
+            if (!named.Contains(name.Batch))
+                over.Add(name.Batch);
+            _namesTakenBack!.Remove(name);
+        }
+
         if (_openElsewhere?.TryGetValue(key, out var known) != true)
             return over;
         foreach (var batch in known!)
         {
-            var openedBy = _preparesOpenElsewhere?.TryGetValue((batch, key), out var told) == true ? told.Deletes ? null : told.At
-                : _namedWithoutStamp?.TryGetValue((batch, key), out var copiedAt) == true ? copiedAt : (HybridLogicalClock?)null;
-            if (openedBy < removed && !named.Contains(batch) && _replacementsOpenElsewhere?.ContainsKey((batch, key)) != true && _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true)
+            HybridLogicalClock? namedAt = _namedAt?.TryGetValue((batch, key), out var since) == true ? since : null;
+            var openedBy = _preparesOpenElsewhere?.TryGetValue((batch, key), out var told) == true ? told.Deletes ? null : told.At : namedAt;
+            // An open value or delete is never named, so a marker that need not be one of a change says nothing here.
+            if ((openedBy < removed || (saysWhatIsOpen && openedBy is not null && IsKnownChange(batch, key) && namedAt < copiedAt)) && !named.Contains(batch) && _replacementsOpenElsewhere?.ContainsKey((batch, key)) != true && _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true)
                 over.Add(batch);
         }
 
         return over;
     }
+
+    /// <summary>Whether what is known of the batch's part in the key is that it changes it: a copied row named it, or the leaf it came from said so.</summary>
+    private bool IsKnownChange(Guid batch, string key) =>
+        _preparesOpenElsewhere?.TryGetValue((batch, key), out var told) == true ? !told.Deletes : ShadowMarkerStamp(key, batch) is null;
 
     /// <summary>Whether rows leave this leaf with what it says of them (<see cref="RowNotes"/>). Not in a tree that declares its kind: there a vector clock is one.</summary>
     private bool MayNameInRows => DeclaredMergeMode() is null;
@@ -307,9 +347,9 @@ internal sealed partial class BPlusLeafGrain
     {
         // A silent delete as well: one of this build that finds a change open names it.
         var isWhole = IsWhole(key, copy with { IsTombstone = false }, notes);
-        if ((isWhole ? NoOpenChanges : NamedOpen(key, notes)) is not { } named || (_batchesByKey.Of(key) is null && _openElsewhere?.ContainsKey(key) != true)
-            || (isWhole ? copy.Timestamp : RemovedUpTo(key, copy, notes)) is not { } removed)
+        if ((isWhole ? NoOpenChanges : NamedOpen(key, notes)) is not { } named || (_batchesByKey.Of(key) is null && _openElsewhere?.ContainsKey(key) != true && _namesTakenBack is not { Count: > 0 }))
             return null;
+        var removed = isWhole ? copy.Timestamp : RemovedUpTo(key, copy, notes);
         // A silent row that this leaf has already, by the ends it has heard of itself, tells nothing of the others.
         if (isWhole && !copy.IsTombstone && Cache.TryGetRow(key, out var held) && !held.IsTombstone && held.Timestamp >= copy.Timestamp && held.Value.AsSpan().SequenceEqual(copy.Value))
             return null;
@@ -322,7 +362,7 @@ internal sealed partial class BPlusLeafGrain
                 (settled ??= []).Add(batch);
         }
 
-        foreach (var batch in NamesOver(key, removed, named))
+        foreach (var batch in NamesOver(key, removed, copy.Timestamp, named, saysWhatIsOpen: NamedOpen(key, notes) is not null))
             (settled ??= []).Add(batch);
         return settled;
     }

@@ -2761,6 +2761,8 @@ internal sealed partial class BPlusLeafGrain
             bucket = existingBucket;
         var hadPending = bucket is not null;
         var named = committed ? NamedKeysOf(transactionId, bucket, committedValues) : null;
+        // A part of an end says which keys it is for, also if this leaf has none of them (<see cref="NoValues"/>). One that says nothing at all, as that of another cluster's batch, is the whole end.
+        var isWholeEnd = !committed || SaysNoKeys(committedValues);
         HashSet<string>? logged = null;
 
         var alreadyFlipped = _recentlyTerminal is not null && _recentlyTerminal.Contains(transactionId);
@@ -2876,6 +2878,17 @@ internal sealed partial class BPlusLeafGrain
         if (MigrationTerminalCore.IsNoOpRedelivery(alreadyFlipped, hadPending, missingKeys is not null))
         {
             await LogRowsOfOldPreparesAsync(transactionId);
+            // A row that came between the two ends can have named the batch as open.
+            if (named is not null)
+            {
+                RecordTerminalWitness(transactionId, named);
+                await FlushTerminalWitnessAsync();
+            }
+
+            if (isWholeEnd)
+                ClearSagaShadowOfWholeEnd(transactionId, committed);
+            else if (named is not null)
+                ClearSagaShadow(transactionId, named);
             await LogRowsLeftByCommitsAsync();
             return;
         }
@@ -3420,7 +3433,7 @@ internal sealed partial class BPlusLeafGrain
         // continue to do real work for keys they haven't covered yet.
         (_recentlyTerminal ??= new HashSet<Guid>()).Add(transactionId);
         RecordTerminalLanded(transactionId);
-        if (!committed)
+        if (isWholeEnd)
             ForgetChangesBeside(transactionId);
         else if (named is not null)
             ForgetChangesBeside(transactionId, named);
@@ -3453,10 +3466,10 @@ internal sealed partial class BPlusLeafGrain
         // on the (committed, aborted) axis - both terminate the saga's
         // visibility window for this leaf, and any shadow marker
         // installed for a different saga's txid is untouched.
-        // A commit clears only those of the keys that it brings or that have its prepare here: it comes in parts,
+        // A commit that says its keys clears only the markers of those and of the keys that have its prepare here: it comes in parts,
         // and without its marker the part for another key would be taken for one that was over long ago.
-        if (!committed)
-            ClearSagaShadow(transactionId);
+        if (isWholeEnd)
+            ClearSagaShadowOfWholeEnd(transactionId, committed);
         else if (named is not null)
             ClearSagaShadow(transactionId, named);
 

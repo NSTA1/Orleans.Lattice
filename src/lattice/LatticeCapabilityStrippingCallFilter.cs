@@ -199,6 +199,7 @@ internal sealed class LatticeCapabilityStrippingCallFilter : IIncomingGrainCallF
         LatticeEventConstants.PreparedRouteRequestContextKey,
         LatticeEventConstants.OriginalPrepareStampsRequestContextKey,
         LatticeEventConstants.TerminalDeletesRequestContextKey,
+        LatticeEventConstants.TerminalReplacedRequestContextKey,
         LatticeEventConstants.AtomicBatchKindMapRequestContextKey,
         LatticeEventConstants.TerminalChangesRequestContextKey,
         LatticeEventConstants.BatchValueOrdersRequestContextKey,

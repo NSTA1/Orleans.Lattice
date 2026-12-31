@@ -1964,7 +1964,7 @@ internal sealed partial class AtomicWriteGrain(
             {
                 var values = perShardCommitted![shardIndex];
                 pending.Add(MarkOneShardAsync(
-                    physicalTreeId, shardIndex, transactionId, committed, deliveries?.WithoutReplaced(values) ?? values, passMap, deliveries));
+                    physicalTreeId, shardIndex, transactionId, committed, deliveries?.WithoutReplaced(values) ?? values, passMap, deliveries, deliveries?.ReplacedOf(values)));
             }
         }
 
@@ -2063,9 +2063,14 @@ internal sealed partial class AtomicWriteGrain(
                 foreach (var shardIndex in lateToSend)
                 {
                     IReadOnlyDictionary<string, byte[]>? subset = null;
+                    string[]? replaced = null;
                     if (perShardCommitted is not null && perShardCommitted.TryGetValue(shardIndex, out var existing))
+                    {
                         subset = deliveries?.WithoutReplaced(existing) ?? existing;
-                    latePending.Add(MarkOneShardAsync(physicalTreeId, shardIndex, transactionId, committed, subset, deliveries: deliveries));
+                        replaced = deliveries?.ReplacedOf(existing);
+                    }
+
+                    latePending.Add(MarkOneShardAsync(physicalTreeId, shardIndex, transactionId, committed, subset, deliveries: deliveries, replaced: replaced));
                 }
                 var lateRecords = await Task.WhenAll(latePending);
                 await FlushPendingTerminalsAsync(lateRecords);
@@ -2724,7 +2729,8 @@ internal sealed partial class AtomicWriteGrain(
         bool committed,
         IReadOnlyDictionary<string, byte[]>? committedValues,
         ShardMap? passMap = null,
-        ValueDeliveries? deliveries = null)
+        ValueDeliveries? deliveries = null,
+        string[]? replaced = null)
     {
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG broadcast-mark-shard] op={OperationKey} tx={transactionId} shardIndex={shardIndex} committed={committed} subsetKeys=[{(committedValues is null ? "<null>" : string.Join(",", committedValues.Keys))}]");
@@ -2782,6 +2788,7 @@ internal sealed partial class AtomicWriteGrain(
                     CarriedOriginalStamps(physicalTreeId, committed, committedValues));
                 using var deleteScope = LatticeTerminalDeleteContext.With(CarriedDeletes(committed, committedValues));
                 using var changeScope = LatticeTerminalChangeContext.With(CarriedChanges(committed, committedValues));
+                using var replacedScope = LatticeTerminalReplacedContext.With(replaced);
                 if (deliveries is not null && committedValues is { Count: > 0 })
                     return await SendValuesAsync(shard, physicalTreeId, shardIndex, transactionId, committedValues, deliveries);
                 return await shard.AppendTxTerminalAsync(

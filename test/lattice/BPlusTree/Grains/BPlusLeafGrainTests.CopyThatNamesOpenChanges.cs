@@ -502,6 +502,41 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// A copied row names the batch as open once its end has been here already, and the end is told again. If it says nothing of its keys it is the whole end. If it brings another key, it says that this one is
+    /// left out: the old shard has a newer row for it. Nobody waits for the batch then, neither here nor after an opening.
+    /// </summary>
+    [Test]
+    public Task An_end_that_is_told_again_ends_the_name([Values] bool saysItsKeys, [Values] bool isInSnapshot, [Values] bool isResize, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var other = DeferredWorkKey(1, 30);
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -10);
+        var batch = Guid.NewGuid();
+        it.Decide(batch);
+        await TellAsync();
+        using (isResize ? LatticeCrdtJoinMergeContext.BeginScope() : null)
+            await CopyBatch.SendAsync(new LwwEntry(it.Key, LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 8), Later(at, 3)), LatticeMergeMode.GCounter) { DeletedUpTo = default(HybridLogicalClock), OpenChanges = [batch] },
+                rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: !isResize));
+        Assert.That(async () => await it.ReadAsync(it.Key), Throws.TypeOf<StaleShardRoutingException>(), "precondition: the row names the batch");
+        if (isInSnapshot)
+            await it.Leaf.Grain.CaptureSnapshotAsync();
+        await TellAsync();
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(8), "the open leaf");
+        if (!saysItsKeys)
+            return;
+        for (var opening = 1; opening <= 3; opening++)
+            Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(8), $"{how}, opening {opening}");
+
+        Task TellAsync()
+        {
+            using var replaced = LatticeTerminalReplacedContext.With(saysItsKeys ? [it.Key] : null);
+            return it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, saysItsKeys ? new Dictionary<string, byte[]> { [other] = [1] } : null);
+        }
+    });
+
+    /// <summary>
     /// A batch changes two counters. This leaf has the prepare of one of them. It knows the other one's change only by its name, from the copied row. The batch is decided, and a plain write
     /// or a delete of the first key makes the leaf carry the batch out before its end comes. That end brings the change of the other key, which has been confirmed and counts.
     /// </summary>

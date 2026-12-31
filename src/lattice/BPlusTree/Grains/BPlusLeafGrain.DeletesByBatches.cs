@@ -120,7 +120,7 @@ internal sealed partial class BPlusLeafGrain
     {
         HashSet<string> changed = [.. _pendingTxDeltas?.GetValueOrDefault(batch)?.Keys ?? Enumerable.Empty<string>()];
         NoteEndAheadOfTheLog(batch);
-        await (asReplay ? ApplyReplayTxCommitAsync(batch, state.State.Clock) : ApplyTxTerminalAsync(batch, committed: true));
+        await (asReplay ? ApplyReplayTxCommitAsync(batch, state.State.Clock) : ApplyTxTerminalAsync(batch, committed: true, NoValues));
         if (changed.Count == 0)
             return;
         if (_changesAheadOfTheirEnd is { Count: >= MaxBatchesAheadOfTheirEnd } ahead)

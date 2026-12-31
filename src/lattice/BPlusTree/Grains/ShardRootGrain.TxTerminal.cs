@@ -770,6 +770,9 @@ internal sealed partial class ShardRootGrain
 
         // Each leaf is told of its own deletes only (issue #6990).
         var deletes = committed ? LatticeTerminalDeleteContext.Current : null;
+        // A leaf that has none of the keys is told so: without any values it would take this for the whole end, and another part can still come. If the shard itself
+        // gets none, it is the whole end.
+        var nothing = BPlusLeafGrain.SaysNoKeys(committedValues is { Count: 0 } ? null : committedValues) ? null : BPlusLeafGrain.NoValues;
         Dictionary<GrainId, Dictionary<string, bool>>? leafDeletes = null;
         var changes = committed ? LatticeTerminalChangeContext.Current : null;
 
@@ -839,6 +842,12 @@ internal sealed partial class ShardRootGrain
             }
         }
 
+        if (nothing is not null && state.State.RootNodeId is { } root)
+        {
+            foreach (var key in LatticeTerminalReplacedContext.Current ?? [])
+                (leafTargets ??= []).TryAdd(RootIsLeafTyped ? root : await TraverseToLeafAsync(key), null);
+        }
+
         if (leafTargets is null || leafTargets.Count == 0)
         {
             // Fallback path. Historic pre-backstop behaviour: walk the
@@ -852,7 +861,7 @@ internal sealed partial class ShardRootGrain
             if (chain.Count == 0) return;
             var chainTasks = new Task[chain.Count];
             for (var i = 0; i < chain.Count; i++)
-                chainTasks[i] = TimedApplyTxTerminalAsync(chain[i], transactionId, committed, null);
+                chainTasks[i] = TimedApplyTxTerminalAsync(chain[i], transactionId, committed, nothing);
             await Task.WhenAll(chainTasks);
             return;
         }
@@ -862,7 +871,7 @@ internal sealed partial class ShardRootGrain
         foreach (var kvp in leafTargets)
         {
             var leaf = ResolveLeafGrain(kvp.Key);
-            IReadOnlyDictionary<string, byte[]>? subset = kvp.Value;
+            IReadOnlyDictionary<string, byte[]>? subset = kvp.Value ?? nothing;
             using var deleteScope = deletes is null
                 ? null
                 : LatticeTerminalDeleteContext.With(leafDeletes?.GetValueOrDefault(kvp.Key));

@@ -167,6 +167,9 @@ public partial class BPlusLeafGrainTests
         /// <summary>The same for a sweep that is under way.</summary>
         internal string[] LeftOutOfSweep { get; set; } = [];
 
+        /// <summary>Whether the end of a committed batch brings its values. That of another cluster's batch never does.</summary>
+        internal bool EndsBringValues { get; set; } = true;
+
         /// <summary>Called with the name of each call from outside, before it is made.</summary>
         internal Action<string>? BeforeCall { get; set; }
 
@@ -508,13 +511,19 @@ public partial class BPlusLeafGrainTests
             WalRecord? end, movedEnd = null;
             if (movedTo is null)
             {
-                end = await Root.AppendTxTerminalAsync(batch.Id, batch.Committed, batch.Committed ? batch.Values : null, CancellationToken.None, inlineWalAppend: false);
+                end = await Root.AppendTxTerminalAsync(batch.Id, batch.Committed, batch.Committed && EndsBringValues ? batch.Values : null, CancellationToken.None, inlineWalAppend: false);
+            }
+            else if (!EndsBringValues)
+            {
+                end = await Root.AppendTxTerminalAsync(batch.Id, batch.Committed, null, CancellationToken.None, inlineWalAppend: false);
+                movedEnd = await movedTo.Root.AppendTxTerminalAsync(batch.Id, batch.Committed, null, CancellationToken.None, inlineWalAppend: false);
             }
             else
             {
                 var answer = await Root.AppendTxTerminalAsync(batch.Id, batch.Values, 64);
                 end = answer.Terminal;
                 var values = batch.Values.Where(value => answer.ReplacedKeys?.Contains(value.Key) != true).ToDictionary(StringComparer.Ordinal);
+                using var replaced = LatticeTerminalReplacedContext.With([.. batch.Values.Keys.Except(values.Keys)]);
                 movedEnd = (await movedTo.Root.AppendTxTerminalAsync(batch.Id, values, 64)).Terminal;
             }
 

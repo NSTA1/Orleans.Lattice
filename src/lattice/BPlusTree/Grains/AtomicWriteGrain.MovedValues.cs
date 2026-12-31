@@ -163,6 +163,10 @@ internal sealed partial class AtomicWriteGrain
             return moved.Count == 0 ? null : moved;
         }
 
+        /// <summary>The keys that <see cref="WithoutReplaced"/> leaves out of <paramref name="values"/>, for the shard that gets the rest.</summary>
+        public string[]? ReplacedOf(IReadOnlyDictionary<string, byte[]>? values) =>
+            _replaced is { } replaced && values?.Keys.Where(replaced.Contains).ToArray() is { Length: > 0 } left ? left : null;
+
         /// <summary><paramref name="values"/> without those that a shard has reported a newer row for.</summary>
         public Dictionary<string, byte[]> WithoutReplaced(Dictionary<string, byte[]> values) =>
             _replaced is { } replaced && values.Keys.Any(replaced.Contains)

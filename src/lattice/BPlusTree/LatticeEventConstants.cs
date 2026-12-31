@@ -388,6 +388,12 @@ public static class LatticeEventConstants
     internal const string TerminalDeletesRequestContextKey = "ol.term.del";
 
     /// <summary>
+    /// Orleans <c>RequestContext</c> key naming the keys that a committed batch's end leaves out because the shard that had them
+    /// has a newer row (issue #7131). Internal - set through <see cref="LatticeTerminalReplacedContext"/>, and stripped from external clients.
+    /// </summary>
+    internal const string TerminalReplacedRequestContextKey = "ol.term.replaced";
+
+    /// <summary>
     /// <see cref="Orleans.Runtime.RequestContext"/> key that marks a whole-row
     /// merge whose CRDT rows the destination leaf joins into its own rather than
     /// resolving last-writer-wins: the online-resize and online-snapshot mirror

@@ -416,6 +416,22 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The end brings no value, as that of another cluster's batch. A row that was passed on before has named the batch as open (a), and the prepare is not at the new shard. The next row from there does not
+    /// name it any more: nobody waits for the batch, also not after a snapshot (T) and an opening.
+    /// </summary>
+    [Test]
+    public Task An_end_without_values_leaves_no_key_refused(
+        [Values("pqcae|g>", "pcqae|g>", "pcaqe|g>", "pqcaeT|g>", "pcqae|gT>", "pcaqTe|g>", "pcaTqe|g>", "pcaqe|g>T")] string order, [Values] bool isResize) => OneTurnAtATimeAsync(async () =>
+    {
+        var (_, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, endsBringValues: false);
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.That(await AmountAsync(to, "m11k"), Is.EqualTo(11), $"after {i} openings");
+            Crash(to);
+        }
+    });
+
+    /// <summary>
     /// A page names a batch as open (p). The batch is aborted while the page is on its way, and its end has nothing for the key at the new shard. The page arrives, and the leaf knows that the batch is
     /// over. It knows it too once it has opened again and the registry has long forgotten the batch, whether the end is in its log or not: nobody would tell it any more.
     /// </summary>
@@ -700,12 +716,13 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>Two shard roots. What happens on the source once it passes on is passed on by the real code, and so are the sweep and the page of rows.</summary>
     private static async Task<(StoryShard From, StoryShard To)> CopyBesideBatchesAsync(
-        string order, string key, bool isResize, LatticeMergeMode? declared = null, bool valueIsAChange = false, bool opensBeforeDelete = false, bool stops = false, string[]? leftOut = null, bool tellsAll = true, bool isSweepOld = false, bool isSourceOld = false, bool isSourceReadByUs = false)
+        string order, string key, bool isResize, LatticeMergeMode? declared = null, bool valueIsAChange = false, bool opensBeforeDelete = false, bool stops = false, string[]? leftOut = null, bool tellsAll = true, bool isSweepOld = false, bool isSourceOld = false, bool isSourceReadByUs = false, bool endsBringValues = true)
     {
         const int slotCount = 64;
         int[] slots = [.. Enumerable.Range(0, slotCount)];
         var (from, to) = (new StoryShard(maxLeafKeys: 64, declared), new StoryShard(maxLeafKeys: 64, declared) { NotesLeftOut = isSourceOld ? NotesOfACopy : leftOut ?? [], GetsSilentRows = isSourceOld });
         from.CopiesTo(to);
+        from.EndsBringValues = to.EndsBringValues = endsBringValues;
         await to.OpenRootAsync();
         await from.OpenRootAsync();
         var (coordinator, target) = (from.ForCoordinator(), to.FromOutside());

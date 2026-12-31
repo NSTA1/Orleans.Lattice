@@ -83,7 +83,7 @@ internal sealed partial class BPlusLeafGrain
         _endedSinceBirth = null;
         AdoptSettledAtBirth(null, []);
         _preparesOpenElsewhere = null;
-        _namedWithoutStamp = null;
+        _namedAt = null;
         ForgetValuesOfOldPrepares();
         _unmarkedPrepares = null;
         _preparesOfOtherShards = null;

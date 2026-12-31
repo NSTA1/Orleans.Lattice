@@ -212,6 +212,12 @@ internal sealed partial class BPlusLeafGrain
         {
             foreach (var batch in open)
                 AddOpenElsewhere(key, batch);
+            // The snapshot does not say when the copy came that named them. Its row is as new as that, or newer.
+            if (isSnapshot && Cache.TryPeekRow(key, out var row, out _))
+            {
+                foreach (var batch in open)
+                    (_namedAt ??= [])[(batch, key)] = row.Timestamp;
+            }
         }
 
         foreach (var told in stamps ?? [])
@@ -328,7 +334,7 @@ internal sealed partial class BPlusLeafGrain
         if (_openElsewhere?.TryGetValue(key, out var batches) == true && batches.Remove(batch) && batches.Count == 0)
             _openElsewhere.Remove(key);
         _preparesOpenElsewhere?.Remove((batch, key));
-        _namedWithoutStamp?.Remove((batch, key));
+        _namedAt?.Remove((batch, key));
         ForgetValueOrderTold(batch, key);
         _replacementsOpenElsewhere?.Remove((batch, key));
     }
