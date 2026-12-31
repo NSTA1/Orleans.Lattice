@@ -3880,6 +3880,7 @@ internal sealed partial class BPlusLeafGrain(
             {
                 state.State.SettledAtBirth = [.. settledAtBirth];
                 AdoptSettledAtBirth(settledAtBirth, Named(init.BatchesOpenAtBirth));
+                TakeInPreparesBeforeBirth(settledAtBirth, init.BatchesOpenAtBirth);
                 changed = true;
             }
             else if (!bornHere)

@@ -89,6 +89,21 @@ internal sealed partial class BPlusLeafGrain
         upTo[partition] = Math.Max(upTo[partition], offset);
     }
 
+    /// <summary>
+    /// For a leaf that is born beside an open change: its prepare can be one that another shard passed on, and the donor has taken it in, not this leaf. Up to where every batch was over but the named ones
+    /// (<see cref="State.LeafNodeState.SettledAtBirth"/>), a delete or plain write here comes after all of them, and has to say so: a backup reads the prepare, and would add the change to it.
+    /// </summary>
+    private void TakeInPreparesBeforeBirth(long[]? settled, BatchOpenElsewhere[]? named)
+    {
+        if (settled is null || named?.Any(static one => one.ChangedAt is not null || (one.DeletedAt ?? one.ReplacesAt ?? one.PreparedAt) is null) != true)
+            return;
+        for (var partition = 0; partition < settled.Length; partition++)
+        {
+            if (settled[partition] >= 0)
+                RaiseCarriedPreparesUpTo(partition, settled[partition]);
+        }
+    }
+
     private long[]? CaptureCarriedPreparesUpTo() => _carriedPreparesUpTo?.AsSpan().ToArray();
 
     /// <summary>
@@ -256,6 +271,7 @@ internal sealed partial class BPlusLeafGrain
     {
         var atBirth = state.State.BatchesOpenAtBirth;
         AdoptSettledAtBirth(state.State.SettledAtBirth, Named(atBirth));
+        TakeInPreparesBeforeBirth(state.State.SettledAtBirth, atBirth);
         foreach (var (key, batch, heldAt) in state.State.SettledChangesAtBirth ?? [])
             KeepNewer(_heldBySnapshot ??= [], (batch, key), heldAt);
         foreach (var open in atBirth ?? [])

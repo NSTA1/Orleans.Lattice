@@ -42,7 +42,7 @@ Each rule has a mutation that takes it away:
 | `held` | Which record of the prepare the leaf holds: its neighbour's or its own shard's newest. | `CarriedPrepareRecord.Or`. |
 | `row` | The rows, by what they show. | The row cache. |
 | `clock` | The leaf's clock. | `LeafNodeState.Clock`. |
-| `upTo` | Per partition, the offset of the last prepare from elsewhere the leaf has taken in. | What `BPlusLeafGrain.NoteCarriedPrepare` keeps, also in `LeafSnapshotBlob.CarriedPreparesUpTo`. |
+| `upTo` | Per partition, the offset of the last prepare from elsewhere the leaf has taken in. | What `BPlusLeafGrain.NoteCarriedPrepare` keeps, also in `LeafSnapshotBlob.CarriedPreparesUpTo`. A leaf born beside an open change starts with what its donor had taken in (`BPlusLeafGrain.TakeInPreparesBeforeBirth`). |
 | `del` | The range deletes, with what they record. | `DeleteScope`, with `DeleteScope.CarriedPreparesUpTo`. |
 | `wal` | The log, by partition. | The WAL shard. |
 | `removed`, `owed`, `missed`, `reopens` | What a delete has removed for good, which batches came after the last delete, which were open unknown to the leaf when a delete came, and how often it has opened again. | Ghosts, with no production counterpart. |

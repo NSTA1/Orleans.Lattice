@@ -108,4 +108,30 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(home.Witnesses.GetValueOrDefault(batch!.Id)?.Contains("m11k") == true, Is.EqualTo(isAway));
     });
+
+    /// <summary>
+    /// The new shard's leaf divides (h) beside a change that was passed on to it. The new leaf has never read that prepare: it stands in the log below its birth. A delete or plain write there has to say all the same
+    /// that it came after it. A backup reads the whole log, and brought the deleted amount back. The last letter deletes the key on the new shard (D) or writes 16 (W), and without an e the end comes after that.
+    /// </summary>
+    [Test]
+    public Task A_backup_does_not_bring_back_a_change_that_was_removed_on_a_leaf_born_beside_it(
+        [Values("pc|g>hqeD", "pc|hg>qeD", "pch|g>qeD", "pc|g>hqD", "pc|g>hqeW", "pc|hg>qeW", "pch|g>qeW")] string story, [Values] bool startsEmpty) => EachWayAsync(async isResize =>
+    {
+        StoryBatch? batch = null;
+        var (order, isWritten) = (story[..^1], story[^1] == 'W');
+        var (_, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, maxLeafKeys: 6, startsEmpty: startsEmpty, whenDone: open => batch = open['q']);
+
+        if (isWritten)
+            await to.Root.SetAsync("m11k", GCounterState(("r16", 16)));
+        else
+            await to.Root.DeleteAsync("m11k");
+        if (!order.EndsWith('e'))
+            await to.EndAsync(batch!, logs: true);
+
+        long? expected = isWritten ? 16 : null;
+        Assert.That(await AmountAsync(to, "m11k"), Is.EqualTo(expected), "the leaf");
+        Assert.That(FoldOf(to.Wal, "m11k", clusterId: "here") is { } folded ? ((GCounter)CrdtShape.ForGCounter().DeserializeState(folded)).Value : (long?)null, Is.EqualTo(expected), "a backup");
+        Crash(to);
+        Assert.That(await AmountAsync(to, "m11k"), Is.EqualTo(expected), "the leaf after an opening");
+    });
 }
