@@ -55,7 +55,7 @@ internal static class OtherShardsCopies
         if (!hasRow)
             return false;
         if (record is { IsRowLeftByCommit: true, IsBackstop: false })
-            return record.Timestamp <= row.Timestamp;
+            return record.Timestamp < row.Timestamp;
         if (!record.IsMerge)
             return false;
         var isCounter = record.JoinedAs is not (null or LatticeMergeMode.LwwRegister);

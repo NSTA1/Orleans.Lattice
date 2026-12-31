@@ -525,6 +525,23 @@ public partial class BPlusLeafGrainTests
         await ShowsInEveryWayAsync(it, copied switch { "a value" => 16, "a delete" => null, _ => 4 });
     });
 
+    /// <summary>
+    /// This shard joins an end that it was told of with the row it knows from the former owner, and that sum can get the very stamp that the former owner has given to what the same batch
+    /// left. Passed over, the old amount stayed: 46 for 38. An older one is still passed over.
+    /// </summary>
+    [Test]
+    public void What_a_batchs_end_has_left_counts_over_another_row_with_the_same_stamp()
+    {
+        var at = new HybridLogicalClock { WallClockTicks = 100, Counter = 1 };
+        var left = BuildSet("k", [1]) with { KnowsDeletes = true, Timestamp = at };
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(OtherShardsCopies.IsPassedOver(left, true, isStillACopy: false, isCrdt: true, LwwValue<byte[]>.Create([2], at)), Is.False, "the same stamp");
+            Assert.That(OtherShardsCopies.IsPassedOver(left, true, isStillACopy: false, isCrdt: true, LwwValue<byte[]>.Create([2], Later(at, 1))), Is.True, "a newer row");
+        });
+    }
+
     /// <summary>The shard 1 has logged the prepare of a batch that writes 4 and is open, and the slot is here now.</summary>
     private static async Task<(DeletedBatchLeaf It, Guid Batch, HybridLogicalClock PreparedAt)> LeafThatWasGivenASlotAsync()
     {
