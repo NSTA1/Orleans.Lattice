@@ -166,7 +166,7 @@ internal sealed partial class BPlusLeafGrain
     /// (issue #4929), and it can be this shard's.
     /// </summary>
     private bool IsOverOwnRow(in LatticeMutation record) =>
-        record.IsMerge && IsOtherShards(record) && _rowsOfOtherShards?.Contains(record.Key) != true
+        (record.IsMerge || record.IsRowLeftByCommit) && IsOtherShards(record) && _rowsOfOtherShards?.Contains(record.Key) != true
         && OtherShardsCopies.IsPassedOver(record, Cache.TryPeekRow(record.Key, out var row, out _), IsStillACopy(row), IsCrdtRow(record.Key), row);
 
     /// <summary>

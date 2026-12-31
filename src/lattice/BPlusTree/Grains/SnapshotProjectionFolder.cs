@@ -873,7 +873,7 @@ internal sealed class SnapshotProjectionFolder(
     /// No copy is logged as a change, so the leaf need not ask for that.
     /// </summary>
     private bool IsOverOwnRow(in LatticeMutation record) =>
-        record.IsMerge && IsOtherShards(record) && !_rowsOfOtherShards.Contains(record.Key)
+        (record.IsMerge || record.IsRowLeftByCommit) && IsOtherShards(record) && !_rowsOfOtherShards.Contains(record.Key)
         && OtherShardsCopies.IsPassedOver(record, _entries.TryGetValue(record.Key, out var row), IsStillACopy(record.Key, row), GetMode(record.Key) is not null, row);
 
     private bool IsUnderNewerDelete(in LatticeMutation record) =>

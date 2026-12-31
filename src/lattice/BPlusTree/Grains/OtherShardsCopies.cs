@@ -41,10 +41,18 @@ internal static class OtherShardsCopies
     /// A record with the stamp of the <paramref name="row"/> is that very row: the other shard has taken it over, and since this one has the slot, it is a copy that came back.
     /// Unless the two cannot be one row. A shard gives a late counter the next stamp above its own row, and this shard, whose clock goes on from there too, can have given
     /// the same one to a write.
+    /// <para>
+    /// What the end of a batch has left in the other shard's row says nothing over a newer row. The other shard can have given the slot away with the batch open, and ends it on
+    /// its old row all the same, which would be joined with what came after that row. Over the copy of that old row it counts, since it is newer.
+    /// </para>
     /// </summary>
     internal static bool IsPassedOver(in LatticeMutation record, bool hasRow, bool isStillACopy, bool isCrdt, in LwwValue<byte[]> row)
     {
-        if (!record.IsMerge || !hasRow)
+        if (!hasRow)
+            return false;
+        if (record is { IsRowLeftByCommit: true, IsBackstop: false })
+            return record.Timestamp <= row.Timestamp;
+        if (!record.IsMerge)
             return false;
         var isCounter = record.JoinedAs is not (null or LatticeMergeMode.LwwRegister);
         if (record.Timestamp == row.Timestamp && (isStillACopy || !IsCopy(record)
