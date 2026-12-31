@@ -213,15 +213,19 @@ public partial class BPlusLeafGrainTests
     /// <summary>
     /// A newer batch writes the value 4 or deletes the key (X), and is open when the row is read. Before that somebody wrote (w: 16), increased (a: 1) or deleted (d) the key directly, so the row
     /// is newer than the prepare. It also holds what the batch removes: the 8 from before, or the 2 of an older batch that ended after the write. The batch ends before the row arrives or after
-    /// it, and nothing in the row says what of it goes then. The source sends what is left of the row.
+    /// it, and nothing in the row says what of it goes then. The source sends what is left of the row. In the last five there was no direct write: the 2 lies below the prepare and goes, with nothing sent.
     /// </summary>
     [Test]
     public Task What_a_batchs_value_or_delete_removes_from_a_newer_row_is_not_in_the_copy(
-        [Values("pXwqe|guf>", "pXwqe|gu>f", "pXwqe|g>uf", "pXwq|geuf>", "pXw|gqeuf>", "Xa|guf>", "Xa|g>uf", "pXaqe|guf>", "pXaqe|g>uf", "pXdqe|guf>", "pXdqe|g>uf", "pXwqe|guf!>", "pXwqe|g>!uf")] string order,
-        [Values] bool isDelete, [Values] bool isMiddleOld) => EachWayAsync(async isResize =>
+        [Values("pXwqe|guf>", "pXwqe|gu>f", "pXwqe|g>uf", "pXwq|geuf>", "pXw|gqeuf>", "Xa|guf>", "Xa|g>uf", "pXaqe|guf>", "pXaqe|g>uf", "pXdqe|guf>", "pXdqe|g>uf", "pXwqe|guf!>", "pXwqe|g>!uf",
+            "pXqe|guf>", "pXqe|gu>f", "pXqe|g>uf", "pXq|geuf>", "pXcqe|guf>")] string order,
+        [Values] bool isDelete, [Values("ours", "names none", "silent", "read by us")] string source) => EachWayAsync(async isResize =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, leftOut: isMiddleOld ? NotesOfACopy : null);
-        int? expected = order.Contains('w') ? 16 : order.Contains('d') ? null : isDelete ? 1 : 5;
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, leftOut: source == "names none" ? NotesOfACopy : null, isSourceOld: source is "silent" or "read by us", isSourceReadByUs: source == "read by us");
+        // A real leaf of v10.6.0 sends 16 there. This one only keeps quiet, and has added the 2 by itself before it is read.
+        if (order == "pXwq|geuf>" && source is "silent" or "read by us")
+            return;
+        int? expected = order.Contains('w') ? 16 : order.Contains('d') ? null : order.Contains('a') ? isDelete ? 1 : 5 : isDelete ? null : 4;
         await StaysAsync(from, to, "m11k", expected, opens: true);
     });
 
@@ -235,6 +239,67 @@ public partial class BPlusLeafGrainTests
     {
         var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, valueIsAChange: true, leftOut: isMiddleOld ? NotesOfACopy : null);
         await StaysAsync(from, to, "m11k", order.Contains('a') ? 1 : null, opens: true);
+    });
+
+    /// <summary>
+    /// The tree declares a counter. A batch's delete (r) is open while another batch writes 4 (V) and an older one adds 2 (p). Both end first, and the 4 is newer than the delete, so that removes
+    /// nothing, as in v10.6.0. The row says that it stands on the 4, and an opening of the copy goes by that.
+    /// </summary>
+    [Test]
+    public Task A_row_on_a_newer_value_outlives_an_older_batchs_delete_after_an_opening(
+        [Values("cprVqe|gu>f", "cprVqe|guf>", "cprVqe|g>uf", "cprVq|geuf>", "prcVqe|guf>", "prVcqe|guf>", "prVqec|guf>", "cprVqe|guf!>")] string order) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, LatticeMergeMode.GCounter);
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.That((await AmountAsync(from, "m11k"), await AmountAsync(to, "m11k")), Is.EqualTo((6L, 6L)), $"after {i} openings");
+            Crash(from, to);
+        }
+    });
+
+    /// <summary>
+    /// The tree declares a counter. A leaf of v10.6.0 sends its row beside a batch's open delete, and says nothing of it but the stamp: above the delete if the row is to outlive it, else below. The
+    /// end of the batch goes by that, and so does an opening, although the row brings nothing that is not here already.
+    /// </summary>
+    [Test]
+    public Task An_older_leafs_row_outlives_a_batchs_delete_by_its_stamp([Values] bool isAbove, [Values] bool isResize, [Values] bool addsSomething) => OneTurnAtATimeAsync(async () =>
+    {
+        var shard = new StoryShard(maxLeafKeys: 64, LatticeMergeMode.GCounter) { GetsSilentRows = true, NotesLeftOut = NotesOfACopy };
+        await shard.OpenRootAsync();
+        await shard.Root.ApplyCrdtDeltaAsync("m11k", LatticeMergeMode.GCounter, GCounterDeltaBytes("r2", 2));
+        var delete = new StoryBatch(1) { Values = { ["m11k"] = [] } };
+        delete.Deletes.Add("m11k");
+        Assert.That(await shard.PrepareAsync(delete), Is.True);
+        var records = shard.Wal.SelectMany(static wal => wal.Records).Where(static record => record.Key == "m11k").ToArray();
+        var at = TreeShardConsolidationGrain.JustAbove(records.Single(record => record.IsPrepared == isAbove).Timestamp);
+        var row = LwwValue<byte[]>.Create(addsSomething ? GCounterState(("r2", 2), ("r1", 1)) : GCounterState(("r2", 2)), at);
+        using (isResize ? LatticeCrdtJoinMergeContext.BeginScope() : null)
+            await shard.FromOutside().MergeManyAsync(new() { ["m11k"] = row }, isCrossShardMigration: !isResize);
+        await shard.DecideAsync(delete, committed: true);
+        await shard.EndAsync(delete, logs: true);
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.That(await AmountAsync(shard, "m11k"), Is.EqualTo(isAbove ? addsSomething ? 3 : 2 : (long?)null), $"after {i} openings");
+            Crash(shard);
+        }
+    });
+
+    /// <summary>
+    /// Another cluster increases by 32 (Z) after the key was deleted (d, r) or a batch had written 4 (v) here. Its clock is behind, so the stamp says the opposite, and only the name does not. The sweep
+    /// passes the open change on after the delete or value has ended at the copy, also twice. In the last three the change was prepared first: a delete removes it, a value does not.
+    /// </summary>
+    [Test]
+    public Task A_change_of_another_cluster_with_an_older_clock_counts_in_the_copy_as_at_the_source(
+        [Values("dcZ|g12>", "dcZ|g>12", "dZc|g12>", "cdZ|g12>", "dcZ||g12>", "dcZ|g||12>", "rcuZ|f|g12>", "rcuZf||g12>", "crufZ||g12>", "crufZ||g>12", "crufZ||g>!12", "vcuZ|f|g12>", "cvufZ||g12>", "cvufZ||g>12", "cvufZ||g>!12",
+            "cZru|f|g12>", "cZruf||g12>", "cZvuf||g12>")] string order) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, LatticeMergeMode.GCounter);
+        long? expected = order.Contains('v') ? 36 : order.StartsWith("cZ", StringComparison.Ordinal) ? null : 32;
+        for (var i = 0; i < 3; i++)
+        {
+            Assert.That((await AmountAsync(from, "m11k"), await AmountAsync(to, "m11k")), Is.EqualTo((expected, expected)), $"after {i} openings");
+            Crash(from, to);
+        }
     });
 
     /// <summary>
@@ -495,6 +560,23 @@ public partial class BPlusLeafGrainTests
                         await EndAsync(batches['y']);
                     }
 
+                    break;
+                // Another cluster's batch, whose clock is five minutes behind.
+                case 'Z':
+                    using (LatticeOriginContext.With("west"))
+                    {
+                        var behind = await from.LeafOf((await from.Root.GetLeafIdForKeyAsync(key))!.Value).Grain.GetClockAsync();
+                        using (LatticeHlcOverrideContext.With(behind with { WallClockTicks = behind.WallClockTicks - TimeSpan.FromMinutes(5).Ticks }))
+                            await PrepareAsync("12", 32, isChange: true);
+                    }
+
+                    break;
+                case '1':
+                    await from.DecideAsync(batches[step], committed: true);
+                    break;
+                case '2':
+                    using (LatticeOriginContext.With("west"))
+                        await EndAsync(batches[step]);
                     break;
                 case 'r':
                     await PrepareAsync("uf", 4, isChange: false, isDelete: true);

@@ -362,8 +362,14 @@ internal sealed partial class BPlusLeafGrain
         return RowBelowOpenDelete.After(later, row, known, change.Timestamp);
     }
 
-    /// <summary>The same for a batch's value, or a row with its change, that was logged under a new stamp, if this leaf knows when the batch prepared it.</summary>
-    private RowBelowOpenDelete? OpenDeleteAboveLogged(in LatticeMutation logged)
+    /// <summary>
+    /// The same for a batch's value, or a row with its change, that was logged under a new stamp, if this leaf knows when the batch prepared it. Not if the row says that it stands on a value
+    /// or delete that is newer than the open one: then it does not hold only what came before that.
+    /// </summary>
+    private RowBelowOpenDelete? OpenDeleteAboveLogged(in LatticeMutation logged) =>
+        BatchDeleteAboveLogged(logged) is { } above && !(logged.BuildsOnDelete >= above.Delete) ? above : null;
+
+    private RowBelowOpenDelete? BatchDeleteAboveLogged(in LatticeMutation logged)
     {
         if (logged.TransactionId == Guid.Empty || !(logged.IsBackstop || logged.KnowsDeletes))
             return null;

@@ -5842,8 +5842,11 @@ internal sealed partial class BPlusLeafGrain(
             else if (joinCrdt
                 && !isOutdated
                 && Cache.TryGetRow(key, out var existing)
-                && TryJoinMigratedCrdtRow(key, existing, incoming, told, isTold || StandsForWhatIsOlder(key, notes), out var joined, out var joinedMode))
+                && TryJoinMigratedCrdtRow(key, existing, incoming, told, isTold || notes.IsSilent(key), out var joined, out var joinedMode))
             {
+                // Under a new stamp the row would outlive an open batch's delete that it is older than, and under its own an opening would drop it.
+                if (IsCrdtTree && notes.IsSilent(key) && incoming.Timestamp <= existing.Timestamp && joined.Value.AsSpan().SequenceEqual(existing.Value))
+                    continue;
                 // Issue #4613: a CRDT key whose copy here took its own
                 // contribution (the saga terminal's fold, a backstop, a direct
                 // apply after the swap) is joined with the imported state, never
@@ -6039,7 +6042,7 @@ internal sealed partial class BPlusLeafGrain(
                         && (isTold ? StandsOn(value.Timestamp, named, known) && StandsOn(row.Timestamp, known, named) : !IsBelowDeleteUnder(key, value.Timestamp))
                         && DeleteBeingLoggedOver(key) is null
                         && Cache.TryGetRow(key, out row)
-                        && TryJoinMigratedCrdtRow(key, row, value, isTold ? notes.KindOf(key) : null, isTold || StandsForWhatIsOlder(key, notes), out var again, out var againAs))
+                        && TryJoinMigratedCrdtRow(key, row, value, isTold ? notes.KindOf(key) : null, isTold || notes.IsSilent(key), out var again, out var againAs))
                     {
                         value = again;
                         (joinedModes ??= new(StringComparer.Ordinal))[key] = againAs;

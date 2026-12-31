@@ -287,7 +287,9 @@ internal sealed partial class SnapshotProjectionFolder(
         (logged.IsBackstop || logged.KnowsDeletes) && _pendingTx.TryGetValue(logged.TransactionId, out var prepared)
         && prepared.TryGetValue(logged.Key, out var change) && !change.IsTombstone
         && (logged.IsBackstop || logged.JoinedAs is null or LatticeMergeMode.LwwRegister || _pendingTxDeltas.GetValueOrDefault(logged.TransactionId)?.ContainsKey(logged.Key) == true)
-            ? OpenDeleteAbove(logged.Key, change, _preparesOfOtherShards.Contains((logged.TransactionId, logged.Key)), NamedBy(logged.TransactionId, logged.Key))
+        && OpenDeleteAbove(logged.Key, change, _preparesOfOtherShards.Contains((logged.TransactionId, logged.Key)), NamedBy(logged.TransactionId, logged.Key)) is { } above
+        && !(logged.BuildsOnDelete >= above.Delete)
+            ? above
             : null;
 
     /// <summary>As on the live leaf: for a batch's plain value that goes above a newer row.</summary>
