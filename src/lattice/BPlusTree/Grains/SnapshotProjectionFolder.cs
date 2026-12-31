@@ -841,6 +841,9 @@ internal sealed partial class SnapshotProjectionFolder(
         var (batch, key) = (record.TransactionId, record.Key);
         if (IsOtherShards(record))
         {
+            // It is held back, and leaves the row as it is.
+            if (IsOwnChangeToldByAnotherShard(record))
+                return;
             if (record.IsPrepared && _pendingTx.GetValueOrDefault(batch)?.ContainsKey(key) != true)
                 _preparesOfOtherShards.Add((batch, key));
             else if (!record.IsPrepared && !_entries.ContainsKey(key))

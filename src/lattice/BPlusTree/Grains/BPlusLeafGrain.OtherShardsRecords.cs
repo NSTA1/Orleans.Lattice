@@ -41,6 +41,9 @@ internal sealed partial class BPlusLeafGrain
         _appliesOtherShardsRecord = record.Kind is MutationKind.Set or MutationKind.Delete or MutationKind.DeleteRange && IsOtherShards(record);
         if (_appliesOtherShardsRecord)
         {
+            // It is held back, and leaves the row as it is.
+            if (IsOwnChangeToldByAnotherShard(record))
+                return;
             if (record.IsPrepared && _pendingTx?.GetValueOrDefault(record.TransactionId)?.ContainsKey(record.Key) != true)
                 (_preparesOfOtherShards ??= []).Add((record.TransactionId, record.Key));
             else if (record.Kind == MutationKind.Set && !record.IsPrepared && (record.Delta is not null || record.JoinedAs is not null) && !OtherShardsCopies.IsCopy(record)
