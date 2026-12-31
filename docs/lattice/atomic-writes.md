@@ -169,9 +169,9 @@ value is lost. Delete the key or write the value once more if you see that:
 **In a replicated tree this does not hold,** that is, in one that is listed in
 `LatticeReplicationOptions.ReplicatedTrees` or enabled in the
 [runtime configuration](../lattice.replication/runtime-config.md). Each cluster would have to
-decide for itself, and the clusters could then hold different values for good. So if a
-counter, set or map is changed there while a batch deletes it, the key keeps what it had
-before, with the other change, although the batch is confirmed.
+decide for itself, and the clusters could then hold different values for good. There, a batch's
+delete takes away what its cluster showed when the batch was staged, and every other change stays
+(see [Replication modes](../lattice.replication/replication-modes.md#single-shape-per-tree)).
 
 A tree that is enabled in the runtime configuration only counts as not replicated from the
 start of a silo until the silo has read that configuration, and while its clusters disagree
@@ -247,9 +247,9 @@ await tree.SetManyAtomicAsync(upserts, deletes, "rekey:order-42");
 On the cross-tree fluent builder, stage a retraction with `.Delete(key)`
 alongside `.Set(...)` calls under the same `ForTree(...)`; the deletes ride the
 cross-tree saga and flip jointly with the upserts (see
-[Cross-tree atomic writes](#cross-tree-multi-tree-atomic-writes)). Do not delete a
-counter, set or map in this way if the tree is replicated: the other cluster can
-keep it for good (see
+[Cross-tree atomic writes](#cross-tree-multi-tree-atomic-writes)). In a
+replicated tree, the delete of a counter, set or map empties the key instead of
+removing it, and a kind that only grows cannot be deleted (see
 [Replication modes](../lattice.replication/replication-modes.md#single-shape-per-tree)).
 
 ## Guarded atomic writes
@@ -1646,7 +1646,7 @@ trees replicate to.
 | `LatticeAtomicWriteBuilder.Set(key, value)` / `Set<T>(key, value[, serializer])` | Stage a raw, or serialized (System.Text.Json by default), value write under the current tree. |
 | `LatticeAtomicWriteBuilder.SetWhere<T>(key, value, predicate[, serializer])` | Stage a value write under the current tree's guard predicate, evaluated once server-side against the pre-saga value of every key in that tree's slice; a tree carries at most one predicate. |
 | `LatticeAtomicWriteBuilder.Set(LatticeStagedCrdtWrite)` / `SetMany(IEnumerable<LatticeStagedCrdtWrite>)` | Couple one or more staged CRDT mutations into the write (see [Coupling a CRDT mutation into an atomic write](#coupling-a-crdt-mutation-into-an-atomic-write)). |
-| `LatticeAtomicWriteBuilder.Delete(key)` | Stage a retraction (tombstone) for `key` under the current `ForTree(...)`; rides the saga and flips jointly with sibling `Set` calls. |
+| `LatticeAtomicWriteBuilder.Delete(key)` | Stage a retraction (tombstone) for `key` under the current `ForTree(...)`; rides the saga and flips jointly with sibling `Set` calls. A counter, set or map of a replicated tree is emptied, and the key stays. |
 | `LatticeAtomicWriteBuilder.CommitAsync(ct)` | Commit every staged slice through `IGrainFactory.SetManyAtomicAsync`; returns a `CrossTreeAtomicWriteOutcome`. |
 | `LatticeTreeBatch(TreeId, Entries, Predicate = null, EntryDeltas = null, EntryDeletes = null)` | One tree's slice: tree id, key/value entries, optional server-side guard predicate, optional per-entry CRDT deltas, and an optional parallel per-entry is-delete channel (a `true` slot tombstones its key). |
 | `CrossTreeAtomicWriteOutcome` | `Committed` (all trees committed) or `PreconditionFailed` (a guard failed; nothing committed anywhere). |

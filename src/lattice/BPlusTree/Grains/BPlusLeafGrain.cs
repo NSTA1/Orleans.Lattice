@@ -1625,6 +1625,8 @@ internal sealed partial class BPlusLeafGrain(
                 await ApplyDecidedDeletesBeforeStagingAsync(key);
         }
         ArgumentNullException.ThrowIfNull(entries);
+        if (TakesDeletesAsChanges() is not null)
+            await ApplyDecidedBatchesBeforeRemovalsAsync(entries.Select(static entry => entry.Key));
         if (!LatticePreparedContext.Current)
             await ApplyDecidedChangesBeforeAsync(entries);
         else if (MayReplaceDecidedChange)
@@ -1945,6 +1947,7 @@ internal sealed partial class BPlusLeafGrain(
         if (await IsLatePrepareForTerminalTransactionAsync()) return null;
 
         using var _commitScope = EnterCommitScope();
+        using var changesForDeletes = TakeDeletesAsChanges(ref entries);
         var count = entries.Count;
         // walEntries is a transient, single-use buffer: built once
         // below, passed once to ICommitLogWriter.AppendManyAsync via an
@@ -2379,6 +2382,11 @@ internal sealed partial class BPlusLeafGrain(
             confirmedElsewhere = (await ConfirmedElsewhereAsync(key, endExclusive: null))?[key];
             await ReadOwedBeforeDecidingAsync();
         }
+        else
+        {
+            if (TakesDeletesAsChanges() is not null)
+                await ApplyDecidedBatchesBeforeRemovalsAsync([key]);
+        }
 
         using var _mutationScope = EnterMutationScope();
 
@@ -2480,6 +2488,13 @@ internal sealed partial class BPlusLeafGrain(
         if (await IsLatePrepareForTerminalTransactionAsync())
         {
             return new LeafDeleteResult { Split = recovered };
+        }
+
+        if (isPrepared && IsDeleteTakenAsChange(key))
+        {
+            List<KeyValuePair<string, byte[]>> staged = [new(key, [])];
+            using var change = TakeDeletesAsChanges(ref staged);
+            return new LeafDeleteResult { Deleted = true, Split = SplitResult.Combine(recovered, await CommitSetAsync(key, staged[0].Value, expiresAtTicks: 0, routing)) };
         }
 
         // step 0 (build) - HLC tick (or override), build tombstone, build mutation envelope.

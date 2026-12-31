@@ -239,6 +239,12 @@ public static class LatticeEventConstants
     internal const string BatchValueOrdersRequestContextKey = "ol.batch.vorder";
 
     /// <summary>
+    /// Beside a batch's prepares: its coordinator knows that a leaf can stage a change in the place of a delete, and asks for it (issue #7192). Set through
+    /// <see cref="LatticeDeletesAsChangesContext"/>, and stripped from external clients.
+    /// </summary>
+    internal const string DeletesAsChangesRequestContextKey = "ol.batch.delchg";
+
+    /// <summary>
     /// Orleans <c>RequestContext</c> key used to carry an optional
     /// per-saga set of keys that the in-flight atomic-write batch applies as
     /// <b>tombstone (delete)</b> writes rather than value (set) writes,

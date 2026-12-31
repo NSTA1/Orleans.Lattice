@@ -47,6 +47,9 @@ internal sealed class PublicReplicationApiClusterFixture
     /// <summary>Cluster id assigned to the second site.</summary>
     public const string SiteBClusterId = "site-b";
 
+    /// <summary>The tree that holds an OR-Map of counters: such a kind is registered under the tree's name.</summary>
+    public const string OrMapTree = "contract-crdt-ormap";
+
     /// <summary>Default shard count for trees registered via <see cref="CreateReplicatedTreeAsync"/>.</summary>
     public const int DefaultShardCount = 2;
 
@@ -301,6 +304,7 @@ internal sealed class PublicReplicationApiClusterFixture
         var peerClusterId = clusterId == SiteAClusterId ? SiteBClusterId : SiteAClusterId;
 
         siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
+        siloBuilder.AddOrMapShape<string, GCounter>(OrMapTree);
         siloBuilder.UseInMemoryReminderService();
         siloBuilder.AddLatticeReplication(opts =>
         {
@@ -420,6 +424,26 @@ internal sealed class PublicReplicationApiClusterFixture
             if (treeId.Contains("crdt-sequence", StringComparison.Ordinal))
             {
                 return LatticeMergeMode.Sequence;
+            }
+
+            if (treeId.Contains("crdt-mvregister", StringComparison.Ordinal))
+            {
+                return LatticeMergeMode.MvRegister;
+            }
+
+            if (treeId.Contains("crdt-orflag", StringComparison.Ordinal))
+            {
+                return LatticeMergeMode.OrFlag;
+            }
+
+            if (treeId.Contains("crdt-rwflag", StringComparison.Ordinal))
+            {
+                return LatticeMergeMode.RwFlag;
+            }
+
+            if (treeId == OrMapTree)
+            {
+                return LatticeMergeMode.OrMap;
             }
 
             return LatticeMergeMode.LwwRegister;

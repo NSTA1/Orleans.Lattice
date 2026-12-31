@@ -3901,6 +3901,7 @@ internal sealed partial class AtomicWriteGrain(
                         deltaMap,
                         deleteSet))
                     using (LatticeStagedKindContext.With(deltaMap is null ? null : state.State.ChangeKinds))
+                    using (deleteSet is null || !TakesDeletesAsChanges ? null : LatticeDeletesAsChangesContext.Ask())
                     {
                         // The saga's per-batch write leg is system-origin
                         // infrastructure: the caller was already authorized per
@@ -3973,6 +3974,21 @@ internal sealed partial class AtomicWriteGrain(
                     }
                 }
 
+                StagedEntries? before = null;
+                if (batchFailure is null)
+                {
+                    try
+                    {
+                        before = await AdoptChangesForDeletesAsync().ConfigureAwait(true);
+                    }
+                    catch (Exception ex)
+                    {
+                        state.State.OriginalPrepareStamps = prevOriginalStamps;
+                        state.State.OriginalPrepareStampsPhysicalTreeId = prevOriginalStampsTree;
+                        batchFailure = ex;
+                    }
+                }
+
                 if (batchFailure is null)
                 {
                     // Whole batch committed - single post-batch
@@ -3993,6 +4009,7 @@ internal sealed partial class AtomicWriteGrain(
                         state.State.RetriesOnCurrentStep = prevRetriesOnCurrentStep;
                         state.State.OriginalPrepareStamps = prevOriginalStamps;
                         state.State.OriginalPrepareStampsPhysicalTreeId = prevOriginalStampsTree;
+                        before?.PutBack(state.State);
                         throw;
                     }
 #if LATTICE_DIAG

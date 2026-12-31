@@ -46,6 +46,46 @@ public partial class LatticeCrossTreeTxGrainTests
         Assert.That(await grain.CommitAsync([Holding(tree, "delete")]), Is.EqualTo(CrossTreeAtomicWriteOutcome.Committed), "the operationId stays free");
     }
 
+    // A delete is made to a change that takes away what the key shows (issue #7192). A value that only grows has none. Where nothing is replicated the delete is a real one.
+    [TestCase("GCounter", true, true)]
+    [TestCase("GSet", true, true)]
+    [TestCase("MaxRegister", true, true)]
+    [TestCase("MinRegister", true, true)]
+    [TestCase("VersionVector", true, true)]
+    [TestCase("GCounter", false, false)]
+    [TestCase("LwwRegister", true, false)]
+    [TestCase("none", true, false)]
+    [TestCase("PnCounter", true, false)]
+    [TestCase("OrSet", true, false)]
+    [TestCase("RwSet", true, false)]
+    [TestCase("OrMap", true, false)]
+    [TestCase("MvRegister", true, false)]
+    [TestCase("Sequence", true, false)]
+    [TestCase("OrFlag", true, false)]
+    [TestCase("RwFlag", true, false)]
+    public async Task CommitAsync_refuses_a_delete_of_what_only_grows(string tree, bool isReplicated, bool isRefused)
+    {
+        var services = DeclaringServices();
+        var cluster = Substitute.For<ILatticeOriginClusterIdResolver>();
+        cluster.Resolve(Arg.Any<string>()).Returns(isReplicated ? "here" : "");
+        services.GetService(typeof(ILatticeOriginClusterIdResolver)).Returns(cluster);
+        var (grain, state, _, participants) = CreateGrain(["none-other", tree], activationServices: services);
+        List<LatticeTreeBatch> batches = [Holding("none-other", "plain"), Holding(tree, "delete")];
+
+        if (!isRefused)
+        {
+            Assert.That(await grain.CommitAsync(batches), Is.EqualTo(CrossTreeAtomicWriteOutcome.Committed));
+            return;
+        }
+
+        var refusal = Assert.ThrowsAsync<LatticeReplicationModeMismatchException>(() => grain.CommitAsync(batches))!;
+        Assert.That((refusal.TreeId, refusal.DeclaredMode), Is.EqualTo((tree, Enum.Parse<LatticeMergeMode>(tree))));
+        Assert.That(refusal.Message, Does.Contain("'fine'").And.Contain($"ILattice.{tree}").And.Contain("time to live"));
+        Assert.That((state.State.Phase, state.WriteCount), Is.EqualTo((CrossTreeTxPhase.NotStarted, 0)), "nothing may be stored");
+        Assert.That(participants.Values.SelectMany(static p => p.ReceivedCalls()), Is.Empty);
+        Assert.That(await grain.CommitAsync([Holding("none-other", "plain")]), Is.EqualTo(CrossTreeAtomicWriteOutcome.Committed), "the operationId stays free");
+    }
+
     // The accessors are the ones that a caller has. The message may not send him to a method that is not there.
     [TestCase(LatticeMergeMode.OrSet, typeof(OrSetAccessor))]
     [TestCase(LatticeMergeMode.PnCounter, typeof(PnCounterAccessor))]

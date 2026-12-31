@@ -167,8 +167,8 @@ It throws `LatticeReplicationModeMismatchException` for
   `LwwRegister`.
 
 The accessors of `RwSet`, `OrMap`, `MaxRegister` and `MinRegister` have no `Stage*` methods. In a
-tree declared as one of these, make the change with the accessor, outside the batch; a batch can
-only delete there.
+tree declared as one of these, make the change with the accessor, outside the batch; in a batch,
+`RwSet` and `OrMap` can only be deleted, and the other two not even that (see below).
 
 A batch that has started is never refused. Up to v10.6.0 batches were not checked
 ([#7192](https://github.com/NSTA1/Orleans.Lattice/issues/7192)). So a batch can still break the
@@ -177,27 +177,46 @@ replication. In a tree declared as `LwwRegister`, its staged changes then count 
 that the caller read and changed, in every cluster: a write made since then wins, and of two such
 batches the later one. What was confirmed before the tree was enabled stays as it is.
 
-**A delete is allowed in every tree,** but do not delete a counter, set or map in a batch with
-`.Delete(key)` while either cluster may still change it. The clusters can end up different for
-good: one has deleted the key, and the other still shows what it held. This happens if the
-other cluster changes the key before the delete has reached it. A change made before the delete
-goes in both clusters, also if it arrives after it. If the clusters differ, wait until all changes
-have arrived everywhere, and delete the key once more.
+**A batch's delete of a counter, set or map takes away what its cluster shows.** With `.Delete(key)`
+in a tree declared as `PnCounter`, `OrSet`, `RwSet`, `OrMap`, `MvRegister`, `Sequence`, `OrFlag` or
+`RwFlag`, the batch stages a change that removes everything the key holds in this cluster when the
+batch is staged. So all clusters end with the same value, whatever else happens to the key meanwhile
+and in whatever order they hear of it:
 
-While the clusters are connected and both run this version, they end with the same value. But that
-can be too high if the key was changed between the delete's staging and the batch's commit: the
-delete then removes nothing, as before. The old value stays, also after a restart, until you delete
-the key once more.
+- The key stays, and shows 0, an empty set, map, list or register, or a flag that is off. Scans and
+  counts still include it, and events and views see a change, not a delete. A key that this cluster
+  does not hold is there afterwards, with such an empty value. If the key itself has to go, write one
+  more change with a short time to live through its accessor instead (see below for the limit of this).
+- What the batch had not seen stays: a change made in this cluster after the delete was staged, and
+  one of another cluster that had not arrived by then. Only `RwSet` and `RwFlag` decide for the
+  removal there, as they always do.
 
-The clusters can also differ if the key is changed in the moment between the batch's commit
-and the message of it to the leaf. The moment lasts milliseconds. If the silo stops just then,
-it lasts until the batch is taken up again, which is tried every minute. Delete the key in a
-batch again, in either cluster: both hold the same afterwards. A further increment does not
-help. Never bootstrap the other cluster again for this: a bootstrap adds the old amount once
-more instead of replacing it. [Drift detection](automatic-drift-remediation.md), which is off
-by default, can find such a difference. A mismatch alone does not prove one, and the automatic
-repair does not correct it: it can make the clusters agree by bringing the deleted counter back.
-So delete the key again before you switch it on.
+**A kind that only grows cannot be deleted in a batch.** Nothing can be taken away from a `GCounter`,
+`GSet`, `MaxRegister`, `MinRegister` or `VersionVector`. The batch is refused with
+`LatticeReplicationModeMismatchException`, like a value of the wrong kind. To make such a key go away
+in all clusters, write one more change with a short time to live. Do this only for a key that is not
+used any more: a change made between its expiry and its clean-up is not visible, and is lost with it.
+
+In these cases the delete still removes the key's row, as in v10.6.0, and the clusters can end up
+different for good if another cluster changes the key before the delete has reached it:
+
+- a silo of v10.6.0 coordinated the batch, or held the key's leaf;
+- the batch was open when the tree was enabled for replication, or it was staged by a silo that had
+  not read the [runtime configuration](runtime-config.md) yet;
+- the delete is a step of an [atomic action](../lattice/atomic-action.md), whose undo writes the old
+  value back.
+
+If the clusters differ, wait until all changes have arrived, and delete the key in a batch in the
+cluster that still shows something. Do not bootstrap the other cluster again for this: a bootstrap adds
+the old amount once more instead of replacing it. [Drift detection](automatic-drift-remediation.md),
+which is off by default, can find such a difference, but the automatic repair does not correct it: it
+can make the clusters agree by bringing the deleted counter back. So delete the key again before you
+switch it on.
+
+**Beside a cluster of v10.6.0** the clusters can still differ, because that cluster's own deletes
+remove the row. If both clusters delete the same key at the same time, what they deleted can come back,
+in one of them or in both. Upgrade both clusters before you rely on batch deletes of counters, sets
+and maps.
 
 ## How the mode is resolved at commit time
 
