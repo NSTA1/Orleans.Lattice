@@ -481,6 +481,50 @@ public partial class BPlusLeafGrainTests
         await ShowsInEveryWayAsync(it, copied == "a value" ? 20 : 36);
     });
 
+    /// <summary>
+    /// An older batch changes the key and is passed on; a newer one writes a plain value and is under a newer row, so it is not. Its end takes the older change out, as on one shard.
+    /// The leaf dropped the newer batch with the copy when it opened, and with it that the older change had gone: 6 for 4.
+    /// </summary>
+    [Test]
+    public Task A_batchs_value_under_a_copy_still_ends_an_older_batchs_change(
+        [Values("a value", "a delete", "its very value")] string copied, [Values] bool says, [Values] bool valueEndsFirst, [Values] bool opensFromASnapshot) => OneTurnAtATimeAsync(async () =>
+    {
+        var (it, batch, at) = await LeafThatWasGivenASlotAsync();
+        var older = Guid.NewGuid();
+        var prepare = BuildPreparedSet(older, it.Key, HeldAs(it, 2)) with
+        {
+            Timestamp = Later(at, -5), PrepareStampOriginal = true, Delta = GCounterDeltaBytes("r2", 2), Mode = LatticeMergeMode.GCounter,
+        };
+        Log(it.Leaf, 1, prepare with { ShardIndex = 1 });
+        Log(it.Leaf, 1, prepare with { IsMigrated = true });
+        await OpenOnceMoreAsync(it);
+        if (copied == "its very value")
+        {
+            if (says)
+                await CopyBatch.SendAsync(new LwwEntry(it.Key, LwwValue<byte[]>.Create(HeldAs(it, 4), at), null) { DeletedUpTo = at, OpenChanges = [] }, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+            else
+                await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Create(HeldAs(it, 4), at) }, isCrossShardMigration: true);
+        }
+        else
+        {
+            await CopyHereAsync(it, copied, Later(at, 5), says);
+        }
+
+        if (opensFromASnapshot)
+        {
+            await StoreSnapshotAsync(it);
+            await OpenOnceMoreAsync(it);
+        }
+
+        foreach (var ends in valueEndsFirst ? new[] { batch, older } : [older, batch])
+        {
+            it.LogCommit(ends);
+            await it.Leaf.Grain.ApplyTxTerminalAsync(ends, committed: true, committedValues: null);
+        }
+
+        await ShowsInEveryWayAsync(it, copied switch { "a value" => 16, "a delete" => null, _ => 4 });
+    });
+
     /// <summary>The shard 1 has logged the prepare of a batch that writes 4 and is open, and the slot is here now.</summary>
     private static async Task<(DeletedBatchLeaf It, Guid Batch, HybridLogicalClock PreparedAt)> LeafThatWasGivenASlotAsync()
     {

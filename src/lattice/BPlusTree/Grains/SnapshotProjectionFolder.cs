@@ -888,10 +888,20 @@ internal sealed partial class SnapshotProjectionFolder(
             if (change.IsTombstone || change.Timestamp > copy.Timestamp
                 || (isPlain && OtherShardsCopies.MayCountUnder(copy, change.Timestamp, DeclaredKind)))
                 continue;
+            // As on the live leaf: the batch ends an older one's change with its value, at once if the copy is that very value, and at its end if the copy is newer.
+            var isItsValue = change.Timestamp == copy.Timestamp && isPlain && copy.Value is { } sent && sent.AsSpan().SequenceEqual(change.Value);
+            if (isPlain && RemovesOlderChanges(batch, copy.Key, change))
+            {
+                if (isItsValue)
+                    CancelChangesBeforeBatchDelete(copy.Key, change, isOtherShards: false);
+                else if (HasOlderChange(copy.Key, change))
+                    continue;
+            }
+
             // As on the live leaf: the copy is the batch's very value, and what is older goes.
-            if (change.Timestamp == copy.Timestamp && isPlain && copy.Value is { } sent && sent.AsSpan().SequenceEqual(change.Value)
+            if (isItsValue
                 && _entries.TryGetValue(copy.Key, out var row) && !row.IsTombstone
-                && (row.Timestamp < change.Timestamp || (row.Timestamp == change.Timestamp && !sent.AsSpan().SequenceEqual(row.Value))))
+                && (row.Timestamp < change.Timestamp || (row.Timestamp == change.Timestamp && !change.Value.AsSpan().SequenceEqual(row.Value))))
             {
                 RemoveRow(copy.Key);
                 if (row.Timestamp == change.Timestamp)
@@ -901,6 +911,11 @@ internal sealed partial class SnapshotProjectionFolder(
             DropPrepare(batch, copy.Key, prepared);
         }
     }
+
+    /// <summary>As on the live leaf (<c>EndsOlderChange</c>).</summary>
+    private bool HasOlderChange(string key, LwwValue<byte[]> value) =>
+        _pendingTxDeltas.Count > 0 && _batchesByKey.Of(key)?.Exists(other => _pendingTxDeltas.GetValueOrDefault(other)?.ContainsKey(key) == true
+            && _pendingTx.GetValueOrDefault(other)?.TryGetValue(key, out var change) == true && BPlusLeafGrain.IsBeforeBatchDelete(NamedBy(other, key), change, value)) == true;
 
     private void DropPrepare(Guid batch, string key, Dictionary<string, LwwValue<byte[]>> prepared)
     {
@@ -1137,6 +1152,8 @@ internal sealed partial class SnapshotProjectionFolder(
                 _rowsOfOtherShards.Remove(key);
             else if (!_entries.ContainsKey(key))
                 _rowsOfOtherShards.Add(key);
+            // As on the live leaf (CancelChangesOlderThanValue): under this shard's newer row it ends the changes too that this shard took over open.
+            var isUnderOwnRow = isOtherShards && !value.IsTombstone && !_rowsOfOtherShards.Contains(key) && _entries.TryGetValue(key, out var own) && own.Timestamp >= value.Timestamp;
 
             if (deltaBucket is not null && deltaBucket.TryGetValue(key, out var dm) && !IsOverAnotherValue(key, dm.Mode))
             {
@@ -1172,7 +1189,7 @@ internal sealed partial class SnapshotProjectionFolder(
             else if (_stampedHere.Contains((txId, key)) && !_preparedChanges.Contains((txId, key)) && ReplacesPartOfRow(txId, key, value))
             {
                 if (RemovesOlderChanges(txId, key, value))
-                    CancelChangesBeforeBatchDelete(key, prepared, isOtherShards);
+                    CancelChangesBeforeBatchDelete(key, prepared, isOtherShards && !isUnderOwnRow);
             }
             else
             {
@@ -1181,7 +1198,7 @@ internal sealed partial class SnapshotProjectionFolder(
                 if (isBelow && !value.IsTombstone && LaterOpenAbove(key, value.Timestamp) is { } later)
                     _rowsBelowOpenDeletes[key] = later;
                 if (RemovesOlderChanges(txId, key, value))
-                    CancelChangesBeforeBatchDelete(key, prepared, isOtherShards);
+                    CancelChangesBeforeBatchDelete(key, prepared, isOtherShards && !isUnderOwnRow);
             }
 
             _valuesUnderPrepares.Remove((txId, key));

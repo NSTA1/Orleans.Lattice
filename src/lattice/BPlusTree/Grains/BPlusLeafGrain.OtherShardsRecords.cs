@@ -202,11 +202,17 @@ internal sealed partial class BPlusLeafGrain
                 continue;
             }
 
+            // Nor does it say that an older batch's change is still open which this one ends with its own value. That one is taken out at its end then (DropPreparesUnderOwnRows).
+            var isItsValue = change.Timestamp == copy.Timestamp && IsPlainPrepare(batch, copy.Key) && copy.Value is { } sent && sent.AsSpan().SequenceEqual(change.Value);
+            if (isItsValue)
+                CancelChangesOlderThanValue(batch, copy.Key, change);
+            else if (EndsOlderChange(batch, copy.Key, change))
+                continue;
+
             // The copy is the batch's very value, and need not say that it is a plain one. What is older here goes, as when the batch ended, and so does a row with its stamp
             // that has more in it: the copy of a shard in between was joined with what is older. That row's mark stays, since a copy that comes back need not have it.
-            if (change.Timestamp == copy.Timestamp && IsPlainPrepare(batch, copy.Key) && copy.Value is { } sent && sent.AsSpan().SequenceEqual(change.Value)
-                && Cache.TryPeekRow(copy.Key, out var row, out _) && !row.IsTombstone
-                && (row.Timestamp < change.Timestamp || (row.Timestamp == change.Timestamp && !sent.AsSpan().SequenceEqual(row.Value))))
+            if (isItsValue && Cache.TryPeekRow(copy.Key, out var row, out _) && !row.IsTombstone
+                && (row.Timestamp < change.Timestamp || (row.Timestamp == change.Timestamp && !change.Value.AsSpan().SequenceEqual(row.Value))))
             {
                 RemoveEntry(copy.Key);
                 if (row.Timestamp == change.Timestamp)
@@ -239,9 +245,26 @@ internal sealed partial class BPlusLeafGrain
                 JoinUnderSum(batch, key, change, row);
             }
 
+            CancelChangesOlderThanValue(batch, key, change);
             DropPrepareInCopy(batch, key, prepared);
         }
     }
+
+    /// <summary>
+    /// A batch that has ended wrote the plain <paramref name="value"/>, which is under this shard's newer row. An older batch's change does not count any more, also one that this shard
+    /// took over open and has logged itself: the row came with a stamp above the value, so what was prepared here since is newer.
+    /// </summary>
+    private void CancelChangesOlderThanValue(Guid batch, string key, in LwwValue<byte[]> value)
+    {
+        if (IsPlainPrepare(batch, key) && GoesByPrepares(batch, key))
+            CancelOlderChanges(key, value, isOtherShards: false);
+    }
+
+    /// <summary>Whether another batch's change of <paramref name="key"/> is open that the end of this <paramref name="batch"/>, with its plain <paramref name="value"/>, takes out.</summary>
+    private bool EndsOlderChange(Guid batch, string key, LwwValue<byte[]> value) =>
+        _pendingTxDeltas is { Count: > 0 } && IsPlainPrepare(batch, key) && GoesByPrepares(batch, key)
+        && _batchesByKey.Of(key)?.Exists(other => IsCrdtChange(other, key) && _pendingTx?.GetValueOrDefault(other)?.TryGetValue(key, out var change) == true
+            && IsBeforeBatchDelete(other, key, change, value)) == true;
 
     /// <summary>
     /// A batch's plain <paramref name="value"/> in a tree that declares a counter, set or map, as only a silo of v10.6.0 takes one, ends under a <paramref name="row"/> that is newer. It is joined
