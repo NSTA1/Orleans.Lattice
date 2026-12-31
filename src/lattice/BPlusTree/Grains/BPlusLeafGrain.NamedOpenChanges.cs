@@ -557,7 +557,8 @@ internal sealed partial class BPlusLeafGrain
     /// other shard has heard of such an end too, or its copy names the batch as open. Then the row has to be joined with the copy. So it is where nothing was
     /// removed: the row can only add what the copy has already. One gap is left: if the leaf has opened from a snapshot since, it does not know which part of the row
     /// a batch added that the copy still names, so an amount that was deleted elsewhere stays with it. To drop the row would lose the batch's confirmed change.
+    /// Never in a tree that declares plain values: there the stamps say it all, and a copy does not name a batch's value that has ended here meanwhile.
     /// </summary>
     private bool IsAllInReturningCopy(string key, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes, HashSet<string>? withEnds) =>
-        WasGivenAway(key) && !copy.IsTombstone && notes.KnowsDeletesUnder(key, copy.Timestamp) && notes.SaysWhatIsOpen(key) && !IsAnyOverHere(key, NamedOpen(key, notes), withEnds);
+        !HoldsWholeValuesOnly && WasGivenAway(key) && !copy.IsTombstone && notes.KnowsDeletesUnder(key, copy.Timestamp) && notes.SaysWhatIsOpen(key) && !IsAnyOverHere(key, NamedOpen(key, notes), withEnds);
 }

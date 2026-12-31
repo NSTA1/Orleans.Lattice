@@ -1,3 +1,4 @@
+using System.Text;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
@@ -319,6 +320,50 @@ public partial class BPlusLeafGrainTests
         var after = (await home.Leaf.Grain.GetRawEntryAsync(home.Key))!.Value;
         Assert.That((after.MergeMode, after.Timestamp), Is.EqualTo((closed.MergeMode, closed.Timestamp)));
         await HoldsAsync(home, 32, how);
+    }
+
+    /// <summary>
+    /// The leaf that had the slot in between divided, so the key came back from one without the batch's prepare. Meanwhile the batch has ended here, and this leaf divided too. In a tree of plain values
+    /// no copy says that it lacks such a value: the stamps do.
+    /// </summary>
+    [Test]
+    public async Task A_batchs_value_that_ended_here_while_its_slot_was_away_is_not_replaced_by_the_older_row_that_comes_back([Values] bool opensAgain, [Values] bool isDivided)
+    {
+        const string key = "m11";
+        int[] slot = [ShardMap.GetVirtualSlot(key, ConsolidationVirtualShardCount)];
+        var home = new StoryShard(maxLeafKeys: 6, LatticeMergeMode.LwwRegister) { ClusterId = "here" };
+        await home.OpenRootAsync();
+        await home.Root.SetAsync(key, "before"u8.ToArray());
+        var batch = new StoryBatch(4) { Values = { [key] = "the batch's"u8.ToArray() } };
+        Assert.That(await home.PrepareAsync(batch), Is.True);
+        var asItLeft = await (await LeafAsync()).GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), slot, ConsolidationVirtualShardCount);
+        await (await LeafAsync()).MarkSlotsMovedAwayAsync(slot, ConsolidationVirtualShardCount);
+        await home.DecideAsync(batch, committed: true);
+        await home.EndAsync(batch, logs: true);
+        if (isDivided)
+            await MoveAsync(home, key, "a");
+        if (opensAgain)
+            await OpenAllAsync(home);
+
+        await SendAsync();
+        await SendAsync();
+        await (await LeafAsync()).UnmarkSlotsMovedAwayAsync(slot, ConsolidationVirtualShardCount);
+        using (LatticeFinaliseDrainContext.BeginScope())
+            await SendAsync();
+
+        Assert.That(Encoding.UTF8.GetString((await home.Root.GetAsync(key))!), Is.EqualTo("the batch's"), "at once");
+        await OpenAllAsync(home);
+        Assert.That(Encoding.UTF8.GetString((await home.Root.GetAsync(key))!), Is.EqualTo("the batch's"), "after an opening");
+
+        async Task<BPlusLeafGrain> LeafAsync() => home.LeafOf((await home.Root.GetLeafIdForKeyAsync(key))!.Value).Grain;
+
+        async Task SendAsync()
+        {
+            var (leaf, copy) = (await LeafAsync(), new CopyBatch(100));
+            foreach (var (of, row) in asItLeft.Delta.Entries)
+                copy.Add(of, row, asItLeft.Delta);
+            await copy.SendAsync(rows => leaf.MergeManyAsync(rows, isCrossShardMigration: true));
+        }
     }
 
     /// <summary>
