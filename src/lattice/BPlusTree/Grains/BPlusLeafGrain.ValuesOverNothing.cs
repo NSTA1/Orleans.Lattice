@@ -11,6 +11,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <remarks>
 /// The prepare's record says it too, as a change that names no delete says it (<see cref="WalRecord.BuildsOnDelete"/>), so a leaf that opens, or is born by
 /// a division, knows it as well. The record says so only if no other batch is open on the key, as such a leaf may not learn when that one ends.
+/// A prepare that a move or resize has passed on is no different: what its former owner held comes as a copy.
 /// Without the knowledge the value counts as settled and a second end adds nothing. That is so once anything reaches the key that can be older than the
 /// prepare: a copy, another cluster's change, or a record that the leaf had not read.
 /// </remarks>
@@ -52,7 +53,7 @@ internal sealed partial class BPlusLeafGrain
     {
         if (!IsCrdtTree)
             return;
-        if (!value.IsTombstone && !value.IsMigrated && string.IsNullOrEmpty(value.OriginClusterId)
+        if (!value.IsTombstone && string.IsNullOrEmpty(value.OriginClusterId)
             && (wasJudged || !(Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone)))
             (_valuesOverNothing ??= [])[(batch, key)] = isFromBeforeBirth;
         else
@@ -63,8 +64,8 @@ internal sealed partial class BPlusLeafGrain
     /// What the record of a batch's prepared plain value names as the delete it stands on: <see cref="HybridLogicalClock.Zero"/> if the value replaces nothing, or
     /// <see langword="null"/> if it does, or nobody can tell. Only a tree that declares its kind needs to know.
     /// </summary>
-    private HybridLogicalClock? NamedByPlainPrepare(string key, bool isCopied) =>
-        IsCrdtTree && !isCopied && string.IsNullOrEmpty(LatticeOriginContext.Current) && _replayBarrierSatisfied && _batchesByKey.Of(key) is not { Count: > 0 }
+    private HybridLogicalClock? NamedByPlainPrepare(string key) =>
+        IsCrdtTree && string.IsNullOrEmpty(LatticeOriginContext.Current) && _replayBarrierSatisfied && !_batchesByKey.HasOther(key, LatticeTransactionContext.Current)
         && _changesBeingLogged is not { Count: > 0 } && !(Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone) && !IsBatchOpenSinceBirthOn(key)
             ? HybridLogicalClock.Zero : null;
 

@@ -242,6 +242,7 @@ public partial class BPlusLeafGrainTests
             await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true);
         }
     }
+
     /// <summary>
     /// The new leaf has the change from a prepare that is older than its birth, and stops before the batch's end has come and
     /// the change is logged. The end that is sent again has to bring it exactly once, whether or not the prepare is still

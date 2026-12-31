@@ -11,6 +11,9 @@ internal sealed class OpenBatchesByKey
     /// <summary>The batches with a prepare of <paramref name="key"/>, or <see langword="null"/> for none.</summary>
     internal List<Guid>? Of(string key) => _batches?.GetValueOrDefault(key);
 
+    /// <summary>Whether a batch other than <paramref name="batch"/> has a prepare of <paramref name="key"/>.</summary>
+    internal bool HasOther(string key, Guid batch) => Of(key) is { } open && (open.Count > 1 || open[0] != batch);
+
     /// <summary>Call when a batch has prepared a key that it had not prepared before.</summary>
     internal void Add(string key, Guid batch)
     {
