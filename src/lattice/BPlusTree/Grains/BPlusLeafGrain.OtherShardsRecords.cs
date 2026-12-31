@@ -184,10 +184,8 @@ internal sealed partial class BPlusLeafGrain
         foreach (var batch in batches.ToArray())
         {
             if (!prepares.Contains((batch, copy.Key)) || _pendingTx?.GetValueOrDefault(batch) is not { } prepared || !prepared.TryGetValue(copy.Key, out var change)
-                || change.IsTombstone || change.Timestamp > copy.Timestamp)
-                continue;
-            var mayCount = IsPlainPrepare(batch, copy.Key) && OtherShardsCopies.MayCountUnder(copy, change.Timestamp, ResolveMergeMode());
-            if (mayCount && !IsCrdtTree)
+                || change.IsTombstone || change.Timestamp > copy.Timestamp
+                || (IsPlainPrepare(batch, copy.Key) && OtherShardsCopies.MayCountUnder(copy, change.Timestamp, ResolveMergeMode())))
                 continue;
             // The copy is the batch's very value, and need not say that it is a plain one. What is older here goes, as when the batch ended, and so does a row with its stamp
             // that has more in it: the copy of a shard in between was joined with what is older. That row's mark stays, since a copy that comes back need not have it.
@@ -200,7 +198,7 @@ internal sealed partial class BPlusLeafGrain
                     MergeIntoProjection(copy.Key, change with { IsMigrated = IsStillACopy(row) });
             }
 
-            DropPrepareInCopy(batch, copy.Key, prepared, isSettled: !mayCount);
+            DropPrepareInCopy(batch, copy.Key, prepared);
         }
     }
 
@@ -218,11 +216,32 @@ internal sealed partial class BPlusLeafGrain
                 || !Cache.TryPeekRow(key, out var row, out _) || row.Timestamp < change.Timestamp)
                 continue;
             // As in the copy: what was added since lies on top of the batch's value.
-            var mayCount = IsPlainPrepare(batch, key) && !row.IsTombstone && row.Timestamp > change.Timestamp && IsCrdtRow(key);
-            if (mayCount && !IsCrdtTree)
-                continue;
-            DropPrepareInCopy(batch, key, prepared, isSettled: !mayCount);
+            if (IsPlainPrepare(batch, key) && !row.IsTombstone && row.Timestamp > change.Timestamp && IsCrdtRow(key))
+            {
+                if (!IsCrdtTree)
+                    continue;
+                JoinUnderSum(batch, key, change, row);
+            }
+
+            DropPrepareInCopy(batch, key, prepared);
         }
+    }
+
+    /// <summary>
+    /// A batch's plain <paramref name="value"/> in a tree that declares a counter, set or map, as only a silo of v10.6.0 takes one, ends under a <paramref name="row"/> that is newer. It is joined
+    /// with that, as one is that comes with the end, unless something under the row has replaced it. By the newer stamp alone it would be lost. A replay does the same
+    /// again. An open leaf logs the row too, since a backup or another owner need not have the prepare.
+    /// </summary>
+    private void JoinUnderSum(Guid batch, string key, in LwwValue<byte[]> value, in LwwValue<byte[]> row)
+    {
+        var kind = ResolveMergeMode();
+        if (NotedDeleteUnder(key) >= value.Timestamp || !TryJoinCrdtStateIntoRow(key, kind, value.Value!, out var joined) || joined.AsSpan().SequenceEqual(row.Value))
+            return;
+        var sum = row with { Value = joined, Timestamp = row.Timestamp with { Counter = row.Timestamp.Counter + 1 } };
+        MergeIntoProjection(key, sum);
+        Cache.SetMergeMode(key, kind);
+        if (_replayBarrierSatisfied)
+            (_rowsToTell ??= []).Add(RowLeftByCommit(key, sum, kind, NotedDeleteUnder(key)) with { TransactionId = batch });
     }
 
     /// <summary>Whether the batch writes a plain value. A change that was cancelled is none, although its whole value is held on.</summary>
@@ -235,12 +254,7 @@ internal sealed partial class BPlusLeafGrain
     private bool IsPassedOverHere(in LatticeMutation delete, string key) =>
         IsOtherShards(delete) && Cache.ContainsKey(key) && (delete.Kind == MutationKind.DeleteRange ? IsOutOfReach(delete, key) : IsOverOwnRow(delete));
 
-    /// <param name="batch">The batch.</param>
-    /// <param name="key">The key that it had prepared.</param>
-    /// <param name="prepared">What is held of the batch.</param>
-    /// <param name="isSettled">Whether the batch's end does nothing here. In a tree that declares a counter, set or map a plain value under a newer sum is not settled: the end brings it
-    /// again and it is joined with the row, which the end of a prepare that is held here does not do.</param>
-    private void DropPrepareInCopy(Guid batch, string key, Dictionary<string, LwwValue<byte[]>> prepared, bool isSettled)
+    private void DropPrepareInCopy(Guid batch, string key, Dictionary<string, LwwValue<byte[]>> prepared)
     {
         if (IsCrdtChange(batch, key))
         {
@@ -251,8 +265,7 @@ internal sealed partial class BPlusLeafGrain
         SettleReplayWorkOfPrepare(batch, key);
         // The batch can have been open still: a plain value under a newer row is not passed on by a move. Nothing else says that its end does nothing here, and
         // a snapshot can name the batch, so every leaf that opens from it would refuse to read the key (issue #7131).
-        if (isSettled)
-            RecordTerminalWitness(batch, key);
+        RecordTerminalWitness(batch, key);
         prepared.Remove(key);
         _preparesOfOtherShards?.Remove((batch, key));
         _batchesByKey.Remove([key], batch);

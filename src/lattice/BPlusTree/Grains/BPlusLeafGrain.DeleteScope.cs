@@ -363,7 +363,7 @@ internal sealed partial class BPlusLeafGrain
                 if (!WasSettledBefore(delete, batch, key, value))
                     continue;
                 if (IsPassedOverHere(delete, key))
-                    DropPrepareInCopy(batch, key, prepared, isSettled: true);
+                    DropPrepareInCopy(batch, key, prepared);
                 else
                     CancelPrepare(batch, key, MarkedAsItsRow(key, delete, tombstone));
             }

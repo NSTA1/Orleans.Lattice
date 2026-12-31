@@ -66,6 +66,9 @@ internal sealed class SnapshotProjectionFolder(
     // can be compared with (issue #7006).
     private readonly HashSet<(Guid TxId, string Key)> _stampedHere = [];
 
+    // The prepares that change a counter, set or map. One that is cancelled still holds its whole value, and must not be taken for a plain one.
+    private readonly HashSet<(Guid TxId, string Key)> _preparedChanges = [];
+
     // Where the others lie, for the log position to decide.
     private readonly Dictionary<(Guid TxId, string Key), CarriedPrepareRecord> _carriedPrepares = [];
 
@@ -765,6 +768,7 @@ internal sealed class SnapshotProjectionFolder(
 
         if (delta is not null && mode != LatticeMergeMode.LwwRegister)
         {
+            _preparedChanges.Add((txId, key));
             if (!_pendingTxDeltas.TryGetValue(txId, out var deltaBucket))
             {
                 deltaBucket = new Dictionary<string, (byte[], LatticeMergeMode)>(StringComparer.Ordinal);
@@ -849,10 +853,10 @@ internal sealed class SnapshotProjectionFolder(
         {
             if (!_preparesOfOtherShards.Contains((batch, copy.Key)) || _pendingTx.GetValueOrDefault(batch) is not { } prepared
                 || !prepared.TryGetValue(copy.Key, out var change) || change.IsTombstone || change.Timestamp > copy.Timestamp
-                || (_pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(copy.Key) != true && OtherShardsCopies.MayCountUnder(copy, change.Timestamp)))
+                || (!_preparedChanges.Contains((batch, copy.Key)) && OtherShardsCopies.MayCountUnder(copy, change.Timestamp, DeclaredKind)))
                 continue;
             // As on the live leaf: the copy is the batch's very value, and what is older goes.
-            if (change.Timestamp == copy.Timestamp && _pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(copy.Key) != true
+            if (change.Timestamp == copy.Timestamp && !_preparedChanges.Contains((batch, copy.Key))
                 && copy.Value is { } sent && sent.AsSpan().SequenceEqual(change.Value)
                 && _entries.TryGetValue(copy.Key, out var row) && !row.IsTombstone
                 && (row.Timestamp < change.Timestamp || (row.Timestamp == change.Timestamp && !sent.AsSpan().SequenceEqual(row.Value))))
@@ -1108,6 +1112,17 @@ internal sealed class SnapshotProjectionFolder(
                 RecordMode(key, dm.Mode);
                 if (above is { } note)
                     _rowsBelowOpenDeletes[key] = note;
+            }
+            else if (isOtherShards && !value.IsTombstone && !_preparedChanges.Contains((txId, key)) && DeclaredKind is { } declared and not LatticeMergeMode.LwwRegister
+                && _entries.TryGetValue(key, out var sum) && !sum.IsTombstone && sum.Timestamp > value.Timestamp)
+            {
+                // As on the live leaf: a plain value ends under a newer sum.
+                if (!(_deletesUnderRows.TryGetValue(key, out var replaced) && replaced >= value.Timestamp)
+                    && TryBuildJoined(new() { Key = key, Kind = MutationKind.Set, Value = value.Value, Timestamp = value.Timestamp, IsMigrated = IsStillACopy(key, sum) }, declared, out var joined))
+                {
+                    MergeIntoEntries(key, joined);
+                    RecordMode(key, declared);
+                }
             }
             else
             {

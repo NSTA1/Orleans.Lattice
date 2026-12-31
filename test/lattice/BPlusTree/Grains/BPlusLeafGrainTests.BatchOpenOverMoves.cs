@@ -192,8 +192,15 @@ public partial class BPlusLeafGrainTests
         Log(it.Leaf, 1, isChange ? prepare with { Delta = GCounterDeltaBytes("r4", 4), Mode = LatticeMergeMode.GCounter } : prepare);
         Log(it.Leaf, 0, BuildTerminal(batch, committed: true) with { ShardIndex = 1 });
         it.Decide(batch);
+        var shape = CrdtShape.ForGCounter();
+        var sum = shape.DeserializeState(HeldAs(it, 4));
+        shape.MergeStates(sum, shape.DeserializeState(HeldAs(it, 32)));
         for (var i = 0; i < 2; i++)
-            await CopyHereAsync(it, "an increase", Later(at, 1), says: true);
+        {
+            var entry = new LwwEntry(it.Key, LwwValue<byte[]>.Create(shape.SerializeState(sum), Later(at, 1)), LatticeMergeMode.GCounter) { DeletedUpTo = default(HybridLogicalClock), OpenChanges = [] };
+            await CopyBatch.SendAsync(entry, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+        }
+
         await it.WriteAsync(it.Key, 64);
         var late = Later(at, 600);
         if (isRange)
@@ -201,15 +208,16 @@ public partial class BPlusLeafGrainTests
         else
             Log(it.Leaf, 1, BuildDelete(it.Key, treeId: MaterialiserTreeId) with { Timestamp = late, ShardIndex = 1, IsMerge = true, IsMigrated = true, DeleteScope = DeleteScope.NoneOpen });
 
-        await ShowsInEveryWayAsync(it, 96);
+        await ShowsInEveryWayAsync(it, 100);
     });
 
     /// <summary>
-    /// The same in a tree that declares a counter, where only a silo of v10.6.0 sends such a value. The end brings it again and it is joined with the sum, so it counts:
-    /// a prepare that is held on would lose to the newer row instead.
+    /// The same in a tree that declares a counter, where only a silo of v10.6.0 takes such a value. It counts once the batch ends: joined with the sum, and not lost to its newer stamp.
+    /// Also if the end has not come here yet and is known from the former owner's log alone, which a leaf reads when it opens, and if the copy came from v10.6.0 and does not say its kind.
     /// </summary>
     [Test]
-    public Task A_batchs_value_under_a_newer_sum_counts_at_its_end_in_a_tree_that_declares_a_counter([Values] bool opensFromASnapshot) => OneTurnAtATimeAsync(async () =>
+    public Task A_batchs_value_under_a_newer_sum_counts_at_its_end_in_a_tree_that_declares_a_counter(
+        [Values] bool opensFromASnapshot, [Values] bool says, [Values] bool isEndTold) => OneTurnAtATimeAsync(async () =>
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0);
         await it.OpenAsync();
@@ -217,16 +225,140 @@ public partial class BPlusLeafGrainTests
         var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
         Log(it.Leaf, 1, BuildPreparedSet(batch, it.Key, HeldAs(it, 4)) with { Timestamp = at, ShardIndex = 1, PrepareStampOriginal = true });
         await it.Leaf.Grain.MarkSagaShadowAsync(batch, [it.Key]);
-        await CopyHereAsync(it, "an increase", Later(at, 5), says: true);
+        await CopyHereAsync(it, "an increase", Later(at, 5), says);
         if (opensFromASnapshot)
             await StoreSnapshotAsync(it);
         await OpenOnceMoreAsync(it);
 
-        it.LogCommit(batch);
-        using (LatticeOriginalPrepareStampContext.With(new() { [it.Key] = at }))
-            await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = HeldAs(it, 4) });
+        if (isEndTold)
+        {
+            it.LogCommit(batch);
+            using (LatticeOriginalPrepareStampContext.With(new() { [it.Key] = at }))
+                await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = HeldAs(it, 4) });
+        }
+        else
+        {
+            it.Decide(batch);
+            Log(it.Leaf, 0, BuildTerminal(batch, committed: true) with { ShardIndex = 1 });
+            await OpenOnceMoreAsync(it);
+        }
 
         await ShowsInEveryWayAsync(it, 36);
+    });
+
+    /// <summary>The value is in the sum already, since the batch had ended in the former owner before it read the row, or the end is told twice: it adds nothing.</summary>
+    [Test]
+    public Task A_batchs_value_that_is_in_the_sum_already_adds_nothing(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet, LatticeMergeMode.OrMap)] LatticeMergeMode kind, [Values] bool isInCopy, [Values] bool isToldTwice, [Values] bool opensBefore) => OneTurnAtATimeAsync(async () =>
+    {
+        var shape = kind switch
+        {
+            LatticeMergeMode.GCounter => CrdtShape.ForGCounter(),
+            LatticeMergeMode.OrSet => CrdtShape.ForOrSet(),
+            _ => CrdtShape.ForOrMap<string, PnCounter>(),
+        };
+        var shapes = new CrdtShapeRegistry();
+        shapes.Register(MaterialiserTreeId, shape);
+        var it = new DeletedBatchLeaf(kind, range: true, 0, 0) { Shapes = shapes };
+        it.Leaf.MergeMode = kind;
+        var batch = Guid.NewGuid();
+        it.Leaf.Registry.GetStatusAsync(batch).Returns(TxStatus.Committed);
+        it.Leaf.Registry.GetStatusForSettlementAsync(batch).Returns(TxStatus.Committed);
+        it.Leaf.EditRow(row => row.ShardIndex = 0);
+        await it.Leaf.ActivateAsync();
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        Log(it.Leaf, 1, BuildPreparedSet(batch, it.Key, Holding(1)) with { Timestamp = at, ShardIndex = 1, PrepareStampOriginal = true });
+        var entry = new LwwEntry(it.Key, LwwValue<byte[]>.Create(isInCopy ? Holding(1, 2) : Holding(2), Later(at, 5)), kind) { DeletedUpTo = default(HybridLogicalClock), OpenChanges = [] };
+        await CopyBatch.SendAsync(entry, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+        if (opensBefore)
+            await OpenOnceMoreAsync(it);
+
+        it.LogCommit(batch);
+        for (var i = isToldTwice ? 2 : 1; i > 0; i--)
+        {
+            using (LatticeOriginalPrepareStampContext.With(new() { [it.Key] = at }))
+                await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = Holding(1) });
+        }
+
+        AssertHoldsBoth(await it.Leaf.Grain.GetAsync(it.Key), "the leaf that was open");
+        AssertHoldsBoth(FoldOf(it.Leaf.Wal, it.Key, clusterId: null, declares: kind, shapes: shapes), "a backup");
+        for (var i = 1; i <= 2; i++)
+        {
+            await OpenOnceMoreAsync(it);
+            AssertHoldsBoth(await it.Leaf.Grain.GetAsync(it.Key), $"after opening {i}");
+        }
+
+        byte[] Holding(params int[] parts)
+        {
+            var state = shape.CreateEmpty();
+            foreach (var part in parts)
+            {
+                shape.MergeDelta(state, shape.DeserializeDelta(kind switch
+                {
+                    LatticeMergeMode.GCounter => GCounterDeltaBytes($"r{part}", part),
+                    LatticeMergeMode.OrSet => SingleAddOrSetDelta($"{part}", $"r{part}"),
+                    _ => ReplayDeltaBytes(LatticeMergeMode.OrMap, part),
+                }));
+            }
+
+            return shape.SerializeState(state);
+        }
+
+        // Neither has anything that the other has not.
+        void AssertHoldsBoth(byte[]? held, string where)
+        {
+            Assert.That(held, Is.Not.Null, where);
+            var both = Holding(1, 2);
+            foreach (var (one, other) in new[] { (held!, both), (both, held!) })
+            {
+                var state = shape.DeserializeState(one);
+                var before = shape.SerializeState(state);
+                shape.MergeStates(state, shape.DeserializeState(other));
+                Assert.That(shape.SerializeState(state), Is.EqualTo(before), where);
+            }
+        }
+    });
+
+    /// <summary>
+    /// A delete or a value has replaced the batch's value before it ends, also if an increase lies on top of the delete. It does not come back at the end. Known: this is so for a
+    /// leaf that has read the prepare. One that gets the value with the end alone cannot tell it from the change of a counter, which v10.6.0 sends in the same form, and joins it.
+    /// </summary>
+    [Test]
+    public Task A_batchs_value_that_was_replaced_before_its_end_does_not_come_back_in_a_tree_that_declares_a_counter(
+        [Values("a delete", "a value", "an increase on a delete")] string then, [Values] bool isEndTold) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0);
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        Log(it.Leaf, 1, BuildPreparedSet(batch, it.Key, HeldAs(it, 4)) with { Timestamp = at, ShardIndex = 1, PrepareStampOriginal = true });
+        await it.Leaf.Grain.MarkSagaShadowAsync(batch, [it.Key]);
+        if (then == "an increase on a delete")
+        {
+            var entry = new LwwEntry(it.Key, LwwValue<byte[]>.Create(HeldAs(it, 32), Later(at, 5)), LatticeMergeMode.GCounter) { DeletedUpTo = Later(at, 2), OpenChanges = [] };
+            await CopyBatch.SendAsync(entry, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+        }
+        else
+        {
+            await CopyHereAsync(it, then, Later(at, 5), says: true);
+        }
+
+        await StoreSnapshotAsync(it);
+        await OpenOnceMoreAsync(it);
+        if (isEndTold)
+        {
+            it.LogCommit(batch);
+            using (LatticeOriginalPrepareStampContext.With(new() { [it.Key] = at }))
+                await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = HeldAs(it, 4) });
+        }
+        else
+        {
+            it.Decide(batch);
+            Log(it.Leaf, 0, BuildTerminal(batch, committed: true) with { ShardIndex = 1 });
+            await OpenOnceMoreAsync(it);
+        }
+
+        await ShowsInEveryWayAsync(it, then switch { "a delete" => null, "a value" => 16, _ => 32 });
     });
 
     /// <summary>
@@ -322,7 +454,7 @@ public partial class BPlusLeafGrainTests
     {
         await it.PadAsync();
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the leaf that was open");
-        Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null) is { } value ? it.Decode(value) : (int?)null, Is.EqualTo(expected), "a backup");
+        Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null, declares: it.Leaf.MergeMode) is { } value ? it.Decode(value) : (int?)null, Is.EqualTo(expected), "a backup");
         for (var i = 1; i <= 3; i++)
         {
             await OpenOnceMoreAsync(it);

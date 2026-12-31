@@ -30,9 +30,9 @@ internal static class OtherShardsCopies
     /// <param name="copy">The copy.</param>
     /// <param name="preparedAt">The stamp of the batch's value.</param>
     /// <param name="declared">The kind that the tree declares, for a copy that does not say its own: one that a silo of v10.6.0 has sent.</param>
-    internal static bool MayCountUnder(in LatticeMutation copy, HybridLogicalClock preparedAt, LatticeMergeMode? declared = null) =>
-        copy is { Kind: MutationKind.Set, IsTombstone: false } && (copy.JoinedAs ?? declared) is not (null or LatticeMergeMode.LwwRegister)
-        && copy.Timestamp > preparedAt && !IsToldPlainValue(copy);
+    internal static bool MayCountUnder(in LatticeMutation copy, HybridLogicalClock preparedAt, LatticeMergeMode? declared) =>
+        copy is { Kind: MutationKind.Set, IsTombstone: false } && copy.Timestamp > preparedAt && !IsToldPlainValue(copy)
+        && (copy is { JoinedAs: LatticeMergeMode.LwwRegister, KnowsDeletes: false } ? declared : copy.JoinedAs ?? declared) is not (null or LatticeMergeMode.LwwRegister);
 
     /// <summary>
     /// Whether another shard's <paramref name="record"/> is passed over: the row here is what this shard has done itself. What the end of a batch brought there
