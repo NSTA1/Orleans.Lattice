@@ -1,4 +1,5 @@
 using Microsoft.Extensions.DependencyInjection;
+using Orleans.Core.Internal;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
@@ -85,38 +86,62 @@ public partial class BootstrapAtomicVisibilityTests
     }
 
     [Test]
-    public async Task A_batch_open_at_the_export_adds_its_change_on_the_receiver_of_a_tree_of_plain_values()
+    public async Task A_batch_open_at_the_export_counts_as_its_whole_value_in_both_clusters_of_a_tree_of_plain_values([Values] bool endsBeforeTheOthersChange)
     {
-        // The change of an open batch says itself that it is for a counter (issue #7094). Stored as a plain value it
-        // would lose to what the receiver has counted since the export. No new batch brings such a change (issue #7192): one
-        // that was open when the tree was enabled for replication does, so all of them are prepared past the check here.
+        // The tree declares LwwRegister, so every write counts as the whole value it brings, at the stamp of its prepare. A counter's change does so
+        // too: 8 + 2 loses to the 8 + 4 that the receiver has prepared since, and both clusters show 12, as on v10.6.0. If it was added instead (issue
+        // #7094), the receiver would show 14, and 12 where the change arrives without its kind, so the clusters would differ for good. In a tree that
+        // declares nothing it is added. No new batch brings such a change here (issue #7192): one that was open when the tree was enabled for
+        // replication does, or one of v10.6.0, so all of them are prepared past the check.
+        const string Receiver = "snap-kind-receiver";
         var suffix = Guid.NewGuid().ToString("N");
         var (sourceTree, receiverTree) = ($"snap-kind-src-{suffix}", $"snap-kind-rcv-{suffix}");
-        var source = _cluster.Client.GetGrain<ILattice>(sourceTree);
-        await AddAsync(sourceTree, "before", 8);
-        var staged = await source.GCounter("n").StageIncrementAsync("batch", 2);
-        var batch = Guid.NewGuid();
-        await _cluster.Client.GetGrain<IReplicationApplyGrain>(sourceTree).ApplyPreparedSetAsync(
-            "n", staged.Value, Hlc(DateTime.UtcNow.Ticks), ClusterId, sourceVectorClock: null, expiresAtTicks: 0,
-            batch, atomicBatchSize: 1, atomicBatchIndex: 0, staged.Delta, staged.Mode);
+        var (before, batch, since) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        await PrepareAsync(sourceTree, before, await StageAsync(sourceTree, "before", 8), ClusterId);
+        await EndAsync(sourceTree, before, ClusterId);
+        await PrepareAsync(sourceTree, batch, await StageAsync(sourceTree, "batch", 2), ClusterId);
 
         var entries = await ExportAsync(sourceTree);
         Assert.That(entries.Count(entry => entry.IsPrepared && entry.TransactionId == batch), Is.EqualTo(1), "precondition: the batch is open");
         await ImportAsync(entries, receiverTree);
-        var receiver = _cluster.Client.GetGrain<ILattice>(receiverTree);
-        await AddAsync(receiverTree, "since", 4);
-        await _cluster.Client.GetGrain<IReplicationApplyGrain>(receiverTree).ApplyTxTerminalAsync(
-            batch, committed: true, LatticeSharding.GetShardIndex("n", LatticeConstants.DefaultShardCount), Hlc(DateTime.UtcNow.Ticks), PreCutOrigin);
+        var added = await StageAsync(receiverTree, "since", 4);
+        await PrepareAsync(receiverTree, since, added, Receiver);
+        await EndAsync(receiverTree, since, Receiver);
+        await EndAsync(receiverTree, batch, PreCutOrigin);
 
-        Assert.That(await receiver.GCounter("n").ValueAsync(), Is.EqualTo(14));
+        // On the source the batch ends, and the receiver's change comes.
+        if (endsBeforeTheOthersChange)
+            await EndAsync(sourceTree, batch, ClusterId);
+        await PrepareAsync(sourceTree, since, added, Receiver);
+        await EndAsync(sourceTree, since, Receiver);
+        if (!endsBeforeTheOthersChange)
+            await EndAsync(sourceTree, batch, ClusterId);
 
-        async Task AddAsync(string tree, string by, long amount)
+        Assert.That((await ReadAsync(sourceTree), await ReadAsync(receiverTree)), Is.EqualTo((12L, 12L)), "the source and the receiver");
+        for (var opening = 1; opening <= 2; opening++)
         {
-            var change = await _cluster.Client.GetGrain<ILattice>(tree).GCounter("n").StageIncrementAsync(by, amount);
-            var (id, apply) = (Guid.NewGuid(), _cluster.Client.GetGrain<IReplicationApplyGrain>(tree));
-            await apply.ApplyPreparedSetAsync("n", change.Value, Hlc(DateTime.UtcNow.Ticks), ClusterId, sourceVectorClock: null, expiresAtTicks: 0,
-                id, atomicBatchSize: 1, atomicBatchIndex: 0, change.Delta, change.Mode);
-            await apply.ApplyTxTerminalAsync(id, committed: true, LatticeSharding.GetShardIndex("n", LatticeConstants.DefaultShardCount), Hlc(DateTime.UtcNow.Ticks), ClusterId);
+            await OpenLeafAgainAsync(sourceTree);
+            await OpenLeafAgainAsync(receiverTree);
+            Assert.That((await ReadAsync(sourceTree), await ReadAsync(receiverTree)), Is.EqualTo((12L, 12L)), $"opening {opening}: the source and the receiver");
+        }
+
+        Task<long> ReadAsync(string tree) => _cluster.Client.GetGrain<ILattice>(tree).GCounter("n").ValueAsync();
+
+        async Task<(LatticeStagedCrdtWrite Change, HybridLogicalClock At)> StageAsync(string tree, string by, long amount) =>
+            (await _cluster.Client.GetGrain<ILattice>(tree).GCounter("n").StageIncrementAsync(by, amount), Hlc(DateTime.UtcNow.Ticks));
+
+        Task PrepareAsync(string tree, Guid id, (LatticeStagedCrdtWrite Change, HybridLogicalClock At) staged, string origin) =>
+            _cluster.Client.GetGrain<IReplicationApplyGrain>(tree).ApplyPreparedSetAsync("n", staged.Change.Value, staged.At, origin, sourceVectorClock: null, expiresAtTicks: 0,
+                id, atomicBatchSize: 1, atomicBatchIndex: 0, staged.Change.Delta, staged.Change.Mode);
+
+        Task EndAsync(string tree, Guid id, string origin) => _cluster.Client.GetGrain<IReplicationApplyGrain>(tree)
+            .ApplyTxTerminalAsync(id, committed: true, LatticeSharding.GetShardIndex("n", LatticeConstants.DefaultShardCount), Hlc(DateTime.UtcNow.Ticks), origin);
+
+        async Task OpenLeafAgainAsync(string tree)
+        {
+            var root = _cluster.Client.GetGrain<IShardRootGrain>($"{tree}/{LatticeSharding.GetShardIndex("n", LatticeConstants.DefaultShardCount)}");
+            var leaf = _cluster.Client.GetGrain<IBPlusLeafGrain>((await root.GetLeafIdForKeyAsync("n"))!.Value);
+            await leaf.AsReference<IGrainManagementExtension>().DeactivateOnIdle();
         }
     }
 
