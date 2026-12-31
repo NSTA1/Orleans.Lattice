@@ -119,10 +119,9 @@ internal sealed partial class BPlusLeafGrain
     {
         if (_rowsToTell?.Exists(row => row.Key == key) == true || !Cache.TryPeekRow(key, out var row, out _))
             return;
-        if (row.IsTombstone)
+        // A plain value too says up to where prepares were taken in here: the change that it removed can have been passed on, and its stamp alone does not tell that it was here before.
+        if (row.IsTombstone || !IsCrdtRow(key) || HasReplacedWhatIsOlder(key, row))
             (_rowsToTell ??= []).Add(RowLeftByCommit(key, row, LatticeMergeMode.LwwRegister, delete: null) with { DeleteScope = ScopeOfDelete(key, row.Timestamp) });
-        else if (!IsCrdtRow(key) || HasReplacedWhatIsOlder(key, row))
-            TellValue(Guid.Empty, key, row);
     }
 
     /// <summary>
@@ -268,6 +267,13 @@ internal sealed partial class BPlusLeafGrain
         NoteRaisedByEnd(left.TransactionId, left.Key, left.Timestamp);
         RecordTerminalWitness(left.TransactionId, left.Key);
     }
+
+    /// <summary>
+    /// The delete or plain value under the row, for a shard root that asks whether it is newer than a batch's prepare. Not one that a batch's end has stored above its prepare's stamp: an end that is told again would find
+    /// its own value newer than itself. A tree that declares its kind does not note which those are.
+    /// </summary>
+    private HybridLogicalClock? ReplacedUnder(string key) =>
+        NotedDeleteUnder(key) is not { } noted || MayBeReplicated || (_raisedByEnds?.TryGetValue(key, out var by) == true && by.Raised == noted) ? null : noted;
 
     /// <summary>The stamp under which the batch's value or delete was stored here, if the row still stands on just that.</summary>
     private HybridLogicalClock? StandsHereOn(Guid batch, string key) =>

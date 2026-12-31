@@ -115,11 +115,12 @@ public partial class ShardRootGrainShadowForwardTests
     }
 
     /// <summary>
-    /// The resized copy cannot tell that a value of the batch had been written over or deleted before the swap: no deleted key is copied. So the retired tree leaves it out and names it. Not a change of a counter, which counts
-    /// beside a newer write, nor the batch's own value, which an end that is sent again finds here under a newer stamp.
+    /// The resized copy cannot tell that a value of the batch has been written over or deleted before the swap: no deleted key is copied. So the source leaves it out and names it, before the swap as well as after it: the copy can
+    /// have a later batch's change alone, and would put the value under that. Not a change of a counter, which counts beside a newer write, nor the batch's own value, which an end that is sent again finds here under a newer
+    /// stamp.
     /// </summary>
     [Test]
-    public async Task AppendTxTerminalAsync_of_a_rejecting_copy_leaves_out_what_was_replaced_before_the_swap(
+    public async Task AppendTxTerminalAsync_of_a_resized_tree_leaves_out_what_was_replaced_before_the_swap(
         [Values("deleted", "written", "written after the batch's change", "the batch's own value", "older")] string here, [Values] bool swapped)
     {
         var h = CreateHarness();
@@ -141,7 +142,7 @@ public partial class ShardRootGrainShadowForwardTests
         using (LatticeTerminalChangeContext.With(here == "written after the batch's change" ? new() { ["k"] = ([1], LatticeMergeMode.GCounter) } : null))
             await h.Grain.AppendTxTerminalAsync(Guid.NewGuid(), committed: true, new Dictionary<string, byte[]> { ["k"] = [1], ["other"] = [2] });
 
-        var isReplaced = swapped && here is ("deleted" or "written");
+        var isReplaced = here is "deleted" or "written";
         Assert.That(values?.Keys, Is.EquivalentTo(isReplaced ? new[] { "other" } : ["k", "other"]));
         Assert.That(leftOut, Is.EqualTo(isReplaced ? new[] { "moved away", "k" } : ["moved away"]), "with those that the end came without");
     }

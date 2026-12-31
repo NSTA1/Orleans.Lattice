@@ -493,16 +493,18 @@ internal sealed partial class ShardRootGrain
         ArgumentNullException.ThrowIfNull(committedValues);
 
         var isStored = !state.State.IsRetired;
+        // Asked before the end is applied, since the row can stand on this batch's own value after it.
+        var replacedBefore = isStored && (state.State.SplitInProgress is not null || state.State.MovedAwaySlots.Count > 0)
+            && await GetSplitForwardSlotsAsync(SlotsOf(committedValues.Keys, virtualShardCount), virtualShardCount) is { SlotTargets: { } moving }
+                ? await FindReplacedValuesAsync(committedValues, moving, virtualShardCount)
+                : null;
         var terminal = await AppendTxTerminalAsync(
             transactionId, committed: true, committedValues, cancellationToken, inlineWalAppend: false);
 
         Dictionary<int, int>? slotTargets = null;
         if (state.State.SplitInProgress is not null || state.State.MovedAwaySlots.Count > 0)
         {
-            var slots = new HashSet<int>();
-            foreach (var key in committedValues.Keys)
-                slots.Add(ShardMap.GetVirtualSlot(key, virtualShardCount));
-            var report = await GetSplitForwardSlotsAsync([.. slots], virtualShardCount)
+            var report = await GetSplitForwardSlotsAsync(SlotsOf(committedValues.Keys, virtualShardCount), virtualShardCount)
                 ?? throw new InvalidOperationException(
                     $"Shard {MyShardIndex} of tree '{TreeId}' cannot say where the slots of a batch's keys went: its records do not count {virtualShardCount} virtual shards.");
             slotTargets = report.SlotTargets;
@@ -515,24 +517,37 @@ internal sealed partial class ShardRootGrain
             SlotTargets = slotTargets,
             ReplacedKeys = slotTargets is null || state.State.IsRetired
                 ? null
-                : await FindReplacedKeysAsync(committedValues.Keys, slotTargets, virtualShardCount),
+                : await FindReplacedKeysAsync(committedValues.Keys, slotTargets, virtualShardCount) is not { } replaced ? replacedBefore
+                : [.. replaced.Union(replacedBefore ?? [])],
         };
     }
 
+    private static int[] SlotsOf(IEnumerable<string> keys, int virtualShardCount) =>
+        [.. keys.Select(key => ShardMap.GetVirtualSlot(key, virtualShardCount)).Distinct()];
+
     /// <summary>
-    /// What a retired tree passes on of a batch that was prepared here before the swap: not the values that were written over or deleted here since. The new tree cannot tell, as a resize copies no deleted keys, and in a slot
-    /// that has moved on there a value that comes back would be read from the log. It is told which keys are left out.
+    /// What a tree that is resized passes on of a batch that was prepared here, before the swap or after it: not the values that were written over or deleted here since. The new tree cannot tell, as a resize copies no
+    /// deleted keys. It can have no more of the key than a later batch's change, and would put the older value under that. In a slot that has moved on there a value that comes back would be read from the log. It is told
+    /// which keys are left out.
     /// </summary>
     private async Task<(IReadOnlyDictionary<string, byte[]>? Values, HashSet<string>? Replaced)> WithoutReplacedBeforeSwapAsync(IReadOnlyDictionary<string, byte[]>? values)
     {
-        if (values is not { Count: > 0 } || !HasShadowTarget() || state.State.ShadowForward?.Phase != ShadowForwardPhase.Rejecting)
-            return (values, null);
-        var changes = LatticeTerminalChangeContext.Current;
-        // An end that is sent again finds the batch's own value here, which can have a newer stamp than its prepare.
-        if (await FindReplacedKeysAsync(values.Keys.Where(key => changes?.ContainsKey(key) != true), slotTargets: null, 0, row => row.Value is { } held && held.AsSpan().SequenceEqual(values[row.Key])) is not { } found)
+        if (values is not { Count: > 0 } || !HasShadowTarget() || await FindReplacedValuesAsync(values, slotTargets: null, 0) is not { } found)
             return (values, null);
         HashSet<string> replaced = new(found, StringComparer.Ordinal);
         return (values.Where(value => !replaced.Contains(value.Key)).ToDictionary(StringComparer.Ordinal), replaced);
+    }
+
+    /// <summary>
+    /// The keys that the batch deletes or writes as plain values, and that have been deleted or written here since it prepared them, also if a later change of a counter, set or map lies on that. Its end does nothing here
+    /// then. Call before it is applied.
+    /// </summary>
+    private Task<List<string>?> FindReplacedValuesAsync(IReadOnlyDictionary<string, byte[]> values, Dictionary<int, int>? slotTargets, int virtualShardCount)
+    {
+        var changes = LatticeTerminalChangeContext.Current;
+        // An end that is sent again finds the batch's own value here, which can have a newer stamp than its prepare.
+        return FindReplacedKeysAsync(values.Keys.Where(key => changes?.ContainsKey(key) != true), slotTargets, virtualShardCount,
+            row => row.Value is { } held && held.AsSpan().SequenceEqual(values[row.Key]), alsoUnderRows: true);
     }
 
     /// <summary>
@@ -540,11 +555,11 @@ internal sealed partial class ShardRootGrain
     /// <para>
     /// Such a row is from before the freeze, so the receiver has it before it owns the key. That holds for the batch's
     /// own change as well only if the row replaced it. A live row of a CRDT key can have taken the change in after
-    /// the rows were copied, and keeps its stamp then, so it is not reported.
+    /// the rows were copied, and keeps its stamp then, so it is not reported, unless <paramref name="alsoUnderRows"/> asks what it stands on.
     /// </para>
     /// </summary>
     private async Task<List<string>?> FindReplacedKeysAsync(
-        IEnumerable<string> keys, Dictionary<int, int>? slotTargets, int virtualShardCount, Predicate<LwwEntry>? isOwn = null)
+        IEnumerable<string> keys, Dictionary<int, int>? slotTargets, int virtualShardCount, Predicate<LwwEntry>? isOwn = null, bool alsoUnderRows = false)
     {
         Dictionary<GrainId, List<string>>? byLeaf = null;
         foreach (var key in keys)
@@ -572,13 +587,11 @@ internal sealed partial class ShardRootGrain
         {
             foreach (var row in rows)
             {
-                if (row is { } found
-                    && (found.IsTombstone || (found.MergeMode ?? declared) == LatticeMergeMode.LwwRegister)
-                    && LatticeOriginalPrepareStampContext.TryGetStamp(found.Key, out var prepared)
-                    && found.Timestamp > prepared && isOwn?.Invoke(found) != true)
-                {
+                if (row is not { } found || !LatticeOriginalPrepareStampContext.TryGetStamp(found.Key, out var prepared))
+                    continue;
+                var isPlain = found.IsTombstone || (found.MergeMode ?? declared) == LatticeMergeMode.LwwRegister;
+                if (isPlain ? found.Timestamp > prepared && isOwn?.Invoke(found) != true : alsoUnderRows && found.DeletedUpTo > prepared)
                     (replaced ??= []).Add(found.Key);
-                }
             }
         }
 

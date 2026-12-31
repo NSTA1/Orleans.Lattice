@@ -694,6 +694,66 @@ public partial class BPlusLeafGrainTests
         var (from, to) = await CopyBesideBatchesAsync(deletes ? order.Replace('v', 'r') : order, "m11k", isResize);
         await StaysAsync(from, to, "m11k", deletes ? 1 : 5, opens: true);
     });
+
+    /// <summary>
+    /// The key is deleted (d) or written with 16 (w) directly, which replaces an open batch's value or delete. A later batch's change of 2 ends before that one does. The copy has nothing of the key but that change, or
+    /// has it on an older value that the leaf carried it out on early (t). What was replaced on the source stays so in the copy.
+    /// </summary>
+    [TestCase("vdcpqeuf|g>", 2)]
+    [TestCase("rwcpqeuf|g>", 18)]
+    [TestCase("vdcupq|fg>e", 2)]
+    [TestCase("rwcupq|fg>e", 18)]
+    [TestCase("c|wvpqtug>ef", 6)]
+    [TestCase("c|wrpqtug>ef", 2)]
+    public async Task A_copy_does_not_get_back_what_was_replaced_on_the_source_before_a_later_batchs_change(string order, int expected)
+    {
+        foreach (var isResize in new[] { false, true })
+        {
+            await OneTurnAtATimeAsync(async () =>
+            {
+                var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize);
+                await StaysAsync(from, to, "m11k", expected, opens: true);
+            });
+        }
+    }
+
+    /// <summary>
+    /// The copy's leaf has carried out a batch's value, which took out an older open change. The sweep passes that change on once more, and the end of the first batch takes it out again. The leaf logs that, and
+    /// says that the change had been passed on before, so an opening does not add it.
+    /// </summary>
+    [Test]
+    public Task An_older_change_that_is_passed_on_once_more_stays_removed() => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync("cpvut|g>qfe", "m11k", isResize: true, startsEmpty: true);
+        await StaysAsync(from, to, "m11k", 4, opens: true);
+    });
+
+    /// <summary>
+    /// The batch's 4 goes above the 1 that was added since, and its end is told to the old shard alone before the coordinator stops. Told again, it finds its own value under the row there, newer than its prepare. It is not
+    /// taken for another's, since the page was read before and the new shard needs the value.
+    /// </summary>
+    [TestCase("vac|guf>")]
+    [TestCase("vac|g>uf")]
+    [TestCase("vc|aguf>")]
+    public Task A_batchs_value_reaches_the_new_shard_when_the_end_is_told_to_the_old_one_twice(string order) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize: false, stops: true, tellsAll: false);
+        await StaysAsync(from, to, "m11k", 5, opens: true);
+    });
+
+    /// <summary>A leaf says what a counter stands on if it was written directly (w), and not if a batch's end has put its value there (v, uf) above the stamp of its prepare.</summary>
+    [TestCase("wa", true)]
+    [TestCase("vauf", false)]
+    public Task A_leaf_says_what_a_changed_row_stands_on_unless_a_batchs_end_has_raised_it(string order, bool isSaid) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, _) = await CopyBesideBatchesAsync(order, "m11k", isResize: true);
+        var leaf = from.LeafOf((await from.Root.GetLeafIdForKeyAsync("m11k"))!.Value);
+
+        var row = (await leaf.Grain.GetRawEntriesAsync(["m11k"]))[0]!.Value;
+
+        Assert.That((row.MergeMode, row.DeletedUpTo is not null), Is.EqualTo((LatticeMergeMode.GCounter, isSaid)));
+    });
+
     private static async Task StaysAsync(StoryShard from, StoryShard to, string key, long? expected, bool opens, bool isTrimmed = false)
     {
         Assert.That((await AmountAsync(from, key), await AmountAsync(to, key)), Is.EqualTo((expected, expected)), "at once: the source and the copy");

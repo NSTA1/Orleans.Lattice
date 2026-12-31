@@ -1285,7 +1285,7 @@ internal sealed partial class BPlusLeafGrain(
         {
             if (cache.TryGetRow(key, out var lww))
             {
-                result.Add(new LwwEntry(key, lww, cache.GetMergeMode(key)));
+                result.Add(new LwwEntry(key, lww, cache.GetMergeMode(key)) { DeletedUpTo = lww.IsTombstone ? null : ReplacedUnder(key) });
                 continue;
             }
 
@@ -5818,7 +5818,7 @@ internal sealed partial class BPlusLeafGrain(
             var kindOfAnew = LatticeMergeMode.LwwRegister;
             HybridLogicalClock replaces = default;
             HybridLogicalClock? replacedAt = null;
-            var anew = joinCrdt && !stays ? MadeAnewFrom(key, under, incoming, notes, withEnds, ref isOutdated, out kept, out kindOfAnew, out replaces) : null;
+            var anew = joinCrdt && !stays ? MadeAnewFrom(key, under, incoming, notes, withEnds, isBehindSource: !isCrossShardMigration && notes.DeleteUnder(key) > ownDelete.GetValueOrDefault(), ref isOutdated, out kept, out kindOfAnew, out replaces) : null;
             if (kept.Length > 0)
                 (lacking ??= new(StringComparer.Ordinal))[key] = kept;
             if (anew is { IsTombstone: false } && incoming.IsTombstone)

@@ -28,6 +28,8 @@ public sealed class ShardRootGrainReplacedKeysTests
         LaterValueOfACounter,
         LaterDeleteOfACounter,
         LaterUnmarkedValueInACounterTree,
+        CounterOnALaterDelete,
+        CounterOnAnOlderDelete,
         Nothing,
     }
 
@@ -54,6 +56,8 @@ public sealed class ShardRootGrainReplacedKeysTests
             Held.TheBatchsValue => new LwwEntry(key, LwwValue<byte[]>.Create([1], Prepared)),
             Held.LaterDelete => new LwwEntry(key, LwwValue<byte[]>.Tombstone(later)),
             Held.LaterDeleteOfACounter => new LwwEntry(key, LwwValue<byte[]>.Tombstone(later), LatticeMergeMode.GCounter),
+            Held.CounterOnALaterDelete => new LwwEntry(key, LwwValue<byte[]>.Create([2], later), LatticeMergeMode.GCounter) { DeletedUpTo = later },
+            Held.CounterOnAnOlderDelete => new LwwEntry(key, LwwValue<byte[]>.Create([2], later), LatticeMergeMode.GCounter) { DeletedUpTo = Prepared with { Counter = 1 } },
             Held.LaterValueOfACounter => new LwwEntry(key, LwwValue<byte[]>.Create([2], later), LatticeMergeMode.GCounter),
             _ => new LwwEntry(key, LwwValue<byte[]>.Create([2], later)),
         };
@@ -84,6 +88,8 @@ public sealed class ShardRootGrainReplacedKeysTests
     [TestCase(Held.LaterValueOfACounter, false)]
     [TestCase(Held.LaterDeleteOfACounter, true)]
     [TestCase(Held.LaterUnmarkedValueInACounterTree, false)]
+    [TestCase(Held.CounterOnALaterDelete, true)]
+    [TestCase(Held.CounterOnAnOlderDelete, false)]
     [TestCase(Held.Nothing, false)]
     public async Task Shard_that_gives_a_key_away_reports_a_newer_row_of_it(Held held, bool isReported)
     {
@@ -93,6 +99,18 @@ public sealed class ShardRootGrainReplacedKeysTests
 
         Assert.That(answer.SlotTargets, Has.Count.EqualTo(1), "precondition: only the slot of a moves");
         Assert.That(answer.ReplacedKeys, isReported ? Is.EqualTo(new[] { "a" }) : Is.Null);
+    }
+
+    /// <summary>The batch's own change was added to the counter that stands on the delete, so it is not reported.</summary>
+    [Test]
+    public async Task Shard_does_not_report_a_change_on_a_later_delete()
+    {
+        var (shard, _) = Create(Held.CounterOnALaterDelete, isMoving: true);
+        using var changes = LatticeTerminalChangeContext.With(new() { ["a"] = ([1], LatticeMergeMode.GCounter) });
+
+        var answer = await CommitAsync(shard);
+
+        Assert.That(answer.ReplacedKeys, Is.Null.Or.Empty);
     }
 
     [Test]
