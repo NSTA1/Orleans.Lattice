@@ -49,10 +49,12 @@ internal sealed partial class BPlusLeafGrain
         told.ReplacesAt is { } at && OpenReplacementOf(told.Batch, told.Key) is { } prepared && prepared.Timestamp == at;
 
     /// <summary>
-    /// Whether the batch has been committed and is over here for the key: that is recorded. One that was aborted leaves the row as it is. A sweep does not bring the prepare of a value that a newer row is over, so that it is not here does not say it.
+    /// Whether the batch has been committed and is over here for the key: that is recorded. One that was aborted leaves the row as it is. A leaf that has opened may only have
+    /// the batch's very delete. A sweep does not bring the prepare of a value that a newer row is over, so that it is not here does not say it.
     /// </summary>
     private bool IsOverHere(in BatchOpenElsewhere told) => !IsOpenHere(told) && _abortedBatches?.Contains(told.Batch) != true
-        && (IsTerminalWitnessed(told.Batch, told.Key) || _backstoppedTerminals?.GetValueOrDefault(told.Batch)?.Contains(told.Key) == true);
+        && (IsTerminalWitnessed(told.Batch, told.Key) || _backstoppedTerminals?.GetValueOrDefault(told.Batch)?.Contains(told.Key) == true
+            || (told.DeletedAt is { } deletedAt && RemovedHere(told.Key) == deletedAt));
 
     /// <summary>Whether nothing of the batch has come here for the key, nor an end of it for another key that may have had this one's part with it.</summary>
     private bool IsNotKnownHere(in BatchOpenElsewhere told) => !IsOpenHere(told) && !IsTerminalWitnessed(told.Batch, told.Key)
