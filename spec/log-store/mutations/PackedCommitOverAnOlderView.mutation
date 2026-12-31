@@ -1,0 +1,14 @@
+# Pairs with OffsetsOnce.
+MODULE: PackedCommitOverAnOlderView
+TARGET: OffsetsOnce
+CLASS: Invariant
+SUMMARY: the store takes the one transaction of a packed batch whose silo has an older view of TAIL
+PERTURBS: CommitStored
+
+--- FIND
+          /\ MayCommit(w)
+          /\ current[i]
+--- REPLACE
+          /\ MayCommit(w)
+          /\ current[i] \/ w \in packed \* MUTATION
+--- END

@@ -7,10 +7,10 @@
   "counts": {
     "invariants": 8,
     "properties": 4,
-    "actions": 17,
-    "mutations": 29,
-    "behaviourRows": 27,
-    "distinctStates": 474155
+    "actions": 18,
+    "mutations": 33,
+    "behaviourRows": 28,
+    "distinctStates": 1721020
   },
   "variants": {
     "OldFirst": {

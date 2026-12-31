@@ -11,6 +11,9 @@ are in different partitions. Phase 1 stores the rows. Phase 2 adds the batch to 
 moves `TAIL`. Readers see a batch only through the manifest. After a failure, and when a silo
 opens the shard, a resync decides about the batches that have rows and no manifest line.
 
+A small batch is packed: its manifest line carries its rows, so it has no phase 1, and phase 2 stores
+and commits it at once. Both forms lie in one log for good.
+
 ### A finding about the other models
 
 `WalDurability` ([its note](../wal/Refinement.md)) stores a write, moves `TAIL` and confirms it
@@ -44,6 +47,15 @@ keeps what it confirms:
   at or below the new `TAIL`, and nobody writes or commits there again.
 - **A resync looks for rows, in every mode.** One that looks for candidate rows only can miss a
   leftover, and then every new batch fails at that place (`ResyncMissesALeftover`).
+- **Nothing of a packed batch is stored before its phase 2.** So nothing vouches for it earlier
+  (`PackedBatchConfirmedBeforeItsCommit`), and a failed one leaves nothing for a resync to find. What
+  keeps a late one out is that a resync writes `TAIL` again (`PackedStoredLateBelowTail`). An empty log
+  has no `TAIL`, and there a late one can appear, above all that readers have passed.
+- **The form of a batch is given once, and any silo may choose either.** The model lets each batch
+  have either form. That covers a gate that closes while a packed batch waits, which is then stored
+  packed or fails, and two silos that see the gate differently.
+- **A packed batch is found stored by its rows, not by its length** (`PackedProofByTheLengthAlone`). They
+  are at hand in the line.
 
 ### What was tried and does not hold
 
@@ -72,6 +84,7 @@ for both copies, as it did before.
 | `start`, `len`, `silo` | A batch: its first offset, its length and its writer | One call of `AzureTableWalStorageProvider.AppendBatchAsync` on one silo's provider instance. |
 | `ph` | How far it is | The two phases of that call, and the end of either. |
 | `before` | The batch that reached phase 2 before it | The slot that `AzureTableWalStorageProvider.AwaitPreviousPipelinedAsync` waits for. Only the old rule reads it. |
+| `packed` | The batches whose manifest line carries their rows | The rows whose key `AzureTableWalStorageProvider.BuildPackedManifestRowKey` builds. `AzureTableWalStorageProvider.PackOrRefuse` gives a batch its form. |
 | `fresh`, `known`, `current` | Whether a batch was started under the silo's present view of `TAIL`, whether it has one, and whether `TAIL` is still the same | The generation, the known flag and the ETag of `WalShardCommitFence`. |
 | `conf`, `told` | What the callers have heard | The result of the append at `WalShardGrain.FlushAsync`. |
 | `rows` | The stored rows, by first offset | The batch partitions (`AzureTableWalStorageProvider.BuildBatchPartitionKey`). |
@@ -93,8 +106,9 @@ for both copies, as it did before.
 | `RowsCollide` | The place is taken. The batch fails and nothing is deleted | The insert is refused, and the append fails. | Yes: `AzureTableWalTwoWriterCleanupTests.A_replaced_silo_that_collides_with_the_new_owners_rows_does_not_delete_them`. |
 | `RowsFail` | Phase 1 fails, for certain or as far as the silo knows | A fault of the transaction. **Environment action.** | Yes: `AzureTableWalStorageProviderAppendPipelineTests.AppendBatchAsync_surfaces_a_phase_one_transaction_failure`. |
 | `RowsStoredLate` | Rows that were reported as failed are stored after all | A request that the store finishes after its caller has given up. **Environment action.** | Yes: `AzureTableWalFailedAppendRecoveryTests.Rows_that_land_after_the_resync_cost_one_more_failed_append`. |
-| `CommitStored` | Phase 2 is stored | `PhaseTwoWorker.CommitBatchAsync`: the manifest row and `TAIL` in one transaction, conditional on the ETag. | Yes: `AzureTableWalStorageProviderAppendPipelineTests.AppendBatchAsync_commits_a_manifest_row_and_moves_TAIL`. |
+| `CommitStored` | Phase 2 is stored | `PhaseTwoWorker.CommitBatchAsync`: the manifest row and `TAIL` in one transaction, conditional on the ETag. The row of a packed batch carries its entries. | Yes: `AzureTableWalStorageProviderAppendPipelineTests.AppendBatchAsync_commits_a_manifest_row_and_moves_TAIL` and `AzureTableWalPackedBatchTests.A_small_batch_is_stored_and_committed_in_one_transaction`. |
 | `CommitFails` | Phase 2 fails, and it may be stored nevertheless. The batches that wait fail with it | `PhaseTwoWorker.CommitBatchAsync` on a fault. **Environment action.** | Yes: `PhaseTwoWorkerTests.A_failed_commit_records_its_batches_and_the_pending_ones_for_reclaim` and `AzureTableWalConfirmedAppendTests.A_commit_that_fails_before_the_next_append_passes_it`. |
+| `PackedStoredLate` | The phase 2 of a packed batch that its silo has given up is stored in a log that is still empty | A request that the store finishes after its caller has given up. `AzureTableWalStorageProvider.RestampTailAsync` keeps it out of a log that has a `TAIL`. **Environment action.** | Yes: `AzureTableWalPackedBatchTests.A_packed_batch_that_lands_after_the_resync_of_an_empty_log` and `AzureTableWalPackedBatchTests.A_packed_batch_that_commits_after_the_resync_is_refused`. |
 | `CommitRefused` | `TAIL` has moved, and the store refuses. The silo looks whether its first try was stored | The ETag condition, then `AzureTableWalStorageProvider.ProvePhaseTwoReplayAsync`. | Yes: `PhaseTwoWorkerTests.A_refused_tail_write_invalidates_the_fence_and_refuses_the_claims_made_under_it` and `AzureTableWalPhaseTwoReplayProofTests.PhaseTwoWorker_settles_a_409_its_replay_proof_accepts`. |
 | `CommitOutdated` | A batch of an older view is refused without asking, and alone | The generation check of `WalShardCommitFence.TryGetCondition`. | Yes: `PhaseTwoWorkerTests.A_locally_refused_stale_commit_leaves_the_fence_and_current_commits_intact`. |
 | `Confirm` | The caller is told that the batch is stored | The append returns after its own phase 2. | Yes: `AzureTableWalConfirmedAppendTests.A_commit_that_fails_before_the_next_append_passes_it` and `AzureTableWalConfirmedAppendTests.A_batch_of_a_replaced_silo_that_its_successor_has_passed`. |
@@ -159,6 +173,13 @@ from this specification.**
   `AzureTableWalStorageProviderReplacedWriterTests.Replaced_activation_confirms_no_write_in_a_free_place_that_readers_have_passed`
   and `AzureTableWalStorageProviderReplacedWriterTests.Repeated_append_of_a_committed_batch_below_TAIL_still_succeeds`.
   Production symbols: `AzureTableWalStorageProvider.ClaimOverlapFreeAsync`, `WalShardCommitFence.StartsAtOrBelowFilledTail`.
+- **Which form a batch gets is free.** Production packs a batch only if every silo of the cluster can read
+  it, no commit is confirmed early (`AzureTableWalStorageOptions.PipelinePhaseTwoCommits`), and it fits one
+  column. At a place where a batch is stored already it takes that batch's form. The model packs any batch
+  unless a silo of an older build is there. That such a silo is never shown a packed batch is the task of
+  the gate, which the module does not have. Pinned by
+  `PackedWalBatchGateTests.It_closes_while_a_silo_of_an_older_build_is_there`.
+  Production symbols: `PackedWalBatchGate.IsOpen`, `AzureTableWalStorageProvider.PackOrRefuse`.
 - **Batches wait alone.** Production commits up to 49 batches in one transaction. Here each has a
   commit of its own, lowest first among those that wait, and a failure takes all that wait.
   Production symbols: `PhaseTwoWorker.CommitBatchAsync`.

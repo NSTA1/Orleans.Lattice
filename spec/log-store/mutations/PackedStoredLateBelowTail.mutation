@@ -1,0 +1,14 @@
+# Pairs with NoBatchAppearsBelowReaders. It is what a resync that leaves TAIL as it is would allow.
+MODULE: PackedStoredLateBelowTail
+TARGET: NoBatchAppearsBelowReaders
+CLASS: Action
+SUMMARY: the phase 2 of a packed batch that its silo has given up is stored although TAIL has been written since
+PERTURBS: PackedStoredLate
+
+--- FIND
+    /\ tail = NoTail
+    /\ AddToManifest(w)
+--- REPLACE
+    /\ mani[start[w]] = None \* MUTATION
+    /\ AddToManifest(w)
+--- END

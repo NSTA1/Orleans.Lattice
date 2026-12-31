@@ -1,0 +1,12 @@
+# Pairs with ConfirmedIsVisible. Nothing of a packed batch is stored before its commit.
+MODULE: PackedBatchConfirmedBeforeItsCommit
+TARGET: ConfirmedIsVisible
+CLASS: Invariant
+SUMMARY: a packed batch is confirmed as soon as it waits for phase 2, as if its rows were stored
+
+--- FIND
+SaysStored(w) == IF silo[w] \in OldSilos THEN OldSaysStored(w) ELSE ph[w] = "committed"
+--- REPLACE
+SaysStored(w) == IF silo[w] \in OldSilos THEN OldSaysStored(w)
+                 ELSE ph[w] = "committed" \/ (w \in packed /\ ph[w] = "queued") \* MUTATION
+--- END
