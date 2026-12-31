@@ -64,7 +64,8 @@ internal sealed partial class BPlusLeafGrain
     /// or late, after the batch that replaced the row here has ended. Another cluster's stamp does not tell that, as its clock can be behind.
     /// </summary>
     private HybridLogicalClock NamedByChange(string key, HybridLogicalClock stamp, bool isCarried) =>
-        DeleteUnderPrepare(key) is { } delete && !(isCarried && delete > stamp && string.IsNullOrEmpty(LatticeOriginContext.Current)) ? delete : HybridLogicalClock.Zero;
+        (DeleteUnderPrepare(key) is { } delete && !(isCarried && delete > stamp && string.IsNullOrEmpty(LatticeOriginContext.Current)) ? delete : HybridLogicalClock.Zero) is var here
+        && isCarried && LatticeTerminalMadeOnContext.Of(key) is { } madeOn && madeOn > here ? madeOn : here;
 
     private static HybridLogicalClock? DeleteNamed(Dictionary<string, HybridLogicalClock>? named, string key) =>
         named?.TryGetValue(key, out var delete) == true ? delete : null;

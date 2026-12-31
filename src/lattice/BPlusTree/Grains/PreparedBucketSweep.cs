@@ -516,6 +516,8 @@ internal static class PreparedBucketSweep
                 : null;
             using var kindScope = LatticeStagedKindContext.With(snapshot.Key, snapshot.Mode);
             using var orderScope = LatticeValueOrderContext.With(snapshot.Key, snapshot.ValueOrder);
+            // Only what was there before the prepare. A later delete spared the open change, and a batch that ends after it can still remove that.
+            using var madeOnScope = LatticeTerminalMadeOnContext.With(snapshot.MadeOnDelete < snapshot.Timestamp ? MadeOn([snapshot]) : null);
 
             if (snapshot.IsTombstone)
             {

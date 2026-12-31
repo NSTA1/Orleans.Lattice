@@ -2767,7 +2767,7 @@ internal sealed partial class BPlusLeafGrain
         // A part of an end says which keys it is for, also if this leaf has none of them (<see cref="NoValues"/>). One that says nothing at all, as that of another cluster's batch, is the whole end.
         var isWholeEnd = !committed || SaysNoKeys(committedValues);
         if (committed)
-            EndToldReplacements(transactionId);
+            EndToldReplacements(transactionId, isWholeEnd);
         HashSet<string>? logged = null;
 
         var alreadyFlipped = _recentlyTerminal is not null && _recentlyTerminal.Contains(transactionId);
@@ -3197,6 +3197,7 @@ internal sealed partial class BPlusLeafGrain
                 var installed = isDelete ? null : kvp.Value;
                 LwwValue<byte[]> joinedWith = default;
                 HybridLogicalClock? buildsOnDelete = null;
+                HybridLogicalClock? madeOn = null;
                 RowBelowOpenDelete? above = null;
                 HybridLogicalClock? preparedAt = null;
                 if (joins)
@@ -3205,17 +3206,15 @@ internal sealed partial class BPlusLeafGrain
                         : _preparesOpenElsewhere?.TryGetValue((transactionId, kvp.Key), out var told) == true ? told.At : null;
                     if (preparedAt is { } at)
                         above = OpenDeleteAbove(kvp.Key, new() { Timestamp = at, OriginClusterId = origin }, isOtherShards: false, HybridLogicalClock.Zero);
-                    HybridLogicalClock madeOn = default;
-                    var saysMadeOn = changes.TryGet(kvp.Key, out _) && LatticeTerminalMadeOnContext.Current?.TryGetValue(kvp.Key, out madeOn) == true;
-                    if (saysMadeOn)
-                        DropWhatThePrepareWasMadeOn(kvp.Key, madeOn);
+                    madeOn = changes.TryGet(kvp.Key, out _) ? LatticeTerminalMadeOnContext.Of(kvp.Key) : null;
+                    DropWhatThePrepareWasMadeOn(kvp.Key, madeOn);
                     NoteOlderMayBeUnderValues(kvp.Key, preparedAt ?? default, origin);
                     Cache.TryGetRow(kvp.Key, out joinedWith);
                     // The change is added to a plain value that a later batch wrote, and its record names the value as any other change does.
                     NotePlainValueUnder(kvp.Key, joinedWith);
                     buildsOnDelete = DeleteUnder(kvp.Key, joinedWith, keyStamp);
                     if (preparedAt is { } staged && (staged < buildsOnDelete || IsOlderThanCopiedValue(kvp.Key, staged, joinedWith))
-                        && string.IsNullOrEmpty(origin) && !IsToldOpen(transactionId, kvp.Key) && !(saysMadeOn && madeOn >= buildsOnDelete))
+                        && string.IsNullOrEmpty(origin) && !IsToldOpen(transactionId, kvp.Key) && !(madeOn >= buildsOnDelete))
                         continue;
                     if (preparedAt is { } changed)
                         keyStamp = StampOfChange(kvp.Key, changed, keyStamp);
@@ -3294,7 +3293,7 @@ internal sealed partial class BPlusLeafGrain
                         Mode = joins ? backstopMode : LatticeMergeMode.LwwRegister,
                     };
                     if (joins && preparedAt is { } changedAt && changes.TryGet(kvp.Key, out var change))
-                        entry = TellWhatStays(entry, changedAt, change.Delta, backstopMode);
+                        entry = TellWhatStays(entry, changedAt, change.Delta, backstopMode, madeOn);
 
                     // Emit the WAL append on the LeafWriteDuration
                     // histogram tagged `kind=backstop` so operators can
@@ -3345,7 +3344,7 @@ internal sealed partial class BPlusLeafGrain
                 // Not measured against range deletes: the value has its prepare's stamp, but the caller
                 // may have been told of the commit after the delete.
                 var hasChange = changes.TryGet(kvp.Key, out var delivered);
-                var over = joins && hasChange && preparedAt is { } prepared ? OpenBatchesOver(kvp.Key, prepared) : null;
+                var over = joins && hasChange && preparedAt is { } prepared ? OpenBatchesOver(kvp.Key, prepared, removed: madeOn) : null;
                 StoreAdmittedEntry(kvp.Key, value, ref passedOn, isMerge: true);
                 if (passedOn?.TryGetValue(kvp.Key, out var leaving) == true)
                 {

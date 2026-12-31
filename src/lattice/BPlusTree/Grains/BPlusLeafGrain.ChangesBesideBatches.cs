@@ -165,8 +165,9 @@ internal sealed partial class BPlusLeafGrain
     /// The change of another cluster's batch, <paramref name="theirs"/>, can have come after one of ours with an older stamp: the delete it was made on, <paramref name="named"/>, says so.
     /// A change that is read can say what it <paramref name="standsOn"/>. If that is a batch's, the batch had ended and had removed all that is older, so the batches before it have nothing left to do.
     /// An opening has all of them open, and they can be very many.
+    /// A change that was passed on can say what had been <paramref name="removed"/> under it by a delete or plain value that is not here. A batch that was prepared before that does not replace it.
     /// </summary>
-    private List<(ChangesBeside Beside, bool IsAfter)>? OpenBatchesOver(string key, HybridLogicalClock at, LwwValue<byte[]>? theirs = null, HybridLogicalClock? named = null, HybridLogicalClock? standsOn = null)
+    private List<(ChangesBeside Beside, bool IsAfter)>? OpenBatchesOver(string key, HybridLogicalClock at, LwwValue<byte[]>? theirs = null, HybridLogicalClock? named = null, HybridLogicalClock? standsOn = null, HybridLogicalClock? removed = null)
     {
         if (MayBeReplicated)
             return null;
@@ -199,6 +200,7 @@ internal sealed partial class BPlusLeafGrain
             // A row that the list does not know may hold what is older than the batch. If the prepare was passed on to this leaf, the one it comes from knows, and passes on the row
             // that the batch leaves. This one must not store its own above that.
             var staysUnder = isLater && (!prepared.IsMigrated || row.IsTombstone || Cache.GetMergeMode(key) is null);
+            var isReplaced = !isLater && removed > prepared.Timestamp;
             // An opening has not read the row yet that the list was told for.
             if (_changesBeside?.TryGetValue((batch, key), out var told) == true && told.Row.Number == ToldOnly && !(hasRow && row.Timestamp >= told.Row.Stamp))
                 return;
@@ -208,8 +210,9 @@ internal sealed partial class BPlusLeafGrain
             {
                 (_changesBeside ??= [])[(batch, key)] = beside = new(batch, prepared.Timestamp)
                 {
-                    IsGivenUp = isLater && !staysUnder,
-                    LaterUnder = staysUnder ? row : null,
+                    // What is under an older change is not known then: that would have to come back.
+                    IsGivenUp = (isLater && !staysUnder) || (isReplaced && !isAfter),
+                    LaterUnder = staysUnder ? row : isReplaced ? LwwValue<byte[]>.Tombstone(removed!.Value) : null,
                 };
             }
             else if (!IsRowOf(beside, key))
@@ -424,9 +427,9 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>The same for a row that is logged before it is there: a change stamped <paramref name="at"/> is added to the row as it is.</summary>
-    private WalRecord TellWhatStays(in WalRecord record, HybridLogicalClock at, byte[] delta, LatticeMergeMode mode)
+    private WalRecord TellWhatStays(in WalRecord record, HybridLogicalClock at, byte[] delta, LatticeMergeMode mode, HybridLogicalClock? removed = null)
     {
-        if (OpenBatchesOver(record.Key, at) is not { Count: > 0 } over)
+        if (OpenBatchesOver(record.Key, at, removed: removed) is not { Count: > 0 } over)
             return record;
         List<((Guid, LwwValue<byte[]>), BatchOpenElsewhere?)> told = [];
         foreach (var one in OpenReplacementsOf(record.Key) ?? [])

@@ -40,6 +40,22 @@ public partial class BPlusLeafGrainTests
         [Values] bool isDelete, [Values] bool isResize) => ReadsAsTheSourceAsync(order, isDelete, isResize);
 
     /// <summary>
+    /// The key was deleted (d) while the value was open, and an increase (p) was made on that. A copy brings no deleted key, so the new shard hears of the delete from the increase alone. The value was replaced: only the 2 counts.
+    /// </summary>
+    [Test]
+    public Task An_open_change_says_in_the_copy_which_delete_it_was_made_on(
+        [Values("Xdpc|g>qeuf", "Xdpc|g>ufqe", "Xdpc|gqe>uf", "Xdpc|gqeuf>", "Xdpqc|g>euf", "Xdpqc|g>ufe", "Xdpc|g>qTeuf", "Xdpc|g>qeT!uf", "Xdpc|g>T!qe!uf")] string order,
+        [Values] bool isDelete, [Values] bool isResize) => ReadsAsTheSourceAsync(order, isDelete, isResize, expected: 2);
+
+    /// <summary>
+    /// An older change (p) ends on a value (w: 16) that was written over a newer open batch, and goes when that ends. The end names no key, as a resized tree tells it to the shards that its slots have moved to since.
+    /// </summary>
+    [Test]
+    public Task An_end_that_names_no_key_takes_the_older_change_out_of_the_copy(
+        [Values("pXwc|g>qeuf", "pXwc|g>qe!uf", "pXwc|g>qeT!uf")] string order, [Values] bool isDelete, [Values] bool isResize) =>
+        ReadsAsTheSourceAsync(order, isDelete, isResize, endsBringValues: false, expected: 16);
+
+    /// <summary>
     /// The batch is over for all, and the copy's leaf has forgotten that: its log was trimmed (T), and it has opened. Then a page comes that was read before. The key can be read, and the next copy does not hand the batch on.
     /// </summary>
     [Test]
@@ -61,12 +77,12 @@ public partial class BPlusLeafGrainTests
         [Values("Xc|g>uf", "Xc|guf>", "Xcuf|g>", "Xufc|g>", "Xcu|g>f", "pXc|g>qeuf", "pqeXc|g>uf", "Xufpc|g>qe")] string order, [Values("source", "target")] string old,
         [Values] bool isDelete, [Values] bool isResize) => ReadsAsTheSourceAsync(order, isDelete, isResize, old == "target" ? [LatticeEventConstants.CopyOpenReplacementsRequestContextKey] : null, isSourceOld: old == "source");
 
-    private static Task ReadsAsTheSourceAsync(string order, bool isDelete, bool isResize, string[]? leftOut = null, bool isSourceOld = false) => OneTurnAtATimeAsync(async () =>
+    private static Task ReadsAsTheSourceAsync(string order, bool isDelete, bool isResize, string[]? leftOut = null, bool isSourceOld = false, bool endsBringValues = true, long? expected = null) => OneTurnAtATimeAsync(async () =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, leftOut: leftOut, tellsAll: false, isSourceOld: isSourceOld);
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, leftOut: leftOut, tellsAll: false, isSourceOld: isSourceOld, endsBringValues: endsBringValues);
         var written = order.IndexOf('X');
         var added = (order.IndexOf('p') > written ? 2 : 0) + (order[written..].Contains('a') ? 1 : 0); // the same amount of the same writer, however often
-        long? expected = isDelete && added == 0 ? null : (isDelete ? 0 : 4) + added;
+        expected ??= isDelete && added == 0 ? null : (isDelete ? 0 : 4) + added;
         for (var i = 0; i < 3; i++)
         {
             Assert.That((await AmountAsync(from, "m11k"), await AmountAsync(to, "m11k")), Is.EqualTo((expected, expected)), $"after {i} openings");

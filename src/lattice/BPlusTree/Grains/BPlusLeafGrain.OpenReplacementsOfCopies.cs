@@ -73,14 +73,22 @@ internal sealed partial class BPlusLeafGrain
     /// The end of a batch leaves out keys that have a newer row where it was prepared (<see cref="LatticeTerminalReplacedContext"/>). What it replaced stays gone. But an older change that ended after that row
     /// was written lies on it here, and goes now, as it does there. One that is still open does not count any more.
     /// </summary>
-    private void EndToldReplacements(Guid batch)
+    /// <param name="batch">The batch.</param>
+    /// <param name="isWhole">Whether the end names no key, as it is told to the other shards of a resized tree. It is the end for all keys then, and nothing more comes.</param>
+    private void EndToldReplacements(Guid batch, bool isWhole)
     {
-        foreach (var key in LatticeTerminalReplacedContext.Current ?? [])
+        string[] keys = LatticeTerminalReplacedContext.Current ?? [];
+        if (isWhole && _replacementsOpenElsewhere is { Count: > 0 } told)
+            keys = [.. told.Keys.Where(one => one.Batch == batch).Select(static one => one.Key)];
+        foreach (var key in keys)
         {
             if (_replacementsOpenElsewhere?.TryGetValue((batch, key), out var at) != true || ReplacementElsewhere(batch, key, at) is not { } replaces)
                 continue;
-            if (ChangesMadeBeside(batch, key, replaces) is { LaterUnder: not null } beside)
+            var beside = ChangesMadeBeside(batch, key, replaces);
+            if (beside is { LaterUnder: not null })
                 TakeOlderChangesOut(key, at, beside);
+            else if (isWhole && replaces.IsTombstone && beside is not null)
+                DeleteWhatCameBefore(key, replaces, isOtherShards: false, beside, batch);
             if (replaces.IsTombstone || GoesByPrepares(batch, key))
                 CancelOlderChanges(key, replaces, isOtherShards: false);
             ForgetBatchOpenElsewhere(batch, key);
@@ -94,7 +102,7 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private ChangesBeside? BesideEndedChanges(Guid batch, string key, HybridLogicalClock preparedAt)
     {
-        if (MayBeReplicated || _endedSinceCopy?.TryGetValue(key, out var since) != true || since.Copy.Stamp != default || RowNow(key) is not { } row || since.Row != row.Stamp)
+        if (MayBeReplicated || _endedSinceCopy?.TryGetValue(key, out var since) != true || since.Copy.Stamp != default || RowNow(key) is not { } row || since.Row != row.Stamp || NotedDeleteUnder(key) > preparedAt)
             return null;
         var beside = new ChangesBeside(batch, preparedAt) { HoldsOlder = since.Changes.Any(change => change.PreparedAt < preparedAt), Row = row };
         beside.Changes.AddRange(since.Changes.Where(change => change.PreparedAt > preparedAt).Select(static change => (change.Delta, change.Kind, (long?)null)));
