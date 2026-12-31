@@ -407,7 +407,9 @@ internal sealed partial class BPlusLeafGrain
         {
             foreach (var (key, value) in prepared)
             {
-                if (!WasSettledBefore(delete, batch, key, value))
+                // The prepare of another shard, and this record says itself that its batch is still open there. It is not over, and what the copy told of it stays.
+                if (!WasSettledBefore(delete, batch, key, value)
+                    || (IsPrepareOfOtherShards(batch, key) && delete.DeleteScope.WhatStays is { } told && Array.Exists(told, one => one.Batch == batch && one.Key == key)))
                     continue;
                 if (IsPassedOverHere(delete, key))
                     DropPrepareInCopy(batch, key, prepared);

@@ -116,6 +116,30 @@ public partial class BPlusLeafGrainTests
         [Values("pXac|qeg>!uf", "pXac|qeg>!u!f", "pXac|qeg>g>!uf", "pXac|qe!g>!uf", "pXac|qeg>T!uf", "pXac|gqe>!uf")] string order, [Values] bool isDelete, [Values] bool isResize) => ReadsAsTheSourceAsync(order, isDelete, isResize);
 
     /// <summary>
+    /// Two shards share a log. In the other one the key was deleted while a batch was open that writes it or deletes it too, and the copied delete says so. An opening here reads that shard's own prepare of the batch as well,
+    /// which is older than the delete. The batch is open all the same, and the next copy says it again.
+    /// </summary>
+    [Test]
+    public Task A_batch_that_a_copied_delete_names_as_open_stays_open_beside_the_other_shards_prepare([Values] bool isDelete, [Values(0, 1, 2)] int openings) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var (older, newer, at) = (Guid.NewGuid(), Guid.NewGuid(), HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()));
+        Log(it.Leaf, 1, (isDelete ? BuildPreparedDelete(newer, it.Key) : BuildPreparedSet(newer, it.Key, GCounterState(("t", 4)))) with { Timestamp = Later(at, 3), ShardIndex = 1, PrepareStampOriginal = true });
+        await PrepareChangeAsync(it, older, LatticeMergeMode.GCounter, 2, at, isPassedOn: true);
+        var row = new LwwEntry(it.Key, LwwValue<byte[]>.Tombstone(Later(at, 5)), null)
+        {
+            OpenChanges = [older], OpenChangesPreparedAt = [at], OpenReplacements = [new(it.Key, newer, null, DeletedAt: isDelete ? Later(at, 3) : null, ReplacesAt: Later(at, 3))],
+        };
+        await CopyBatch.SendAsync(row, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+
+        for (var i = 0; i < openings; i++)
+            await OpenOnceMoreAsync(it);
+
+        Assert.That((await it.Leaf.Grain.GetRawEntryAsync(it.Key))!.Value.OpenReplacements?.Select(static one => one.Batch), Is.EqualTo(new[] { newer }));
+    });
+
+    /// <summary>
     /// A copied plain value (4) is newer than a batch's change (2), so it has replaced that. The key is increased here (32) before the batch's end comes, which still adds nothing.
     /// </summary>
     [Test]
