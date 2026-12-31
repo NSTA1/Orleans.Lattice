@@ -25,6 +25,8 @@ public sealed class LeafReplayOwnershipTests
         FoldNotes = [new(DonorShardIndex: 0, SurvivorShardIndex: LeafShard), new(DonorShardIndex: 3, SurvivorShardIndex: 2)],
     };
 
+    private static readonly int[] SlotsOfShard0 = [.. Enumerable.Range(0, Map.Slots.Length).Where(static slot => Map.Slots[slot] == 0)];
+
     private static readonly string[] Keys =
         ["a", "m", "m-owned", "mz", "n", "z", "\u00FCber", .. Enumerable.Range(0, 48).Select(i => $"k{i:D3}")];
 
@@ -50,6 +52,7 @@ public sealed class LeafReplayOwnershipTests
                 yield return (State(shard, low, high), null);
                 yield return (State(shard, low, high), Map);
                 yield return (State(shard, low, high), Folding);
+                yield return (State(shard, low, high), Map.WithSlotsMaybeComingBack(SlotsOfShard0));
             }
         }
     }
@@ -92,10 +95,13 @@ public sealed class LeafReplayOwnershipTests
     }
 
     [Test]
-    public void A_fold_in_its_last_copy_adds_the_records_logged_for_the_survivor_and_no_others()
+    public void A_fold_in_its_last_copy_adds_the_records_logged_for_the_survivor_and_no_others([Values] bool isNoted)
     {
+        var map = isNoted ? Folding : Map.WithSlotsMaybeComingBack(SlotsOfShard0);
         var before = LeafReplayOwnership.Capture(State(LeafShard, null, null), Map);
-        var during = LeafReplayOwnership.Capture(State(LeafShard, null, null), Folding);
+        var during = LeafReplayOwnership.Capture(State(LeafShard, null, null), map);
+        Assert.That(map.FoldNotes, isNoted ? Is.Not.Null : Is.Null, "a leaf's guess is not a note");
+        Assert.That(Map.WithSlotsMaybeComingBack([]).IsFoldingInto(SlotsOfShard0[0], LeafShard), Is.False);
         var added = new HashSet<(int Owner, int LoggedFor)>();
         foreach (var kind in new[] { MutationKind.Set, MutationKind.Delete, MutationKind.Tombstone })
         {

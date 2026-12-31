@@ -73,6 +73,13 @@ public sealed class ShardMap
     [NonSerialized]
     private int[]? _physicalShards;
 
+    /// <summary>
+    /// Sorted slots that count as folding into the shard of the one leaf that holds this copy of the map, although no note says so
+    /// (<see cref="WithSlotsMaybeComingBack"/>). Never sent or stored.
+    /// </summary>
+    [NonSerialized]
+    private int[]? _maybeComingBack;
+
     /// <summary>Number of virtual slots in this map.</summary>
     public int VirtualShardCount => Slots.Length;
 
@@ -124,6 +131,7 @@ public sealed class ShardMap
     /// </summary>
     internal bool IsFoldingInto(int virtualSlot, int shardIndex)
     {
+        if (_maybeComingBack is { } slots && Array.BinarySearch(slots, virtualSlot) >= 0) return true;
         if (FoldNotes is not { } notes) return false;
         foreach (var note in notes)
         {
@@ -132,6 +140,12 @@ public sealed class ShardMap
 
         return false;
     }
+
+    /// <summary>
+    /// This map for a leaf that has given <paramref name="sortedSlots"/> away and cannot tell whether a fold is bringing them back, since the fold's coordinator may be of v10.6.0 and writes no
+    /// <see cref="FoldNotes"/> (issue #7131). <see cref="IsFoldingInto"/> then holds for them, and <see cref="FoldNotes"/> stay as they are.
+    /// </summary>
+    internal ShardMap WithSlotsMaybeComingBack(int[] sortedSlots) => new() { Slots = Slots, Version = Version, FoldNotes = FoldNotes, _maybeComingBack = sortedSlots };
 
     /// <summary>
     /// <see cref="FoldNotes"/> once <paramref name="slots"/> have been taken from the shards this

@@ -283,6 +283,37 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.Leaf.Grain.GetAsync(it.Key), Is.EqualTo(await there.Leaf.Grain.GetAsync(it.Key)), "once the map has changed");
     }
 
+    /// <summary>
+    /// Beside a silo of an older build a leaf that opens takes the slots it has given away for ones that may be coming back (issue #7131). That is a guess and no merge: once open, it makes the read it owes, and passes over its
+    /// old delete of such a key, which would keep the copy out.
+    /// </summary>
+    [Test]
+    public async Task Call_is_not_refused_because_a_slot_that_was_given_away_may_be_coming_back()
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 0, 1) { Undeclared = true };
+        it.Leaf.Map = RoutedToShard(it.Key, 0);
+        it.Leaf.Wal[1].HoldOpen(1);
+        it.Leaf.Wal[1].GrowTo(1);
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        await it.DeleteAsync();
+        var (slots, count) = SlotInMapOf(it);
+        await it.Leaf.Grain.MarkSlotsMovedAwayAsync(slots, count);
+        it.Leaf.Crash();
+        it.Leaf.Map = RoutedToShard(it.Key, 1);
+        await it.Leaf.ActivateAsync();
+        it.Leaf.BesideOlderSilo = true;
+        var there = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 0, 1) { Undeclared = true };
+        await there.OpenAsync();
+        await there.WriteAsync(it.Key, 3);
+
+        await it.Leaf.Grain.DeleteAsync(DeferredWorkKey(1, 30));
+        await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = there.Leaf.Grain.EntriesForTest[it.Key] }, isCrossShardMigration: true);
+        await it.Leaf.Grain.UnmarkSlotsMovedAwayAsync(slots, count);
+
+        Assert.That(await it.Leaf.Grain.GetAsync(it.Key), Is.EqualTo(await there.Leaf.Grain.GetAsync(it.Key)));
+    }
+
     [Test]
     public async Task Leaf_that_owes_no_read_asks_its_log_nothing_before_a_delete_or_a_conditional_write()
     {

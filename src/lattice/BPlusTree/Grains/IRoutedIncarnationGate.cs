@@ -15,4 +15,10 @@ internal interface IRoutedIncarnationGate
     /// <see cref="IRoutedIncarnationCapable"/>.
     /// </summary>
     bool IsOpen { get; }
+
+    /// <summary>
+    /// Whether a silo of a build before this one may still be running: the gate is closed, or a silo that is shutting down has not been seen to
+    /// advertise <see cref="IRoutedIncarnationCapable"/>. Such a silo leaves the cluster manifest at once, but its grains work on until it has stopped, for as long as a minute.
+    /// </summary>
+    bool MayRunOlderSilo { get; }
 }

@@ -90,6 +90,9 @@ public partial class BPlusLeafGrainTests
 
         /// <summary>When set, an opening reads the records of every key this names the leaf's shard for, whichever shard logged them.</summary>
         internal ShardMap? Map { get; set; }
+
+        /// <summary>When set, the cluster has a silo of an older build, which is one that writes no fold note into the map.</summary>
+        internal bool BesideOlderSilo { get; set; }
         internal long MaxLeafBytes { get; set; }
         internal int MaxLeafKeys { get; init; } = 128;
         internal bool AsyncSplits { get; init; } = true;
@@ -333,6 +336,10 @@ public partial class BPlusLeafGrainTests
             services.AddSingleton(Serialization.GetRequiredService<Serializer>());
             // The process-wide one would keep every leaf that crashes, with all this harness gave it, until the run ends.
             services.AddSingleton(new LeafResidentWorkingSet(1L << 30));
+            var gate = Substitute.For<IRoutedIncarnationGate>();
+            gate.IsOpen.Returns(_ => !BesideOlderSilo);
+            gate.MayRunOlderSilo.Returns(_ => BesideOlderSilo);
+            services.AddSingleton(gate);
             Cuts?.Register(services);
             if (DivisionQueue is not null)
                 services.AddSingleton(DivisionQueue);

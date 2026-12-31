@@ -16,6 +16,13 @@ public partial class BPlusLeafGrainTests
 
     private static int[] SlotOf(DeletedBatchLeaf it) => [ShardMap.GetVirtualSlot(it.Key, ConsolidationVirtualShardCount)];
 
+    /// <summary>The same for the maps of <see cref="RoutedToShard"/>, for a leaf that goes by both.</summary>
+    private static (int[] Slots, int Count) SlotInMapOf(DeletedBatchLeaf it)
+    {
+        var count = RoutedToShard(it.Key, 0).VirtualShardCount;
+        return ([ShardMap.GetVirtualSlot(it.Key, count)], count);
+    }
+
     private static async Task CloseWhileAwayAsync(DeletedBatchLeaf home, string closing, string how)
     {
         if (closing.EndsWith("trimmed") && how.EndsWith("less"))
@@ -267,6 +274,46 @@ public partial class BPlusLeafGrainTests
         else
             await PrepareAsync(home.Leaf.Grain, replacement, GCounterState(("v", 4)), home.Key);
     }
+
+    /// <summary>
+    /// A coordinator of v10.6.0 brings the slot back and does not note that in the map. The leaf opens before the map changes, and stores a snapshot. It has to have the rows it was sent then: its next opening reads on from
+    /// there. In a cluster without an older silo the coordinator would have noted it, and the leaf passes over the records of a slot it has given away, as ever.
+    /// </summary>
+    [Test]
+    public Task A_leaf_that_opens_beside_an_older_silo_keeps_the_rows_that_come_back([Values] bool besideOlderSilo, [Values] bool isDeletedFirst) => OneTurnAtATimeAsync(async () =>
+    {
+        var (home, away) = (CounterLeaf(LatticeMergeMode.GCounter, undeclared: true), CounterLeaf(LatticeMergeMode.GCounter, undeclared: true));
+        home.Leaf.BesideOlderSilo = besideOlderSilo;
+        await home.OpenAsync();
+        await away.OpenAsync();
+        await home.WriteAsync(home.Key, 8);
+        await SendPageAsync(home, away);
+        var (slots, count) = SlotInMapOf(home);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(slots, count);
+        await StoreAndMoveOnAsync();
+        if (isDeletedFirst)
+            await away.Leaf.Grain.DeleteAsync(away.Key);
+        await away.WriteAsync(away.Key, 32);
+        var page = await away.Leaf.Grain.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), SlotOf(away), ConsolidationVirtualShardCount);
+        await home.Leaf.Grain.MergeManyAsync(page.Delta.Entries.ToDictionary(), isCrossShardMigration: true);
+
+        home.Leaf.Crash();
+        home.Leaf.Map = RoutedToShard(home.Key, 1);
+        await home.Leaf.ActivateAsync();
+        await StoreAndMoveOnAsync();
+        await home.Leaf.Grain.UnmarkSlotsMovedAwayAsync(slots, count);
+        home.Leaf.Crash();
+        home.Leaf.Map = RoutedToShard(home.Key, 0);
+        await home.Leaf.ActivateAsync();
+
+        Assert.That(await home.ReadAsync(home.Key), Is.EqualTo(besideOlderSilo ? isDeletedFirst ? 32 : 40 : 8));
+
+        async Task StoreAndMoveOnAsync()
+        {
+            await StoreSnapshotAsync(home);
+            await home.Leaf.Grain.DriveStarvedCheckpointAsync();
+        }
+    });
 
     /// <summary>
     /// The slot comes back with a batch still open. This leaf had opened in between and read the other shard's prepare in the log that both share. The sweep then brings it the prepare as well, and it logs that itself: the

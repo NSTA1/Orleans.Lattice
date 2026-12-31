@@ -77,6 +77,31 @@ public sealed class ClusterManifestRoutedIncarnationGateTests
         });
     }
 
+    /// <summary>
+    /// A silo that shuts down leaves the manifest at once and works on until it has stopped. One of this build is known by what it advertised before, an older one counts to its end (issue #7131).
+    /// </summary>
+    [Test]
+    public void An_older_silo_may_run_until_it_has_stopped([Values(SiloStatus.ShuttingDown, SiloStatus.Stopping)] SiloStatus stops, [Values] bool isOlder, [Values] bool wasSeen)
+    {
+        var resolver = Resolver();
+        var marker = resolver.GetGrainInterfaceType(typeof(IRoutedIncarnationCapable));
+        var manifests = Substitute.For<IClusterManifestProvider>();
+        var membership = Substitute.For<IClusterMembershipService>();
+        var gate = new ClusterManifestRoutedIncarnationGate(
+            manifests, membership, resolver, NullLogger<ClusterManifestRoutedIncarnationGate>.Instance);
+        manifests.Current.Returns(Cluster(1, (SiloA, [marker]), (SiloB, isOlder ? [] : [marker])));
+        membership.CurrentSnapshot.Returns(Members(1, (SiloA, SiloStatus.Active), (SiloB, SiloStatus.Active)));
+        var active = wasSeen ? gate.MayRunOlderSilo : isOlder;
+
+        manifests.Current.Returns(Cluster(2, (SiloA, [marker])));
+        membership.CurrentSnapshot.Returns(Members(2, (SiloA, SiloStatus.Active), (SiloB, stops)));
+        var stopping = (gate.IsOpen, gate.MayRunOlderSilo);
+        membership.CurrentSnapshot.Returns(Members(3, (SiloA, SiloStatus.Active), (SiloB, SiloStatus.Dead)));
+        var dead = gate.MayRunOlderSilo;
+
+        Assert.That((active, stopping, dead), Is.EqualTo((isOlder, (true, isOlder || !wasSeen), false)));
+    }
+
     [Test]
     public void Stays_closed_while_an_active_silo_manifest_has_not_arrived()
     {

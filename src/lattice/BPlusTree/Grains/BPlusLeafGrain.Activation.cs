@@ -6382,7 +6382,7 @@ internal sealed partial class BPlusLeafGrain
             if (!windowEmpty && replayOwnership is null)
             {
                 census?.Lap(ActivationReplayCensus.Phase.Partitions);
-                replayOwnership = LeafReplayOwnership.Capture(state.State, _mapOfReading = await ResolveReplayShardMapAsync(treeId));
+                replayOwnership = LeafReplayOwnership.Capture(state.State, _mapOfReading = await ResolveReplayShardMapAsync(treeId, isOpening: !isDrive));
                 census?.Lap(ActivationReplayCensus.Phase.ShardMap);
             }
 
@@ -6421,7 +6421,7 @@ internal sealed partial class BPlusLeafGrain
                 NoteReadOwedAboveGap(partition, partitionCount, replayCut);
                 if (replayCut.HighestStored > perPartitionMaxScanned[partition])
                 {
-                    replayOwnership ??= LeafReplayOwnership.Capture(state.State, _mapOfReading = await ResolveReplayShardMapAsync(treeId));
+                    replayOwnership ??= LeafReplayOwnership.Capture(state.State, _mapOfReading = await ResolveReplayShardMapAsync(treeId, isOpening: true));
                     if (await ReplaySettledAboveGapAsync(
                         treeId, partition, perPartitionMaxScanned[partition] + 1, replayCut, replayOwnership.Value, deferredTerminals, resolvedOptions, cancellationToken))
                         NotePass(partition, partitionCount, replayCut.HighestStored.Value, replayOwnership.Value.Map, judgedFrom);
@@ -10059,7 +10059,9 @@ internal sealed partial class BPlusLeafGrain
     /// system-tree guard every other leaf-to-registry call site uses.
     /// </para>
     /// </summary>
-    private async Task<ShardMap?> ResolveReplayShardMapAsync(string treeId)
+    /// <param name="treeId">The tree.</param>
+    /// <param name="isOpening">Whether the leaf opens, and not one that is open reads on. Beside a silo of an older build it then takes the slots it has given away for ones that may be on their way back.</param>
+    private async Task<ShardMap?> ResolveReplayShardMapAsync(string treeId, bool isOpening = false)
     {
         if (state.State.ShardIndex is not int leafShardIndex)
             return null;
@@ -10081,7 +10083,14 @@ internal sealed partial class BPlusLeafGrain
             var registry = grainFactory.GetLatticeRegistry();
             var map = await registry.GetShardMapAsync(treeId);
             if (map is not null && map.GetPhysicalShardIndices().Contains(leafShardIndex))
-                return map;
+            {
+                // A fold can bring back slots that this leaf has given away. Its coordinator notes that in the map before the last copy, but one of v10.6.0 does not. An opening would then pass over the rows it was sent,
+                // and once its snapshot is past them they are lost if the other shard's leaf opens too (issue #7131). A leaf that is open has them, and does not read an old delete of its own before the copy it is still to
+                // get (IsMergedInto).
+                return isOpening && state.State.MovedAwaySlots is { Length: > 0 } away && state.State.MovedAwayVirtualShardCount == map.VirtualShardCount
+                    && context.ActivationServices?.GetService<IRoutedIncarnationGate>() is { MayRunOlderSilo: true }
+                    ? map.WithSlotsMaybeComingBack(away) : map;
+            }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
