@@ -105,6 +105,11 @@ public sealed partial class CrdtShape
     /// </summary>
     internal Func<IReadOnlyList<object>, object>? CombineDeltaRun { get; init; }
 
+    /// <summary>
+    /// The delta that takes away all that a state shows, for a replica of that name (<see cref="CrdtRemoval"/>), or <see langword="null"/> for a kind that only grows.
+    /// </summary>
+    internal Func<object, string, object>? RemoveAll { get; init; }
+
     /// <summary>Initialises a new <see cref="CrdtShape"/>.</summary>
     public CrdtShape(
         LatticeMergeMode mode,
@@ -155,6 +160,7 @@ public sealed partial class CrdtShape
                 JsonSerializer.Serialize(w, (OrSet)state, CrdtJsonSerializerContext.Default.OrSet);
             },
             CombineDeltaRun = static run => CombineOrSetDeltaRun(run),
+            RemoveAll = static (state, _) => CrdtRemoval.Of((OrSet)state),
         };
     }
 
@@ -179,6 +185,7 @@ public sealed partial class CrdtShape
                 JsonSerializer.Serialize(w, (PnCounter)state, CrdtJsonSerializerContext.Default.PnCounter);
             },
             CombineDeltaRun = static run => CombinePnCounterDeltaRun(run),
+            RemoveAll = static (state, _) => CrdtRemoval.Of((PnCounter)state),
         };
     }
 
@@ -227,6 +234,7 @@ public sealed partial class CrdtShape
                 JsonSerializer.Serialize(w, (MvRegister)state, CrdtJsonSerializerContext.Default.MvRegister);
             },
             CombineDeltaRun = static run => CombineMvRegisterDeltaRun(run),
+            RemoveAll = static (state, _) => CrdtRemoval.Of((MvRegister)state),
         };
     }
 
@@ -275,6 +283,7 @@ public sealed partial class CrdtShape
                 JsonSerializer.Serialize(w, (OrFlag)state, CrdtJsonSerializerContext.Default.OrFlag);
             },
             CombineDeltaRun = static run => CombineOrFlagDeltaRun(run),
+            RemoveAll = static (state, _) => CrdtRemoval.Of((OrFlag)state),
         };
     }
 
@@ -299,6 +308,7 @@ public sealed partial class CrdtShape
                 JsonSerializer.Serialize(w, (RwFlag)state, CrdtJsonSerializerContext.Default.RwFlag);
             },
             CombineDeltaRun = static run => CombineRwFlagDeltaRun(run),
+            RemoveAll = static (state, replica) => CrdtRemoval.Of((RwFlag)state, replica),
         };
     }
 
@@ -376,6 +386,7 @@ public sealed partial class CrdtShape
                 JsonSerializer.Serialize(w, (RwSet)state, CrdtJsonSerializerContext.Default.RwSet);
             },
             CombineDeltaRun = static run => CombineRwSetDeltaRun(run),
+            RemoveAll = static (state, replica) => CrdtRemoval.Of((RwSet)state, replica),
         };
     }
 
@@ -402,6 +413,7 @@ public sealed partial class CrdtShape
             static (a, b) => CombineRgaDelta((RgaDelta)a, (RgaDelta)b))
         {
             CombineDeltaRun = static run => CombineRgaDeltaRun(run),
+            RemoveAll = static (state, _) => CrdtRemoval.Of((Rga)state),
         };
     }
 
@@ -444,6 +456,7 @@ public sealed partial class CrdtShape
                 CombineOrMapDelta<TKey, TValue>((OrMapDelta<TKey, TValue>)a, (OrMapDelta<TKey, TValue>)b))
         {
             CombineDeltaRun = static run => CombineOrMapDeltaRun<TKey, TValue>(run),
+            RemoveAll = static (state, _) => CrdtRemoval.Of((OrMap<TKey, TValue>)state),
         };
     }
 

@@ -103,6 +103,20 @@ internal sealed class LoopbackDeliveringTransport : IReplicationTransport
         while (Failures.TryDequeue(out _)) { }
     }
 
+    private static readonly ConcurrentDictionary<string, bool> HeldUp = new(StringComparer.Ordinal);
+
+    /// <summary>Nothing of <paramref name="tree"/> gets through, either way, until the returned scope ends. The senders try again.</summary>
+    public static IDisposable HoldUp(string tree)
+    {
+        HeldUp[tree] = true;
+        return new Line(tree);
+    }
+
+    private sealed class Line(string tree) : IDisposable
+    {
+        public void Dispose() => HeldUp.TryRemove(tree, out _);
+    }
+
     /// <summary>Every <see cref="ReplicationBatch"/> handed to <see cref="SendAsync"/>, in arrival order.</summary>
     public static IReadOnlyCollection<ReplicationBatch> Sent => SentBatches.ToArray();
 
@@ -138,6 +152,9 @@ internal sealed class LoopbackDeliveringTransport : IReplicationTransport
                 $"{nameof(ReplicationBatch)}.{nameof(ReplicationBatch.OriginClusterId)} must be non-empty.",
                 nameof(batch));
         }
+
+        if (HeldUp.ContainsKey(batch.TreeName))
+            return new ReplicationAck { Accepted = false, HighestAppliedHlc = default };
 
         SentBatches.Enqueue(batch);
 

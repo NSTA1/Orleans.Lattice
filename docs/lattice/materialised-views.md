@@ -1324,7 +1324,8 @@ without the value it leads to, and a view is made from the log:
   counted, and a group keeps its old result.
 - **A change in an atomic batch** reaches the view with the value as it was when
   the batch was prepared. If the key was changed beside the batch, the view lacks
-  that other change.
+  that other change. The [delete of such a key](../lattice.replication/replication-modes.md#single-shape-per-tree)
+  in a replicated tree is a change too: the view keeps the key, with the empty value.
 
 The source tree is right in all of these cases, and the view stays wrong until it is
 rebuilt. Keep the values that a view reads in a tree of plain values, or call

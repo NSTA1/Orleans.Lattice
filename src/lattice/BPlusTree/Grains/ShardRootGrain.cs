@@ -1382,11 +1382,16 @@ internal sealed partial class ShardRootGrain(
                 var forwardTs = Stopwatch.GetTimestamp();
                 try
                 {
-                    await MirrorAppliedWritesAsync(
-                        MirroredKeys(entries),
-                        entries,
-                        static (t, s) => t.SetManyAsync(s),
-                        static s => ShadowForwardRefusal.PerEntry(s));
+                    var changes = await MirroredChangesForDeletesAsync(entries);
+                    var mirrored = changes is null ? entries : entries.ConvertAll(entry => changes.TryGetValue(entry.Key, out var change) ? new(entry.Key, change.Value) : entry);
+                    using (changes is null ? null : TakenAsChange.InPlaceOfDeletes(changes))
+                    {
+                        await MirrorAppliedWritesAsync(
+                            MirroredKeys(mirrored),
+                            mirrored,
+                            static (t, s) => t.SetManyAsync(s),
+                            static s => ShadowForwardRefusal.PerEntry(s));
+                    }
                 }
                 finally
                 {
@@ -1821,7 +1826,7 @@ internal sealed partial class ShardRootGrain(
         foreach (var entry in entries)
         {
             if (LatticeAtomicBatchContext.Deletes(entry.Key))
-                await ForwardLocalDeleteToShadowIfNeededAsync(entry.Key);
+                await ForwardStagedDeleteAsync(entry.Key);
             else
                 await ForwardLocalWriteToShadowIfNeededAsync(entry.Key, entry.Value);
         }
@@ -2268,7 +2273,7 @@ internal sealed partial class ShardRootGrain(
                 // destination and install the destination-side shadow marker
                 // (issue 1117 - the delete flavour of the PR 1115 write fix).
                 // A plain delete forwards its tombstone, without a marker (#6981).
-                await ForwardLocalDeleteToShadowIfNeededAsync(key);
+                await ForwardStagedDeleteAsync(key);
                 // For online resize, tombstones MUST be forwarded - the
                 // destination tree becomes authoritative at swap, so a tombstone
                 // that never reached it would leave the key alive post-swap. The
@@ -2276,6 +2281,13 @@ internal sealed partial class ShardRootGrain(
                 // #4522). This differs from the adaptive-split path, where
                 // post-swap cleanup restores convergence within one tree.
                 // A delete that found nothing to delete stored no tombstone.
+                if (HasShadowTarget() && await TakenAsChangesAsync([key]) is { Count: > 0 } changes)
+                {
+                    using (TakenAsChange.InPlaceOfDeletes(changes))
+                        await MirrorAppliedWritesAsync(MirroredKey(key), new KeyValuePair<string, byte[]>(key, changes[key].Value), static (t, s) => t.SetAsync(s.Key, s.Value));
+                    return result;
+                }
+
                 await MirrorAppliedWritesAsync(MirroredKey(key), key, static (t, s) => t.DeleteAsync(s), rowsWritten: result);
                 return result;
             }

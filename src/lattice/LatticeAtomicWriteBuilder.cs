@@ -86,6 +86,10 @@ public sealed class LatticeAtomicWriteBuilder
     /// one view key to another) can flip the upsert at the new key and the
     /// delete at the old key as a single atomic visibility change. The key is
     /// removed when the batch commits and left untouched when it aborts.
+    /// <para>
+    /// In a tree that is replicated as a counter, set, map, register, sequence or flag, the batch takes away what the key shows when the batch is staged, and the key
+    /// stays with an empty value. A kind that only grows is refused with <see cref="LatticeReplicationModeMismatchException"/> when the batch is committed.
+    /// </para>
     /// </summary>
     /// <param name="key">The key to delete atomically. Must be non-null.</param>
     public LatticeAtomicWriteBuilder Delete(string key)
