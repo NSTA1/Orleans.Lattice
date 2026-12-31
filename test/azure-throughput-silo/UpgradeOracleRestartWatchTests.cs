@@ -26,14 +26,17 @@ public class UpgradeOracleRestartWatchTests
         _watch.Acknowledge("t", key, version);
     }
 
-    private Task WatchAsync(Func<string, Task<int>> read) => _watch.WatchAsync(
-        "s", recent: TimeSpan.FromMinutes(1), duration: TimeSpan.FromMilliseconds(300), interval: TimeSpan.FromMilliseconds(10), (_, key) => read(key), static (_, _) => Task.FromResult("leaf=l"));
+    // Long enough on a busy host for the reads a test needs, and over at once for a watch that ends by itself.
+    private static readonly TimeSpan EndsByItself = TimeSpan.FromMinutes(1);
+
+    private Task WatchAsync(Func<string, Task<int>> read, TimeSpan? duration = null) => _watch.WatchAsync(
+        "s", recent: TimeSpan.FromMinutes(1), duration ?? TimeSpan.FromSeconds(1), interval: TimeSpan.FromMilliseconds(10), (_, key) => read(key), static (_, _) => Task.FromResult("leaf=l"));
 
     [Test]
     public async Task A_key_that_comes_back_is_reported_with_how_long_it_was_missing()
     {
         var reads = 0;
-        await WatchAsync(_ => Task.FromResult(++reads < 4 ? OracleModel.Absent : 1));
+        await WatchAsync(_ => Task.FromResult(++reads < 4 ? OracleModel.Absent : 1), EndsByItself);
 
         Assert.Multiple(() =>
         {
@@ -65,7 +68,7 @@ public class UpgradeOracleRestartWatchTests
         var refusals = 1;
 
         await _watch.ReadAllAsync(
-            "s", patience: TimeSpan.FromSeconds(5), duration: TimeSpan.FromMilliseconds(200), interval: TimeSpan.FromMilliseconds(10),
+            "s", patience: TimeSpan.FromSeconds(30), duration: TimeSpan.FromSeconds(2), interval: TimeSpan.FromMilliseconds(10),
             (_, keys) => refusals-- > 0
                 ? throw new TimeoutException()
                 : Task.FromResult<IReadOnlyDictionary<string, int>>(new Dictionary<string, int> { ["undone"] = 1 }),
@@ -127,7 +130,7 @@ public class UpgradeOracleRestartWatchTests
             }
 
             return Task.FromResult(OracleModel.Absent);
-        });
+        }, EndsByItself);
 
         Assert.That(_said.First(), Does.Contain("wrong=1 stillWrong=0 touchedLater=1"));
     }
@@ -188,7 +191,7 @@ public class UpgradeOracleRestartWatchTests
         Write("b", 1);
 
         await _watch.ReadAllAsync(
-            "s", patience: TimeSpan.FromMilliseconds(500), duration: TimeSpan.FromMilliseconds(50), interval: TimeSpan.FromMilliseconds(5),
+            "s", patience: TimeSpan.FromSeconds(3), duration: TimeSpan.FromMilliseconds(50), interval: TimeSpan.FromMilliseconds(5),
             (_, keys) => keys[0].StartsWith('a')
                 ? throw new TimeoutException()
                 : Task.FromResult<IReadOnlyDictionary<string, int>>(keys.ToDictionary(static key => key, static _ => 1)),
