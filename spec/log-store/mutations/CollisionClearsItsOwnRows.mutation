@@ -21,7 +21,7 @@ Clears(w) ==
     /\ ph[w] = "clearing"
     /\ rows' = [rows EXCEPT ![start[w]] = IF @ = None THEN None ELSE IF silo[@] = silo[w] THEN None ELSE @]
     /\ ph' = [ph EXCEPT ![w] = "writing"]
-    /\ UNCHANGED <<start, len, silo, before, fresh, answers, mani, tail, views, faults>>
+    /\ UNCHANGED <<start, len, silo, packed, before, fresh, answers, mani, tail, views, faults>>
 MayClear(w) ==
     /\ start[w] \in failed[silo[w]]
     /\ mani[start[w]] = None

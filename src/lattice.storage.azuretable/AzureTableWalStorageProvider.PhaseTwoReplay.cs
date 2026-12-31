@@ -18,7 +18,8 @@ public sealed partial class AzureTableWalStorageProvider
     /// <para>
     /// The transaction is atomic, so it is proven durable when every effect it
     /// carries is resident: each manifest row it adds exists with the same end
-    /// offset and payload byte count, each candidate row it deletes is gone, and
+    /// offset and payload byte count (of a packed batch, with the same entries byte for
+    /// byte), each candidate row it deletes is gone, and
     /// <c>TAIL</c> is at least the value it upserts. A manifest row recording a
     /// different batch, an absent manifest row, a candidate row still present, or a
     /// lower <c>TAIL</c> is not a replay, and the caller surfaces the original
@@ -77,7 +78,8 @@ public sealed partial class AzureTableWalStorageProvider
                 {
                     TableTransactionActionType.Add => resident is not null
                         && resident.Offset == expected.Offset
-                        && resident.PayloadBytes == expected.PayloadBytes,
+                        && resident.PayloadBytes == expected.PayloadBytes
+                        && (expected.Payload is null || expected.Payload.AsSpan().SequenceEqual(resident.Payload)),
                     TableTransactionActionType.Delete => resident is null,
                     _ => false,
                 };

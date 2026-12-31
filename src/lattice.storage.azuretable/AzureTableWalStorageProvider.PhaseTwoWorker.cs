@@ -405,11 +405,13 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
     /// <see cref="Exception"/> on transaction failure.
     /// <paramref name="generation"/> is the commit fence generation the batch was
     /// claimed under (issue #5810); a batch claimed under an older one is refused.
+    /// <paramref name="packed"/> holds the entries of a packed batch, which the commit
+    /// stores in the manifest row; <see langword="null"/> for a batch whose rows are stored.
     /// </summary>
-    public Task EnqueueAsync(long startOffset, long endOffsetInclusive, bool hasCandidateRow = true, long payloadBytes = 0L, long generation = 0L)
+    public Task EnqueueAsync(long startOffset, long endOffsetInclusive, bool hasCandidateRow = true, long payloadBytes = 0L, long generation = 0L, byte[]? packed = null)
     {
         var tcs = new PhaseTwoCompletion();
-        var commit = new PhaseTwoCommit(startOffset, endOffsetInclusive, hasCandidateRow, payloadBytes, tcs, generation);
+        var commit = new PhaseTwoCommit(startOffset, endOffsetInclusive, hasCandidateRow, payloadBytes, tcs, generation, packed);
 
         // The publish and the accept happen under one gate. The drain
         // loop can pick the arrival up and fault it the instant it is
@@ -432,8 +434,14 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
 
             // Record the batch as accepted only once it is genuinely
             // queued. A batch that failed to enqueue is faulted above
-            // and must never be vouched for.
-            _acceptedRanges[startOffset] = endOffsetInclusive;
+            // and must never be vouched for. Nor may a packed batch, of
+            // which nothing is stored before its commit: it leaves a hole,
+            // above which nothing is vouched for either.
+            if (packed is null)
+            {
+                _acceptedRanges[startOffset] = endOffsetInclusive;
+            }
+
             _acceptedCommits[startOffset] = tcs.Task;
             OutstandingCommits.Enter();
         }
@@ -576,6 +584,33 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
         }
     }
 
+    /// <summary>Drops the packed batches of a commit that landed, which <see cref="PruneAcceptedRanges"/> does not see.</summary>
+    private void ForgetPacked(List<PhaseTwoCommit> commits)
+    {
+        lock (_acceptedGate)
+        {
+            for (var i = 0; i < commits.Count; i++)
+            {
+                if (commits[i].Packed is not null)
+                {
+                    _acceptedCommits.Remove(commits[i].StartOffset);
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Records a batch whose commit failed for the next reconciliation to reclaim its
+    /// rows. A packed batch has none.
+    /// </summary>
+    private void NoteFailed(in PhaseTwoCommit commit)
+    {
+        if (commit.Packed is null)
+        {
+            _failedBatches?.Add(commit.StartOffset, commit.EndOffsetInclusive);
+        }
+    }
+
     private KeyValuePair<long, long> FirstAcceptedRange()
     {
         foreach (var range in _acceptedRanges)
@@ -706,6 +741,12 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
     /// </summary>
     private const int MaxBatchedManifestRows = 49;
 
+    /// <summary>
+    /// The most entry bytes of packed batches one transaction takes. The service allows a
+    /// request of 4 MiB, in which binary data is a third longer than it is.
+    /// </summary>
+    internal const int MaxPackedBytesPerTransaction = 2 * 1024 * 1024;
+
     private readonly List<PhaseTwoCommit> _batchBuffer = new(MaxBatchedManifestRows);
 
     private async Task DrainLoopAsync(CancellationToken cancellationToken)
@@ -766,9 +807,16 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
                     // the group because the group is contiguous in
                     // commit order by the strict-ordering invariant.
                     _batchBuffer.Clear();
+                    var packedBytes = 0;
                     while (_batchBuffer.Count < MaxBatchedManifestRows && _pending.Count > 0)
                     {
                         var next = _pending.Min!;
+                        packedBytes += next.Packed?.Length ?? 0;
+                        if (packedBytes > MaxPackedBytesPerTransaction && _batchBuffer.Count > 0)
+                        {
+                            break;
+                        }
+
                         _pending.Remove(next);
                         _batchBuffer.Add(next);
                     }
@@ -900,10 +948,12 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
                     new AzureTableWalEntity
                     {
                         PartitionKey = _manifestPartitionKey,
-                        RowKey = AzureTableWalStorageProvider.BuildManifestRowKey(commits[i].StartOffset),
+                        RowKey = commits[i].Packed is null
+                            ? AzureTableWalStorageProvider.BuildManifestRowKey(commits[i].StartOffset)
+                            : AzureTableWalStorageProvider.BuildPackedManifestRowKey(commits[i].StartOffset),
                         Offset = commits[i].EndOffsetInclusive,
                         PayloadBytes = commits[i].PayloadBytes,
-                        Payload = null,
+                        Payload = commits[i].Packed,
                     }));
             }
 
@@ -1061,6 +1111,7 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
             }
             RaiseHighestCommittedEndOffset(tailToPersist);
             PruneAcceptedRanges(tailToPersist);
+            ForgetPacked(commits);
             for (var i = 0; i < commits.Count; i++)
             {
                 SettleSuccess(commits[i]);
@@ -1081,7 +1132,7 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
             {
                 for (var i = 0; i < commits.Count; i++)
                 {
-                    _failedBatches?.Add(commits[i].StartOffset, commits[i].EndOffsetInclusive);
+                    NoteFailed(commits[i]);
                     DiscardAcceptedRange(commits[i].StartOffset);
                 }
 
@@ -1146,15 +1197,16 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
             // pointer past a hole the reconciliation step needs to
             // see.
             // Every faulted batch's entry rows have landed (phase 2 follows phase 1),
-            // so record each for the reconciliation this fault triggers to settle.
+            // so record each for the reconciliation this fault triggers to settle. A
+            // packed batch has none: it is stored with its commit or not at all.
             for (var i = 0; i < commits.Count; i++)
             {
-                _failedBatches?.Add(commits[i].StartOffset, commits[i].EndOffsetInclusive);
+                NoteFailed(commits[i]);
                 SettleFault(commits[i], ex);
             }
             foreach (var pending in _pending)
             {
-                _failedBatches?.Add(pending.StartOffset, pending.EndOffsetInclusive);
+                NoteFailed(pending);
                 SettleFault(pending, ex);
             }
             _pending.Clear();
@@ -1236,7 +1288,7 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
         // ordering note).
         foreach (var commit in refused)
         {
-            _failedBatches?.Add(commit.StartOffset, commit.EndOffsetInclusive);
+            NoteFailed(commit);
             DiscardAcceptedRange(commit.StartOffset);
         }
 
@@ -1480,6 +1532,7 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
     /// offset alone so the sorted set treats two commits sharing a
     /// start offset as duplicates (which would be a phase-1
     /// invariant violation upstream; defensive only).
+    /// <see cref="Packed"/> holds the entries of a packed batch.
     /// </summary>
     internal readonly record struct PhaseTwoCommit(
         long StartOffset,
@@ -1487,7 +1540,8 @@ internal sealed class PhaseTwoWorker : IAsyncDisposable
         bool HasCandidateRow,
         long PayloadBytes,
         PhaseTwoCompletion Completion,
-        long Generation = 0L);
+        long Generation = 0L,
+        byte[]? Packed = null);
 
     /// <summary>
     /// <see cref="IComparer{T}"/> that orders

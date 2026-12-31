@@ -21,6 +21,11 @@ EXTENDS Integers, FiniteSets
 \* a batch failed, and once it has resynced its readers pass that place. So a silo without a view of
 \* TAIL starts nothing at or below it (#7107).
 \*
+\* A packed batch has no phase 1. Its manifest line carries its rows, so phase 2 stores and commits it at
+\* once, or not at all. Each batch has one of the two forms, and a log holds both. Which one a batch gets is
+\* free here: silos that can read both forms may disagree about it, and it stays as it was given while the
+\* batch waits. None is packed while a silo of an older build is there, because that one cannot read it.
+\*
 \* The other models of the log take a confirmed record for a stored one. ConfirmedIsVisible is
 \* that assumption. See Refinement.md.
 CONSTANTS
@@ -41,6 +46,7 @@ VARIABLES
               \* "clearing", only in a broken version: it is about to delete a leftover
     before,   \* the batch of the same silo that reached phase 2 just before it
     fresh,    \* the batches claimed under their silo's current view of TAIL
+    packed,   \* the batches whose rows lie in their manifest line
     conf,     \* the batches whose caller was told: stored
     told,     \* the batches whose caller was told: failed, or perhaps stored
     rows,     \* the store: the batch whose rows start at an offset
@@ -57,7 +63,7 @@ VARIABLES
     doomed,   \* the places whose rows each still has to delete before its resync is over
     faults    \* environment faults spent
 
-batches == <<start, len, silo, ph, before, fresh>>
+batches == <<start, len, silo, packed, ph, before, fresh>>
 answers == <<conf, told>>
 store == <<rows, mani, tail>>
 views == <<owns, passed, nxt, last, known, current, failed, sick, doomed>>
@@ -69,7 +75,10 @@ Of(i) == {w \in Writes : ph[w] # "new" /\ silo[w] = i}
 Queued(i) == {w \in Of(i) : ph[w] = "queued"}
 Moving(i) == {w \in Of(i) : ph[w] \in {"writing", "queued", "clearing"}}
 Lowest(S) == CHOOSE w \in S : \A v \in S : start[w] <= start[v]
-Visible(w) == mani[start[w]] = w /\ rows[start[w]] = w
+Stored(w) == IF w \in packed THEN mani[start[w]] = w ELSE rows[start[w]] = w
+Visible(w) == mani[start[w]] = w /\ Stored(w)
+\* Where the batches of S that have rows of their own keep them.
+RowPlaces(S) == {start[w] : w \in S \ packed}
 Committed == {w \in Writes : ph[w] # "new" /\ mani[start[w]] = w}
 
 TypeOK ==
@@ -79,6 +88,7 @@ TypeOK ==
     /\ ph \in [Writes -> {"new", "writing", "queued", "committed", "refused", "norows", "late", "clearing"}]
     /\ before \in [Writes -> Writes \cup {None}]
     /\ fresh \subseteq Writes
+    /\ packed \subseteq Writes
     /\ conf \subseteq Writes
     /\ told \subseteq Writes
     /\ rows \in [Offs -> Writes \cup {None}]
@@ -102,7 +112,7 @@ TypeOK ==
 Promised == {w \in conf : silo[w] \notin OldSilos}
 
 \* The rows of a confirmed batch are never deleted.
-ConfirmedKept == \A w \in Promised : rows[start[w]] = w
+ConfirmedKept == \A w \in Promised : Stored(w)
 
 \* The manifest names every confirmed batch, not another one in its place.
 ConfirmedIsListed == \A w \in Promised : mani[start[w]] = w
@@ -145,6 +155,7 @@ Init ==
     /\ ph = [w \in Writes |-> "new"]
     /\ before = [w \in Writes |-> None]
     /\ fresh = {}
+    /\ packed = {}
     /\ conf = {}
     /\ told = {}
     /\ rows = [o \in Offs |-> None]
@@ -164,9 +175,12 @@ Init ==
 ---------------------------------------------------------------------------
 \* A batch.
 
-\* A silo that holds no view of TAIL reads it first, and starts nothing at or below it.
+\* A silo that holds no view of TAIL reads it first, and starts nothing at or below it. A packed
+\* batch waits for phase 2 at once. It leaves `before` and `last` alone: only the old rule reads
+\* them, and a silo that confirms by it packs nothing.
 Next1 == CHOOSE w \in Writes : ph[w] = "new" /\ \A v \in Writes : ph[v] = "new" => w <= v
-Start(i, l) ==
+Start(i, l, pack) ==
+    /\ pack => OldSilos = {}
     /\ i \in owns
     /\ ~sick[i]
     /\ doomed[i] = {}
@@ -177,7 +191,8 @@ Start(i, l) ==
        IN /\ start' = [start EXCEPT ![w] = nxt[i]]
           /\ len' = [len EXCEPT ![w] = l]
           /\ silo' = [silo EXCEPT ![w] = i]
-          /\ ph' = [ph EXCEPT ![w] = "writing"]
+          /\ ph' = [ph EXCEPT ![w] = IF pack THEN "queued" ELSE "writing"]
+          /\ packed' = IF pack THEN packed \cup {w} ELSE packed
           /\ fresh' = fresh \cup {w}
     /\ nxt' = [nxt EXCEPT ![i] = @ + l]
     /\ known' = [known EXCEPT ![i] = TRUE]
@@ -200,7 +215,7 @@ RowsStored(w) ==
     /\ ph' = [ph EXCEPT ![w] = "queued"]
     /\ before' = [before EXCEPT ![w] = last[silo[w]]]
     /\ last' = [last EXCEPT ![silo[w]] = w]
-    /\ UNCHANGED <<start, len, silo, fresh, answers, mani, tail, owns, passed, nxt, known, current, failed, sick, doomed, faults>>
+    /\ UNCHANGED <<start, len, silo, packed, fresh, answers, mani, tail, owns, passed, nxt, known, current, failed, sick, doomed, faults>>
 
 \* The place is taken, by this silo's own leftovers or by another silo's batch. The silo cannot
 \* tell them apart, so it deletes nothing here: the batch fails, and the resync decides.
@@ -213,7 +228,7 @@ RowsCollide(w) ==
             /\ UNCHANGED ph
        ELSE /\ ph' = [ph EXCEPT ![w] = "norows"]
             /\ UNCHANGED rows
-    /\ UNCHANGED <<start, len, silo, before, fresh, answers, mani, tail, views, faults>>
+    /\ UNCHANGED <<start, len, silo, packed, before, fresh, answers, mani, tail, views, faults>>
 
 \* The write of the rows fails, or its answer is lost: then they may still be stored, at once or
 \* after the resync.
@@ -223,14 +238,14 @@ RowsFail(w, late) ==
     /\ faults' = faults + 1
     /\ ph' = [ph EXCEPT ![w] = IF late THEN "late" ELSE "norows"]
     /\ failed' = [failed EXCEPT ![silo[w]] = @ \cup {start[w]}]
-    /\ UNCHANGED <<start, len, silo, before, fresh, answers, store, owns, passed, nxt, last, known, current, sick, doomed>>
+    /\ UNCHANGED <<start, len, silo, packed, before, fresh, answers, store, owns, passed, nxt, last, known, current, sick, doomed>>
 
 RowsStoredLate(w) ==
     /\ ph[w] = "late"
     /\ rows[start[w]] = None
     /\ rows' = [rows EXCEPT ![start[w]] = w]
     /\ ph' = [ph EXCEPT ![w] = "norows"]
-    /\ UNCHANGED <<start, len, silo, before, fresh, answers, mani, tail, views, faults>>
+    /\ UNCHANGED <<start, len, silo, packed, before, fresh, answers, mani, tail, views, faults>>
 
 ---------------------------------------------------------------------------
 \* Phase 2. One worker per silo, lowest offset first among those that have arrived.
@@ -254,7 +269,7 @@ CommitStored(i) ==
           /\ AddToManifest(w)
           /\ ph' = [ph EXCEPT ![w] = "committed"]
     /\ current' = [j \in Silos |-> j = i]
-    /\ UNCHANGED <<start, len, silo, before, fresh, answers, rows, owns, passed, nxt, last, known, failed, sick, doomed, faults>>
+    /\ UNCHANGED <<start, len, silo, packed, before, fresh, answers, rows, owns, passed, nxt, last, known, failed, sick, doomed, faults>>
 
 \* A failure takes every batch that waits with it. Its own outcome may be unknown: stored,
 \* and reported as failed.
@@ -271,16 +286,29 @@ CommitFails(i, stored) ==
              ELSE /\ UNCHANGED <<mani, tail>>
                   /\ current' = [current EXCEPT ![i] = FALSE]
     /\ ph' = [w \in Writes |-> IF w \in Queued(i) THEN "refused" ELSE ph[w]]
-    /\ failed' = [failed EXCEPT ![i] = @ \cup {start[w] : w \in Queued(i)}]
+    /\ failed' = [failed EXCEPT ![i] = @ \cup RowPlaces(Queued(i))]
     /\ LosesView(i)
-    /\ UNCHANGED <<start, len, silo, before, answers, rows, owns, passed, nxt, last, sick, doomed>>
+    /\ UNCHANGED <<start, len, silo, packed, before, answers, rows, owns, passed, nxt, last, sick, doomed>>
+
+\* The phase 2 of a packed batch whose silo has given it up is stored after all. A resync rewrites TAIL,
+\* which keeps such a one out, but it has nothing to rewrite in an empty log, and it finds no rows of a
+\* packed batch. A batch with rows is found and added by the resync, and TAIL exists from then on.
+PackedStoredLate(w) ==
+    /\ w \in packed
+    /\ ph[w] = "refused"
+    /\ tail = NoTail
+    /\ AddToManifest(w)
+    /\ current' = [j \in Silos |-> FALSE]
+    /\ UNCHANGED <<batches, answers, rows, owns, passed, nxt, last, known, failed, sick, doomed, faults>>
 
 \* TAIL has moved since the silo read it. The store refuses the commit. The silo then looks
 \* whether its own first try was stored and only the answer was lost: a batch of the same length
-\* that the manifest names at the same place counts as its own.
+\* that the manifest names at the same place counts as its own. A packed batch compares the rows
+\* themselves, and the two forms never count as one another: their manifest lines have different keys.
 FoundStored(w) ==
-    /\ mani[start[w]] # None
-    /\ len[IF mani[start[w]] = None THEN w ELSE mani[start[w]]] = len[w]
+    LET there == mani[start[w]]
+    IN /\ there # None
+       /\ IF w \in packed THEN there = w ELSE there \notin packed /\ len[there] = len[w]
 CommitRefused(i) ==
     /\ Queued(i) # {}
     /\ Lowest(Queued(i)) \in fresh
@@ -290,9 +318,9 @@ CommitRefused(i) ==
           THEN /\ ph' = [ph EXCEPT ![w] = "committed"]
                /\ UNCHANGED failed
           ELSE /\ ph' = [v \in Writes |-> IF v \in Queued(i) THEN "refused" ELSE ph[v]]
-               /\ failed' = [failed EXCEPT ![i] = @ \cup {start[v] : v \in Queued(i)}]
+               /\ failed' = [failed EXCEPT ![i] = @ \cup RowPlaces(Queued(i))]
     /\ LosesView(i)
-    /\ UNCHANGED <<start, len, silo, before, answers, store, owns, passed, nxt, last, current, sick, doomed, faults>>
+    /\ UNCHANGED <<start, len, silo, packed, before, answers, store, owns, passed, nxt, last, current, sick, doomed, faults>>
 
 \* A batch claimed under an older view is refused without asking the store, and alone.
 CommitOutdated(i) ==
@@ -300,8 +328,8 @@ CommitOutdated(i) ==
     /\ LET w == Lowest(Queued(i))
        IN /\ w \notin fresh \/ ~MayCommit(w)
           /\ ph' = [ph EXCEPT ![w] = "refused"]
-          /\ failed' = [failed EXCEPT ![i] = @ \cup {start[w]}]
-    /\ UNCHANGED <<start, len, silo, before, fresh, answers, store, owns, passed, nxt, last, known, current, sick, doomed, faults>>
+          /\ failed' = [failed EXCEPT ![i] = @ \cup RowPlaces({w})]
+    /\ UNCHANGED <<start, len, silo, packed, before, fresh, answers, store, owns, passed, nxt, last, known, current, sick, doomed, faults>>
 
 ---------------------------------------------------------------------------
 \* The answer to the caller.
@@ -330,7 +358,7 @@ Tell(w) ==
     /\ ~SaysStored(w)
     /\ SaysFailed(w)
     /\ told' = told \cup {v \in Of(silo[w]) : Unanswered(v) /\ start[v] >= start[w]}
-    /\ failed' = [failed EXCEPT ![silo[w]] = @ \cup {start[w]}]
+    /\ failed' = [failed EXCEPT ![silo[w]] = @ \cup RowPlaces({w})]
     /\ sick' = [sick EXCEPT ![silo[w]] = TRUE]
     /\ UNCHANGED <<batches, conf, store, owns, passed, nxt, last, known, current, doomed, faults>>
 
@@ -353,7 +381,8 @@ Walk(o, end, found, r, m) ==
 Reconciles(i, r, m, t, known0) ==
     LET plan == Walk(t + 1, t, {}, r, m)
         end == plan.end
-        left == {o \in Offs : /\ r[o] # None /\ m[o] = None /\ o \notin plan.add
+        \* Rows at the start of a packed batch are another batch's: that one has none.
+        left == {o \in Offs : /\ r[o] # None /\ m[o] \in packed \cup {None} /\ o \notin plan.add
                               /\ o > t \/ (o \in known0 /\ o <= end)}
         none == end = NoTail
     IN /\ mani' = [o \in Offs |-> IF o \in plan.add THEN r[o] ELSE m[o]]
@@ -382,7 +411,7 @@ Resync(i) ==
     /\ Moving(i) = {}
     /\ Reconciles(i, rows, mani, tail, failed[i])
     /\ fresh' = fresh \ Of(i)
-    /\ UNCHANGED <<start, len, silo, ph, before, answers, owns, last, faults>>
+    /\ UNCHANGED <<start, len, silo, packed, ph, before, answers, owns, last, faults>>
 
 \* A silo stops, and the shard opens again. A row write under way may still be stored first,
 \* and so may the phase 2 it was in.
@@ -401,7 +430,7 @@ SiloStops(i, w, second) ==
     /\ ph' = [v \in Writes |-> IF v \in Moving(i) THEN "refused" ELSE ph[v]]
     /\ fresh' = fresh \ Of(i)
     /\ last' = [last EXCEPT ![i] = None]
-    /\ UNCHANGED <<start, len, silo, before, conf, owns>>
+    /\ UNCHANGED <<start, len, silo, packed, before, conf, owns>>
 
 \* Another silo opens the shard while this one still runs.
 SecondSiloOpens ==
@@ -415,7 +444,7 @@ SecondSiloOpens ==
 Stutter == UNCHANGED vars
 
 Next ==
-    \/ \E i \in Silos, l \in 1..2 : Start(i, l)
+    \/ \E i \in Silos, l \in 1..2, pack \in BOOLEAN : Start(i, l, pack)
     \/ \E i \in Silos : StartsTooLow(i)
     \/ \E w \in Writes : RowsStored(w)
     \/ \E w \in Writes : RowsCollide(w)
@@ -423,6 +452,7 @@ Next ==
     \/ \E w \in Writes : RowsStoredLate(w)
     \/ \E i \in Silos : CommitStored(i)
     \/ \E i \in Silos, stored \in BOOLEAN : CommitFails(i, stored)
+    \/ \E w \in Writes : PackedStoredLate(w)
     \/ \E i \in Silos : CommitRefused(i)
     \/ \E i \in Silos : CommitOutdated(i)
     \/ \E w \in Writes : Confirm(w)

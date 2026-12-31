@@ -22,6 +22,7 @@ public sealed class AcknowledgedWriteAfterFailedCommitIntegrationTests
 {
     private static InMemoryWalTable s_table = new();
     private static EnumerableMemoryGrainStorage s_grains = new();
+    private static bool s_packs;
 
     /// <summary>How the write is made.</summary>
     public enum Write
@@ -37,8 +38,9 @@ public sealed class AcknowledgedWriteAfterFailedCommitIntegrationTests
     }
 
     [Test]
-    public async Task An_acknowledged_write_is_there_when_the_leaf_opens_again([Values] Write write)
+    public async Task An_acknowledged_write_is_there_when_the_leaf_opens_again([Values] Write write, [Values] bool packs)
     {
+        s_packs = packs;
         s_table = new InMemoryWalTable();
         s_grains = new EnumerableMemoryGrainStorage();
         var name = $"acknowledged-{Guid.NewGuid():N}";
@@ -61,6 +63,10 @@ public sealed class AcknowledgedWriteAfterFailedCommitIntegrationTests
             var next = keys.Last(k => partitionOf[k] == partitionOf[victim]);
             Assert.That(next, Is.Not.EqualTo(victim), "precondition: a second key on the same log partition");
             await Task.Delay(300);
+            Assert.That(
+                s_table.Snapshot().Any(r => r.RowKey.EndsWith(AzureTableWalStorageProvider.PackedManifestRowKeySuffix, StringComparison.Ordinal)),
+                Is.EqualTo(packs),
+                "precondition: the log has the form under test");
 
             var failed = FailNextCommit($"|{partitionOf[victim]}");
             await AcknowledgedAsync(() => write switch
@@ -130,7 +136,7 @@ public sealed class AcknowledgedWriteAfterFailedCommitIntegrationTests
     {
         var bytes = Bytes(key);
         return s_table.Snapshot()
-            .First(r => r.PartitionKey.StartsWith("_b_|", StringComparison.Ordinal) && r.Payload is { } p && p.AsSpan().IndexOf(bytes) >= 0)
+            .First(r => r.Payload is { } p && p.AsSpan().IndexOf(bytes) >= 0)
             .PartitionKey.Split('|')[2];
     }
 
@@ -155,6 +161,11 @@ public sealed class AcknowledgedWriteAfterFailedCommitIntegrationTests
                 o.ServiceClient = s_table.BuildServiceClient();
                 o.TableName = "Tacknowledged";
                 o.Compression = LatticeCompression.None;
+            });
+            siloBuilder.AddStartupTask((services, _) =>
+            {
+                ((AzureTableWalStorageProvider)services.GetRequiredService<IWalStorageProvider>()).PackedBatchesForTesting = s_packs;
+                return Task.CompletedTask;
             });
             siloBuilder.UseInMemoryReminderService();
         }

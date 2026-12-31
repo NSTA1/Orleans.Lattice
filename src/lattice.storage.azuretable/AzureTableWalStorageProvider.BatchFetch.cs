@@ -93,10 +93,7 @@ public sealed partial class AzureTableWalStorageProvider
                     }
 
                     var manifestRow = manifest.Current;
-                    var startOffset = long.Parse(
-                        manifestRow.RowKey.AsSpan(ManifestRowKeyPrefix.Length),
-                        NumberStyles.None,
-                        CultureInfo.InvariantCulture);
+                    var startOffset = ParseManifestRowKey(manifestRow.RowKey, out var packed);
 
                     // Manifest rows ascend by start offset, so the first batch that
                     // starts past the window ends the scan.
@@ -106,19 +103,27 @@ public sealed partial class AzureTableWalStorageProvider
                         break;
                     }
 
+                    if (packed)
+                    {
+                        firstWantedOffset = await ClampToStoredTrimWatermarkAsync(table, manifestPartitionKey, firstWantedOffset, cancellationToken)
+                            .ConfigureAwait(false);
+                    }
+
                     // The manifest row's Offset column is the batch's last offset.
                     var lower = Math.Max(firstWantedOffset, startOffset);
                     var upper = Math.Min(manifestRow.Offset, toOffsetInclusive);
                     var extent = upper >= lower ? upper - lower + 1 : 0;
 
                     inFlight.Enqueue((
-                        FetchBatchRowsAsync(
-                            table,
-                            BuildBatchPartitionKey(treeId, shardIndex, startOffset),
-                            BuildEntryRowKey(lower),
-                            upperRowKeyClause,
-                            maxEntries - consumed,
-                            fetchCancellation.Token),
+                        packed
+                            ? Task.FromResult(Unpack(manifestRow, startOffset, lower, maxEntries - consumed))
+                            : FetchBatchRowsAsync(
+                                table,
+                                BuildBatchPartitionKey(treeId, shardIndex, startOffset),
+                                BuildEntryRowKey(lower),
+                                upperRowKeyClause,
+                                maxEntries - consumed,
+                                fetchCancellation.Token),
                         extent));
                     plannedExtent += extent;
                 }
@@ -188,8 +193,12 @@ public sealed partial class AzureTableWalStorageProvider
     /// <summary>The most manifest rows one page asks for: the service's own page limit.</summary>
     internal const int MaxManifestPage = 1000;
 
-    /// <summary>The manifest columns a read uses: the batch start in the row key, and its last offset.</summary>
-    private static readonly string[] ManifestReadColumns = [nameof(AzureTableWalEntity.RowKey), nameof(AzureTableWalEntity.Offset)];
+    /// <summary>
+    /// The manifest columns a read uses: the batch start in the row key, its last offset, and the
+    /// entries of a packed batch, which another query for them would cost more than it saves.
+    /// </summary>
+    private static readonly string[] ManifestReadColumns =
+        [nameof(AzureTableWalEntity.RowKey), nameof(AzureTableWalEntity.Offset), nameof(AzureTableWalEntity.Payload)];
 
     /// <summary>
     /// The manifest rows a read of <paramref name="maxEntries"/> asks for first: enough
@@ -207,7 +216,7 @@ public sealed partial class AzureTableWalStorageProvider
     /// replay page fill paid for hundreds of rows it never used. The first page is sized
     /// for the read, each later one is four times larger up to the service limit, and
     /// each starts after the last row key the previous one returned, so a read of many
-    /// small batches still needs few round trips. Only the row key and offset are read.
+    /// small batches still needs few round trips.
     /// </summary>
     internal static async IAsyncEnumerable<AzureTableWalEntity> QueryManifestRowsAsync(
         TableClient table,

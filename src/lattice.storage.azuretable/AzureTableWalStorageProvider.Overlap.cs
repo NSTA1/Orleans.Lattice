@@ -33,7 +33,10 @@ public sealed partial class AzureTableWalStorageProvider
     /// batch, and a retryable <see cref="TimeoutException"/> on overlap with
     /// one that has no manifest row. The
     /// claim is held only when the method returns normally, and returns the
-    /// commit fence generation it was made under (issue #5810).
+    /// commit fence generation it was made under (issue #5810), and which form the
+    /// batch has to take. Only one that starts above everything written may choose:
+    /// any other could meet a batch at its own start, and one start must never carry
+    /// both forms, so it is packed exactly when a packed batch is there.
     /// <para>
     /// A batch still in motion on this instance at a different start is not
     /// an error: it is an append the shard's writer abandoned on its deadline
@@ -53,7 +56,7 @@ public sealed partial class AzureTableWalStorageProvider
     /// writer has moved <c>TAIL</c> past the place, and readers with it (issue #7107).
     /// </para>
     /// </summary>
-    private async Task<long> ClaimOverlapFreeAsync(
+    private async Task<(long Generation, bool? Packed)> ClaimOverlapFreeAsync(
         TableClient table,
         WalShardActivity activity,
         string manifestPartitionKey,
@@ -79,7 +82,7 @@ public sealed partial class AzureTableWalStorageProvider
             var outcome = guard.Claim(startOffset, endOffsetInclusive, out _, out var releaseSignal);
             if (outcome == WalShardOverlapGuard.ClaimOutcome.AboveWritten)
             {
-                return generation;
+                return (generation, null);
             }
 
             if (outcome == WalShardOverlapGuard.ClaimOutcome.Conflict)
@@ -94,6 +97,18 @@ public sealed partial class AzureTableWalStorageProvider
 
         try
         {
+            var (packedStart, packedHere) = await FindPackedBatchesAsync(
+                table, manifestPartitionKey, startOffset, endOffsetInclusive, cancellationToken).ConfigureAwait(false);
+            if (packedStart >= 0L)
+            {
+                throw CreateOverlapException(treeId, shardIndex, startOffset, endOffsetInclusive, packedStart, inMotion: false);
+            }
+
+            if (packedHere)
+            {
+                return (generation, true);
+            }
+
             var writtenStart = await FindOverlappingWrittenBatchAsync(
                 table, treeId, shardIndex, startOffset, endOffsetInclusive, cancellationToken).ConfigureAwait(false);
             if (writtenStart < 0L)
@@ -102,7 +117,7 @@ public sealed partial class AzureTableWalStorageProvider
                     || await TryReadEntityAsync(table, manifestPartitionKey, BuildManifestRowKey(startOffset), cancellationToken)
                         .ConfigureAwait(false) is not null)
                 {
-                    return generation;
+                    return (generation, false);
                 }
 
                 throw new TimeoutException(
@@ -186,6 +201,46 @@ public sealed partial class AzureTableWalStorageProvider
         }
 
         return -1L;
+    }
+
+    /// <summary>
+    /// Looks for packed batches that hold an offset in <c>[startOffset, endOffsetInclusive]</c>:
+    /// the start of one that starts elsewhere, or <c>-1</c>, and whether one starts at
+    /// <paramref name="startOffset"/>. Every manifest row is committed. A packed batch holds
+    /// at most <see cref="MaxEntriesPerBatch"/> entries, which bounds the range.
+    /// </summary>
+    private static async Task<(long OtherStart, bool Here)> FindPackedBatchesAsync(
+        TableClient table,
+        string manifestPartitionKey,
+        long startOffset,
+        long endOffsetInclusive,
+        CancellationToken cancellationToken)
+    {
+        var filter =
+            $"PartitionKey eq '{Escape(manifestPartitionKey)}'"
+            + $" and RowKey ge '{BuildManifestRowKey(Math.Max(0L, startOffset - MaxEntriesPerBatch + 1L))}'"
+            + $" and RowKey le '{BuildPackedManifestRowKey(endOffsetInclusive)}'"
+            + $" and Offset ge {startOffset.ToString(CultureInfo.InvariantCulture)}";
+        var here = false;
+        await foreach (var row in table
+            .QueryAsync<AzureTableWalEntity>(filter, select: ManifestExtentColumns, cancellationToken: cancellationToken)
+            .ConfigureAwait(false))
+        {
+            var start = ParseManifestRowKey(row.RowKey, out var packed);
+            if (!packed)
+            {
+                continue;
+            }
+
+            if (start != startOffset)
+            {
+                return (start, here);
+            }
+
+            here = true;
+        }
+
+        return (-1L, here);
     }
 
     private static InvalidOperationException CreateOverlapException(

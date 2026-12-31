@@ -83,7 +83,7 @@ namespace Orleans.Lattice.Storage.AzureTable;
 /// (stage 2c) and surfaced on next activation.
 /// </para>
 /// </summary>
-public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, IAsyncDisposable
+public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, IWalStorageClusterBinding, IAsyncDisposable
 {
     /// <summary>
     /// Maximum number of <see cref="WalEntry"/> values that can be
@@ -472,18 +472,19 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         // Claim the offsets before the first await so appends issued in
         // allocation order take the no-I/O path in that order.
         var claimed = activity.Fence.TryClaimAboveWritten(activity.Overlap, firstOffset, endOffsetInclusive, out var generation);
+        bool? packed = null;
         try
         {
             var table = await EnsureTableAsync(cancellationToken).ConfigureAwait(false);
             if (!claimed)
             {
-                generation = await ClaimOverlapFreeAsync(
+                (generation, packed) = await ClaimOverlapFreeAsync(
                     table, activity, manifestPartitionKey, treeId, shardIndex, firstOffset, endOffsetInclusive, cancellationToken)
                     .ConfigureAwait(false);
                 claimed = true;
             }
 
-            await AppendClaimedBatchAsync(table, activity, manifestPartitionKey, treeId, shardIndex, entries, firstOffset, endOffsetInclusive, generation, cancellationToken)
+            await AppendClaimedBatchAsync(table, activity, manifestPartitionKey, treeId, shardIndex, entries, firstOffset, endOffsetInclusive, generation, packed, cancellationToken)
                 .ConfigureAwait(false);
         }
         finally
@@ -507,8 +508,19 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         long firstOffset,
         long endOffsetInclusive,
         long generation,
+        bool? packHere,
         CancellationToken cancellationToken)
     {
+        var batchPartitionKey = BuildBatchPartitionKey(treeId, shardIndex, firstOffset);
+        var phaseOneActions = new List<TableTransactionAction>(entries.Count);
+        EncodeEntriesForBatch(batchPartitionKey, entries, phaseOneActions, out var compressionStats);
+        if (PackOrRefuse(phaseOneActions, packHere, treeId, shardIndex, firstOffset) is { } packed)
+        {
+            await AppendPackedAsync(treeId, shardIndex, firstOffset, endOffsetInclusive, packed, compressionStats, generation, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
+
         var eliminateCandidateRow = _options.EliminateCandidateRowOnHotPath;
 
         // Phase 0 (parallel with phase 1): stamp a candidate-row in
@@ -536,9 +548,6 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         // in a single transaction. Each batch hits a distinct Azure
         // Tables partition server so concurrent batches against the
         // same shard get true parallelism.
-        var batchPartitionKey = BuildBatchPartitionKey(treeId, shardIndex, firstOffset);
-        var phaseOneActions = new List<TableTransactionAction>(entries.Count);
-        EncodeEntriesForBatch(batchPartitionKey, entries, phaseOneActions, out var compressionStats);
         activity.PhaseOne.Enter();
         var phaseOneTask = SubmitPhaseOneAsync(table, phaseOneActions, treeId, shardIndex, cancellationToken);
 
@@ -615,18 +624,19 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         // await; see AppendBatchAsync.
         activity.Writes.Enter();
         var claimed = activity.Fence.TryClaimAboveWritten(activity.Overlap, firstOffset, endOffsetInclusive, out var generation);
+        bool? packed = null;
         try
         {
             var table = await EnsureTableAsync(cancellationToken).ConfigureAwait(false);
             if (!claimed)
             {
-                generation = await ClaimOverlapFreeAsync(
+                (generation, packed) = await ClaimOverlapFreeAsync(
                     table, activity, manifestPartitionKey, treeId, shardIndex, firstOffset, endOffsetInclusive, cancellationToken)
                     .ConfigureAwait(false);
                 claimed = true;
             }
 
-            await AppendClaimedEncodedBatchAsync(table, activity, manifestPartitionKey, treeId, shardIndex, encodedEntries, offsets, firstOffset, endOffsetInclusive, generation, cancellationToken)
+            await AppendClaimedEncodedBatchAsync(table, activity, manifestPartitionKey, treeId, shardIndex, encodedEntries, offsets, firstOffset, endOffsetInclusive, generation, packed, cancellationToken)
                 .ConfigureAwait(false);
         }
         finally
@@ -651,10 +661,17 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         long firstOffset,
         long endOffsetInclusive,
         long generation,
+        bool? packHere,
         CancellationToken cancellationToken)
     {
         var batchPartitionKey = BuildBatchPartitionKey(treeId, shardIndex, firstOffset);
         var phaseOneActions = BuildEncodedBatchActions(batchPartitionKey, encodedEntries.Span, offsets.Span, out var compressionStats);
+        if (PackOrRefuse(phaseOneActions, packHere, treeId, shardIndex, firstOffset) is { } packed)
+        {
+            await AppendPackedAsync(treeId, shardIndex, firstOffset, endOffsetInclusive, packed, compressionStats, generation, cancellationToken)
+                .ConfigureAwait(false);
+            return;
+        }
 
         // Phase 0 / phase 1 / phase 2 split mirrors AppendBatchAsync;
         // see the comments there for the parallelism, candidate-row,
@@ -677,6 +694,29 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
             DispatchPhaseTwoAsync(activity, manifestPartitionKey, treeId, shardIndex, firstOffset, endOffsetInclusive, hasCandidateRow: !eliminateCandidateRow, compressionStats.StoredBytes, generation, cancellationToken),
             firstOffset,
             endOffsetInclusive).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Stores and commits a packed batch in one manifest transaction of the shard's worker,
+    /// which it may share with other batches of either form. Nothing of the batch is stored
+    /// before, so a fault leaves nothing for a reconciliation to settle. A wait the caller
+    /// gives up leaves the commit with the worker, where a reconciliation waits for it.
+    /// </summary>
+    private async Task AppendPackedAsync(
+        string treeId,
+        int shardIndex,
+        long firstOffset,
+        long endOffsetInclusive,
+        byte[] packed,
+        WalCompressionStats compressionStats,
+        long generation,
+        CancellationToken cancellationToken)
+    {
+        await GetOrCreatePhaseTwoWorker(treeId, shardIndex)
+            .EnqueueAsync(firstOffset, endOffsetInclusive, hasCandidateRow: false, compressionStats.StoredBytes, generation, packed)
+            .WaitAsync(cancellationToken)
+            .ConfigureAwait(false);
+        RecordWalCompressionMetrics(treeId, in compressionStats);
     }
 
     /// <summary>
@@ -2081,10 +2121,19 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
                 break;
             }
 
-            var startOffset = long.Parse(
-                manifestRow.RowKey.AsSpan(ManifestRowKeyPrefix.Length),
-                NumberStyles.None,
-                CultureInfo.InvariantCulture);
+            var startOffset = ParseManifestRowKey(manifestRow.RowKey, out var packed);
+            if (packed)
+            {
+                firstWantedOffset = await ClampToStoredTrimWatermarkAsync(table, manifestPartitionKey, firstWantedOffset, cancellationToken)
+                    .ConfigureAwait(false);
+                foreach (var entity in Unpack(manifestRow, startOffset, firstWantedOffset, maxEntries - segments.Count))
+                {
+                    segments.Add(new ArraySegment<byte>(DecompressPayload(entity.Payload, (byte)entity.Compression) ?? Array.Empty<byte>()));
+                    offsets.Add(entity.Offset);
+                }
+
+                continue;
+            }
 
             var batchPartitionKey = BuildBatchPartitionKey(treeId, shardIndex, startOffset);
             var batchLowerInclusiveRowKey = BuildEntryRowKey(Math.Max(firstWantedOffset, startOffset));
@@ -2298,15 +2347,17 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
 
         // Walk forward through manifest rows until we find one whose
         // batch partition still has entries above the watermark; the
-        // boundary batch may have been partially trimmed.
+        // boundary batch may have been partially trimmed. A packed batch
+        // holds every offset up to its end.
         await foreach (var manifestRow in table
-            .QueryAsync<AzureTableWalEntity>(manifestFilter, cancellationToken: cancellationToken)
+            .QueryAsync<AzureTableWalEntity>(manifestFilter, select: ManifestExtentColumns, cancellationToken: cancellationToken)
             .ConfigureAwait(false))
         {
-            var startOffset = long.Parse(
-                manifestRow.RowKey.AsSpan(ManifestRowKeyPrefix.Length),
-                NumberStyles.None,
-                CultureInfo.InvariantCulture);
+            var startOffset = ParseManifestRowKey(manifestRow.RowKey, out var packed);
+            if (packed)
+            {
+                return Math.Max(startOffset, firstLiveOffset);
+            }
 
             var batchPartitionKey = BuildBatchPartitionKey(treeId, shardIndex, startOffset);
             var entryFilter =
@@ -2399,7 +2450,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
     {
         long total = 0L;
         await foreach (var manifestRow in table
-            .QueryAsync<AzureTableWalEntity>(manifestFilter, cancellationToken: cancellationToken)
+            .QueryAsync<AzureTableWalEntity>(manifestFilter, select: [nameof(AzureTableWalEntity.PayloadBytes)], cancellationToken: cancellationToken)
             .ConfigureAwait(false))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -2502,21 +2553,19 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         var manifestFilter =
             $"PartitionKey eq '{Escape(manifestPartitionKey)}' and RowKey ge '{ManifestRowKeyPrefix}' and RowKey lt '{TailRowKey}' and Offset le {throughOffsetInclusive.ToString(CultureInfo.InvariantCulture)}";
 
-        var batchesFullyCovered = new List<(long Start, long End)>();
+        // A packed batch has no entry rows and goes with its manifest row.
+        var batchesFullyCovered = new List<(long Start, long End, string RowKey, bool Packed)>();
         await foreach (var manifestRow in table
-            .QueryAsync<AzureTableWalEntity>(manifestFilter, cancellationToken: cancellationToken)
+            .QueryAsync<AzureTableWalEntity>(manifestFilter, select: ManifestExtentColumns, cancellationToken: cancellationToken)
             .ConfigureAwait(false))
         {
-            var startOffset = long.Parse(
-                manifestRow.RowKey.AsSpan(ManifestRowKeyPrefix.Length),
-                NumberStyles.None,
-                CultureInfo.InvariantCulture);
-            batchesFullyCovered.Add((startOffset, manifestRow.Offset));
+            var startOffset = ParseManifestRowKey(manifestRow.RowKey, out var packed);
+            batchesFullyCovered.Add((startOffset, manifestRow.Offset, manifestRow.RowKey, packed));
         }
 
-        foreach (var (startOffset, endOffset) in batchesFullyCovered)
+        foreach (var (startOffset, endOffset, rowKey, packed) in batchesFullyCovered)
         {
-            if (endOffset > sweepMark || startOffset < sweptFrom)
+            if (!packed && (endOffset > sweepMark || startOffset < sweptFrom))
             {
                 var batchPartitionKey = BuildBatchPartitionKey(treeId, shardIndex, startOffset);
                 var entryFilter =
@@ -2533,7 +2582,7 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
             // unreachable from the manifest.
             await table.DeleteEntityAsync(
                 manifestPartitionKey,
-                BuildManifestRowKey(startOffset),
+                rowKey,
                 ETag.All,
                 cancellationToken).ConfigureAwait(false);
         }
@@ -2541,23 +2590,21 @@ public sealed partial class AzureTableWalStorageProvider : IWalStorageProvider, 
         // Boundary batch: the single batch whose startOffset <=
         // throughOffsetInclusive < endOffsetInclusive (batches are contiguous in
         // offset space). The sweep has already deleted its rows at or below the
-        // sweep mark, so it is read only when the trim reaches past that mark.
+        // sweep mark, so it is read only when the trim reaches past that mark. A packed
+        // boundary batch stays whole: the watermark hides what the trim has passed.
         if (throughOffsetInclusive > sweepMark)
         {
             var boundaryFilter =
                 $"PartitionKey eq '{Escape(manifestPartitionKey)}' and RowKey ge '{ManifestRowKeyPrefix}' and RowKey lt '{TailRowKey}' and Offset gt {throughOffsetInclusive.ToString(CultureInfo.InvariantCulture)}";
             await foreach (var manifestRow in table
-                .QueryAsync<AzureTableWalEntity>(boundaryFilter, maxPerPage: 1, cancellationToken: cancellationToken)
+                .QueryAsync<AzureTableWalEntity>(boundaryFilter, maxPerPage: 1, select: ManifestExtentColumns, cancellationToken: cancellationToken)
                 .ConfigureAwait(false))
             {
-                var startOffset = long.Parse(
-                    manifestRow.RowKey.AsSpan(ManifestRowKeyPrefix.Length),
-                    NumberStyles.None,
-                    CultureInfo.InvariantCulture);
-                if (startOffset > throughOffsetInclusive)
+                var startOffset = ParseManifestRowKey(manifestRow.RowKey, out var packed);
+                if (packed || startOffset > throughOffsetInclusive)
                 {
-                    // The lowest still-extant manifest row already starts
-                    // past the trim point; nothing to do for the boundary.
+                    // The lowest still-extant manifest row is packed, or already
+                    // starts past the trim point; nothing to do for the boundary.
                     break;
                 }
 

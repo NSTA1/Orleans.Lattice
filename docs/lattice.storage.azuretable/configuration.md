@@ -186,7 +186,9 @@ The default costs a single append the wait for its completion. Under load the sh
 
 With `true` there is also a bounded read visibility lag: the trailing batch on a shard is not readable until its completion lands. The reported highest offset does not lag. Callers that need read-after-write in that mode await the provider's phase-two flush barrier; see [Architecture](architecture.md#read-visibility-lag-under-pipelining).
 
-The option can be changed with a rolling restart: the stored format is the same, and silos in different modes can share the storage.
+While the option is on, the provider stores no [packed batches](architecture.md#packed-batches), so every append takes two storage calls.
+
+The option can be changed with a rolling restart: both modes read the same stored formats, and silos in different modes can share the storage.
 
 ### `EliminateCandidateRowOnHotPath`
 

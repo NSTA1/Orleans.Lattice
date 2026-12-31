@@ -12,7 +12,7 @@ PERTURBS: SiloStops
 --- END
 
 --- FIND
-    /\ UNCHANGED <<start, len, silo, before, conf, owns>>
+    /\ UNCHANGED <<start, len, silo, packed, before, conf, owns>>
 --- REPLACE
-    /\ UNCHANGED <<start, len, silo, before, told, owns>>
+    /\ UNCHANGED <<start, len, silo, packed, before, told, owns>>
 --- END

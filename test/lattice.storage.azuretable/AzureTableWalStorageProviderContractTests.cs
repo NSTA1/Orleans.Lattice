@@ -24,9 +24,11 @@ namespace Orleans.Lattice.Storage.AzureTable.Tests;
 /// run is not evidence this provider was covered.
 /// </para>
 /// </summary>
-[TestFixture]
+/// <param name="packs">Whether batches take the packed form (epic #7131), which every cluster of this build uses, or keep their rows.</param>
+[TestFixture(false)]
+[TestFixture(true)]
 [Category("AzureStorageEmulator")]
-public sealed class AzureTableWalStorageProviderContractTests : WalStorageProviderContractTestsBase
+public sealed class AzureTableWalStorageProviderContractTests(bool packs) : WalStorageProviderContractTestsBase
 {
     private const string AzuriteConnectionString = "UseDevelopmentStorage=true";
 
@@ -98,7 +100,10 @@ public sealed class AzureTableWalStorageProviderContractTests : WalStorageProvid
                     serializer,
                     saturationSignal: null,
                     compressors: null,
-                    routing),
+                    routing)
+                {
+                    PackedBatchesForTesting = packs,
+                },
                 serializer,
                 durable: true,
                 durabilityBarrier: static (provider, ct) =>

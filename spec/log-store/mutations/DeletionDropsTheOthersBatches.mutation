@@ -11,5 +11,5 @@ PERTURBS: Deletes
 --- REPLACE
     /\ doomed' = [doomed EXCEPT ![i] = {}]
     /\ ph' = [w \in Writes |-> IF w \in Moving(3 - i) THEN "clearing" ELSE ph[w]] \* MUTATION
-    /\ UNCHANGED <<start, len, silo, before, fresh, answers, mani,
+    /\ UNCHANGED <<start, len, silo, packed, before, fresh, answers, mani,
 --- END

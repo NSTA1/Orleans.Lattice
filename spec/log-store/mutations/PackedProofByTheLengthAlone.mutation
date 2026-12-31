@@ -1,0 +1,12 @@
+# Pairs with ConfirmedIsListed. Two silos give out the same offsets, and the one that comes second takes the
+# other's batch for its own.
+MODULE: PackedProofByTheLengthAlone
+TARGET: ConfirmedIsListed
+CLASS: Invariant
+SUMMARY: after a refused commit a silo takes a packed batch of the same length at the same place for its own, without a look at the rows
+
+--- FIND
+       /\ IF w \in packed THEN there = w ELSE there \notin packed /\ len[there] = len[w]
+--- REPLACE
+       /\ len[there] = len[w] \* MUTATION
+--- END

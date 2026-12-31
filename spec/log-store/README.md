@@ -1,7 +1,8 @@
 # TLA+ specification of the two-phase log store
 
 `WalTwoPhaseCommit` models how the Azure Table log provider stores a batch: first its rows, then a line in the
-manifest together with `TAIL`. It asks when a caller may be told that a batch is stored, and what
+manifest together with `TAIL`. A small batch is packed: its line carries its rows, and one transaction
+stores and commits it. The module asks when a caller may be told that a batch is stored, and what
 the store may delete after a failure. Two silos may both believe that they own the shard.
 The [refinement note](Refinement.md) maps the module to the code.
 
@@ -16,7 +17,7 @@ layout every module follows, how to run TLC and why TLC runs in CI.
 
 | File | What it is |
 |------|-----------|
-| [`WalTwoPhaseCommit.tla`](WalTwoPhaseCommit.tla) | Three batches, two silos, one shard: both phases, failures whose outcome is known or not, rows that are stored late, the resync and its deletions, a silo that stops and a second one that opens the shard. |
+| [`WalTwoPhaseCommit.tla`](WalTwoPhaseCommit.tla) | Three batches, two silos, one shard: both phases, packed batches beside those with rows, failures whose outcome is known or not, rows that are stored late, the resync and its deletions, a silo that stops and a second one that opens the shard. |
 | [`WalTwoPhaseCommit.cfg`](WalTwoPhaseCommit.cfg) | Its TLC model. |
 | [`WalTwoPhaseCommit.OldFirst.cfg`](WalTwoPhaseCommit.OldFirst.cfg) | A rolling upgrade: the first silo still confirms by the old rule. |
 | [`WalTwoPhaseCommit.NewFirst.cfg`](WalTwoPhaseCommit.NewFirst.cfg) | A rolling upgrade: the second silo still confirms by the old rule. |
@@ -54,6 +55,6 @@ layout every module follows, how to run TLC and why TLC runs in CI.
 
 | Module | Invariants | Properties | Actions | Mutations | Behaviour rows | Distinct states |
 |--------|------------|------------|---------|-----------|----------------|-----------------|
-| `WalTwoPhaseCommit` | 8 | 4 | 17 | 29 | 27 | 474,155 |
+| `WalTwoPhaseCommit` | 8 | 4 | 18 | 33 | 28 | 1,721,020 |
 
 The variants have 522,191 (`OldFirst`) and 498,743 (`NewFirst`) distinct states.

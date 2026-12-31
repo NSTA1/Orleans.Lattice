@@ -175,6 +175,12 @@ public sealed class AbandonedPrepareAboveGapIntegrationTests
                 o.TableName = "Tprepare";
                 o.Compression = LatticeCompression.None;
             });
+            // Only a batch that stores its rows first can be there without its commit.
+            siloBuilder.AddStartupTask((services, _) =>
+            {
+                ((AzureTableWalStorageProvider)services.GetRequiredService<IWalStorageProvider>()).PackedBatchesForTesting = false;
+                return Task.CompletedTask;
+            });
             siloBuilder.UseInMemoryReminderService();
         }
     }

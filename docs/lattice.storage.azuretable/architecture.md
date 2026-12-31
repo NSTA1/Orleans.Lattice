@@ -14,7 +14,7 @@ For the core WAL contract and placement model, see [WAL Storage Providers](../la
 flowchart LR
     Writer[Core WAL writer] -->|IWalStorageProvider append| Provider[AzureTableWalStorageProvider]
     Provider -->|entry transaction| Batch[(Per-append batch partition)]
-    Provider -->|ordered completion| Manifest[(Per-partition commit metadata)]
+    Provider -->|ordered completion, with the entries of small batches| Manifest[(Per-partition commit metadata)]
     Manifest --> Tail[(Committed shard tail)]
     Reader[Core WAL reader] -->|IWalStorageProvider read| Provider
     Provider -->|committed batch order| Batch
@@ -30,9 +30,9 @@ The table is split by behaviour, not by public .NET type:
 
 | Stored data | Behaviour |
 |---|---|
-| Entry rows | Store one retained WAL entry payload and its offset. Rows for one append batch are written together in one Azure Table transaction. |
+| Entry rows | Store one retained WAL entry payload and its offset. Rows for one append batch are written together in one Azure Table transaction. A [packed batch](#packed-batches) has none. |
 | Batch partition | Groups the entry rows for one append batch. Separate batches use separate partitions so concurrent shard work is not forced through one storage partition for the entry payloads. |
-| Commit metadata | Records that a batch is committed and the inclusive offset range it covers. Reads enumerate committed metadata in offset order before fetching entry rows. |
+| Commit metadata | Records that a batch is committed and the inclusive offset range it covers. Reads enumerate committed metadata in offset order before fetching entry rows. The row of a [packed batch](#packed-batches) also holds its entries. |
 | Tail metadata | Stores the highest committed offset for a shard. Highest-offset recovery is a point read rather than a scan over all entries. |
 | Trim watermark | Records the highest offset a trim has covered for a shard, so a reader can tell a trimmed range from a hole. It is written durably before a trim deletes any entry and never lowered. |
 | Recovery markers or discoverable batch state | Lets reconciliation find interrupted appends after a crash and complete those above the tail or remove leftovers the tail has passed. |
@@ -56,13 +56,32 @@ A single entry has a much smaller limit. Each entry is stored as one entity whos
 
 ## Commit pipeline
 
-A normal append has three behavioural stages. The first two run concurrently, and the third starts only once both have landed:
+A small batch is stored and committed in [one transaction](#packed-batches). Any other append has three behavioural stages. The first two run concurrently, and the third starts only once both have landed:
 
 1. **Prepare recovery state.** The provider records enough information to distinguish an interrupted append from a committed append during the next reconciliation pass. With `EliminateCandidateRowOnHotPath = true`, the normal path skips an extra recovery-marker write and relies on discoverable batch state plus the committed tail.
 2. **Write entries.** Entry payload rows are written in a single Azure Table transaction for that batch.
 3. **Complete in offset order.** Each commit writes the metadata of the completions pending at that moment in ascending offset order and raises the shard tail to the highest end offset committed so far; the tail never moves backward. Under load, multiple completions can be coalesced into one transaction, bounded by Azure Table transaction limits.
 
 By default an append returns only after its own completion is stored, so a confirmed append is in the log. `PipelinePhaseTwoCommits = true` lets a caller return after durable entry write and observation of the previous pending completion for the shard, while its own completion is still open. That is faster for a single append and can lose acknowledged writes; see [Acknowledged writes lost under pipelining](#acknowledged-writes-lost-under-pipelining-issue-7016). `PipelinedPhaseTwoFaultHandler` exists so an idle shard in that mode can still report a completion fault for observability.
+
+### Packed batches
+
+A batch whose entries take up to 64 KiB together, after compression, has no entry rows. Its commit metadata row holds the entries, so the completion transaction stores and commits the batch at once, and the append waits for one storage call instead of two. The row key of such a batch is the usual one with an `i` at the end. The number of entries does not matter. Both forms lie side by side in one log for good, and nothing converts one into the other.
+
+Everything else about the completion stays as described below: the order, the coalescing (up to 49 batches and 2 MiB of packed entries in one transaction), the [commit fence](#commit-fence), the overlap rejection and the deadline. What differs:
+
+- **Nothing of the batch is stored before it is committed.** A completion that fails leaves nothing for reconciliation to complete or to remove, and its writer appends the entries again. A completion that lands late is refused by the fence like any other. On a WAL partition that has no tail row yet it can still land after a recovery, above everything a reader has passed.
+- **A replay is proven by the entries themselves.** The stored entries are compared byte for byte, not only the end offset and the byte count.
+- **A trim deletes the batch as a whole.** While the trim watermark is inside a packed batch, reads leave out the entries at or below it, and the row stays until the watermark reaches its end.
+- **An append at the start of a batch that is already stored takes that batch's form,** so one start never has both.
+
+The provider packs batches only while every silo of the cluster runs a release that reads them, which it takes from the cluster's own list of silos and grain types; it needs no setting. It never packs under `PipelinePhaseTwoCommits = true`, which confirms an append before its completion, and never in a provider that no silo uses, for example one that a tool has built.
+
+#### Rolling upgrade from 10.6.0
+
+Releases up to 10.6.0 cannot read a packed batch. During a rolling upgrade the new silos therefore store every batch as entry rows until the last old silo has gone, and pack from then on. If an old silo joins again later, the new silos stop packing while it is there.
+
+**Finish the upgrade, and do not add a silo of 10.6.0 or earlier afterwards.** It fails at the first packed batch it reads, trims or looks up, with `FormatException: The input string '...i' was not in a correct format`, so the calls that need such a log partition fail on that silo. It deletes no packed batch, and a silo of the newer release that opens the partition afterwards reads everything. Make sure, too, that each old silo has really stopped: one that keeps running after the cluster has given it up still confirms writes before they are in the log ([issue #7016](#acknowledged-writes-lost-under-pipelining-issue-7016)), and they are lost where another silo has written since.
 
 ### Acknowledged writes lost under pipelining (issue #7016)
 
@@ -211,7 +230,7 @@ The provider declares no meter of its own: it publishes onto the core `orleans.l
 
 | Instrument | Kind | Unit | Emitted when |
 |---|---|---|---|
-| `orleans.lattice.provider.commit.duration` | Histogram | `ms` | A phase-1 entry transaction or a phase-2 commit transaction finishes, tagged by phase and by `PipelinePhaseTwoCommits`. |
+| `orleans.lattice.provider.commit.duration` | Histogram | `ms` | A phase-1 entry transaction or a phase-2 commit transaction finishes, tagged by phase and by `PipelinePhaseTwoCommits`. A [packed batch](#packed-batches) has no phase 1. |
 | `orleans.lattice.provider.phase2.batch_size` | Histogram | `{commit}` | A phase-2 transaction is submitted, recording how many batches it coalesced. |
 | `orleans.lattice.provider.phase2.commit.timeouts` | Counter | `{commit}` | A phase-2 transaction is abandoned on `PhaseTwoCommitTimeout`. |
 | `orleans.lattice.provider.retry.attempts` | Counter | `{attempt}` | `RetryAttemptTrackingPolicy` observes an Azure SDK retry attempt. |
@@ -219,8 +238,8 @@ The provider declares no meter of its own: it publishes onto the core `orleans.l
 | `orleans.lattice.provider.retry.short_circuited` | Counter | `{attempt}` | `SaturationAwareRetryPolicy` abandons a retry attempt. |
 | `orleans.lattice.provider.idempotent_replays` | Counter | `{call}` | A conflict on a phase-1 or phase-2 transaction, or a phase-2 fault whose outcome is unknown, is proven to be a write that had already landed, and is resolved as a success. |
 | `orleans.lattice.provider.phase1.transient_retries` | Counter | `{attempt}` | A phase-1 transaction is resubmitted in place after a transient fault (`PhaseOneTransientRetryMaxAttempts`). |
-| `orleans.lattice.storage.wal.uncompressed_bytes` | Counter | `By` | A batch's entry rows land; adds the batch's encoded payload bytes before compression. |
-| `orleans.lattice.storage.wal.stored_bytes` | Counter | `By` | A batch's entry rows land; adds the payload bytes actually stored, after compression. |
+| `orleans.lattice.storage.wal.uncompressed_bytes` | Counter | `By` | A batch's entries land; adds the batch's encoded payload bytes before compression. |
+| `orleans.lattice.storage.wal.stored_bytes` | Counter | `By` | A batch's entries land; adds the payload bytes actually stored, after compression. |
 | `orleans.lattice.storage.wal.compression_skipped` | Counter | `{row}` | A row is stored verbatim, tagged by reason: compression disabled, payload below `CompressionMinPayloadBytes`, or compression would not shrink it. |
 
 ## Relationship to replication
