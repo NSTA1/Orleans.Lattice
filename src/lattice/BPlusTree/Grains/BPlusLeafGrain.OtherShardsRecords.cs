@@ -184,8 +184,17 @@ internal sealed partial class BPlusLeafGrain
         foreach (var batch in batches.ToArray())
         {
             if (!prepares.Contains((batch, copy.Key)) || _pendingTx?.GetValueOrDefault(batch) is not { } prepared || !prepared.TryGetValue(copy.Key, out var change)
-                || change.IsTombstone || change.Timestamp > copy.Timestamp)
+                || change.IsTombstone || change.Timestamp > copy.Timestamp || (!IsCrdtChange(batch, copy.Key) && OtherShardsCopies.MayCountUnder(copy, change.Timestamp)))
                 continue;
+            // The copy is the batch's very value, and need not say that it is a plain one. What is older here goes, as when the batch ended. So does a row with its stamp:
+            // the copy of a shard in between was joined with what is older. To merge the two would keep the one with the larger bytes.
+            if (change.Timestamp == copy.Timestamp && !IsCrdtChange(batch, copy.Key) && copy.Value is { } sent && sent.AsSpan().SequenceEqual(change.Value))
+            {
+                if (Cache.TryPeekRow(copy.Key, out var row, out _) && !row.IsTombstone && row.Timestamp == change.Timestamp)
+                    RemoveEntry(copy.Key);
+                MergeIntoProjection(copy.Key, change);
+            }
+
             DropPrepareInCopy(batch, copy.Key, prepared);
         }
     }
@@ -201,7 +210,9 @@ internal sealed partial class BPlusLeafGrain
         foreach (var (key, change) in prepared)
         {
             if (change.IsTombstone || !prepares.Contains((batch, key)) || _rowsOfOtherShards?.Contains(key) == true
-                || !Cache.TryPeekRow(key, out var row, out _) || row.Timestamp < change.Timestamp)
+                || !Cache.TryPeekRow(key, out var row, out _) || row.Timestamp < change.Timestamp
+                // As in the copy: what was added since lies on top of the batch's value.
+                || (!IsCrdtChange(batch, key) && row is { IsTombstone: false } && row.Timestamp > change.Timestamp && IsCrdtRow(key)))
                 continue;
             DropPrepareInCopy(batch, key, prepared);
         }
@@ -216,6 +227,9 @@ internal sealed partial class BPlusLeafGrain
         }
 
         SettleReplayWorkOfPrepare(batch, key);
+        // The batch can have been open still: a plain value under a newer row is not passed on by a move. Nothing else says that its end does nothing here, and
+        // a snapshot can name the batch, so every leaf that opens from it would refuse to read the key (issue #7131).
+        RecordTerminalWitness(batch, key);
         prepared.Remove(key);
         _preparesOfOtherShards?.Remove((batch, key));
         _batchesByKey.Remove([key], batch);

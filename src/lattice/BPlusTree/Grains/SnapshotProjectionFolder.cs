@@ -635,6 +635,12 @@ internal sealed class SnapshotProjectionFolder(
                 RemoveRow(change.Key);
                 _entries[change.Key] = LwwValue<byte[]>.Tombstone(delete);
             }
+            // As on the live leaf: the copied plain value that names itself is the whole value.
+            else if (change.Timestamp == delete && hasRow && row is { IsTombstone: false } && row.Timestamp == delete && change.Value is { } whole && GetMode(change.Key) is not null)
+            {
+                if (!whole.AsSpan().SequenceEqual(row.Value))
+                    RemoveRow(change.Key);
+            }
             else if (hasRow && (row.Timestamp < delete || (!row.IsTombstone && row.Timestamp == delete && GetMode(change.Key) is not null
                 && !HoldsUntoldCopy(change.Key, row) && !(_deletesUnderRows.TryGetValue(change.Key, out var own) && own == delete))))
                 MergeIntoEntries(change.Key, LwwValue<byte[]>.Tombstone(BPlusLeafGrain.StampToDropAt(change, delete, row)) with { IsMigrated = row.IsMigrated });
@@ -836,8 +842,18 @@ internal sealed class SnapshotProjectionFolder(
         foreach (var batch in _batchesByKey.Of(copy.Key)?.ToArray() ?? [])
         {
             if (!_preparesOfOtherShards.Contains((batch, copy.Key)) || _pendingTx.GetValueOrDefault(batch) is not { } prepared
-                || !prepared.TryGetValue(copy.Key, out var change) || change.IsTombstone || change.Timestamp > copy.Timestamp)
+                || !prepared.TryGetValue(copy.Key, out var change) || change.IsTombstone || change.Timestamp > copy.Timestamp
+                || (_pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(copy.Key) != true && OtherShardsCopies.MayCountUnder(copy, change.Timestamp)))
                 continue;
+            // As on the live leaf: the copy is the batch's very value.
+            if (change.Timestamp == copy.Timestamp && _pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(copy.Key) != true
+                && copy.Value is { } sent && sent.AsSpan().SequenceEqual(change.Value))
+            {
+                if (_entries.TryGetValue(copy.Key, out var row) && !row.IsTombstone && row.Timestamp == change.Timestamp)
+                    RemoveRow(copy.Key);
+                MergeIntoEntries(copy.Key, change);
+            }
+
             prepared.Remove(copy.Key);
             _pendingTxDeltas.GetValueOrDefault(batch)?.Remove(copy.Key);
             _valuesUnderPrepares.Remove((batch, copy.Key));

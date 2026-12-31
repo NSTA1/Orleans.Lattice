@@ -287,8 +287,18 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
-        if (!Cache.TryPeekRow(change.Key, out var row, out _) || row.IsTombstone || row.Timestamp > delete
-            || (row.Timestamp == delete && (ownDelete == delete || !IsCrdtRow(change.Key) || HasReplacedWhatIsOlder(change.Key, row) || HoldsUntoldCopy(change.Key, row))))
+        if (!Cache.TryPeekRow(change.Key, out var row, out _) || row.IsTombstone || row.Timestamp > delete)
+            return;
+
+        // The copied plain value that names itself: it is the whole value, and what else a joined row has at its stamp is gone. Not by a delete, which would win over it there.
+        if (change.Timestamp == delete && row.Timestamp == delete && change.Value is { } whole && IsCrdtRow(change.Key))
+        {
+            if (!whole.AsSpan().SequenceEqual(row.Value))
+                RemoveEntry(change.Key);
+            return;
+        }
+
+        if (row.Timestamp == delete && (ownDelete == delete || !IsCrdtRow(change.Key) || HasReplacedWhatIsOlder(change.Key, row) || HoldsUntoldCopy(change.Key, row)))
             return;
 
         // It stays marked as copied, or a later copy of the key would be refused (issue #7032).

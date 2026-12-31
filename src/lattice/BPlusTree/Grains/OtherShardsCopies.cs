@@ -24,8 +24,15 @@ internal static class OtherShardsCopies
     internal static bool IsToldPlainValue(in LatticeMutation record) => IsCopy(record) && record.BuildsOnDelete == record.Timestamp;
 
     /// <summary>
-    /// Whether another shard's <paramref name="record"/> is passed over: the row here is what this shard has done itself. What the end of a batch left there
-    /// may have nothing to say it here, and is joined with a counter, set or map.
+    /// Whether a batch's plain value that was prepared at <paramref name="preparedAt"/> can still count under this shard's newer <paramref name="copy"/>. A delete or a plain value has
+    /// replaced it. What was added to a counter, set or map since lies on top of it, and the sum does not say whether the value is in it, so the batch's end has to be read.
+    /// </summary>
+    internal static bool MayCountUnder(in LatticeMutation copy, HybridLogicalClock preparedAt) =>
+        copy is { Kind: MutationKind.Set, IsTombstone: false, JoinedAs: not (null or LatticeMergeMode.LwwRegister) } && copy.Timestamp > preparedAt && !IsToldPlainValue(copy);
+
+    /// <summary>
+    /// Whether another shard's <paramref name="record"/> is passed over: the row here is what this shard has done itself. What the end of a batch brought there
+    /// may have nothing else to say it here, and is joined with a counter, set or map.
     /// <para>
     /// A late copy of a counter, set or map says nothing over a copy either. A move takes the last page of a row after the slot has been sealed, so all that was
     /// added there is in it or was passed on by itself, and all that is sent later is no more than that. Its amounts would come back over a delete,
