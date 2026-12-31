@@ -2543,7 +2543,6 @@ internal sealed partial class BPlusLeafGrain
         if (_pendingTx is null || _pendingTx.Count == 0 || sortedMovedSlots.Length == 0)
             return new List<PendingMutationSnapshot>();
 
-        await ApplyDecidedBatchesBeforeCopyAsync(key => Array.BinarySearch(sortedMovedSlots, ShardMap.GetVirtualSlot(key, virtualShardCount)) >= 0);
         var result = new List<PendingMutationSnapshot>();
         foreach (var (txid, bucket) in _pendingTx)
         {

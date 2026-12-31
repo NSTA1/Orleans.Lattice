@@ -122,15 +122,14 @@ public sealed class ResizeMirrorOriginalStampIntegrationTests
         var write = await StartHeldAtomicBatchAsync(m.Source, ["k1", "k2"]);
         try
         {
+            var sourcePending = await PendingAsync(m.SourceShard);
             var destinationPending = await PendingAsync(m.DestinationShard);
 
-            // The batch is decided and only its end is held. The source applies it before it hands out what it has, at the stamp of its prepare.
-            Assert.That(await PendingAsync(m.SourceShard), Is.Empty);
             Assert.That(destinationPending.Select(p => p.Key), Is.EquivalentTo(new[] { "k1", "k2" }));
             foreach (var prepared in destinationPending)
             {
                 Assert.That(prepared.StampIsOriginal, Is.True, $"{prepared.Key}: the mirrored prepare is marked");
-                Assert.That(prepared.Timestamp, Is.EqualTo((await RawAsync(m.SourceShard, prepared.Key))!.Value.Timestamp),
+                Assert.That(prepared.Timestamp, Is.EqualTo(sourcePending.Single(p => p.Key == prepared.Key).Timestamp),
                     $"{prepared.Key}: bucketed at the source's prepare stamp");
             }
         }
