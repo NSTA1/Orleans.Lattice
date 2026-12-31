@@ -225,6 +225,7 @@ internal sealed partial class SnapshotProjectionFolder(
 
     private void RemoveRow(string key)
     {
+        _rowsBelowOpenDeletes.Remove(key);
         _entries.Remove(key);
         _modes.Remove(key);
         _rowsBeforeLateChanges.Remove(key);
@@ -845,6 +846,7 @@ internal sealed partial class SnapshotProjectionFolder(
 
     private readonly Dictionary<string, HybridLogicalClock> _changedByOtherShards = new(StringComparer.Ordinal);
 
+    // The changes of batches that this shard has: an end brought them here, or a page has them, which this shard logged after it knew the prepare.
     private readonly HashSet<(Guid Batch, string Key)> _toldHere = [];
 
     /// <summary>
@@ -972,6 +974,7 @@ internal sealed partial class SnapshotProjectionFolder(
         if (!_rowsOfOtherShards.Remove(key) || !_entries.TryGetValue(key, out var row) || !OtherShardsCopies.EndsBefore(stamp, isPlain, isTold, row))
             return;
         _entries.Remove(key);
+        _rowsBelowOpenDeletes.Remove(key);
         if (isIncrease && row.IsTombstone && OtherShardsCopies.DeleteUnder(stamp, row.Timestamp) is var delete && !(_deletesUnderRows.TryGetValue(key, out var held) && held >= delete))
             _deletesUnderRows[key] = delete;
     }
@@ -1027,6 +1030,7 @@ internal sealed partial class SnapshotProjectionFolder(
             }
 
             DropPrepare(batch, copy.Key, prepared);
+            _toldHere.Add((batch, copy.Key));
         }
     }
 

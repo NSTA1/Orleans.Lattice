@@ -312,6 +312,7 @@ internal sealed partial class SnapshotProjectionFolder
                 return;
             _wasACopy = LeavesACopy(record);
             _entries.Remove(key);
+            _rowsBelowOpenDeletes.Remove(key);
             _modes.Remove(key);
             _deletesUnderRows.Remove(key);
             if (own.Row.Timestamp == default)

@@ -405,6 +405,16 @@ public partial class BPlusLeafGrainTests
         await StaysAsync(from, to, "m11k", order.Contains('a') ? 11 : 10, opens: true);
     });
 
+    /// <summary>The same for a batch that writes the key (v: 4) or deletes it (r).</summary>
+    [Test]
+    public Task An_end_that_came_for_another_key_first_leaves_no_key_refused_that_the_batch_writes_or_deletes(
+        [Values("Xcgun>f", "Xcgun>!f", "XcgunT>f", "Xcguna!f", "Xcunaf", "XcunaT!f", "Xcgunaf>", "Xcguna!f>", "XcgunafT>", "XcgunTa!f>", "Xcg|un>f", "Xc|guna!f>", "Xacgunaf>", "XacgunafT>", "Xacgunf>", "XwcgunafT>")] string order,
+        [Values] bool isDelete, [Values] bool isResize) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize);
+        await StaysAsync(from, to, "m11k", (int?)await AmountAsync(from, "m11k"), opens: true, isTrimmed: order.Contains('T'));
+    });
+
     /// <summary>
     /// The same with the real sweep (S). It finds the batch decided and tells its end key by key. The key is increased by 1 between the two, and the row that the source passes on names the batch as open.
     /// </summary>
@@ -938,7 +948,7 @@ public partial class BPlusLeafGrainTests
                     break;
                 // The batch has another key at the new shard, and that shard hears the end for it first.
                 case 'n':
-                    await to.Root.AppendTxTerminalAsync(batches['q'].Id, committed: true, new Dictionary<string, byte[]> { ["m11x"] = [1] }, CancellationToken.None, inlineWalAppend: false);
+                    await to.Root.AppendTxTerminalAsync((batches.GetValueOrDefault('q') ?? batches['u']).Id, committed: true, new Dictionary<string, byte[]> { ["m11x"] = [1] }, CancellationToken.None, inlineWalAppend: false);
                     break;
                 // The batch is aborted, and both shards hear of it.
                 case 'z':

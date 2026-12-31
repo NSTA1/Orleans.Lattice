@@ -67,6 +67,25 @@ public partial class BPlusLeafGrainTests
         story.Page(Amounts(4), LatticeMergeMode.LwwRegister, at: 3, standsOn: null, open: [story.First], stays: [new() { Key = story.Key, Batch = story.Second, ReplacesAt = story.At(2), DeletedAt = story.At(2) }]);
     });
 
+    /// <summary>The former owner's row lies below an open delete, and the page has what was added after that. The delete's end takes only what lay below it.</summary>
+    [Test]
+    public void A_backup_keeps_the_page_when_the_row_before_it_lay_below_an_open_delete() => BackupIs(2, story =>
+    {
+        story.Change(1, story.First, 64, at: 1);
+        story.Log(1, BuildPreparedDelete(story.Second, story.Key) with { PrepareStampOriginal = true }, at: 2);
+        story.Told(1, story.First, Amounts(64), LatticeMergeMode.GCounter, at: 1);
+        story.Page(Amounts(2), LatticeMergeMode.GCounter, at: 3, standsOn: 2);
+    });
+
+    /// <summary>The page has the change, and not what a delete had removed under it. The former owner logs the change once more after that, with its old row, which still has the 8.</summary>
+    [Test]
+    public void A_backup_does_not_add_a_change_that_a_page_has_brought_before() => BackupIs(34, story =>
+    {
+        story.Change(1, story.First, 2, at: 1);
+        story.Page(Amounts(32, 2), LatticeMergeMode.GCounter, at: 2, standsOn: null);
+        story.Told(1, story.First, Amounts(8, 2), LatticeMergeMode.GCounter, at: 3);
+    });
+
     private static byte[] Amounts(params int[] amounts) => GCounterState([.. amounts.Select(static amount => ($"r{amount}", amount))]);
 
     private static void BackupIs(int expected, Action<TwoShardLog> tell)
