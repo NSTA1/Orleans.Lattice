@@ -89,6 +89,7 @@ internal sealed partial class BPlusLeafGrain
         ForgetValuesOfOldPrepares();
         _unmarkedPrepares = null;
         _preparesOfOtherShards = null;
+        _endedByOtherShards = null;
         _changesNotInCopy = null;
         _changedByOtherShards = null;
         _ownPartsOfRows = null;

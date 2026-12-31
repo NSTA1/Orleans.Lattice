@@ -1353,6 +1353,7 @@ internal sealed partial class BPlusLeafGrain
         ForgetCancelledChangesOf(transactionId);
         _pendingTxBatches?.Remove(transactionId);
         _preparesOfOtherShards?.RemoveWhere(prepare => prepare.Batch == transactionId);
+        _endedByOtherShards?.RemoveWhere(prepare => prepare.Batch == transactionId);
         _changesNotInCopy?.RemoveWhere(change => change.Batch == transactionId);
         RemovePendingTxOffsetsForTransaction(transactionId, committed: false);
         (_recentlyTerminal ??= new HashSet<Guid>()).Add(transactionId);

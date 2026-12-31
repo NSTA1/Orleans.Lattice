@@ -73,6 +73,9 @@ internal sealed partial class SnapshotProjectionFolder(
     private readonly HashSet<string> _rowsOfOtherShards = new(StringComparer.Ordinal);
     private readonly HashSet<(Guid TxId, string Key)> _preparesOfOtherShards = [];
 
+    /// <summary>As on the live leaf: prepares that another shard's record has ended already.</summary>
+    private readonly HashSet<(Guid TxId, string Key)> _endedByOtherShards = [];
+
     /// <summary>The shard of the leaf that is folded, or <see langword="null"/> to take every record for its own.</summary>
     public int? Shard { get; init; }
 
@@ -844,6 +847,8 @@ internal sealed partial class SnapshotProjectionFolder(
             // It is held back, and leaves the row as it is.
             if (IsOwnChangeToldByAnotherShard(record))
                 return;
+            if (!record.IsPrepared && _pendingTx.GetValueOrDefault(batch)?.ContainsKey(key) == true)
+                _endedByOtherShards.Add((batch, key));
             if (record.IsPrepared && _pendingTx.GetValueOrDefault(batch)?.ContainsKey(key) != true)
                 _preparesOfOtherShards.Add((batch, key));
             else if (!record.IsPrepared && !_entries.ContainsKey(key))
@@ -885,7 +890,7 @@ internal sealed partial class SnapshotProjectionFolder(
             return;
         foreach (var (key, value) in prepared)
         {
-            if (!_preparesOfOtherShards.Contains((batch, key)))
+            if (!_preparesOfOtherShards.Contains((batch, key)) && !_endedByOtherShards.Contains((batch, key)) && !(_deletesUnderRows.TryGetValue(key, out var under) && under >= value.Timestamp))
             {
                 var isIncrease = _pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(key) == true;
                 EndWhatIsOtherShards(key, value.Timestamp, isPlain: !isIncrease, isIncrease);

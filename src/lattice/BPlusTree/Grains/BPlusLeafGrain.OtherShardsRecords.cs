@@ -19,6 +19,9 @@ internal sealed partial class BPlusLeafGrain
 {
     private HashSet<string>? _rowsOfOtherShards;
 
+    /// <summary>The prepares of this shard that another shard's record has ended already.</summary>
+    private HashSet<(Guid Batch, string Key)>? _endedByOtherShards;
+
     private HashSet<(Guid Batch, string Key)>? _preparesOfOtherShards;
 
     /// <summary>Another shard's record is being applied, so a row it creates is that shard's.</summary>
@@ -44,6 +47,8 @@ internal sealed partial class BPlusLeafGrain
             // It is held back, and leaves the row as it is.
             if (IsOwnChangeToldByAnotherShard(record))
                 return;
+            if (!record.IsPrepared && record.Kind != MutationKind.DeleteRange && _pendingTx?.GetValueOrDefault(record.TransactionId)?.ContainsKey(record.Key) == true)
+                (_endedByOtherShards ??= []).Add((record.TransactionId, record.Key));
             if (record.IsPrepared && _pendingTx?.GetValueOrDefault(record.TransactionId)?.ContainsKey(record.Key) != true)
                 (_preparesOfOtherShards ??= []).Add((record.TransactionId, record.Key));
             else if (record.Kind == MutationKind.Set && !record.IsPrepared && (record.Delta is not null || record.JoinedAs is not null) && !OtherShardsCopies.IsCopy(record)
@@ -168,7 +173,8 @@ internal sealed partial class BPlusLeafGrain
             return;
         foreach (var (key, value) in prepared!)
         {
-            if (!IsPrepareOfOtherShards(batch, key))
+            // Another shard's row can hold what the batch did, or say that it stands on this very delete or value. Then it has come after it.
+            if (!IsPrepareOfOtherShards(batch, key) && _endedByOtherShards?.Contains((batch, key)) != true && !(NotedDeleteUnder(key) >= value.Timestamp))
                 EndWhatIsOtherShards(key, value.Timestamp, isPlain: !IsCrdtChange(batch, key), isIncrease: IsCrdtChange(batch, key));
         }
     }

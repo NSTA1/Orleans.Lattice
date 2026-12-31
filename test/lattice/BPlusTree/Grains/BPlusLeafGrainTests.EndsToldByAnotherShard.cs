@@ -105,6 +105,31 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The slot went to another shard with a batch's delete, or value (4), open. The batch ended there, a later one's 2 was added, and the slot is back. This shard has logged only the prepare. The other's row stands after the batch:
+    /// the end does not take the row away, as a write of this shard would. The row says so by what it stands on, or because the batch has left it itself, also in a tree that declares a counter.
+    /// </summary>
+    [Test]
+    public async Task A_batchs_end_leaves_the_row_that_came_after_it_in_another_shard(
+        [Values("the delete is under it", "the value is under it", "the value left it", "the value left it, declared")] string row, [Values("opens from the log", "is folded")] string how)
+    {
+        var isDeclared = row.EndsWith("declared");
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = !isDeclared };
+        await it.OpenAsync();
+        var (replaces, changes) = (Guid.NewGuid(), Guid.NewGuid());
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        var deletes = row.StartsWith("the delete");
+        Log(it.Leaf, 1, (deletes ? BuildPreparedDelete(replaces, it.Key) : BuildPreparedSet(replaces, it.Key, HeldAs(it, 4))) with { Timestamp = at, PrepareStampOriginal = true });
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, deletes ? HeldAs(it, 2) : GCounterState(("r4", 4), ("r2", 2))) with
+        {
+            Timestamp = Later(at, 5), ShardIndex = 1, TransactionId = row.Contains("left") ? replaces : changes, IsBackstop = true, IsMigrated = true, JoinedAs = LatticeMergeMode.GCounter,
+            BuildsOnDelete = row.Contains("under") ? at : null,
+        });
+        Log(it.Leaf, 0, BuildTerminal(replaces, committed: true));
+        it.Decide(replaces);
+
+        Assert.That(how == "is folded" ? await FoldFromStartAsync(it) : await ReadAfterAsync(it, how, it.Key), Is.EqualTo(deletes ? 2 : 6));
+    }
+    /// <summary>
     /// The batch's change was passed on to this shard, its end has added it to the row, and then the key was deleted. The leaf has opened during the move, so the end's record says nothing of deletes, and the delete does not
     /// know the prepare. The change is in the row that the delete removed all the same, and a backup that reads the end later must not add it once more.
     /// </summary>
