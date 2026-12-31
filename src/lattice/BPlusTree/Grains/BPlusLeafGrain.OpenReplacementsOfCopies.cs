@@ -230,16 +230,28 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// The record of a copied row says it too, if the row is logged as it was sent. An opening and a backup read it there. A copied delete that says nothing of what is open goes by its stamp alone, and is left so.
+    /// The record of a copied row says it too. An opening and a backup read it there. If the row is joined with the one that is here, it says what this leaf notes then (<see cref="AdoptOpenReplacements"/>).
+    /// A copied delete that says nothing of what is open goes by its stamp alone, and is left so.
     /// </summary>
     private WalRecord WithToldReplacements(in WalRecord record, in LwwValue<byte[]> sent, in SplitTransferScope.Notes notes)
     {
-        if (notes.OpenReplacements?.GetValueOrDefault(record.Key) is not { } told || record.IsTombstone != sent.IsTombstone || record is { IsTombstone: true, DeleteScope: null } || !(record.Value ?? []).AsSpan().SequenceEqual(sent.Value ?? []))
+        if (notes.OpenReplacements?.GetValueOrDefault(record.Key) is not { } told || record.IsTombstone != sent.IsTombstone || record is { IsTombstone: true, DeleteScope: null })
             return record;
-        var stamp = record.Timestamp;
-        BatchOpenElsewhere[] open = [.. told.Where(one => IsOpenHere(one) || IsNotKnownHere(one)).Select(one => one.OnRow is null ? one : one with { OnRow = stamp })];
+        var (key, stamp, kind) = (record.Key, record.Timestamp, notes.KindOf(record.Key) ?? Cache.GetMergeMode(record.Key));
+        var isTheSame = (record.Value ?? []).AsSpan().SequenceEqual(sent.Value ?? []);
+        var isSent = isTheSame || (record.Value is { } value && sent.Value is { } sentValue && IsAllIn(key, kind, value, sentValue));
+        // A late page that has changed nothing: what is known of the row that is here stays.
+        var isLate = stamp > sent.Timestamp && RowNow(key)?.Stamp == stamp && (isSent || !IsCrdtRow(key));
+        var mine = isTheSame && !isLate ? null : ListsBeforeCopy(key, notes);
+        BatchOpenElsewhere[] open = [.. told.Where(one => IsOpenHere(one) || IsNotKnownHere(one)).Select(one => Said(one, mine?.Find(known => known.Batch == one.Batch)))
+            .OfType<BatchOpenElsewhere>().Select(one => one.OnRow is null ? one : one with { OnRow = stamp })];
         // A record has to fit into one append with all it says.
         return open.Length == 0 ? record : record with { DeleteScope = (record.DeleteScope ?? new()) with { WhatStays = WithinLimit([.. open], MaxRecordBytesWithWhatStays - (record.Value?.Length ?? 0)) } };
+
+        BatchOpenElsewhere? Said(in BatchOpenElsewhere one, ChangesBeside? own) =>
+            !isLate ? isSent ? one : JoinedWith(one, own, kind) ?? one with { OnRow = null }
+            : own is not null && LeftBy(own, key, null, stamp) is { } left ? one with { Under = left.Under, OnRow = stamp, Added = left.Added, AddedAs = left.AddedAs, HoldsOlder = left.HoldsOlder }
+            : null;
     }
 
     /// <summary>

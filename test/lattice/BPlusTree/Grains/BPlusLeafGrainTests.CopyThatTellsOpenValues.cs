@@ -109,6 +109,13 @@ public partial class BPlusLeafGrainTests
         ReadsAsTheSourceAsync(order, isDelete, isResize: false, isGone: true);
 
     /// <summary>
+    /// An older change (p) has ended in the copy before the page comes, so the page is joined with it. The record of that row still says what the open batch (X) leaves of it, and an opening (!) reads it there: the older change goes.
+    /// </summary>
+    [Test]
+    public Task A_page_that_is_joined_with_what_is_here_still_says_what_an_open_batch_leaves_of_it(
+        [Values("pXac|qeg>!uf", "pXac|qeg>!u!f", "pXac|qeg>g>!uf", "pXac|qe!g>!uf", "pXac|qeg>T!uf", "pXac|gqe>!uf")] string order, [Values] bool isDelete, [Values] bool isResize) => ReadsAsTheSourceAsync(order, isDelete, isResize);
+
+    /// <summary>
     /// A copied plain value (4) is newer than a batch's change (2), so it has replaced that. The key is increased here (32) before the batch's end comes, which still adds nothing.
     /// </summary>
     [Test]

@@ -1230,7 +1230,9 @@ internal sealed partial class SnapshotProjectionFolder(
                     RecordMode(key, declared);
                 }
             }
-            else if (_stampedHere.Contains((txId, key)) && !_preparedChanges.Contains((txId, key)) && ReplacesPartOfRow(txId, key, value))
+            else if (!_preparedChanges.Contains((txId, key)) && (_stampedHere.Contains((txId, key)) ? ReplacesPartOfRow(txId, key, value)
+                // One that was passed on goes by its stamp, unless the row's own record has said what it leaves.
+                : DeclaredKind is null && _entries.TryGetValue(key, out var told) && !told.IsTombstone && ReplacesAsTold(txId, key, value, told)))
             {
                 if (RemovesOlderChanges(txId, key, value))
                     CancelChangesBeforeBatchDelete(key, prepared, isOtherShards && !isUnderOwnRow);

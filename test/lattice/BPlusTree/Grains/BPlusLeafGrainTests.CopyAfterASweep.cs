@@ -758,7 +758,8 @@ public partial class BPlusLeafGrainTests
     {
         Assert.That((await AmountAsync(from, key), await AmountAsync(to, key)), Is.EqualTo((expected, expected)), "at once: the source and the copy");
         if (!isTrimmed)
-            Assert.That(FoldOf(to.Wal, key, clusterId: "here") is { } folded ? ((GCounter)CrdtShape.ForGCounter().DeserializeState(folded)).Value : (long?)null, Is.EqualTo(expected), "a backup of the copy's whole log");
+            // As the tree is declared: what is said of open batches counts only where nothing is.
+            Assert.That(FoldOf(to.Wal, key, clusterId: to.Declared is null ? null : "here", declared: to.Declared) is { } folded ? ((GCounter)CrdtShape.ForGCounter().DeserializeState(folded)).Value : (long?)null, Is.EqualTo(expected), "a backup of the copy's whole log");
         for (var i = 0; i < 2 && opens; i++)
         {
             Crash(from, to);

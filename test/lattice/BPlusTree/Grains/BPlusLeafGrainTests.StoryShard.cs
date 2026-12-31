@@ -67,6 +67,7 @@ public partial class BPlusLeafGrainTests
         private readonly Dictionary<string, ILeafCacheGrain> _caches = [];
         private readonly int _maxLeafKeys;
         private LatticeMergeMode? _declared;
+        internal LatticeMergeMode? Declared => _declared;
         private ShardRootState _rootRow = new();
         private readonly IShardRootGrain _rootReference;
         private int _callsUntilCut = -1;
