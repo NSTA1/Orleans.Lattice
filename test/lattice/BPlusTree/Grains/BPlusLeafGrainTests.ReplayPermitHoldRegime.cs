@@ -164,7 +164,9 @@ public partial class BPlusLeafGrainTests
         }
         finally
         {
-            ClearSeededAdmittedWaiters();
+            // A wait_exceeded refusal of an Interactive replay is retained (issue #6006). It has to leave the queue before the
+            // count is set to zero, or it takes one off that belongs to a later test in this process.
+            await DrainRetainedReplaysAsync(BPlusLeafGrain.QueuedReplayPermitWaitersForTest - BPlusLeafGrain.RetainedReplayWaitersForTest);
         }
 
         Assert.That(refusals, Has.Count.EqualTo(1),
