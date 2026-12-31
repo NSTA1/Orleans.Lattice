@@ -718,6 +718,23 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// A batch increases by 2 (p), a later one deletes (r), and then the key is deleted directly (d), which leaves the open change alone. A sweep passes on the older delete too: a resize copies
+    /// nothing of the newer one, and without the older the 2 would stay for good. Without an open change the older delete has nothing left to do.
+    /// </summary>
+    [Test]
+    public Task A_sweep_passes_on_a_batchs_delete_under_a_newer_one_while_a_change_is_open([Values("prd", "rpd", "rd")] string order) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, _) = await CopyBesideBatchesAsync(order, "m11k", isResize: true);
+        var leaf = from.LeafOf((await from.Root.GetLeafIdForKeyAsync("m11k"))!.Value).Grain;
+        int[] slots = [.. Enumerable.Range(0, 64)];
+
+        var swept = (await PreparedBucketSweep.ReadPageAsync(leaf, slots, 64)).Mutations.Single(static prepare => prepare.IsTombstone);
+        var read = (await leaf.GetPendingMutationsForSlotsAsync(slots, 64)).Single(static prepare => prepare.IsTombstone);
+
+        Assert.That((swept.SupersededByRow, read.SupersededByRow), Is.EqualTo((order == "rd", true)));
+    });
+
+    /// <summary>
     /// The copy's leaf has carried out a batch's value, which took out an older open change. The sweep passes that change on once more, and the end of the first batch takes it out again. The leaf logs that, and
     /// says that the change had been passed on before, so an opening does not add it.
     /// </summary>

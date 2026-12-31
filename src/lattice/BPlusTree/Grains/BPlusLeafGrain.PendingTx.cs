@@ -2558,6 +2558,7 @@ internal sealed partial class BPlusLeafGrain
         if (_pendingTx is null || _pendingTx.Count == 0 || sortedMovedSlots.Length == 0)
             return new List<PendingMutationSnapshot>();
 
+        var forSweep = RequestContext.Get(LatticeEventConstants.SweepTakesChangesRequestContextKey) is true;
         var result = new List<PendingMutationSnapshot>();
         foreach (var (txid, bucket) in _pendingTx)
         {
@@ -2595,7 +2596,8 @@ internal sealed partial class BPlusLeafGrain
                 result.Add(CaptureReplayPrepare(txid, key, value) with
                 {
                     WalOffset = walOffset,
-                    SupersededByRow = IsPrepareSupersededByRow(key, txid, value),
+                    // A sweep copies no newer delete, and the older one still takes away the change of a batch that is open beside it.
+                    SupersededByRow = IsPrepareSupersededByRow(key, txid, value) && !(forSweep && value.IsTombstone && IsAwaitedByBatch(key)),
                 });
             }
         }
