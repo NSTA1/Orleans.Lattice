@@ -474,4 +474,30 @@ public partial class BPlusLeafGrainTests
             }
         }
     }
+
+    /// <summary>
+    /// A delete, a batch's change of 2 and another batch's delete that is prepared after it, and a change of 32 beside both. Then a copied row comes that has the 32 and 128 more under the
+    /// same stamp. Nothing says whether the 128 came after the open delete, so it stays. But the 2 is older, and goes with the delete although its batch ends after the copy.
+    /// </summary>
+    [Test]
+    public async Task A_delete_removes_the_older_change_of_a_batch_that_ends_on_a_joined_copy([ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+        await it.OpenAsync();
+        await it.Leaf.Grain.DeleteAsync(it.Key);
+        var (change, delete) = (Guid.NewGuid(), Guid.NewGuid());
+        await StageOnAsync(it.Leaf.Grain, change, 2, it.Key);
+        await StageDeleteAsync(it, delete, it.Key);
+        await it.WriteAsync(it.Key, 32);
+        Assert.That(it.Leaf.Grain.CacheForTest.TryGetRow(it.Key, out var row), Is.True);
+
+        await CopyBatch.SendAsync(new LwwEntry(it.Key, row with { Value = GCounterState(("r32", 32), ("r128", 128)) }) { MergeMode = LatticeMergeMode.GCounter },
+            rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+        await it.CommitAsync(change);
+        await it.CommitAsync(delete);
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(160));
+        Assert.That(it.Decode(FoldOf(it.Leaf.Wal, it.Key, clusterId: null)!), Is.EqualTo(160), "a backup of the whole log");
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(160), how);
+    }
 }

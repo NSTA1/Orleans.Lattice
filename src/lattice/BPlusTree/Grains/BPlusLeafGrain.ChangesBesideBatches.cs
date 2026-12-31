@@ -67,7 +67,7 @@ internal sealed partial class BPlusLeafGrain
         internal HybridLogicalClock? EarlierUnder { get; set; }
 
         /// <summary>
-        /// A later plain value or delete that was in the row before any change was noted here. The batch does not replace it. But an older change that ended after it
+        /// A later plain value or delete that was in the row before any change was noted here, or a row that the list does not know, which may be as new. The batch does not replace it. But an older change that ended after it
         /// lies on it, and goes when the batch ends: the value or delete comes back then, with <see cref="Changes"/> on top. On a leaf that was told of the batch it
         /// is what stays.
         /// </summary>
@@ -196,18 +196,16 @@ internal sealed partial class BPlusLeafGrain
             var isKnown = string.IsNullOrEmpty(prepared.OriginClusterId) && at != prepared.Timestamp;
             var isAfter = theirs is { } change ? !IsBeforeBatchDelete(named, change, prepared) : at > prepared.Timestamp;
             var isLater = hasRow && row.Timestamp >= prepared.Timestamp && !HoldsOnlyWhatIsBelow(key, prepared.Timestamp);
-            var isOnLater = isLater && (row.IsTombstone || Cache.GetMergeMode(key) is null);
             // An opening has not read the row yet that the list was told for.
             if (_changesBeside?.TryGetValue((batch, key), out var told) == true && told.Row.Number == ToldOnly && !(hasRow && row.Timestamp >= told.Row.Stamp))
                 return;
             // A list without a change begins anew if the row is another one: an earlier batch that has ended may have stored it below this one.
             if (_changesBeside?.TryGetValue((batch, key), out var beside) != true || beside!.PreparedAt != prepared.Timestamp
-                || (((!beside.IsGivenUp && !beside.HasChanges) || isOnLater) && !IsRowOf(beside, key)))
+                || (((!beside.IsGivenUp && !beside.HasChanges) || isLater) && !IsRowOf(beside, key)))
             {
                 (_changesBeside ??= [])[(batch, key)] = beside = new(batch, prepared.Timestamp)
                 {
-                    IsGivenUp = isLater && !isOnLater,
-                    LaterUnder = isOnLater ? row : null,
+                    LaterUnder = isLater ? row : null,
                 };
             }
             else if (!IsRowOf(beside, key))
