@@ -1,4 +1,6 @@
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -28,6 +30,30 @@ public partial class BPlusLeafGrainTests
     public Task A_batch_that_only_a_copied_row_names_ends_in_the_copy(
         [Values("Xac|g>uf", "Xac|gu>f", "Xac|guf>", "Xac|g>!uf", "Xac|g>u!f", "Xac|g>Tuf", "Xac|g>T!uf", "Xac|g>uTf", "Xac|g>T!u!f", "Xac|g>aTuf", "Xac|g>T!auf")] string order,
         [Values] bool isDelete, [Values] bool isResize) => ReadsAsTheSourceAsync(order, isDelete, isResize);
+
+    /// <summary>
+    /// The batch ends while the page is on its way, and the leaf opens before the page comes. So it has only the log to say that the end was here.
+    /// </summary>
+    [Test]
+    public Task A_page_that_comes_after_an_end_and_an_opening_does_not_bring_back_what_the_batch_replaced(
+        [Values("Xac|guf!>", "Xc|guf!>", "Xc|gauf!>", "pXac|guf!>", "Xacpq|guef!>", "Xacpq|guf!e>", "Xac|gu!f!>")] string order,
+        [Values] bool isDelete, [Values] bool isResize) => ReadsAsTheSourceAsync(order, isDelete, isResize);
+
+    /// <summary>
+    /// The batch is over for all, and the copy's leaf has forgotten that: its log was trimmed (T), and it has opened. Then a page comes that was read before. The key can be read, and the next copy does not hand the batch on.
+    /// </summary>
+    [Test]
+    public Task A_batch_that_is_over_is_not_handed_on_by_the_next_copy(
+        [Values("aXc|g>gbT!>", "aXc|ag>gbT!>", "Xac|g>gbT!>", "Xac|gb!>", "Xac|g>gufT!>", "Xac|gb>")] string order, [Values] bool isDelete, [Values] bool isResize) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, tellsAll: false);
+        Assert.That(await AmountAsync(to, "m11k"), Is.EqualTo(await AmountAsync(from, "m11k")));
+
+        var leaf = to.LeafOf((await to.Root.GetLeafIdForKeyAsync("m11k"))!.Value).Grain;
+        var (row, page) = ((await leaf.GetLiveRawEntriesAndNextSiblingAsync()).Entries.Find(static row => row.Key == "m11k"), (await leaf.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), [.. Enumerable.Range(0, 64)], 64)).Delta);
+
+        Assert.That((row.OpenReplacements, page.OpenReplacements), Is.EqualTo(((BatchOpenElsewhere[]?)null, (Dictionary<string, BatchOpenElsewhere[]>?)null)));
+    });
 
     /// <summary>A side that is on an older build says nothing of the open values, or does not read it. What the stamps can tell is right as it was.</summary>
     [Test]

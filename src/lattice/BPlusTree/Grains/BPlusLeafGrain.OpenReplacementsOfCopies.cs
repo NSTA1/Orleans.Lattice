@@ -44,7 +44,6 @@ internal sealed partial class BPlusLeafGrain
         return named;
     }
 
-
     /// <summary>Whether the batch is open here with the very prepare that the copy speaks of. A sweep brings that before the page.</summary>
     private bool IsOpenHere(in BatchOpenElsewhere told) =>
         told.ReplacesAt is { } at && OpenReplacementOf(told.Batch, told.Key) is { } prepared && prepared.Timestamp == at;
@@ -170,21 +169,50 @@ internal sealed partial class BPlusLeafGrain
         return open.Length == 0 ? record : record with { DeleteScope = (record.DeleteScope ?? new()) with { WhatStays = WithinLimit([.. open], MaxRecordBytesWithWhatStays - record.Value.Length) } };
     }
 
-    /// <summary>The value or delete of a batch that ended, if it was stored above its prepare's stamp, for a page that still has to come. Only the last ones are kept.</summary>
-    private Dictionary<(Guid Batch, string Key), HybridLogicalClock>? _raisedByEnds;
+    /// <summary>
+    /// The last value or delete of each key that a batch's end has stored above its prepare's stamp, for a page that still has to come. An opening finds it in the log. One entry for a key is enough, since only
+    /// the newest counts, so there are never more than the leaf has keys.
+    /// </summary>
+    private Dictionary<string, (Guid Batch, HybridLogicalClock Raised)>? _raisedByEnds;
 
     private void NoteRaisedByEnd(Guid batch, string key, HybridLogicalClock raised)
     {
-        if (batch == default || MayBeReplicated || !_replayBarrierSatisfied)
+        if (batch != default && !MayBeReplicated)
+            (_raisedByEnds ??= new(StringComparer.Ordinal))[key] = (batch, raised);
+    }
+
+    /// <summary>The same from the log, which has no other word of what the end has done here. The record of such a row names the batch, but is neither its prepare nor what its end has brought.</summary>
+    private void NoteRaisedByEnd(in LatticeMutation left)
+    {
+        if (left.TransactionId == default || left is not { IsPrepared: false, IsBackstop: false, IsMerge: false, JoinedAs: null, Delta: null } || IsOtherShards(left))
             return;
-        if (_raisedByEnds is { Count: >= MaxRowsWithEndedChanges })
-            _raisedByEnds.Clear();
-        (_raisedByEnds ??= [])[(batch, key)] = raised;
+        NoteRaisedByEnd(left.TransactionId, left.Key, left.Timestamp);
+        RecordTerminalWitness(left.TransactionId, left.Key);
     }
 
     /// <summary>The stamp under which the batch's value or delete was stored here, if the row still stands on just that.</summary>
     private HybridLogicalClock? StandsHereOn(Guid batch, string key) =>
-        _raisedByEnds?.TryGetValue((batch, key), out var raised) == true && NotedDeleteUnder(key) == raised ? raised : null;
+        _raisedByEnds?.TryGetValue(key, out var by) == true && by.Batch == batch && (NotedDeleteUnder(key) == by.Raised || (Cache.TryPeekRow(key, out var row, out _) && row.Timestamp == by.Raised)) ? by.Raised : null;
+
+    /// <summary>
+    /// Call before the leaf names what is open on the keys that <paramref name="isCopied"/>. A batch that it knows from a copied row alone can be over although no end of it comes here any more: the end was here before
+    /// the row, and the leaf has opened since. The registry knows, or has forgotten it. Asked only if there is such a note.
+    /// </summary>
+    private async Task ForgetToldBatchesThatAreOverAsync(Func<string, bool> isCopied)
+    {
+        if (_replacementsOpenElsewhere is not { Count: > 0 } told || LatticeRegistrySnapshotContext.IsUnavailable)
+            return;
+        List<Guid> batches = [.. told.Keys.Where(one => isCopied(one.Key)).Select(static one => one.Batch).Distinct()];
+        if (batches.Count == 0 || await GetRegistryTreeIdAsync() is not { } registryTreeId)
+            return;
+        foreach (var (batch, status) in await GetBatchStatusesForSettlementAsync(registryTreeId, batches))
+        {
+            if (status is not (TxStatus.Aborted or TxStatus.Indeterminate))
+                continue;
+            ForgetBatchOpenElsewhere(batch);
+            ForgetChangesBeside(batch);
+        }
+    }
 
     /// <summary>
     /// A batch that a copied row names as open has ended here since the row was read. The row is taken as the batch leaves it: what was added since its prepare, on what lies under that. The batch's own value is

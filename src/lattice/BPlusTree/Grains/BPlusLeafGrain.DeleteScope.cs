@@ -346,6 +346,7 @@ internal sealed partial class BPlusLeafGrain
     private async Task ApplyDecidedBatchesBeforeCopyAsync(Func<string, bool> isCopied)
     {
         await KnowWhichBatchesAreOverAsync();
+        await ForgetToldBatchesThatAreOverAsync(isCopied);
         if (_pendingTx is not { Count: > 0 } pending || !MayNameInRows || LatticeRegistrySnapshotContext.IsUnavailable)
             return;
         var view = LatticeRegistrySnapshotContext.Current;

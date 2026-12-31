@@ -1680,6 +1680,7 @@ internal sealed partial class BPlusLeafGrain
             CancelOlderChanges(mutation.Key, incoming, IsOtherShards(mutation), mutation.DeleteScope?.OpenBatches);
         NoteChangeBeside(onDelete, mutation.Key, begun.Delta, begun.Mode, expiresAtTicks: null);
         AdoptWhatStays(mutation);
+        NoteRaisedByEnd(mutation);
         NoteRowBelowOpenDelete(mutation.Key, note);
         // Without the kind, the next copy of the row would be joined with it as with a plain value, and deleted.
         if (!meetsValue && mutation is { JoinedAs: { } told and not LatticeMergeMode.LwwRegister }
@@ -1786,6 +1787,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         AdoptWhatStays(mutation);
+        NoteRaisedByEnd(mutation);
         // The leaf that handed the row over had deleted a counter (issue #7169).
         if (mutation is { IsMerge: true, BuildsOnDelete: not null })
             (_deletedCounters ??= []).Add(mutation.Key);
