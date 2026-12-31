@@ -254,7 +254,7 @@ public partial class BPlusLeafGrainTests
     public async Task A_cold_start_storm_reaches_the_repair_on_every_leaf_when_registry_reads_coalesce()
     {
         const int Leaves = 200;
-        var serviceTime = TimeSpan.FromMilliseconds(5);
+        var serviceTime = TimeSpan.FromMilliseconds(50);
         var treeId = $"tree-cold-storm-{Guid.NewGuid():N}";
 
         // One non-reentrant registry singleton: every GetEntryAsync takes a
@@ -262,6 +262,10 @@ public partial class BPlusLeafGrainTests
         // LatticeRegistryGrain makes them.
         var turnLock = new SemaphoreSlim(1, 1);
         var registryCalls = 0;
+        // Leaves share a read only while it is under way. A slow host starts them one by one, so the first read ends
+        // when all of them have asked, and a turn is long beside the time in which they go on from there.
+        var started = 0;
+        var allStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var registry = Substitute.For<ILatticeRegistry>();
         registry.GetEntryAsync(Arg.Any<string>()).Returns(_ => ServeAsync());
 
@@ -271,6 +275,7 @@ public partial class BPlusLeafGrainTests
             await turnLock.WaitAsync();
             try
             {
+                await allStarted.Task;
                 await Task.Delay(serviceTime);
                 return AttributionStructuralPin();
             }
@@ -303,7 +308,10 @@ public partial class BPlusLeafGrainTests
                 {
                     try
                     {
-                        await LeafActivationHarness.ActivateAsync(grain, CancellationToken.None);
+                        var activation = LeafActivationHarness.ActivateAsync(grain, CancellationToken.None);
+                        if (Interlocked.Increment(ref started) == Leaves)
+                            allStarted.TrySetResult();
+                        await activation;
                         Interlocked.Increment(ref succeeded);
                     }
                     catch (Exception)
@@ -321,7 +329,7 @@ public partial class BPlusLeafGrainTests
             // sufficiently contended box. The safety net below exists only to
             // fail a genuine hang; it is many multiples of what even a heavily
             // loaded CI runner needs and is never the load-bearing check.
-            await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromSeconds(60));
+            await Task.WhenAll(tasks).WaitAsync(TimeSpan.FromMinutes(5));
         }
 
         Assert.Multiple(() =>
