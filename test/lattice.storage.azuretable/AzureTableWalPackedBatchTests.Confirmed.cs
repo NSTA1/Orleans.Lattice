@@ -141,6 +141,49 @@ public sealed partial class AzureTableWalPackedBatchTests
         }
     }
 
+    /// <summary>
+    /// Two silos that both believe to own the shard, and disagree about the gate, append at one start above
+    /// all they know. The keys of the two forms do not collide, so it is the write of <c>TAIL</c> that
+    /// refuses the second one: an insert in a log that had none, else a write under the ETag it had read.
+    /// </summary>
+    [TestCase(true, false, true)]
+    [TestCase(true, false, false)]
+    [TestCase(false, true, true)]
+    [TestCase(false, true, false)]
+    [TestCase(true, true, true)]
+    [TestCase(true, true, false)]
+    public async Task One_start_never_gets_both_forms(bool firstPacks, bool secondPacks, bool withTail)
+    {
+        if (withTail)
+        {
+            await SeededAsync();
+        }
+
+        var start = withTail ? 1 : 0;
+        var first = Create(firstPacks);
+        var second = Create(secondPacks);
+        await first.ReconcileAsync(Tree, Shard, CancellationToken.None);
+        await second.ReconcileAsync(Tree, Shard, CancellationToken.None);
+        await first.GetHighestOffsetAsync(Tree, Shard, CancellationToken.None);
+        await second.GetHighestOffsetAsync(Tree, Shard, CancellationToken.None);
+        var release = new TaskCompletionSource();
+        var held = Hold(a => IsCommitOf(a, start), release);
+        var refused = AppendAsync(second, start, 1, "second");
+        await held.WaitAsync(Limit);
+        _table.HoldTransaction = null;
+        await AppendAsync(first, start, 1, "first");
+        release.SetResult();
+
+        Assert.That(await ConfirmsAsync(refused), Is.False);
+        string[] expected = [.. withTail ? ["0:k0"] : Array.Empty<string>(), $"{start}:first{start}"];
+        Assert.That(ManifestKeys(), Has.Length.EqualTo(expected.Length), "one line for the start");
+        Assert.That(await ReadAsync(first), Is.EqualTo(expected));
+
+        await second.ReconcileAsync(Tree, Shard, CancellationToken.None);
+        await AppendAsync(second, start + 1, 1, "second");
+        Assert.That(await ReadAsync(first), Is.EqualTo(expected.Append($"{start + 1}:second{start + 1}")));
+    }
+
     /// <summary>E: the batch above commits first, then the commit below fails.</summary>
     [Test]
     public async Task A_batch_that_a_packed_one_above_has_passed()
