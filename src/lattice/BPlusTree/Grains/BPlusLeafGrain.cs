@@ -1252,6 +1252,7 @@ internal sealed partial class BPlusLeafGrain(
         await AwaitReplayBarrierAsync();
 
         EnsureInternalOrigin(LatticeOperation.Read);
+        await KnowWhichBatchesAreOverAsync();
         if (Cache.TryGetRow(key, out var lww))
             return SayingItself(new LwwEntry(key, lww, Cache.GetMergeMode(key)) { DeletedUpTo = DeletedUpTo(key, lww), OpenChanges = OpenChangesToName(key) });
 
@@ -4554,6 +4555,8 @@ internal sealed partial class BPlusLeafGrain(
         await CompareEndWithNextLeafAsync();
 
         EnsureInternalOrigin(LatticeOperation.RangeRead);
+        if (saysWhatIsOpen)
+            await KnowWhichBatchesAreOverAsync();
         // NOTE: Replication paths intentionally propagate expired entries.
         // Readers filter them via LwwValue.IsExpired; shipping them to peers
         // preserves CRDT convergence so LWW can resolve by timestamp on

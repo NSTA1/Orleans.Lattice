@@ -332,12 +332,20 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// Call before the leaf names the open batches of a row that goes to another tree or shard. A leaf that has opened may know a batch from its birth or from a snapshot, and only the stored witness
+    /// says that it is over here (issue #7131). Named as open, no read of the key would go through in the new shard: the batch has committed, and its end does not come again. One store call in an activation, and
+    /// none for a leaf without such a name. If it fails the page fails, and its reader asks for it again.
+    /// </summary>
+    private ValueTask KnowWhichBatchesAreOverAsync() => HasMarkers ? EnsureTerminalWitnessHydratedAsync() : ValueTask.CompletedTask;
+
+    /// <summary>
     /// Another tree or shard is about to read the keys: batches that are decided as committed are applied first, although their end is still on its way. A value that is shown and not yet in its
     /// row would be copied without what it replaced, and the copy could not tell which of the older open changes it had removed. Nothing is applied that the reader's own view of the
     /// decisions does not have. If the registry cannot be asked the page fails, and its reader asks for it again: what is copied wrongly stays wrong.
     /// </summary>
     private async Task ApplyDecidedBatchesBeforeCopyAsync(Func<string, bool> isCopied)
     {
+        await KnowWhichBatchesAreOverAsync();
         if (_pendingTx is not { Count: > 0 } pending || !MayNameInRows || LatticeRegistrySnapshotContext.IsUnavailable)
             return;
         var view = LatticeRegistrySnapshotContext.Current;

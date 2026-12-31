@@ -81,6 +81,10 @@ public partial class BPlusLeafGrainTests
         /// <summary>Those of <see cref="Witnesses"/> that say that the batch was aborted.</summary>
         internal HashSet<Guid> AbortedWitnesses { get; } = [];
 
+        /// <summary>How often leaves have read them, over all activations, and how many of the first reads fail.</summary>
+        internal int WitnessLoads { get; private set; }
+        internal int WitnessLoadsThatFail { get; set; }
+
         /// <summary>While set, a write of <see cref="Witnesses"/> waits for it.</summary>
         internal TaskCompletionSource? HoldWitnesses { get; set; }
 
@@ -286,7 +290,7 @@ public partial class BPlusLeafGrainTests
             var factory = Substitute.For<IGrainFactory>();
             factory.GetGrain<ILeafSnapshotStorageGrain>(Arg.Any<Guid>()).Returns(store);
             var witness = Substitute.For<ILeafTerminalWitnessGrain>();
-            witness.LoadAsync().Returns(_ => [.. Witnesses.Select(of => new AppliedTerminalWitness(of.Key, [.. of.Value], DateTime.UtcNow.Ticks) { IsAborted = AbortedWitnesses.Contains(of.Key) })]);
+            witness.LoadAsync().Returns(_ => ++WitnessLoads > WitnessLoadsThatFail ? [.. Witnesses.Select(of => new AppliedTerminalWitness(of.Key, [.. of.Value], DateTime.UtcNow.Ticks) { IsAborted = AbortedWitnesses.Contains(of.Key) })] : throw new TimeoutException("the witness could not be read"));
             witness.ApplyAsync(Arg.Any<AppliedTerminalWitness[]?>(), Arg.Any<Guid[]?>()).Returns(async call =>
             {
                 if (HoldWitnesses is { } hold)

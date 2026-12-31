@@ -716,11 +716,11 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>Two shard roots. What happens on the source once it passes on is passed on by the real code, and so are the sweep and the page of rows.</summary>
     private static async Task<(StoryShard From, StoryShard To)> CopyBesideBatchesAsync(
-        string order, string key, bool isResize, LatticeMergeMode? declared = null, bool valueIsAChange = false, bool opensBeforeDelete = false, bool stops = false, string[]? leftOut = null, bool tellsAll = true, bool isSweepOld = false, bool isSourceOld = false, bool isSourceReadByUs = false, bool endsBringValues = true)
+        string order, string key, bool isResize, LatticeMergeMode? declared = null, bool valueIsAChange = false, bool opensBeforeDelete = false, bool stops = false, string[]? leftOut = null, bool tellsAll = true, bool isSweepOld = false, bool isSourceOld = false, bool isSourceReadByUs = false, bool endsBringValues = true, int maxLeafKeys = 64, bool storesRowsLate = false)
     {
         const int slotCount = 64;
         int[] slots = [.. Enumerable.Range(0, slotCount)];
-        var (from, to) = (new StoryShard(maxLeafKeys: 64, declared), new StoryShard(maxLeafKeys: 64, declared) { NotesLeftOut = isSourceOld ? NotesOfACopy : leftOut ?? [], GetsSilentRows = isSourceOld });
+        var (from, to) = (new StoryShard(maxLeafKeys, declared) { RowInterval = () => storesRowsLate ? TimeSpan.FromHours(1) : TimeSpan.Zero }, new StoryShard(maxLeafKeys, declared) { RowInterval = () => storesRowsLate ? TimeSpan.FromHours(1) : TimeSpan.Zero, NotesLeftOut = isSourceOld ? NotesOfACopy : leftOut ?? [], GetsSilentRows = isSourceOld });
         from.CopiesTo(to);
         from.EndsBringValues = to.EndsBringValues = endsBringValues;
         await to.OpenRootAsync();
@@ -857,6 +857,22 @@ public partial class BPlusLeafGrainTests
                     await from.EndAsync(batches['q'], logs: true);
                     await to.EndAsync(batches['q'], logs: true);
                     break;
+                // The leaf divides, and the key goes to the new one (H) or stays (I).
+                case 'H' or 'I':
+                    var (home, leaves) = (await from.Root.GetLeafIdForKeyAsync(key), from.Leaves.Count);
+                    for (var i = 0; i < 20 && (step == 'H' ? await from.Root.GetLeafIdForKeyAsync(key) == home : from.Leaves.Count == leaves); i++)
+                        await from.Root.SetAsync(step == 'H' ? $"a{i:D2}" : $"z{i:D2}", [1]);
+                    Assert.That((await from.Root.GetLeafIdForKeyAsync(key) == home, from.Leaves.Count > leaves), Is.EqualTo((step == 'I', true)), "the division");
+                    break;
+                // Much later: the registry has forgotten the batch, once another one is over, and then the witness of its end goes too.
+                case 'W':
+                    from.Clock.Advance(TimeSpan.FromDays(2));
+                    var later = Guid.NewGuid();
+                    await from.Registry.MarkCommittedAsync(later);
+                    await from.Registry.ForgetAsync(later);
+                    foreach (var forgetful in from.Leaves.Values)
+                        forgetful.Witnesses.Clear();
+                    break;
                 // The source's leaf is on a silo of v10.6.0 from here on: its rows say nothing.
                 case 'k':
                     (to.NotesLeftOut, to.GetsSilentRows) = (NotesOfACopy, true);
@@ -952,7 +968,7 @@ public partial class BPlusLeafGrainTests
 
         async Task<Func<Task>> ReadAsync()
         {
-            var leaf = coordinator.GetGrain<IBPlusLeafGrain>((await from.Root.GetLeftmostLeafIdAsync())!.Value);
+            var leaf = coordinator.GetGrain<IBPlusLeafGrain>((await from.Root.GetLeafIdForKeyAsync(key))!.Value);
             if (isResize)
             {
                 var rows = (await leaf.GetLiveRawEntriesAndNextSiblingAsync()).Entries;
