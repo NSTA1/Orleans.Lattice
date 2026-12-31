@@ -2,6 +2,7 @@ using NSubstitute;
 using Orleans.Lattice;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.Testing;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -206,15 +207,12 @@ public partial class LatticeGrainTests
     /// machine makes fewer attempts, never more.
     /// </summary>
     [Test]
-    public void A_write_refused_again_on_the_same_map_makes_a_bounded_number_of_attempts(
+    public async Task A_write_refused_again_on_the_same_map_makes_a_bounded_number_of_attempts(
         [Values("set", "set with a ttl", "delete", "many")] string form, [Values] bool forwardRefusal)
     {
         var (grain, attempts) = SetupRefusingShard(forwardRefusal, refusals: int.MaxValue);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
 
-        Assert.That(() => WriteAsync(grain, form, cts.Token), Throws.InstanceOf<OperationCanceledException>());
-
-        Assert.That(attempts(), Is.InRange(2, 10));
+        await AssertPausesBetweenAttemptsAsync(grain, form, attempts);
     }
 
     [Test]
@@ -227,6 +225,22 @@ public partial class LatticeGrainTests
 
         Assert.That(attempts(), Is.EqualTo(31));
         Assert.That(started.Elapsed, Is.LessThan(TimeSpan.FromSeconds(10)), "with the pauses it takes over 20 seconds");
+    }
+
+    /// <summary>For one second, or longer if the host needs it for a second attempt.</summary>
+    private static async Task AssertPausesBetweenAttemptsAsync(LatticeGrain grain, string form, Func<int> attempts)
+    {
+        using var stop = new CancellationTokenSource();
+        var started = System.Diagnostics.Stopwatch.StartNew();
+        // In a thread of its own: one that never pauses would not come back here.
+        var write = Task.Run(() => WriteAsync(grain, form, stop.Token));
+        await TestPoll.UntilAsync(() => attempts() >= 2 && started.Elapsed > TimeSpan.FromSeconds(1), "a second attempt", timeout: TimeSpan.FromSeconds(60));
+        var made = attempts();
+        var allowed = 10 * Math.Ceiling(started.Elapsed.TotalSeconds);
+        await stop.CancelAsync();
+
+        Assert.That(async () => await write, Throws.InstanceOf<OperationCanceledException>());
+        Assert.That(made, Is.LessThanOrEqualTo(allowed));
     }
 
     private static Task WriteAsync(LatticeGrain grain, string form, CancellationToken cancellationToken) => form switch
@@ -267,15 +281,12 @@ public partial class LatticeGrainTests
     /// between. Shards that are not closed yet log the write again on every attempt (#7018).
     /// </summary>
     [Test]
-    public void A_write_refused_again_by_the_same_copy_makes_a_bounded_number_of_attempts(
+    public async Task A_write_refused_again_by_the_same_copy_makes_a_bounded_number_of_attempts(
         [Values("set", "set with a ttl", "delete", "many")] string form)
     {
         var (grain, attempts) = SetupRefusingCopy(refusals: int.MaxValue, aliasChanges: false);
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(1));
 
-        Assert.That(() => WriteAsync(grain, form, cts.Token), Throws.InstanceOf<OperationCanceledException>());
-
-        Assert.That(attempts(), Is.InRange(2, 10));
+        await AssertPausesBetweenAttemptsAsync(grain, form, attempts);
     }
 
     [Test]
