@@ -264,6 +264,35 @@ public class ShardRootGrainRangeScanTerminationTests
     }
 
     // ========================================================================
+    // What a page of few rows reserves
+    // ========================================================================
+
+    /// <summary>
+    /// A scan of few rows, as each query by tag, asks every shard for a page. Room for a whole page in each
+    /// of them is most of what such a scan allocates (epic #7131).
+    /// </summary>
+    [Test]
+    public async Task A_page_of_few_rows_does_not_reserve_a_whole_page([Values(0, 3)] int rows)
+    {
+        var entries = Enumerable.Range(0, rows).Select(i => new KeyValuePair<string, byte[]>($"a{i}", [1])).ToList();
+        var grain = CreateForwardChain([null], entries).Grain;
+
+        var keys = await grain.GetSortedKeysBatchAsync(null, null, pageSize: 512);
+        var keysBackwards = await grain.GetSortedKeysBatchReverseAsync(null, null, pageSize: 512);
+        var page = await grain.GetSortedEntriesBatchAsync(null, null, pageSize: 512);
+        var pageBackwards = await grain.GetSortedEntriesBatchReverseAsync(null, null, pageSize: 512);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(keys.Keys, Is.EqualTo(entries.Select(e => e.Key)));
+            Assert.That(page.Entries, Is.EqualTo(entries));
+            Assert.That(
+                new[] { keys.Keys.Capacity, keysBackwards.Keys.Capacity, page.Entries.Capacity, pageBackwards.Entries.Capacity },
+                Is.All.LessThanOrEqualTo(4));
+        });
+    }
+
+    // ========================================================================
     // Reverse sorted entries
     // ========================================================================
 

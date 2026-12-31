@@ -4566,7 +4566,7 @@ internal sealed partial class ShardRootGrain(
         leafId = await DescendToLeafAsync(leafId, rightmost: false);
         if (!state.State.RootIsLeaf && seekKey is not null)
             leafId = await AlignScanLandingLeafAsync(leafId, seekKey, forward: true);
-        var keys = BeginScanPageRows<string>(scan, pageSize);
+        var keys = BeginScanPageRows<string>(scan);
 #if LATTICE_DIAG
         DiagSink.Write($"[DIAG scan-keys-seek] tree={TreeId} seek={seekKey ?? "-"} effectiveStart={effectiveStart ?? "-"} leaf={leafId}");
 #endif
@@ -4584,6 +4584,7 @@ internal sealed partial class ShardRootGrain(
             // discarded here. The optional predicate is evaluated inside the
             // leaf so non-matching values never cross the wire.
             var leafKeys = await ReadLeafKeysAsync(scan, leafId, leafGrain, effectiveStart, endExclusive, afterExclusive: continuationToken, beforeExclusive: null, predicate: predicate);
+            ReserveScanPageRows(keys, leafKeys.Count, pageSize);
             scan.Budget.RecordLeafVisited();
             chain.BeginLeaf();
 #if LATTICE_DIAG
@@ -4763,7 +4764,7 @@ internal sealed partial class ShardRootGrain(
             leafId = await AlignScanLandingLeafAsync(leafId, seekKey, forward: false);
         else
             leafId = await FollowToChainEndAsync(leafId);
-        var keys = BeginScanPageRows<string>(scan, pageSize);
+        var keys = BeginScanPageRows<string>(scan);
         HashSet<int>? movedSet = null;
         var chain = ScanChainCursor.Reverse();
         scan.Phase = ScanPagePhase.LeafWalk;
@@ -4793,6 +4794,7 @@ internal sealed partial class ShardRootGrain(
             // filters at the source - avoids transferring keys that would be
             // discarded here.
             var leafKeys = await ReadLeafKeysAsync(scan, leafId, leafGrain, startInclusive, endExclusive, afterExclusive: null, beforeExclusive: effectiveBefore, predicate: predicate);
+            ReserveScanPageRows(keys, leafKeys.Count, pageSize);
             scan.Budget.RecordLeafVisited();
 
             // Reached by a back pointer: the leaf to the right may have been read while this
@@ -4977,7 +4979,7 @@ internal sealed partial class ShardRootGrain(
             leafId = await TraverseToLeftmostLeafAsync();
         }
 
-        var entries = BeginScanPageRows<KeyValuePair<string, byte[]>>(scan, pageSize);
+        var entries = BeginScanPageRows<KeyValuePair<string, byte[]>>(scan);
         HashSet<int>? movedSet = null;
         var chain = ScanChainCursor.Forward();
         // Guard: the start node must be a leaf; re-descend to the leftmost
@@ -5000,6 +5002,7 @@ internal sealed partial class ShardRootGrain(
             // at the source - avoids serializing byte[] values that would be
             // discarded here.
             var leafEntries = await ReadLeafEntriesAsync(scan, leafId, leafGrain, effectiveStart, endExclusive, afterExclusive: continuationToken, beforeExclusive: null, predicate: predicate);
+            ReserveScanPageRows(entries, leafEntries.Count, pageSize);
             scan.Budget.RecordLeafVisited();
             chain.BeginLeaf();
 #if LATTICE_DIAG
@@ -5158,7 +5161,7 @@ internal sealed partial class ShardRootGrain(
             leafId = await TraverseToRightmostLeafAsync();
         }
 
-        var entries = BeginScanPageRows<KeyValuePair<string, byte[]>>(scan, pageSize);
+        var entries = BeginScanPageRows<KeyValuePair<string, byte[]>>(scan);
         HashSet<int>? movedSet = null;
         var chain = ScanChainCursor.Reverse();
         // Guard: the start node must be a leaf; re-descend to the rightmost
@@ -5196,6 +5199,7 @@ internal sealed partial class ShardRootGrain(
             // at the source - avoids serializing byte[] values that would be
             // discarded here.
             var leafEntries = await ReadLeafEntriesAsync(scan, leafId, leafGrain, startInclusive, endExclusive, afterExclusive: null, beforeExclusive: effectiveBefore, predicate: predicate);
+            ReserveScanPageRows(entries, leafEntries.Count, pageSize);
             scan.Budget.RecordLeafVisited();
 
             // Reached by a back pointer: the leaf to the right may have been read while this
@@ -5381,7 +5385,7 @@ internal sealed partial class ShardRootGrain(
             leafId = await TraverseToLeftmostLeafAsync();
         }
 
-        var keys = BeginScanPageRows<string>(scan, pageSize);
+        var keys = BeginScanPageRows<string>(scan);
         var chain = ScanChainCursor.Forward();
         // Guard: re-descend to a real leaf if the start node is internal
         // (issue 899).
@@ -5396,6 +5400,7 @@ internal sealed partial class ShardRootGrain(
             var readStarted = Stopwatch.GetTimestamp();
             var leafGrain = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
             var leafKeys = await ReadLeafKeysAsync(scan, leafId, leafGrain, effectiveStart, endExclusive, afterExclusive: continuationToken, beforeExclusive: null, predicate: predicate);
+            ReserveScanPageRows(keys, leafKeys.Count, pageSize);
             scan.Budget.RecordLeafVisited();
             chain.BeginLeaf();
 
@@ -5528,7 +5533,7 @@ internal sealed partial class ShardRootGrain(
             leafId = await TraverseToLeftmostLeafAsync();
         }
 
-        var entries = BeginScanPageRows<KeyValuePair<string, byte[]>>(scan, pageSize);
+        var entries = BeginScanPageRows<KeyValuePair<string, byte[]>>(scan);
         var chain = ScanChainCursor.Forward();
         // Guard: re-descend to a real leaf if the start node is internal
         // (issue 899).
@@ -5543,6 +5548,7 @@ internal sealed partial class ShardRootGrain(
             var readStarted = Stopwatch.GetTimestamp();
             var leafGrain = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
             var leafEntries = await ReadLeafEntriesAsync(scan, leafId, leafGrain, effectiveStart, endExclusive, afterExclusive: continuationToken, beforeExclusive: null, predicate: predicate);
+            ReserveScanPageRows(entries, leafEntries.Count, pageSize);
             scan.Budget.RecordLeafVisited();
             chain.BeginLeaf();
 

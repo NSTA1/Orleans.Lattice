@@ -677,11 +677,21 @@ internal sealed partial class ShardRootGrain
     /// directly; a core method that allocates its own list without publishing
     /// it reverts to discarding its work, silently and only under stall.
     /// </summary>
-    private static List<TRow> BeginScanPageRows<TRow>(ScanPageWalk scan, int pageSize)
+    private static List<TRow> BeginScanPageRows<TRow>(ScanPageWalk scan)
     {
-        var rows = new List<TRow>(pageSize);
+        var rows = new List<TRow>();
         scan.Accumulated = rows;
         return rows;
+    }
+
+    /// <summary>
+    /// Makes room for the rows of the leaf that was read. A scan of few rows asks every shard for a page,
+    /// and most of them are empty, so a whole page is reserved only once a second leaf has rows for it.
+    /// </summary>
+    private static void ReserveScanPageRows<TRow>(List<TRow> rows, int leafRows, int pageSize)
+    {
+        if (leafRows > 0)
+            rows.EnsureCapacity(rows.Count == 0 ? Math.Min(leafRows, pageSize) : pageSize);
     }
 
     /// <summary>
