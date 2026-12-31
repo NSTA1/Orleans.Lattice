@@ -5375,14 +5375,6 @@ internal sealed partial class BPlusLeafGrain(
         await ApplyDecidedBatchesBeforeCopyAsync(static _ => true);
         var nowTicks = DateTimeOffset.UtcNow.Ticks;
         var (outcomes, pendingKeys) = await SnapshotPendingForReadAsync();
-        // One can be decided between the two questions. From the last answer on the page is read in one turn.
-        for (var left = int.MaxValue; MayNameInRows && _pendingTx?.Count < left && outcomes.Any(one => one.Value == TxStatus.Committed && _pendingTx.ContainsKey(one.Key));)
-        {
-            left = _pendingTx.Count;
-            await ApplyDecidedBatchesBeforeCopyAsync(static _ => true);
-            (outcomes, pendingKeys) = await SnapshotPendingForReadAsync();
-        }
-
         var result = new List<LwwEntry>(Cache.Count);
         // Converted to a bounded windowed walk (issue #2834), matching the
         // sibling GetLiveEntriesAsync directly above. This was the last
@@ -5657,10 +5649,7 @@ internal sealed partial class BPlusLeafGrain(
         if (notes.DeletesUnknownUpTo is null && MayNameInRows && (isCrossShardMigration || LatticeCrdtJoinMergeContext.Current))
             notes = NotesInRows(entries, saidInRows);
         if (notes.OpenChanges is not { Count: 0 } && (isCrossShardMigration || LatticeCrdtJoinMergeContext.Current))
-        {
             await EnsureTerminalWitnessHydratedAsync();
-            await StoreEndsOfNamedAsync(notes);
-        }
 
         var withEnds = (notes.OpenChanges is null || notes.Silent is { Count: > 0 }) && (isCrossShardMigration || LatticeCrdtJoinMergeContext.Current) ? KeysWithEnds(entries) : null;
         var writer = ResolveCommitLogWriter();

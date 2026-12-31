@@ -68,29 +68,6 @@ internal sealed partial class BPlusLeafGrain
         _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) == true || IsTerminalWitnessed(batch, key) || IsRecentlyTerminal(batch);
 
     /// <summary>
-    /// Call before a copy is logged. An opening finds in the log the batches that it names, and only this says after a crash that the end of one has been here already:
-    /// it would wait for that end.
-    /// </summary>
-    private async Task StoreEndsOfNamedAsync(SplitTransferScope.Notes notes)
-    {
-        var anyEnded = false;
-        foreach (var (key, named) in notes.OpenChanges ?? [])
-        {
-            foreach (var batch in named ?? [])
-            {
-                if (_pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) == true || !IsHereOrOver(batch, key))
-                    continue;
-                if (!IsTerminalWitnessed(batch, key))
-                    RecordTerminalWitness(batch, key);
-                anyEnded = true;
-            }
-        }
-
-        if (anyEnded)
-            await FlushTerminalWitnessAsync();
-    }
-
-    /// <summary>
     /// The same from the log, for a copied delete or plain value: the leaf that logged it knew the batches. Not for one whose end has been read already, as it can lie
     /// in another part of the log, nor from a record that is older than any batch can be open. What an earlier copy named and this one does not is over (<see cref="SettledWhereItComesFrom"/>).
     /// </summary>
