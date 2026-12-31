@@ -747,7 +747,7 @@ internal sealed partial class BPlusLeafGrain
     /// partially applied; a retry is idempotent under LWW.
     /// </para>
     /// </summary>
-    private async Task<SplitResult?> SetManyAdmittingSpanAsync(List<KeyValuePair<string, byte[]>> entries, WalRoutingStamp routing)
+    private async Task<SplitResult?> SetManyAdmittingSpanAsync(List<KeyValuePair<string, byte[]>> entries, WalRoutingStamp routing, Dictionary<string, List<Guid>>? confirmedElsewhere)
     {
         SplitResult? recovered = null;
         if (NeedsSplitRecovery)
@@ -781,7 +781,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         var localCommit = local.Count > 0
-            ? CommitSetManyAsync(local, routing)
+            ? CommitSetManyAsync(local, routing, confirmedElsewhere)
             : Task.FromResult<SplitResult?>(null);
 
         if (buckets is not null)

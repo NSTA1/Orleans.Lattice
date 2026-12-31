@@ -147,7 +147,8 @@ internal sealed partial class BPlusLeafGrain
     /// still open, or that it lost to a newer row. Mostly nothing, and then it replaced all that is older. Call as for a delete.
     /// </summary>
     /// <param name="isNewest">Whether the stamp is above every row, as one the leaf has just given is. One that the caller brought need not be.</param>
-    private DeleteScope? ScopeOfPlainWrite(string key, HybridLogicalClock stamp, bool isNewest)
+    /// <param name="settled">The batches known only by name whose values it replaces. The record then says so even if no other is open: one without a scope may be of v10.6.0, which replaced only what it held.</param>
+    private DeleteScope? ScopeOfPlainWrite(string key, HybridLogicalClock stamp, bool isNewest, List<Guid>? settled = null)
     {
         // Decided without an allocation: nearly every plain write meets neither. A plain row that has replaced a counter counts as one: an opening
         // reads the ends of the replaced changes after this write.
@@ -156,8 +157,8 @@ internal sealed partial class BPlusLeafGrain
                 || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || (row.Timestamp < stamp && _carriedPreparesUpTo is null)))
             return null;
 
-        var scope = ScopeOfDelete(key, stamp);
-        return scope == DeleteScope.NoneOpen ? null : scope;
+        var scope = ScopeOfDelete(key, stamp, settled);
+        return scope == DeleteScope.NoneOpen && settled is null ? null : scope;
     }
 
     /// <summary>The same for a plain value that is the row already and is logged once more. It has lost to nothing, only the open batches count.</summary>
@@ -194,6 +195,8 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void CancelChangesReplacedBy(in LatticeMutation write)
     {
+        if (write.DeleteScope is not null && HasMarkers)
+            SettleElsewhereBefore(write);
         if (_batchesByKey.Of(write.Key) is not { } open)
             return;
         var scoped = write.DeleteScope is null ? write with { DeleteScope = DeleteScope.NoneOpen } : write;

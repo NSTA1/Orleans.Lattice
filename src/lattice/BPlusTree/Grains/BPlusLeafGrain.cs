@@ -1320,14 +1320,19 @@ internal sealed partial class BPlusLeafGrain(
         EnsureInternalOrigin(LatticeOperation.Write);
         if (LatticeAtomicBatchContext.Deletes(key))
             return (await DeleteCoreAsync(key, tracked: true, routing)).Split;
+        List<Guid>? confirmedElsewhere = null;
         if (LatticePreparedContext.Current)
         {
             await ApplyDecidedDeletesBeforeStagingAsync(key);
             if (MayReplaceDecidedChange)
                 await ApplyDecidedChangesBeforeStagingAsync([new(key, value)]);
         }
-        else if (!isConditional)
-            await ApplyDecidedChangesBeforeAsync(key);
+        else
+        {
+            if (!isConditional)
+                await ApplyDecidedChangesBeforeAsync(key);
+            confirmedElsewhere = (await ConfirmedElsewhereBeforeWriteAsync(key))?[key];
+        }
 
         using var _mutationScope = EnterMutationScope();
         // Recovery: if a previous split was interrupted, complete it first.
@@ -1379,11 +1384,11 @@ internal sealed partial class BPlusLeafGrain(
         SplitResult? committed;
         try
         {
-            committed = await CommitSetAsync(key, value, expiresAtTicks, routing);
+            committed = await CommitSetAsync(key, value, expiresAtTicks, routing, confirmedElsewhere);
         }
         catch (WalStampBelowFloorException refusal) when (TryAbsorbClockFloorRefusal(refusal))
         {
-            committed = await CommitSetAsync(key, value, expiresAtTicks, routing);
+            committed = await CommitSetAsync(key, value, expiresAtTicks, routing, confirmedElsewhere);
         }
 
         return SplitResult.Combine(recovered, committed);
@@ -1407,7 +1412,7 @@ internal sealed partial class BPlusLeafGrain(
     ///   and short-circuit its loop-prevention.</item>
     /// </list>
     /// </summary>
-    private async Task<SplitResult?> CommitSetAsync(string key, byte[] value, long expiresAtTicks, WalRoutingStamp routing)
+    private async Task<SplitResult?> CommitSetAsync(string key, byte[] value, long expiresAtTicks, WalRoutingStamp routing, List<Guid>? confirmedElsewhere = null)
     {
         if (await IsLatePrepareForTerminalTransactionAsync()) return null;
 
@@ -1502,7 +1507,7 @@ internal sealed partial class BPlusLeafGrain(
                 StagedAs = isPrepared && LatticeAtomicBatchContext.ChangeOf(key) is not null ? StagedAs(key) : null,
                 ValueOrder = valueOrder,
                 BuildsOnDelete = named,
-                DeleteScope = isPrepared ? null : ScopeIfLostToOtherShard(key, stamp) ?? ScopeOfPlainWrite(key, stamp, isNewest: stamp == state.State.Clock),
+                DeleteScope = isPrepared ? null : ScopeIfLostToOtherShard(key, stamp) ?? ScopeOfPlainWrite(key, stamp, isNewest: stamp == state.State.Clock, confirmedElsewhere),
             };
             appendedOffset = await AppendRoutedAsync(writer, entry, routing);
             appendedEntry = entry;
@@ -1552,6 +1557,8 @@ internal sealed partial class BPlusLeafGrain(
         {
             Dictionary<string, LwwValue<byte[]>>? stranded = null;
             StoreAdmittedEntry(key, newEntry, ref stranded);
+            if (confirmedElsewhere is not null)
+                SettleWithDelete(key, confirmedElsewhere);
             // Foreground commit constructs a fresh LwwValue with the
             // default IsMigrated=false, so StoreEntry's merge clears
             // any stale migration provenance from a prior migrated
@@ -1638,7 +1645,8 @@ internal sealed partial class BPlusLeafGrain(
             await ApplyDecidedBatchesBeforeRemovalsAsync(entries.Select(static entry => entry.Key));
         if (!LatticePreparedContext.Current)
             await ApplyDecidedChangesBeforeAsync(entries);
-        else if (MayReplaceDecidedChange)
+        var confirmedElsewhere = await ConfirmedElsewhereBeforeWriteAsync(entries);
+        if (LatticePreparedContext.Current && MayReplaceDecidedChange)
             await ApplyDecidedChangesBeforeStagingAsync(entries);
         using var _mutationScope = EnterMutationScope();
         if (entries.Count == 0)
@@ -1708,11 +1716,11 @@ internal sealed partial class BPlusLeafGrain(
                 return splits;
             }
 
-            write = SetManyAdmittingSpanAsync(entries, routing);
+            write = SetManyAdmittingSpanAsync(entries, routing, confirmedElsewhere);
         }
         else
         {
-            write = CommitSetManyAsync(entries, routing);
+            write = CommitSetManyAsync(entries, routing, confirmedElsewhere);
         }
 
         try
@@ -1837,6 +1845,11 @@ internal sealed partial class BPlusLeafGrain(
             return new ConditionalSetManyResult { WrittenKeys = Array.Empty<string>() };
         }
 
+        // As for a read: the guard cannot be answered without a confirmed value that has not come yet.
+        var confirmedElsewhere = await ConfirmedElsewhereBeforeWriteAsync(entries);
+        if (confirmedElsewhere?.Where(one => TryGetMarkersAgainst(one.Key, Cache.TryGetRow(one.Key, out var row), row, out _)).ToDictionary() is { Count: > 0 } missing)
+            throw MissingBeforeDeciding(missing);
+
         // Guard pass: keep only entries whose current committed value matches
         // the predicate. We allocate the matched/written lists lazily on the
         // first hit so an all-guarded-out batch stays allocation-free past the
@@ -1894,7 +1907,7 @@ internal sealed partial class BPlusLeafGrain(
         }
         else
         {
-            split = await CommitSetManyAsync(matched, routing);
+            split = await CommitSetManyAsync(matched, routing, confirmedElsewhere);
         }
 
         return new ConditionalSetManyResult { Split = split, WrittenKeys = writtenKeys! };
@@ -1951,7 +1964,7 @@ internal sealed partial class BPlusLeafGrain(
     /// the same <see cref="SplitResult"/> shape the per-key loop would
     /// have produced for its final overflowing entry.
     /// </summary>
-    private async Task<SplitResult?> CommitSetManyAsync(List<KeyValuePair<string, byte[]>> entries, WalRoutingStamp routing)
+    private async Task<SplitResult?> CommitSetManyAsync(List<KeyValuePair<string, byte[]>> entries, WalRoutingStamp routing, Dictionary<string, List<Guid>>? confirmedElsewhere = null)
     {
         if (await IsLatePrepareForTerminalTransactionAsync()) return null;
 
@@ -2123,7 +2136,7 @@ internal sealed partial class BPlusLeafGrain(
                 BuildsOnDelete = !isPrepared ? null
                     : atomicBatchDeltaMap?.ContainsKey(key) == true ? NamedByChange(key, lww.Timestamp, stampCarried)
                     : lww.IsTombstone ? null : NamedByPlainPrepare(key),
-                DeleteScope = isPrepared ? null : ScopeIfLostToOtherShard(key, lww.Timestamp) ?? (lww.IsTombstone ? null : ScopeOfPlainWrite(key, stamp, isNewest: stamp == state.State.Clock)),
+                DeleteScope = isPrepared ? null : ScopeIfLostToOtherShard(key, lww.Timestamp) ?? (lww.IsTombstone ? null : ScopeOfPlainWrite(key, stamp, isNewest: stamp == state.State.Clock, confirmedElsewhere?.GetValueOrDefault(key))),
             };
         }
 
@@ -2235,6 +2248,8 @@ internal sealed partial class BPlusLeafGrain(
             for (var i = 0; i < count; i++)
             {
                 StoreAdmittedEntry(entries[i].Key, values[i], ref stranded);
+                if (confirmedElsewhere?.GetValueOrDefault(entries[i].Key) is { } confirmed)
+                    SettleWithDelete(entries[i].Key, confirmed);
             }
             if (IsLeafOverCapacity(options.MaxLeafKeys, options.MaxLeafBytes))
             {
@@ -2709,10 +2724,7 @@ internal sealed partial class BPlusLeafGrain(
         var confirmedElsewhere = await ConfirmedElsewhereAsync(startInclusive, endExclusive);
         if (confirmedElsewhere is not null && predicate is not null)
         {
-            // Without the value nobody can tell whether it matches. Its caller asks again.
-            foreach (var batch in confirmedElsewhere.Values.SelectMany(static batches => batches).Distinct())
-                NoteMissingValue(batch);
-            throw new StaleShardRoutingException(-1, -1, -1);
+            throw MissingBeforeDeciding(confirmedElsewhere);
         }
 
         await ReadOwedBeforeDecidingAsync();

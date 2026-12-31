@@ -19,7 +19,28 @@ internal sealed partial class BPlusLeafGrain
     /// without a call if the leaf waits for nothing. A replicated delete has its place by
     /// its stamp, and one repeated under an idempotency key does not reach what was prepared after it.
     /// </summary>
-    private async ValueTask<Dictionary<string, List<Guid>>?> ConfirmedElsewhereAsync(string startInclusive, string? endExclusive)
+    private ValueTask<Dictionary<string, List<Guid>>?> ConfirmedElsewhereAsync(string startInclusive, string? endExclusive) =>
+        !HasMarkers ? default : ConfirmedElsewhereAsync(startInclusive, key => endExclusive is null
+            ? key == startInclusive
+            : string.CompareOrdinal(key, startInclusive) >= 0 && string.CompareOrdinal(key, endExclusive) < 0);
+
+    /// <summary>
+    /// The same for a plain write of <paramref name="key"/> that is about to get its stamp (issue #7131). It replaces such a value as it replaces one that is here.
+    /// Without a call, and without an allocation, unless a batch is known for this very key only by its name.
+    /// </summary>
+    private ValueTask<Dictionary<string, List<Guid>>?> ConfirmedElsewhereBeforeWriteAsync(string key) =>
+        HasMarkers && TryGetShadowedSagas(key, out _) ? ConfirmedElsewhereAsync(key, endExclusive: null) : default;
+
+    /// <summary>The same for all of <paramref name="entries"/>. Asks once.</summary>
+    private ValueTask<Dictionary<string, List<Guid>>?> ConfirmedElsewhereBeforeWriteAsync(List<KeyValuePair<string, byte[]>> entries)
+    {
+        if (!HasMarkers || LatticePreparedContext.Current)
+            return default;
+        HashSet<string> marked = new(entries.Select(static entry => entry.Key).Where(key => TryGetShadowedSagas(key, out _)), StringComparer.Ordinal);
+        return marked.Count == 0 ? default : ConfirmedElsewhereAsync(marked.First(), marked.Contains);
+    }
+
+    private async ValueTask<Dictionary<string, List<Guid>>?> ConfirmedElsewhereAsync(string named, Func<string, bool> reaches)
     {
         // The tree gives all leaves of a range delete the same stamp, but has just made it.
         var sent = LatticeHlcOverrideContext.Current;
@@ -28,15 +49,13 @@ internal sealed partial class BPlusLeafGrain
 
         await EnsureTerminalWitnessHydratedAsync();
         (string Key, Guid Batch)[] awaited = [.. Markers()
-            .Where(open => endExclusive is null
-                ? open.Key == startInclusive
-                : string.CompareOrdinal(open.Key, startInclusive) >= 0 && string.CompareOrdinal(open.Key, endExclusive) < 0)
+            .Where(open => reaches(open.Key))
             .SelectMany(static open => open.Value.Select(batch => (open.Key, batch)))
             .Where(open => AwaitsValue(open.batch, open.Key) && !(sent is { } stamp && PreparedElsewhereAt(open.batch, open.Key) > stamp))
             .Distinct()];
 
         Dictionary<string, List<Guid>>? confirmed = null;
-        var statuses = await StatusesBeforeWriteAsync([.. awaited.Select(static open => open.Batch).Distinct()], startInclusive);
+        var statuses = await StatusesBeforeWriteAsync([.. awaited.Select(static open => open.Batch).Distinct()], named);
         foreach (var (key, batch) in awaited)
         {
             var status = statuses.GetValueOrDefault(batch);
@@ -49,10 +68,25 @@ internal sealed partial class BPlusLeafGrain
             if (!confirmed.TryGetValue(key, out var batches))
                 confirmed[key] = batches = [];
             batches.Add(batch);
+            if (RemovalElsewhereAt(batch, key) is { } at)
+                SettleBatchesOpenElsewhereBefore(key, LwwValue<byte[]>.Tombstone(at));
         }
 
         return confirmed;
     }
+
+    /// <summary>Without the values nobody can tell whether a condition holds. The caller asks again.</summary>
+    private StaleShardRoutingException MissingBeforeDeciding(Dictionary<string, List<Guid>> confirmed)
+    {
+        foreach (var batch in confirmed.Values.SelectMany(static batches => batches).Distinct())
+            NoteMissingValue(batch);
+        return new(-1, -1, -1);
+    }
+
+    /// <summary>When the batch prepared a delete of the key on the leaf it came from, or a value that goes by the prepares. What was prepared there before that is gone with it.</summary>
+    private HybridLogicalClock? RemovalElsewhereAt(Guid batch, string key) =>
+        _preparesOpenElsewhere?.TryGetValue((batch, key), out var prepared) == true && prepared.Deletes ? prepared.At
+        : _replacementsOpenElsewhere?.TryGetValue((batch, key), out var at) == true && GoesByPrepares(batch, key) ? at : null;
 
     /// <summary>When the batch prepared the key on the leaf it came from, if that leaf has told.</summary>
     private HybridLogicalClock? PreparedElsewhereAt(Guid batch, string key) =>
@@ -82,7 +116,7 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// The same for a replayed <paramref name="delete"/>. A batch that had prepared the key before it, and that it does not name
+    /// The same for a replayed <paramref name="delete"/>, or a plain write. A batch that had prepared the key before it, and that it does not name
     /// as open, was settled with it. This leaf may have stopped before it had stored that.
     /// </summary>
     private void SettleElsewhereBefore(in LatticeMutation delete)
