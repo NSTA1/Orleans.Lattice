@@ -196,6 +196,13 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
+    /// The same for a row that is stored. What a change names as deleted can be a plain value that replaced the counter, and that value is the row then: an older write loses to it, and does not delete it.
+    /// </summary>
+    private LwwValue<byte[]> SettledInRow(string key, in LwwValue<byte[]> value) =>
+        SettledAgainstDeletes(key, value) is var settled && settled.IsTombstone && !value.IsTombstone
+        && Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && row.Timestamp == settled.Timestamp ? value : settled;
+
+    /// <summary>
     /// The stamp for a CRDT change that arrives now. One that brings a stamp from just before a
     /// delete the leaf has applied is new here, and gets a stamp of its own.
     /// </summary>

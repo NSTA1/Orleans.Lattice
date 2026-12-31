@@ -529,7 +529,7 @@ internal sealed partial class BPlusLeafGrain
         ref Dictionary<string, LwwValue<byte[]>>? stranded,
         bool isMerge = false)
     {
-        var settled = isMerge ? value : SettledAgainstDeletes(key, value);
+        var settled = isMerge ? value : SettledInRow(key, value);
         if (TryResolveStoreTarget(key, out _, out _))
         {
             (stranded ??= new Dictionary<string, LwwValue<byte[]>>())[key] = settled;

@@ -568,6 +568,26 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A plain value has replaced a counter in another shard, and its copy says so by its own stamp. A third shard that had the key before logs an older plain value late. That one loses, and the key keeps its value.
+    /// </summary>
+    [Test]
+    public Task An_older_value_of_another_shard_does_not_delete_the_copied_one([Values] bool isResize, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -10);
+        await it.WriteAsync(it.Key, 8);
+        var stamp = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), 3);
+        using (isResize ? LatticeCrdtJoinMergeContext.BeginScope() : null)
+            await CopyBatch.SendAsync(new LwwEntry(it.Key, LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 16), stamp), LatticeMergeMode.LwwRegister) { DeletedUpTo = stamp, OpenChanges = [] },
+                rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: !isResize));
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, await PlainAsync(LatticeMergeMode.GCounter, 4)) with { Timestamp = at, ShardIndex = 1 });
+
+        for (var opening = 1; opening <= 3; opening++)
+            Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(16), $"{how}, opening {opening}");
+    });
+
+    /// <summary>
     /// A copied row names the batch as open, and stands on a delete that is newer than the batch's change. The batch's end comes in parts, and the first is for another key. The leaf opens before the one for this key
     /// comes: that change has been confirmed and counts.
     /// </summary>
