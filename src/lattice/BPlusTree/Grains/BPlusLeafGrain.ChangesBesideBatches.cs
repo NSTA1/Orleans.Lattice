@@ -148,9 +148,9 @@ internal sealed partial class BPlusLeafGrain
         _pendingTx?.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true && !IsCrdtChange(batch, key)
         && !WasChangeCancelled(batch, key) && !IsPrepareOfOtherShards(batch, key) ? prepared : null;
 
-    /// <summary>Only the leaf the key came from has the prepare, and has told of it. It is open until its end has come for this key: one that has been here for another key says nothing.</summary>
+    /// <summary>Only the leaf the key came from has the prepare, and has told of it. This one can have read that in the log, which is not its own. It is open until its end has come for this key: one that has been here for another key says nothing.</summary>
     private LwwValue<byte[]>? ReplacementElsewhere(Guid batch, string key, HybridLogicalClock at) =>
-        _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true
+        _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true || IsPrepareOfOtherShards(batch, key)
             ? new() { Timestamp = at, IsTombstone = _preparesOpenElsewhere?.GetValueOrDefault((batch, key)).Deletes == true } : null;
 
     /// <summary>
@@ -367,6 +367,13 @@ internal sealed partial class BPlusLeafGrain
                 (all ??= []).Add(stays);
         }
 
+        // Of these the log has no prepare. A copied row named them, and that can be older than what an opening reads again.
+        foreach (var ((batch, key), at) in _replacementsOpenElsewhere ?? [])
+        {
+            if (DeclaresKey(key) && ReplacementElsewhere(batch, key, at) is not null)
+                (all ??= []).Add(Described(key, batch, null, moves: false));
+        }
+
         return all is null ? null : Fitting(all, MaxBytesOfWhatStaysInSnapshot);
     }
 
@@ -451,7 +458,11 @@ internal sealed partial class BPlusLeafGrain
             // At its birth the leaf was told of a newer row, which it reads later.
             var known = _changesBeside?.GetValueOrDefault((one.Batch, one.Key))?.Row;
             if (_recentlyTerminal?.Contains(one.Batch) != true && !(known is { Number: ToldOnly, Stamp: var toldOf } && toldOf > row.Stamp))
+            {
                 AdoptWhatStays(one, row);
+                if (left.IsMerge)
+                    NoteToldByCopy(one);
+            }
         }
     }
 

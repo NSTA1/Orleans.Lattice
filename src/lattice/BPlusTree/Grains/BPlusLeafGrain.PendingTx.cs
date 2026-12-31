@@ -2766,6 +2766,8 @@ internal sealed partial class BPlusLeafGrain
         var named = committed ? NamedKeysOf(transactionId, bucket, committedValues) : null;
         // A part of an end says which keys it is for, also if this leaf has none of them (<see cref="NoValues"/>). One that says nothing at all, as that of another cluster's batch, is the whole end.
         var isWholeEnd = !committed || SaysNoKeys(committedValues);
+        if (committed)
+            EndToldReplacements(transactionId);
         HashSet<string>? logged = null;
 
         var alreadyFlipped = _recentlyTerminal is not null && _recentlyTerminal.Contains(transactionId);
@@ -3203,13 +3205,17 @@ internal sealed partial class BPlusLeafGrain
                         : _preparesOpenElsewhere?.TryGetValue((transactionId, kvp.Key), out var told) == true ? told.At : null;
                     if (preparedAt is { } at)
                         above = OpenDeleteAbove(kvp.Key, new() { Timestamp = at, OriginClusterId = origin }, isOtherShards: false, HybridLogicalClock.Zero);
+                    HybridLogicalClock madeOn = default;
+                    var saysMadeOn = changes.TryGet(kvp.Key, out _) && LatticeTerminalMadeOnContext.Current?.TryGetValue(kvp.Key, out madeOn) == true;
+                    if (saysMadeOn)
+                        DropWhatThePrepareWasMadeOn(kvp.Key, madeOn);
                     NoteOlderMayBeUnderValues(kvp.Key, preparedAt ?? default, origin);
                     Cache.TryGetRow(kvp.Key, out joinedWith);
                     // The change is added to a plain value that a later batch wrote, and its record names the value as any other change does.
                     NotePlainValueUnder(kvp.Key, joinedWith);
                     buildsOnDelete = DeleteUnder(kvp.Key, joinedWith, keyStamp);
                     if (preparedAt is { } staged && (staged < buildsOnDelete || IsOlderThanCopiedValue(kvp.Key, staged, joinedWith))
-                        && string.IsNullOrEmpty(origin) && !IsToldOpen(transactionId, kvp.Key))
+                        && string.IsNullOrEmpty(origin) && !IsToldOpen(transactionId, kvp.Key) && !(saysMadeOn && madeOn >= buildsOnDelete))
                         continue;
                     if (preparedAt is { } changed)
                         keyStamp = StampOfChange(kvp.Key, changed, keyStamp);
@@ -3222,6 +3228,8 @@ internal sealed partial class BPlusLeafGrain
                 }
                 else if (missingStamps is not null && missingStamps.TryGetValue(kvp.Key, out var originalStamp))
                 {
+                    if (_changesBeside?.ContainsKey((transactionId, kvp.Key)) != true && string.IsNullOrEmpty(origin) && BesideEndedChanges(transactionId, kvp.Key, originalStamp) is { HasChanges: true } ended)
+                        (_changesBeside ??= [])[(transactionId, kvp.Key)] = ended;
                     var beside = ChangesMadeBeside(transactionId, kvp.Key, new() { Value = installed, Timestamp = originalStamp, IsTombstone = isDelete });
                     if (beside is { LaterUnder: not null })
                     {

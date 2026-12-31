@@ -220,6 +220,7 @@ internal sealed partial class BPlusLeafGrain
         var kind = Cache.GetMergeMode(key);
         var raised = value with { Timestamp = TreeShardConsolidationGrain.JustAbove(row.Timestamp) };
         StoreEntry(key, raised);
+        NoteRaisedByEnd(writtenBy, key, raised.Timestamp);
         AdvanceProjectionClock(raised.Timestamp);
         PublishVersionAdvance(raised.Timestamp);
         if (_replayBarrierSatisfied)
@@ -484,6 +485,7 @@ internal sealed partial class BPlusLeafGrain
         var kind = Cache.GetMergeMode(key);
         var raised = delete with { Timestamp = TreeShardConsolidationGrain.JustAbove(row.Timestamp) };
         StoreEntry(key, raised);
+        NoteRaisedByEnd(batch, key, raised.Timestamp);
         AdvanceProjectionClock(raised.Timestamp);
         PublishVersionAdvance(raised.Timestamp);
         // The prepare has the older stamp. An opening that reads a later change, which names this one, has to find it.

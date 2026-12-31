@@ -90,13 +90,16 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>The keys that an end of the batch brings or leaves out as replaced, or that have its prepare here, as far as this leaf has the batch noted as open elsewhere for them. Nearly always none.</summary>
     private List<string>? NamedKeysOf(Guid batch, Dictionary<string, LwwValue<byte[]>>? bucket, IReadOnlyDictionary<string, byte[]>? values)
     {
-        if (_openElsewhere is not { Count: > 0 } && _shadowedSagas is not { Count: > 0 })
+        var leftOut = LatticeTerminalReplacedContext.Current;
+        if (leftOut is null && _openElsewhere is not { Count: > 0 } && _shadowedSagas is not { Count: > 0 } && _replacementsOpenElsewhere is not { Count: > 0 })
             return null;
         List<string>? named = null;
         foreach (var key in (bucket?.Keys ?? Enumerable.Empty<string>()).Union(values?.Keys ?? []).Union(LatticeTerminalDeleteContext.Current?.Keys ?? Enumerable.Empty<string>())
-            .Union(LatticeTerminalReplacedContext.Current ?? []))
+            .Union(leftOut ?? []))
         {
-            if (TryGetShadowedSagas(key, out var open) && open.Contains(batch))
+            if ((TryGetShadowedSagas(key, out var open) && open.Contains(batch)) || _replacementsOpenElsewhere?.ContainsKey((batch, key)) == true
+                // A page that was read before can still come, and names the batch as open.
+                || (leftOut?.Contains(key) == true && DeclaresKey(key)))
                 (named ??= []).Add(key);
         }
 

@@ -153,4 +153,10 @@ internal readonly record struct PendingMutationSnapshot
     /// <see langword="null"/> if it says nothing, and from an older silo.
     /// </summary>
     [Id(15)] public BatchValueOrder? ValueOrder { get; init; }
+
+    /// <summary>
+    /// The delete or plain value that a CRDT change was made on, as its prepare says (issue #7131). What is older was gone by then, and the shard that gets the change need not have heard of
+    /// that delete. <see langword="null"/> if there was none, for every other prepare, and from an older silo.
+    /// </summary>
+    [Id(16)] public HybridLogicalClock? MadeOnDelete { get; init; }
 }

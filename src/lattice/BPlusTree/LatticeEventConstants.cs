@@ -394,6 +394,18 @@ public static class LatticeEventConstants
     internal const string TerminalReplacedRequestContextKey = "ol.term.replaced";
 
     /// <summary>
+    /// Orleans <c>RequestContext</c> key saying on which deletes the CRDT changes of a committed batch's end were made
+    /// (issue #7131). Internal - set through <see cref="LatticeTerminalMadeOnContext"/>, and stripped from external clients.
+    /// </summary>
+    internal const string TerminalMadeOnRequestContextKey = "ol.term.madeon";
+
+    /// <summary>
+    /// Orleans <c>RequestContext</c> key naming, for copied rows, the open batches that delete a key or write it as a plain value
+    /// (issue #7131). Internal - set through <c>CopyBatch</c>, and stripped from external clients.
+    /// </summary>
+    internal const string CopyOpenReplacementsRequestContextKey = "ol.copy.replacements";
+
+    /// <summary>
     /// <see cref="Orleans.Runtime.RequestContext"/> key that marks a whole-row
     /// merge whose CRDT rows the destination leaf joins into its own rather than
     /// resolving last-writer-wins: the online-resize and online-snapshot mirror

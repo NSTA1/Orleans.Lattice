@@ -228,6 +228,7 @@ internal sealed partial class BPlusLeafGrain
             if (isSnapshot && batches?.GetValueOrDefault(key)?.Contains(batch) != true)
             {
                 AdoptWhatStays(told, new(onRow.GetValueOrDefault(), ToldOnly, 0, null));
+                NoteToldByCopy(told);
                 continue;
             }
 

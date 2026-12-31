@@ -518,7 +518,9 @@ public partial class BPlusLeafGrainTests
         using (isResize ? LatticeCrdtJoinMergeContext.BeginScope() : null)
             await CopyBatch.SendAsync(new LwwEntry(it.Key, LwwValue<byte[]>.Create(await PlainAsync(LatticeMergeMode.GCounter, 8), Later(at, 3)), LatticeMergeMode.GCounter) { DeletedUpTo = standsOnADelete ? Later(at, 2) : default(HybridLogicalClock), OpenChanges = [batch] },
                 rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: !isResize));
-        Assert.That(async () => await it.ReadAsync(it.Key), Throws.TypeOf<StaleShardRoutingException>(), "precondition: the row names the batch");
+        // An end that said that this key is left out is remembered for it, and the row names a batch that is over.
+        if (!saysItsKeys)
+            Assert.That(async () => await it.ReadAsync(it.Key), Throws.TypeOf<StaleShardRoutingException>(), "precondition: the row names the batch");
         if (isInSnapshot)
             await it.Leaf.Grain.CaptureSnapshotAsync();
         await TellAsync();

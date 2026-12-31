@@ -336,7 +336,7 @@ internal sealed partial class BPlusLeafGrain
     /// says that it is over here (issue #7131). Named as open, no read of the key would go through in the new shard: the batch has committed, and its end does not come again. One store call in an activation, and
     /// none for a leaf without such a name. If it fails the page fails, and its reader asks for it again.
     /// </summary>
-    private ValueTask KnowWhichBatchesAreOverAsync() => HasMarkers ? EnsureTerminalWitnessHydratedAsync() : ValueTask.CompletedTask;
+    private ValueTask KnowWhichBatchesAreOverAsync() => HasMarkers || _replacementsOpenElsewhere is { Count: > 0 } ? EnsureTerminalWitnessHydratedAsync() : ValueTask.CompletedTask;
 
     /// <summary>
     /// Another tree or shard is about to read the keys: batches that are decided as committed are applied first, although their end is still on its way. A value that is shown and not yet in its

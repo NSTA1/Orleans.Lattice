@@ -183,6 +183,17 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Call once the leaf has opened. If its division is not over it takes calls beside it from now on.</summary>
     private void NoteOpenedWhileDividing() => _rowsMayBeAway |= HasInterruptedSplit && LastDivisionSibling is not null;
 
+    /// <summary>
+    /// The newest delete or plain value that the open change of <paramref name="key"/> will stand on when its batch ends: what its prepare names, or what this leaf's row is or stands on. A change
+    /// that was removed is not handed on as one (<see cref="AsHandedOn"/>).
+    /// </summary>
+    private HybridLogicalClock? DeleteUnderChange(Guid batch, string key)
+    {
+        var (named, here) = (DeleteNamedBy(batch, key).GetValueOrDefault(), RemovedHere(key).GetValueOrDefault());
+        var newest = named > here ? named : here;
+        return newest == default ? null : newest;
+    }
+
     private PendingMutationSnapshot CaptureReplayPrepare(
         Guid transactionId, string key, Primitives.LwwValue<byte[]> value)
     {
@@ -210,6 +221,7 @@ internal sealed partial class BPlusLeafGrain
             AtomicBatchIndex = batch.Index,
             StampIsOriginal = IsPrepareStampOriginal(transactionId, key),
             ValueOrder = SaidOrderOf(transactionId, key),
+            MadeOnDelete = delta.Delta is null ? null : DeleteUnderChange(transactionId, key),
         };
     }
 

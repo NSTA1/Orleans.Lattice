@@ -1254,7 +1254,7 @@ internal sealed partial class BPlusLeafGrain(
         EnsureInternalOrigin(LatticeOperation.Read);
         await KnowWhichBatchesAreOverAsync();
         if (Cache.TryGetRow(key, out var lww))
-            return SayingItself(new LwwEntry(key, lww, Cache.GetMergeMode(key)) { DeletedUpTo = DeletedUpTo(key, lww), OpenChanges = OpenChangesToName(key) });
+            return SayingItself(new LwwEntry(key, lww, Cache.GetMergeMode(key)) { DeletedUpTo = DeletedUpTo(key, lww), OpenChanges = OpenChangesToName(key), OpenReplacements = OpenReplacementsToName(key) });
 
         // A write's shadow forward and resize mirror read their row back through here and
         // skip a missing one, so a moved row must be found, not reported absent.
@@ -4625,6 +4625,7 @@ internal sealed partial class BPlusLeafGrain(
             MovedAwayVsc = state.State.MovedAwayVirtualShardCount,
             OpenChanges = said,
             OpenChangesPreparedAt = WhenPrepared(said),
+            OpenReplacements = saysWhatIsOpen ? OpenReplacementsToName(changed.Keys) : null,
         };
     }
 
@@ -4703,6 +4704,7 @@ internal sealed partial class BPlusLeafGrain(
             TreeKind = notes.TreeKind,
             OpenChanges = open,
             OpenChangesPreparedAt = WhenPrepared(open),
+            OpenReplacements = OpenReplacementsToName(changed.Keys),
         };
     }
 
@@ -5437,7 +5439,7 @@ internal sealed partial class BPlusLeafGrain(
                 if (lww.IsTombstone || lww.IsExpired(nowTicks)) continue;
                 result.Add(SayingItself(new LwwEntry(key, InItsPlace(key, lww), Cache.GetMergeModeWithoutHydrating(key))
                 {
-                    DeletedUpTo = DeletedUpTo(key, lww), OpenChanges = OpenChangesToName(key),
+                    DeletedUpTo = DeletedUpTo(key, lww), OpenChanges = OpenChangesToName(key), OpenReplacements = OpenReplacementsToName(key),
                 }));
             }
         }
@@ -5648,7 +5650,7 @@ internal sealed partial class BPlusLeafGrain(
         // the WAL because they are not committed.
         //
         // A leaf that has opened since does not know by itself which batches have ended here.
-        entries = RowNotes.TakeFrom(entries, OldestBatchStillOpen(), out var saidInRows);
+        entries = AsLeftByEndedReplacements(RowNotes.TakeFrom(entries, OldestBatchStillOpen(), out var saidInRows), ref notes);
         if (notes.DeletesUnknownUpTo is null && MayNameInRows && (isCrossShardMigration || LatticeCrdtJoinMergeContext.Current))
             notes = NotesInRows(entries, saidInRows);
         if (notes.OpenChanges is not { Count: 0 } && (isCrossShardMigration || LatticeCrdtJoinMergeContext.Current))
@@ -5792,7 +5794,7 @@ internal sealed partial class BPlusLeafGrain(
             if (stays && (settled is null || !Cache.TryGetRow(key, out under)))
                 continue;
             // The very row once more. Stored again it would lose what this leaf knows of its parts, and a batch's delete that ends later could not take the older ones out.
-            if (joinCrdt && isTold && settled is null && !under.IsTombstone && under.Timestamp >= incoming.Timestamp && NamedOpen(key, notes) is { Length: 0 } && !(notes.DeleteUnder(key) > ownDelete)
+            if (joinCrdt && isTold && settled is null && !under.IsTombstone && under.Timestamp >= incoming.Timestamp && NamedOpen(key, notes) is { Length: 0 } && !(notes.DeleteUnder(key) > ownDelete.GetValueOrDefault())
                 && HasEndedSinceCopy(key, under) && under.Value.AsSpan().SequenceEqual(incoming.Value))
                 continue;
             EndedChange[] kept = [];
@@ -5945,6 +5947,7 @@ internal sealed partial class BPlusLeafGrain(
                             && under is { IsTombstone: false } && under.Timestamp != default && (IsCrdtRow(key) || Cache.HasReplacedCrdtRow(key)))
                         ? WithNamedOpen(ScopeOfDelete(key, toStore.Timestamp, settled), key, notes) : null,
                 };
+                walEntries[walCount - 1] = WithToldReplacements(walEntries[walCount - 1], entries[key], notes);
             }
         }
 
@@ -6060,6 +6063,7 @@ internal sealed partial class BPlusLeafGrain(
                     var wasKnown = IsCrdtRow(key);
                     var below = NoteThatOutlives(key, sent);
                     var meets = joinCrdt && MayMeetChanges(notes);
+                    var mine = ListsBeforeCopy(key, notes);
                     var isTheCopy = meets && ((Cache.TryPeekRow(key, out var before, out _) ? IsCopyWithEndedChanges(key, before) : before.Timestamp == default)
                         || value.Value.AsSpan().SequenceEqual(entries[key].Value));
                     StoreAdmittedEntry(key, value, ref stranded, isMerge: true);
@@ -6067,6 +6071,7 @@ internal sealed partial class BPlusLeafGrain(
                         NoteCopyBesideOpenChanges(key, now.Timestamp, entries[key], isTheCopy, lacking?.GetValueOrDefault(key) ?? [], notes);
                     if (joinCrdt)
                         MarkOpenWhereItComesFrom(key, entries[key].Timestamp, RemovedUpTo(key, entries[key], notes), notes);
+                    AdoptOpenReplacements(key, entries[key], mine, notes);
                     NoteRowBelowOpenDelete(key, below);
                     appliedAny = true;
                     if (value.IsTombstone || !joinCrdt || !Cache.TryPeekRow(key, out row, out _) || row.IsTombstone)

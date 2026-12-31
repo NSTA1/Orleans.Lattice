@@ -170,6 +170,7 @@ internal static class PreparedBucketSweep
                         carryOriginalStamps ? OriginalStamps([snapshot]) : null))
                     using (LatticeTerminalDeleteContext.With(Deletes([snapshot])))
                     using (LatticeTerminalChangeContext.With(Changes([snapshot])))
+                    using (LatticeTerminalMadeOnContext.With(MadeOn([snapshot])))
                     using (LatticeValueOrderContext.With(snapshot.Key, snapshot.ValueOrder))
                     {
                         await target.AppendTxTerminalAsync(snapshot.TransactionId, committed: true, committedValues);
@@ -298,6 +299,7 @@ internal static class PreparedBucketSweep
                     committed && carryOriginalStamps ? OriginalStamps(perTxSnapshots[txid]) : null))
                 using (LatticeTerminalDeleteContext.With(committed ? Deletes(perTxSnapshots[txid]) : null))
                 using (LatticeTerminalChangeContext.With(committed ? Changes(perTxSnapshots[txid]) : null))
+                using (LatticeTerminalMadeOnContext.With(committed ? MadeOn(perTxSnapshots[txid]) : null))
                 using (LatticeValueOrderContext.With(committed ? ValueOrders(perTxSnapshots[txid]) : null))
                 {
                     await target.AppendTxTerminalAsync(txid, committed, committedValues);
@@ -352,6 +354,19 @@ internal static class PreparedBucketSweep
         }
 
         return changes;
+    }
+
+    /// <summary>What the changes were made on, as their prepares say (<see cref="LatticeTerminalMadeOnContext"/>).</summary>
+    private static Dictionary<string, HybridLogicalClock>? MadeOn(IEnumerable<PendingMutationSnapshot> snapshots)
+    {
+        Dictionary<string, HybridLogicalClock>? deletes = null;
+        foreach (var snapshot in snapshots)
+        {
+            if (snapshot.MadeOnDelete is { } delete)
+                (deletes ??= new(StringComparer.Ordinal))[snapshot.Key] = delete;
+        }
+
+        return deletes;
     }
 
     /// <summary>By which order each value among <paramref name="snapshots"/> counts, for the same terminal, if its prepare says it.</summary>

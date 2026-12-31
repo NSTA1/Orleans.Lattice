@@ -1,0 +1,249 @@
+using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.BPlusTree.Grains;
+
+/// <summary>
+/// A row that is copied to another shard or tree while a batch is open that deletes its key or writes it as a plain value (issue #7131). The row can hold amounts from before the batch and from after it, and
+/// its stamp says neither. The leaf it comes from knows (<see cref="ChangesBeside"/>), and tells it with the row, as one that divides tells the new leaf.
+/// </summary>
+/// <remarks>What is told belongs to that one row. It counts here only if the row that is stored is that row; otherwise the stamps decide, as before.</remarks>
+internal sealed partial class BPlusLeafGrain
+{
+    /// <summary>What a copy of <paramref name="key"/> says. Call in the turn that reads the row. Without an open batch it costs one look.</summary>
+    private BatchOpenElsewhere[]? OpenReplacementsToName(string key)
+    {
+        if (MayBeReplicated || (!HoldsPrepares && _replacementsOpenElsewhere is not { Count: > 0 }) || OpenReplacementsOf(key) is not { Count: > 0 } open)
+            return null;
+        List<BatchOpenElsewhere> told = [];
+        foreach (var (batch, prepared) in open)
+        {
+            if (string.IsNullOrEmpty(prepared.OriginClusterId) && !IsTerminalWitnessed(batch, key))
+                told.Add(OnOlderRow(Described(key, batch, null, moves: true)));
+        }
+
+        // With very many every page and record of the key would name them all. The stamps decide then, as for changes (MaxOpenChangesNamed).
+        return told.Count is 0 or > MaxOpenChangesNamed ? null : WithinLimit(told, MaxRecordBytesWithWhatStays);
+    }
+
+    /// <summary>A row with an older stamp than the prepare holds nothing that came after it. That is said too, so that what comes later can be told from it.</summary>
+    private BatchOpenElsewhere OnOlderRow(in BatchOpenElsewhere told) =>
+        told.OnRow is null && Cache.TryPeekRow(told.Key, out var row, out _) && row.Timestamp < told.ReplacesAt ? told with { OnRow = InItsPlace(told.Key, row).Timestamp } : told;
+
+    private Dictionary<string, BatchOpenElsewhere[]>? OpenReplacementsToName(IEnumerable<string> keys)
+    {
+        if (MayBeReplicated || (!HoldsPrepares && _replacementsOpenElsewhere is not { Count: > 0 }))
+            return null;
+        Dictionary<string, BatchOpenElsewhere[]>? named = null;
+        foreach (var key in keys)
+        {
+            if (OpenReplacementsToName(key) is { } open)
+                (named ??= new(StringComparer.Ordinal))[key] = open;
+        }
+
+        return named;
+    }
+
+
+    /// <summary>Whether the batch is open here with the very prepare that the copy speaks of. A sweep brings that before the page.</summary>
+    private bool IsOpenHere(in BatchOpenElsewhere told) =>
+        told.ReplacesAt is { } at && OpenReplacementOf(told.Batch, told.Key) is { } prepared && prepared.Timestamp == at;
+
+    /// <summary>
+    /// Whether the batch has been committed and is over here for the key: that is recorded. One that was aborted leaves the row as it is. A sweep does not bring the prepare of a value that a newer row is over, so that it is not here does not say it.
+    /// </summary>
+    private bool IsOverHere(in BatchOpenElsewhere told) => !IsOpenHere(told) && _abortedBatches?.Contains(told.Batch) != true
+        && (IsTerminalWitnessed(told.Batch, told.Key) || _backstoppedTerminals?.GetValueOrDefault(told.Batch)?.Contains(told.Key) == true);
+
+    /// <summary>Whether nothing of the batch has come here for the key, nor an end of it for another key that may have had this one's part with it.</summary>
+    private bool IsNotKnownHere(in BatchOpenElsewhere told) => !IsOpenHere(told) && !IsTerminalWitnessed(told.Batch, told.Key)
+        && (_pendingTx?.GetValueOrDefault(told.Batch)?.ContainsKey(told.Key) != true || IsPrepareOfOtherShards(told.Batch, told.Key)) && _recentlyTerminal?.Contains(told.Batch) != true;
+
+    /// <summary>An open batch that this leaf knows from a copied row alone. Its end brings the value here, or says that it is a delete, and takes the note away.</summary>
+    private void NoteToldByCopy(in BatchOpenElsewhere told)
+    {
+        if (told.ReplacesAt is not { } at || !IsNotKnownHere(told))
+            return;
+        (_replacementsOpenElsewhere ??= [])[(told.Batch, told.Key)] = at;
+        if (told.DeletedAt is { } deletedAt)
+            (_preparesOpenElsewhere ??= [])[(told.Batch, told.Key)] = (deletedAt, true);
+        NoteValueOrdersTold([told]);
+    }
+
+    /// <summary>
+    /// The end of a batch leaves out keys that have a newer row where it was prepared (<see cref="LatticeTerminalReplacedContext"/>). What it replaced stays gone. But an older change that ended after that row
+    /// was written lies on it here, and goes now, as it does there. One that is still open does not count any more.
+    /// </summary>
+    private void EndToldReplacements(Guid batch)
+    {
+        foreach (var key in LatticeTerminalReplacedContext.Current ?? [])
+        {
+            if (_replacementsOpenElsewhere?.TryGetValue((batch, key), out var at) != true || ReplacementElsewhere(batch, key, at) is not { } replaces)
+                continue;
+            if (ChangesMadeBeside(batch, key, replaces) is { LaterUnder: not null } beside)
+                TakeOlderChangesOut(key, at, beside);
+            if (replaces.IsTombstone || GoesByPrepares(batch, key))
+                CancelOlderChanges(key, replaces, isOtherShards: false);
+            ForgetBatchOpenElsewhere(batch, key);
+            _changesBeside?.Remove((batch, key));
+        }
+    }
+
+    /// <summary>
+    /// For a value or delete that this leaf hears of only now, while no page has come yet: if all that is in the row is what other batches have added here, it is known what of it came after the
+    /// <paramref name="preparedAt">prepare</paramref>. <see langword="null"/> if there is more in it.
+    /// </summary>
+    private ChangesBeside? BesideEndedChanges(Guid batch, string key, HybridLogicalClock preparedAt)
+    {
+        if (MayBeReplicated || _endedSinceCopy?.TryGetValue(key, out var since) != true || since.Copy.Stamp != default || RowNow(key) is not { } row || since.Row != row.Stamp)
+            return null;
+        var beside = new ChangesBeside(batch, preparedAt) { HoldsOlder = since.Changes.Any(change => change.PreparedAt < preparedAt), Row = row };
+        beside.Changes.AddRange(since.Changes.Where(change => change.PreparedAt > preparedAt).Select(static change => (change.Delta, change.Kind, (long?)null)));
+        return beside;
+    }
+
+    /// <summary>What this leaf knows itself of the open batches on <paramref name="key"/>, for the row that a copy is about to replace.</summary>
+    private List<ChangesBeside>? ListsBeforeCopy(string key, in SplitTransferScope.Notes notes)
+    {
+        if (MayBeReplicated || notes.OpenReplacements?.GetValueOrDefault(key) is not { } told)
+            return null;
+        List<ChangesBeside>? mine = null;
+        foreach (var one in told)
+        {
+            if (one.ReplacesAt is { } at && IsNotKnownHere(one) && BesideEndedChanges(one.Batch, key, at) is { } beside)
+                (mine ??= []).Add(beside);
+        }
+
+        foreach (var (batch, prepared) in OpenReplacementsOf(key) ?? [])
+        {
+            if (ListOf(batch, key, prepared) is { } known)
+                (mine ??= []).Add(known);
+        }
+
+        return mine;
+    }
+
+    /// <summary>
+    /// The row of the copy is stored. If it is the one that was <paramref name="sent"/>, what was told of it counts. If it was joined with the row that was here, both have to say the same of what lies under it,
+    /// and what was added is joined too. A batch that only one of them knows is left to the stamps.
+    /// </summary>
+    private void AdoptOpenReplacements(string key, in LwwValue<byte[]> sent, List<ChangesBeside>? mine, in SplitTransferScope.Notes notes)
+    {
+        if (notes.OpenReplacements?.GetValueOrDefault(key) is not { } told || RowNow(key) is not { } row)
+            return;
+        var kind = notes.KindOf(key) ?? Cache.GetMergeMode(key);
+        var isSent = row.Value is not null && sent.Value is not null && (row.Value.AsSpan().SequenceEqual(sent.Value) || IsAllIn(key, kind, row.Value, sent.Value));
+        foreach (var one in told)
+        {
+            NoteToldByCopy(one);
+            if (!IsOpenHere(one))
+                continue;
+            var stays = isSent ? one : JoinedWith(one, mine?.Find(known => known.Batch == one.Batch), kind);
+            AdoptWhatStays(stays is { OnRow: not null } known ? known with { OnRow = row.Stamp } : one with { OnRow = null }, row);
+        }
+    }
+
+    /// <summary>Whether <paramref name="state"/> adds nothing to <paramref name="other"/>. Their bytes can differ all the same, as they depend on the order in which the amounts came.</summary>
+    private bool IsAllIn(string key, LatticeMergeMode? kind, byte[] state, byte[] other) =>
+        kind is { } known and not LatticeMergeMode.LwwRegister && RequireShape(key, known) is var shape && JoinedStates(shape, other, state).AsSpan().SequenceEqual(JoinedStates(shape, other, other));
+
+    private BatchOpenElsewhere? JoinedWith(in BatchOpenElsewhere told, ChangesBeside? mine, LatticeMergeMode? kind)
+    {
+        if (told.OnRow is null || mine is null || mine.LaterUnder?.Timestamp != told.Under?.Timestamp || LeftBy(mine, told.Key, null, told.OnRow.Value) is not { } own)
+            return null;
+        if (own.Added is not { } here || told.Added is not { } there)
+            return told with { Added = own.Added ?? told.Added, HoldsOlder = told.HoldsOlder || own.HoldsOlder };
+        if (kind is not { } known)
+            return null;
+        var added = here with { Value = JoinedStates(RequireShape(told.Key, known), here.Value!, there.Value!), ExpiresAtTicks = Math.Max(here.ExpiresAtTicks, there.ExpiresAtTicks) };
+        return told with { Added = added, HoldsOlder = told.HoldsOlder || own.HoldsOlder };
+    }
+
+    /// <summary>The record of a copied row says it too, if the row is logged as it was sent. An opening and a backup read it there.</summary>
+    private WalRecord WithToldReplacements(in WalRecord record, in LwwValue<byte[]> sent, in SplitTransferScope.Notes notes)
+    {
+        if (notes.OpenReplacements?.GetValueOrDefault(record.Key) is not { } told || record.Value is null || sent.Value is null || !record.Value.AsSpan().SequenceEqual(sent.Value))
+            return record;
+        var stamp = record.Timestamp;
+        BatchOpenElsewhere[] open = [.. told.Where(one => IsOpenHere(one) || IsNotKnownHere(one)).Select(one => one.OnRow is null ? one : one with { OnRow = stamp })];
+        // A record has to fit into one append with all it says.
+        return open.Length == 0 ? record : record with { DeleteScope = (record.DeleteScope ?? new()) with { WhatStays = WithinLimit([.. open], MaxRecordBytesWithWhatStays - record.Value.Length) } };
+    }
+
+    /// <summary>The value or delete of a batch that ended, if it was stored above its prepare's stamp, for a page that still has to come. Only the last ones are kept.</summary>
+    private Dictionary<(Guid Batch, string Key), HybridLogicalClock>? _raisedByEnds;
+
+    private void NoteRaisedByEnd(Guid batch, string key, HybridLogicalClock raised)
+    {
+        if (batch == default || MayBeReplicated || !_replayBarrierSatisfied)
+            return;
+        if (_raisedByEnds is { Count: >= MaxRowsWithEndedChanges })
+            _raisedByEnds.Clear();
+        (_raisedByEnds ??= [])[(batch, key)] = raised;
+    }
+
+    /// <summary>The stamp under which the batch's value or delete was stored here, if the row still stands on just that.</summary>
+    private HybridLogicalClock? StandsHereOn(Guid batch, string key) =>
+        _raisedByEnds?.TryGetValue((batch, key), out var raised) == true && NotedDeleteUnder(key) == raised ? raised : null;
+
+    /// <summary>
+    /// A batch that a copied row names as open has ended here since the row was read. The row is taken as the batch leaves it: what was added since its prepare, on what lies under that. The batch's own value is
+    /// here already, or a delete.
+    /// </summary>
+    private Dictionary<string, LwwValue<byte[]>> AsLeftByEndedReplacements(Dictionary<string, LwwValue<byte[]>> entries, ref SplitTransferScope.Notes notes)
+    {
+        if (notes.OpenReplacements is not { } told || MayBeReplicated)
+            return entries;
+        Dictionary<string, LwwValue<byte[]>>? changed = null;
+        Dictionary<string, HybridLogicalClock>? deletes = null;
+        foreach (var (key, open) in told)
+        {
+            if (!entries.TryGetValue(key, out var sent) || sent.IsTombstone)
+                continue;
+            BatchOpenElsewhere? last = null;
+            foreach (var one in open)
+            {
+                if (one is { OnRow: not null, ReplacesAt: not null } && IsOverHere(one) && (last is null || one.ReplacesAt > last.Value.ReplacesAt))
+                    last = one;
+            }
+
+            if (last is not { } ended)
+                continue;
+            var under = ended.Under is { IsTombstone: false } later ? later.Value : null;
+            var kind = notes.KindOf(key);
+            var value = ended.Added?.Value is not { } added ? under : under is null || kind is null ? added : JoinedStates(RequireShape(key, kind.Value), under, added);
+            changed ??= new(entries, StringComparer.Ordinal);
+            if (ended is { Under: null, DeletedAt: null })
+            {
+                // The batch's value is here, with the stamp of its prepare or a newer one. What was added to it is joined with it.
+                if (value is null)
+                {
+                    changed.Remove(key);
+                    continue;
+                }
+
+                if (StandsHereOn(ended.Batch, key) is not { } raised)
+                {
+                    changed[key] = sent with { Value = value };
+                    continue;
+                }
+
+                changed[key] = StandingOn(sent, value, raised);
+                (deletes ??= new(notes.DeletesUnderRows ?? [], StringComparer.Ordinal))[key] = raised;
+                continue;
+            }
+
+            var removed = ended.Under?.Timestamp ?? StandsHereOn(ended.Batch, key) ?? ended.ReplacesAt!.Value;
+            changed[key] = value is null ? LwwValue<byte[]>.Tombstone(removed) with { IsMigrated = sent.IsMigrated } : StandingOn(sent, value, removed);
+            if (value is not null)
+                (deletes ??= new(notes.DeletesUnderRows ?? [], StringComparer.Ordinal))[key] = removed;
+        }
+
+        if (deletes is not null)
+            notes = notes with { DeletesUnderRows = deletes };
+        return changed ?? entries;
+
+        static LwwValue<byte[]> StandingOn(in LwwValue<byte[]> sent, byte[] value, HybridLogicalClock delete) =>
+            sent with { Value = value, Timestamp = sent.Timestamp > delete ? sent.Timestamp : TreeShardConsolidationGrain.JustAbove(delete) };
+    }
+}

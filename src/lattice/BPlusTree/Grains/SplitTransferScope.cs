@@ -37,6 +37,7 @@ internal static class SplitTransferScope
     /// <param name="StandOnlyOn">For each row that holds a copy which stands on an older delete than <paramref name="DeletesUnderRows"/> says: that delete (issue #7033).</param>
     /// <param name="OpenChanges">For copies to another shard or tree: <see cref="LwwEntry.OpenChanges"/> of the rows that have an open change or do not say. <see langword="null"/> if none says.</param>
     /// <param name="OpenChangesPreparedAt">When each of them was prepared, for the rows that say it.</param>
+    /// <param name="OpenReplacements">For the rows that have some: the open batches that delete the key or write it as a plain value.</param>
     /// <param name="Silent">The rows that say nothing, beside others that do (<see cref="RowNotes"/>): a leaf of v10.6.0 has sent them.</param>
     /// <param name="Untold">Those that do not say what they stand on. Not sent.</param>
     /// <param name="DividesOn">The rows came in a merge of more than a leaf holds, so the new leaf divides until it is within its limit (issue #6997).</param>
@@ -51,7 +52,8 @@ internal static class SplitTransferScope
         Dictionary<string, Guid[]?>? OpenChanges = null,
         HashSet<string>? Silent = null,
         HashSet<string>? Untold = null,
-        Dictionary<string, HybridLogicalClock[]>? OpenChangesPreparedAt = null)
+        Dictionary<string, HybridLogicalClock[]>? OpenChangesPreparedAt = null,
+        Dictionary<string, State.BatchOpenElsewhere[]>? OpenReplacements = null)
     {
         /// <summary>The kind of CRDT value <paramref name="key"/> holds; <see langword="null"/> for a plain value and when the donor did not say.</summary>
         internal LatticeMergeMode? KindOf(string key) =>
@@ -73,6 +75,7 @@ internal static class SplitTransferScope
             StandOnlyOn = Pick(StandOnlyOn, rows),
             OpenChanges = OpenChanges is null ? null : Pick(OpenChanges, rows) ?? [],
             OpenChangesPreparedAt = Pick(OpenChangesPreparedAt, rows),
+            OpenReplacements = Pick(OpenReplacements, rows),
             Silent = Silent?.Where(rows.ContainsKey).ToHashSet(StringComparer.Ordinal),
         };
 

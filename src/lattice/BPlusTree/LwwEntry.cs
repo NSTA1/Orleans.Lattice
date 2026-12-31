@@ -92,6 +92,9 @@ internal readonly record struct LwwEntry
     /// </summary>
     [Id(10)] public HybridLogicalClock[]? OpenChangesPreparedAt { get; init; }
 
+    /// <summary>The open batches that delete the key or write it as a plain value, with what each leaves of the row (<see cref="Orleans.Lattice.Primitives.StateDelta.OpenReplacements"/>).</summary>
+    [Id(11)] public State.BatchOpenElsewhere[]? OpenReplacements { get; init; }
+
     /// <summary>
     /// Constructs an <see cref="LwwEntry"/> from a <see cref="Orleans.Lattice.Primitives.LwwValue{T}"/>,
     /// preserving all LWW metadata (value, timestamp, tombstone flag,

@@ -659,9 +659,9 @@ public partial class BPlusLeafGrainTests
         Assert.That(shard.Wal.SelectMany(static wal => wal.Records).All(static record => record.VectorClock is null), Is.True, "it is not stored");
     });
 
-    private static readonly string[] NotesOfASweep = [LatticeEventConstants.TerminalChangesRequestContextKey, LatticeEventConstants.TerminalDeletesRequestContextKey, LatticeEventConstants.AtomicBatchKindMapRequestContextKey];
+    private static readonly string[] NotesOfASweep = [LatticeEventConstants.TerminalMadeOnRequestContextKey, LatticeEventConstants.TerminalChangesRequestContextKey, LatticeEventConstants.TerminalDeletesRequestContextKey, LatticeEventConstants.AtomicBatchKindMapRequestContextKey];
 
-    private static readonly string[] NotesOfACopy = [LatticeEventConstants.CopyOpenChangesRequestContextKey, LatticeEventConstants.CopyOpenChangesPreparedAtRequestContextKey, LatticeEventConstants.CopyDeletesRequestContextKey,
+    private static readonly string[] NotesOfACopy = [LatticeEventConstants.CopyOpenReplacementsRequestContextKey, LatticeEventConstants.CopyOpenChangesRequestContextKey, LatticeEventConstants.CopyOpenChangesPreparedAtRequestContextKey, LatticeEventConstants.CopyDeletesRequestContextKey,
         LatticeEventConstants.CopyDeletesUnknownUpToRequestContextKey, LatticeEventConstants.CopyKindsRequestContextKey, LatticeEventConstants.CopyTreeKindRequestContextKey];
 
     /// <summary>
@@ -873,6 +873,12 @@ public partial class BPlusLeafGrainTests
                     foreach (var forgetful in from.Leaves.Values)
                         forgetful.Witnesses.Clear();
                     break;
+                // The same for the batch that writes or deletes the key.
+                case 'b':
+                    await from.DecideAsync(batches['u'], committed: false);
+                    await from.EndAsync(batches['u'], logs: true);
+                    await to.EndAsync(batches['u'], logs: true);
+                    break;
                 // The source's leaf is on a silo of v10.6.0 from here on: its rows say nothing.
                 case 'k':
                     (to.NotesLeftOut, to.GetsSilentRows) = (NotesOfACopy, true);
@@ -973,7 +979,7 @@ public partial class BPlusLeafGrainTests
             {
                 var rows = (await leaf.GetLiveRawEntriesAndNextSiblingAsync()).Entries;
                 if (isSourceReadByUs)
-                    rows = rows.ConvertAll(static row => row with { OpenChanges = null, OpenChangesPreparedAt = null, DeletedUpTo = null, VectorClock = RowNotes.Without(row.VectorClock) });
+                    rows = rows.ConvertAll(static row => row with { OpenChanges = null, OpenChangesPreparedAt = null, OpenReplacements = null, DeletedUpTo = null, VectorClock = RowNotes.Without(row.VectorClock) });
                 return async () =>
                 {
                     using var join = LatticeCrdtJoinMergeContext.BeginScope();

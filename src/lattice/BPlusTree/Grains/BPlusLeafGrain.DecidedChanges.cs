@@ -125,7 +125,7 @@ internal sealed partial class BPlusLeafGrain
     {
         var hasRow = Cache.TryGetRow(key, out var row);
         if (!HasChange(batch, key) && hasRow && row.Timestamp == shown.Timestamp)
-            return new LwwEntry(key, shown, Cache.GetMergeModeWithoutHydrating(key)) { DeletedUpTo = DeletedUpTo(key, row), OpenChanges = OpenChangesToName(key) };
+            return new LwwEntry(key, shown, Cache.GetMergeModeWithoutHydrating(key)) { DeletedUpTo = DeletedUpTo(key, row), OpenChanges = OpenChangesToName(key), OpenReplacements = OpenReplacementsToName(key) };
         if (!HasChange(batch, key) || !hasRow)
             return new LwwEntry(key, shown);
         return new LwwEntry(key, shown, _pendingTxDeltas![batch][key].Mode)

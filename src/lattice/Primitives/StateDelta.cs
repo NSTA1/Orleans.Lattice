@@ -92,6 +92,11 @@ internal sealed record StateDelta
     /// <summary>As <see cref="LwwEntry.OpenChangesPreparedAt"/>, for the rows that <see cref="OpenChanges"/> names.</summary>
     [Id(12)] public Dictionary<string, HybridLogicalClock[]>? OpenChangesPreparedAt { get; init; }
 
+    /// <summary>
+    /// By key, the open batches that delete it or write it as a plain value, with what each leaves of the row when it ends (issue #7131). <see langword="null"/> if there is none, and from a build that does not say.
+    /// </summary>
+    [Id(13)] public Dictionary<string, BPlusTree.State.BatchOpenElsewhere[]>? OpenReplacements { get; init; }
+
     /// <summary><c>true</c> if there were no changes to send.</summary>
     public bool IsEmpty => Entries.Count == 0;
 }
