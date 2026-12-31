@@ -34,7 +34,8 @@ internal sealed partial class AtomicWriteGrain
 
         if (asked.Count == 0)
             return null;
-        var map = (await grainFactory.GetGrain<ILattice>(saga.TreeId).GetRoutingAsync().ConfigureAwait(true)).Map;
+        // Read anew: a slot can have moved since the staging. The worker that answers keeps its old map until a call that goes through it is refused, and this question does not go through it.
+        var map = (await grainFactory.GetGrain<ILattice>(saga.TreeId).GetRoutingAsync(forceRefresh: true).ConfigureAwait(true)).Map;
         var answers = await Task.WhenAll(asked.Keys.GroupBy(map.Resolve).Select(shard =>
             TakenAsChange.AskAllAsync(grainFactory, saga.TransactionId, shard, key => ShardRoot(physicalTreeId, shard.Key).GetLeafIdForKeyAsync(key)))).ConfigureAwait(true);
         if (Array.TrueForAll(answers, static changes => changes.Count == 0))
