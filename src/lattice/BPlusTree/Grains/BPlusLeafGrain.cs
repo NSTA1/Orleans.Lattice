@@ -5856,7 +5856,7 @@ internal sealed partial class BPlusLeafGrain(
                 && Cache.TryGetRow(key, out existing)
                 && !existing.IsMigrated
                 && !isOutdated
-                && (!IsKeyMovedAway(key) || LatticeFinaliseDrainContext.IsActive)
+                && !WasGivenAway(key)
                 && !IsNewerDeleteOfADeletedKey(existing, incoming))
             {
                 // A row in a slot this leaf still holds sealed is not a

@@ -259,7 +259,7 @@ internal sealed partial class BPlusLeafGrain
                 AdvanceProjectionClock(mutation.Timestamp);
                 break;
             case MutationKind.TxAbort:
-                ApplyTxAbort(mutation.TransactionId);
+                ApplyTxAbort(mutation.TransactionId, isAborted: true);
                 AdvanceProjectionClock(mutation.Timestamp);
                 break;
             case MutationKind.Tombstone:

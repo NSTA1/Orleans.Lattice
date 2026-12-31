@@ -1,0 +1,293 @@
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+/// <summary>
+/// A slot leaves this shard and comes back. The leaf still has the row it had then, and that row counts for no more than an old copy of the one that comes
+/// back: what was deleted or replaced elsewhere is gone from it, also if a batch's change was added to it late. What is written here once the slot is back is
+/// this shard's own again, and a late page of the copy takes nothing from it (issues #5130, #7067 and #7131).
+/// </summary>
+public partial class BPlusLeafGrainTests
+{
+    private static readonly string[] ClosingsWhileAway = ["stays open", "opens from the log", "opens from a snapshot", "opens from a snapshot, the log is trimmed"];
+
+    private static int[] SlotOf(DeletedBatchLeaf it) => [ShardMap.GetVirtualSlot(it.Key, ConsolidationVirtualShardCount)];
+
+    private static async Task CloseWhileAwayAsync(DeletedBatchLeaf home, string closing, string how)
+    {
+        if (closing.EndsWith("trimmed") && how.EndsWith("less"))
+            Assert.Ignore("the log is trimmed only as far as the snapshot claims");
+        if (closing == "stays open")
+            return;
+        if (closing.EndsWith("trimmed"))
+            await home.Leaf.Grain.DriveStarvedCheckpointAsync();
+        if (closing.Contains("snapshot"))
+            await StoreSnapshotAsync(home);
+        home.Leaf.Crash();
+        for (var partition = 0; closing.EndsWith("trimmed") && partition < home.Leaf.Wal.Length; partition++)
+        {
+            var covered = home.Leaf.Stored!.SnapshotOffsetsByPartition![partition];
+            Assert.That(covered, Is.GreaterThanOrEqualTo(home.Leaf.Wal[partition].NewestOffset), "precondition: the snapshot covers the whole log");
+            home.Leaf.Wal[partition].TrimThrough(covered);
+        }
+
+        await home.Leaf.ActivateAsync();
+    }
+
+    /// <summary>As the coordinator of a move does.</summary>
+    private static async Task SendPageAsync(DeletedBatchLeaf from, DeletedBatchLeaf to)
+    {
+        var page = await from.Leaf.Grain.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), SlotOf(from), ConsolidationVirtualShardCount);
+        var batch = new CopyBatch(100);
+        foreach (var (key, row) in page.Delta.Entries)
+            batch.Add(key, row, page.Delta);
+        await batch.SendAsync(rows => to.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+    }
+
+    /// <summary>As a fold brings a slot back: the copy twice, the leaf takes the slot, and a last page after that.</summary>
+    private static async Task ComeBackAsync(DeletedBatchLeaf away, DeletedBatchLeaf home)
+    {
+        await SendPageAsync(away, home);
+        await SendPageAsync(away, home);
+        await home.Leaf.Grain.UnmarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        await SendLastPageAsync(away, home);
+    }
+
+    private static async Task SendLastPageAsync(DeletedBatchLeaf away, DeletedBatchLeaf home)
+    {
+        using var last = LatticeFinaliseDrainContext.BeginScope();
+        await SendPageAsync(away, home);
+    }
+
+    /// <summary>A batch's change, prepared here or passed on by the other shard, with the stamp it has there.</summary>
+    private static async Task PrepareChangeAsync(DeletedBatchLeaf to, Guid batch, LatticeMergeMode mode, int amount, HybridLogicalClock at, bool isPassedOn)
+    {
+        using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
+        if (!isPassedOn)
+            LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
+        using var stamp = isPassedOn ? LatticeOriginalPrepareStampContext.With(new() { [to.Key] = at }) : LatticeHlcOverrideContext.With(at);
+        using var delta = LatticeDeltaContext.With(ChangeBy(mode, amount));
+        using var kind = LatticeStagedKindContext.With(to.Key, mode);
+        await PrepareAsync(to.Leaf.Grain, batch, "staged"u8.ToArray(), to.Key);
+    }
+
+    private static async Task<HybridLogicalClock> NextStampAsync(DeletedBatchLeaf it) => HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+
+    private static async Task HoldsAsync(DeletedBatchLeaf home, int? expected, string how)
+    {
+        Assert.That(await home.ReadAsync(home.Key), Is.EqualTo(expected), "the open leaf");
+        await home.PadAsync();
+        Assert.That(await ReadAfterAsync(home, how, home.Key), Is.EqualTo(expected), how);
+    }
+
+    /// <summary>
+    /// The shard in between has not heard that the batch was aborted, so its delete names the batch as open. This leaf has, also if it has opened since, and
+    /// although the registry has forgotten the batch. Nothing of the batch is in its row, so the delete counts.
+    /// </summary>
+    [Test]
+    public async Task A_key_deleted_while_its_slot_was_away_stays_deleted_beside_an_aborted_batch(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool undeclared, [Values] bool isWrittenAgain,
+        [ValueSource(nameof(ClosingsWhileAway))] string closing, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var (home, away) = (CounterLeaf(mode, undeclared), CounterLeaf(mode, undeclared));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        await home.WriteAsync(home.Key, 8);
+        var (batch, at) = (Guid.NewGuid(), await NextStampAsync(home));
+        await PrepareChangeAsync(home, batch, mode, 4, at, isPassedOn: false);
+        await PrepareChangeAsync(away, batch, mode, 4, at, isPassedOn: true);
+        await SendPageAsync(home, away);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        await home.AbortAsync(batch);
+        await away.Leaf.Grain.DeleteAsync(away.Key);
+        if (isWrittenAgain)
+            await away.WriteAsync(away.Key, 32);
+        Assert.That((await away.Leaf.Grain.GetRawEntryAsync(away.Key))!.Value.OpenChanges, Is.EqualTo(new[] { batch }), "precondition: the copy names the batch");
+        await CloseWhileAwayAsync(home, closing, how);
+
+        await ComeBackAsync(away, home);
+
+        await HoldsAsync(home, isWrittenAgain ? 32 : null, how);
+    }
+
+    /// <summary>
+    /// The batch was committed. Its prepare comes once more, as from a sweep that runs late, and is thrown away like that of an aborted one. The change is in the row all
+    /// the same, and the delete, which knows the batch as open, must not take it.
+    /// </summary>
+    [Test]
+    public async Task A_confirmed_change_whose_prepare_comes_once_more_is_not_taken_for_an_aborted_one(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool undeclared,
+        [ValueSource(nameof(ClosingsWhileAway))] string closing, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var (home, away) = (CounterLeaf(mode, undeclared), CounterLeaf(mode, undeclared));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        var (batch, at) = (Guid.NewGuid(), await NextStampAsync(home));
+        await PrepareChangeAsync(home, batch, mode, 4, at, isPassedOn: false);
+        await PrepareChangeAsync(away, batch, mode, 4, at, isPassedOn: true);
+        await SendPageAsync(home, away);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        await away.WriteAsync(away.Key, 32);
+        await away.Leaf.Grain.DeleteAsync(away.Key);
+        await home.CommitAsync(batch);
+        home.Leaf.Grain.PlantPreparedMutationForTest(batch, home.Key, await PlainAsync(mode, 4));
+        await home.CommitAsync(batch);
+        Assert.That(home.Leaf.Grain.PendingTransactionCount, Is.Zero, "precondition: the late prepare was thrown away");
+        await CloseWhileAwayAsync(home, closing, how);
+
+        await ComeBackAsync(away, home);
+
+        await HoldsAsync(home, 4, how);
+    }
+
+    /// <summary>A plain value of before the move was joined with the counter that had replaced it: 4 and 32 more, for 32.</summary>
+    [Test]
+    public async Task A_plain_value_replaced_while_its_slot_was_away_does_not_come_back(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values("deleted", "replaced")] string with,
+        [ValueSource(nameof(ClosingsWhileAway))] string closing, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var (home, away) = (CounterLeaf(mode, undeclared: true), CounterLeaf(mode, undeclared: true));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        await home.Leaf.Grain.SetAsync(home.Key, await PlainAsync(mode, 4));
+        await SendPageAsync(home, away);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        if (with == "deleted")
+            await away.Leaf.Grain.DeleteAsync(away.Key);
+        else
+            await away.Leaf.Grain.SetAsync(away.Key, await PlainAsync(mode, 16));
+        await away.WriteAsync(away.Key, 32);
+        await CloseWhileAwayAsync(home, closing, how);
+
+        await ComeBackAsync(away, home);
+
+        await HoldsAsync(home, with == "deleted" ? 32 : 48, how);
+    }
+
+    /// <summary>The batch's change came to this leaf by itself, before the copy, and gave the old row a stamp above the delete.</summary>
+    [Test]
+    public async Task A_change_added_late_does_not_save_an_old_row_that_was_deleted_while_its_slot_was_away(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool isPlain, [Values] bool undeclared, [Values] bool isEndKnownAway,
+        [ValueSource(nameof(ClosingsWhileAway))] string closing, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        if (isPlain && !undeclared)
+            Assert.Ignore("a tree that declares its kind takes no plain value");
+        if (!isEndKnownAway && closing.Contains("snapshot"))
+            Assert.Ignore("the copy lacks the change, and a snapshot does not tell it from the old row: both stay, as in v10.6.0");
+        var (home, away) = (CounterLeaf(mode, undeclared), CounterLeaf(mode, undeclared));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        if (isPlain)
+            await home.Leaf.Grain.SetAsync(home.Key, await PlainAsync(mode, 8));
+        else
+            await home.WriteAsync(home.Key, 8);
+        await SendPageAsync(home, away);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        await away.Leaf.Grain.DeleteAsync(away.Key);
+        var (batch, at) = (Guid.NewGuid(), await NextStampAsync(away));
+        await PrepareChangeAsync(away, batch, mode, 4, at, isPassedOn: false);
+        if (isEndKnownAway)
+            await away.CommitAsync(batch);
+        await PrepareChangeAsync(home, batch, mode, 4, at, isPassedOn: true);
+        await home.CommitAsync(batch);
+        await CloseWhileAwayAsync(home, closing, how);
+
+        await ComeBackAsync(away, home);
+
+        await HoldsAsync(home, 4, how);
+    }
+
+    /// <summary>The plain value is newer than all that is here. The log has to say that it replaced the batch's change, or the next opening adds the two.</summary>
+    [Test]
+    public async Task A_plain_value_written_while_its_slot_was_away_replaces_a_batchs_change_for_good(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool isEndedAfterClosing,
+        [ValueSource(nameof(ClosingsWhileAway))] string closing, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        if (isEndedAfterClosing && closing.EndsWith("trimmed"))
+            Assert.Ignore("the log keeps the prepare of an open batch");
+        var (home, away) = (CounterLeaf(mode, undeclared: true), CounterLeaf(mode, undeclared: true));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        var (batch, at) = (Guid.NewGuid(), await NextStampAsync(home));
+        await PrepareChangeAsync(home, batch, mode, 4, at, isPassedOn: false);
+        await PrepareChangeAsync(away, batch, mode, 4, at, isPassedOn: true);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        await away.CommitAsync(batch);
+        await away.Leaf.Grain.SetAsync(away.Key, await PlainAsync(mode, 16));
+        // It does not know any more what its plain value replaced.
+        away.Leaf.Crash();
+        await away.Leaf.ActivateAsync();
+        if (!isEndedAfterClosing)
+            await home.CommitAsync(batch);
+        await CloseWhileAwayAsync(home, closing, how);
+        if (isEndedAfterClosing)
+            await home.CommitAsync(batch);
+
+        await ComeBackAsync(away, home);
+
+        await HoldsAsync(home, 16, how);
+    }
+
+    /// <summary>
+    /// The shard in between has never heard of the batch, and says of nothing that it was deleted or replaced. Then the old row is no danger, and it has the only
+    /// copy of the change.
+    /// </summary>
+    [Test]
+    public async Task A_change_that_only_this_shard_has_stays_where_nothing_was_removed_while_its_slot_was_away(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values] bool undeclared,
+        [ValueSource(nameof(ClosingsWhileAway))] string closing, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var (home, away) = (CounterLeaf(mode, undeclared), CounterLeaf(mode, undeclared));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        await home.WriteAsync(home.Key, 8);
+        await SendPageAsync(home, away);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        var batch = Guid.NewGuid();
+        await PrepareChangeAsync(home, batch, mode, 4, await NextStampAsync(home), isPassedOn: true);
+        await home.CommitAsync(batch);
+        await away.WriteAsync(away.Key, 32);
+        await CloseWhileAwayAsync(home, closing, how);
+
+        await ComeBackAsync(away, home);
+
+        await HoldsAsync(home, 44, how);
+    }
+
+    /// <summary>The slot is back, and a caller writes here. The last page of the copy comes after that.</summary>
+    [Test]
+    public async Task What_is_written_once_the_slot_is_back_is_no_old_copy(
+        [Values(LatticeMergeMode.GCounter, LatticeMergeMode.OrSet)] LatticeMergeMode mode, [Values("deleted", "replaced", "changed")] string what, [Values] bool wasDeletedAway,
+        [ValueSource(nameof(ClosingsWhileAway))] string closing, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var (home, away) = (CounterLeaf(mode, undeclared: true), CounterLeaf(mode, undeclared: true));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        await home.Leaf.Grain.SetAsync(home.Key, await PlainAsync(mode, 4));
+        await SendPageAsync(home, away);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        if (wasDeletedAway)
+            await away.Leaf.Grain.DeleteAsync(away.Key);
+        await away.WriteAsync(away.Key, 32);
+        await ComeBackAsync(away, home);
+        switch (what)
+        {
+            case "deleted":
+                await home.Leaf.Grain.DeleteAsync(home.Key);
+                break;
+            case "replaced":
+                await home.Leaf.Grain.SetAsync(home.Key, await PlainAsync(mode, 16));
+                break;
+            default:
+                await home.WriteAsync(home.Key, 64);
+                break;
+        }
+
+        await CloseWhileAwayAsync(home, closing, how);
+        await SendLastPageAsync(away, home);
+
+        await HoldsAsync(home, what switch { "deleted" => null, "replaced" => 16, _ => (wasDeletedAway ? 32 : 36) + 64 }, how);
+    }
+}

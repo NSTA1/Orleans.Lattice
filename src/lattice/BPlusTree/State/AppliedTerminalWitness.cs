@@ -32,4 +32,12 @@ namespace Orleans.Lattice.BPlusTree.State;
 internal readonly record struct AppliedTerminalWitness(
     [property: Id(0)] Guid TransactionId,
     [property: Id(1)] string[] Keys,
-    [property: Id(2)] long RecordedAtTicks);
+    [property: Id(2)] long RecordedAtTicks)
+{
+    /// <summary>
+    /// Whether the saga was aborted, so that nothing of it is in the rows of <see cref="Keys"/>. <see langword="false"/> also in a record of v10.6.0, which
+    /// does not say.
+    /// </summary>
+    [Id(3)]
+    public bool IsAborted { get; init; }
+}

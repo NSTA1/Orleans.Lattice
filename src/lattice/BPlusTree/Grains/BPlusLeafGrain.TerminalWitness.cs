@@ -40,6 +40,9 @@ internal sealed partial class BPlusLeafGrain
     private Dictionary<Guid, (HashSet<string> Keys, long RecordedAtTicks)>? _pendingWitnessAdds;
     private HashSet<Guid>? _pendingWitnessRemoves;
 
+    /// <summary>The batches among them that were aborted. Nothing of them is in a row.</summary>
+    private HashSet<Guid>? _abortedBatches;
+
     /// <summary>What sidecar writes that are under way store. They can overlap.</summary>
     private List<Dictionary<Guid, (HashSet<string> Keys, long RecordedAtTicks)>>? _witnessAddsBeingStored;
 
@@ -82,6 +85,7 @@ internal sealed partial class BPlusLeafGrain
         {
             if (witness.Keys is null || (_pendingWitnessRemoves?.Contains(witness.TransactionId) ?? false))
                 continue;
+            NoteAborted(witness);
             var set = GetOrAddWitness(ref _terminalWitness, witness.TransactionId, witness.RecordedAtTicks);
             foreach (var key in witness.Keys)
             {
@@ -101,6 +105,12 @@ internal sealed partial class BPlusLeafGrain
         _terminalWitness is { } index
         && index.TryGetValue(transactionId, out var witness)
         && witness.Keys.Contains(key);
+
+    private void NoteAborted(in AppliedTerminalWitness witness)
+    {
+        if (witness.IsAborted)
+            (_abortedBatches ??= []).Add(witness.TransactionId);
+    }
 
     /// <summary>Records that <paramref name="transactionId"/>'s terminal settled <paramref name="key"/> here.</summary>
     private void RecordTerminalWitness(Guid transactionId, string key)
@@ -245,10 +255,11 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Those of the snapshot the leaf opens from. The next write of its row stores them in the sidecar.</summary>
     private void AdoptWitnesses(AppliedTerminalWitness[]? witnesses)
     {
-        foreach (var (txid, keys, recordedAtTicks) in witnesses ?? [])
+        foreach (var witness in witnesses ?? [])
         {
-            foreach (var key in keys ?? [])
-                AddWitnessKey(txid, key, recordedAtTicks);
+            NoteAborted(witness);
+            foreach (var key in witness.Keys ?? [])
+                AddWitnessKey(witness.TransactionId, key, witness.RecordedAtTicks);
         }
     }
 
@@ -276,7 +287,7 @@ internal sealed partial class BPlusLeafGrain
         }
     }
 
-    private static AppliedTerminalWitness[]? ToWitnesses(Dictionary<Guid, (HashSet<string> Keys, long RecordedAtTicks)>? map)
+    private AppliedTerminalWitness[]? ToWitnesses(Dictionary<Guid, (HashSet<string> Keys, long RecordedAtTicks)>? map)
     {
         if (map is not { Count: > 0 })
             return null;
@@ -287,7 +298,7 @@ internal sealed partial class BPlusLeafGrain
         {
             var keys = new string[witness.Keys.Count];
             witness.Keys.CopyTo(keys);
-            list[i++] = new AppliedTerminalWitness(txid, keys, witness.RecordedAtTicks);
+            list[i++] = new AppliedTerminalWitness(txid, keys, witness.RecordedAtTicks) { IsAborted = _abortedBatches?.Contains(txid) == true };
         }
 
         return list;
@@ -314,7 +325,7 @@ internal sealed partial class BPlusLeafGrain
             }
 
             if (keys is not null)
-                (moved ??= []).Add(new AppliedTerminalWitness(txid, keys.ToArray(), witness.RecordedAtTicks));
+                (moved ??= []).Add(new AppliedTerminalWitness(txid, keys.ToArray(), witness.RecordedAtTicks) { IsAborted = _abortedBatches?.Contains(txid) == true });
         }
 
         return moved?.ToArray();
@@ -374,6 +385,7 @@ internal sealed partial class BPlusLeafGrain
         {
             if (witness.TransactionId == Guid.Empty || witness.Keys is null)
                 continue;
+            NoteAborted(witness);
             foreach (var key in witness.Keys)
             {
                 if (string.IsNullOrEmpty(key) || IsTerminalWitnessed(witness.TransactionId, key))
@@ -460,6 +472,7 @@ internal sealed partial class BPlusLeafGrain
                 && _terminalWitness!.Remove(txid))
             {
                 _pendingWitnessAdds?.Remove(txid);
+                _abortedBatches?.Remove(txid);
                 (_pendingWitnessRemoves ??= []).Add(txid);
             }
         }

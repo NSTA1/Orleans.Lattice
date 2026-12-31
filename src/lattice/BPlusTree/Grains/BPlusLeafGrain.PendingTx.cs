@@ -1318,7 +1318,9 @@ internal sealed partial class BPlusLeafGrain
     /// prepare-phase writes are undone in a single linearization step.
     /// Idempotent.
     /// </summary>
-    private void ApplyTxAbort(Guid transactionId)
+    /// <param name="transactionId">The batch.</param>
+    /// <param name="isAborted">Whether the batch is known to be aborted. A prepare that comes after its batch was committed is dropped here too, and then the change is in the row.</param>
+    private void ApplyTxAbort(Guid transactionId, bool isAborted)
     {
         if (transactionId == Guid.Empty)
             return;
@@ -1350,7 +1352,11 @@ internal sealed partial class BPlusLeafGrain
         // The discarded keys keep (abort) or already carry (a late orphan behind a
         // landed terminal) the value the decision implies (issue #4545).
         if (abortedBucket is not null)
+        {
+            if (isAborted)
+                (_abortedBatches ??= []).Add(transactionId);
             RecordTerminalWitness(transactionId, abortedBucket.Keys);
+        }
 
 #if LATTICE_DIAG
         // DIAG: abort entry.
@@ -1715,7 +1721,7 @@ internal sealed partial class BPlusLeafGrain
                     await ApplyAheadOfItsEndAsync(txid, asReplay: true);
                     break;
                 case TxStatus.Aborted:
-                    ApplyTxAbort(txid);
+                    ApplyTxAbort(txid, isAborted: true);
                     break;
             }
         }
@@ -2639,7 +2645,8 @@ internal sealed partial class BPlusLeafGrain
 
         var hadPending = _pendingTx is not null && _pendingTx.ContainsKey(transactionId);
         var markerChanged = hadPending && RememberDiscardedSagaPrepare(transactionId);
-        ApplyTxAbort(transactionId);
+        // The batch can have been committed, and what it did can be here.
+        ApplyTxAbort(transactionId, isAborted: false);
         ClearSagaShadow(transactionId);
         return markerChanged;
     }
@@ -3006,7 +3013,7 @@ internal sealed partial class BPlusLeafGrain
             if (bucketAction is MigrationTerminalBucketAction.DiscardOrphan
                 or MigrationTerminalBucketAction.DiscardAborted)
             {
-                ApplyTxAbort(transactionId);
+                ApplyTxAbort(transactionId, isAborted: !committed);
             }
             else if (bucketAction == MigrationTerminalBucketAction.DrainCommit)
             {
@@ -3055,7 +3062,7 @@ internal sealed partial class BPlusLeafGrain
             }
             else
             {
-                ApplyTxAbort(transactionId);
+                ApplyTxAbort(transactionId, isAborted: !committed);
             }
         }
 

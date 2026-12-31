@@ -172,4 +172,11 @@ internal sealed partial class BPlusLeafGrain
         var slot = ShardMap.GetVirtualSlot(key, vsc.Value);
         return Array.BinarySearch(moved, slot) >= 0;
     }
+
+    /// <summary>
+    /// Whether the row of <paramref name="key"/> is what this shard had when it gave the slot away. Nobody has written here since, and what came after was
+    /// written where the slot went. If the slot comes back, the row counts for no more than an old copy of the one that comes with it. Not in a finalise
+    /// drain: that page is the late one, of a move before this shard gave the slot away.
+    /// </summary>
+    private bool WasGivenAway(string key) => IsKeyMovedAway(key) && !LatticeFinaliseDrainContext.IsActive;
 }

@@ -563,6 +563,20 @@ public partial class BPlusLeafGrainTests
         });
     }
 
+    /// <summary>A leaf of v10.6.0 can have stored the batch before, without saying so.</summary>
+    [Test]
+    public void A_stored_witness_says_that_its_batch_was_aborted_once_any_leaf_has_said_so([Values] bool isStoredWithout)
+    {
+        var (aborted, other) = (Guid.NewGuid(), Guid.NewGuid());
+        List<AppliedTerminalWitness> stored = isStoredWithout ? [new(aborted, ["a"], 1), new(other, ["a"], 1)] : [new(other, ["a"], 1)];
+
+        var merged = LeafTerminalWitnessGrain.Merge(stored, [new(aborted, ["a"], 2) { IsAborted = true }], null, out var changed);
+        var again = LeafTerminalWitnessGrain.Merge(merged, [new(aborted, ["b"], 3)], null, out _);
+
+        Assert.That((changed, merged!.Single(static witness => witness.IsAborted).TransactionId), Is.EqualTo((true, aborted)));
+        Assert.That(again!.Single(static witness => witness.IsAborted).Keys, Is.EquivalentTo(new[] { "a", "b" }));
+    }
+
     [Test]
     public async Task A_registry_fault_keeps_every_witness()
     {

@@ -373,7 +373,7 @@ internal sealed partial class BPlusLeafGrain
         RowSinceCopy known = default;
         if (_endedSinceCopy?.TryGetValue(key, out known) != true || known.Row != before.Timestamp)
         {
-            if (!IsStillACopy(before))
+            if (!IsStillACopy(before) && !WasGivenAway(key))
             {
                 _endedSinceCopy?.Remove(key);
                 return;
@@ -435,10 +435,13 @@ internal sealed partial class BPlusLeafGrain
         return ended;
     }
 
-    /// <summary>Whether one of the named batches has ended here, or any at all if the copy of a counter, set or map does not say.</summary>
+    /// <summary>
+    /// Whether one of the named batches has ended here, or any at all if the copy of a counter, set or map does not say. Not one that was aborted: nothing of
+    /// it is in the row, and a copied delete that had not heard of that must not leave the row standing.
+    /// </summary>
     private bool IsAnyOverHere(string key, Guid[]? named, HashSet<string>? withEnds) => named is null
         ? withEnds?.Contains(key) == true && IsCrdtRow(key)
-        : named.Any(batch => _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true && IsTerminalWitnessed(batch, key));
+        : named.Any(batch => _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true && IsTerminalWitnessed(batch, key) && _abortedBatches?.Contains(batch) != true);
 
     /// <summary>
     /// Whether the row of <paramref name="key"/> stands on this very <paramref name="copy"/>, with changes that all still count, so that
@@ -483,6 +486,15 @@ internal sealed partial class BPlusLeafGrain
             return null;
         if (_endedSinceCopy?.TryGetValue(key, out var ended) != true || ended.Row != held.Timestamp || copy.Timestamp < ended.Copy.Stamp)
         {
+            if (removed is not null && IsAllInReturningCopy(key, copy, notes, withEnds))
+            {
+                isOutdated = true;
+                // A plain value is made anew also if it is the newer one: the log then says that it has replaced the counter that was here.
+                if (held.Value.AsSpan().SequenceEqual(copy.Value) || (copiedAt > held.Timestamp && notes.KindOf(key) is not null))
+                    return null;
+                return MadeFrom(copy, held, [], notes.KindOf(key) ?? LatticeMergeMode.LwwRegister, removed, copy.Value, out kind, out replaces);
+            }
+
             // Unless the two joined are the copy all the same: a row that is made anew holds up what is written beside it.
             if ((isWhole || (removed == copiedAt && !copy.IsTombstone && named is { Length: 0 })) && copiedAt > held.Timestamp && IsStillACopy(held)
                 && TryJoinMigratedCrdtRow(key, held, copy, told: null, knowsDeletes: false, out var joined, out _) && !joined.Value.AsSpan().SequenceEqual(copy.Value))
@@ -502,7 +514,13 @@ internal sealed partial class BPlusLeafGrain
         var value = copy.IsTombstone ? null : copy.Value;
         foreach (var change in kept)
             value = AddChange(key, change.Delta, change.Kind, value);
-        kind = kept.Length > 0 ? kept[0].Kind : notes.KindOf(key) ?? LatticeMergeMode.LwwRegister;
+        return MadeFrom(copy, held, kept, kept.Length > 0 ? kept[0].Kind : notes.KindOf(key) ?? LatticeMergeMode.LwwRegister, removed, value, out kind, out replaces);
+    }
+
+    private static LwwValue<byte[]> MadeFrom(
+        in LwwValue<byte[]> copy, in LwwValue<byte[]> held, EndedChange[] kept, LatticeMergeMode kindOfAnew, HybridLogicalClock? removed, byte[]? value, out LatticeMergeMode kind, out HybridLogicalClock replaces)
+    {
+        kind = kindOfAnew;
         replaces = held.Timestamp >= (removed ?? default) ? TreeShardConsolidationGrain.JustAbove(held.Timestamp) : removed!.Value;
         var newest = copy.Timestamp > replaces ? copy.Timestamp : replaces;
         return copy with
@@ -514,4 +532,14 @@ internal sealed partial class BPlusLeafGrain
             IsMigrated = held.IsMigrated,
         };
     }
+
+    /// <summary>
+    /// Whether this shard had given the slot away and all that its old row of <paramref name="key"/> holds is in the <paramref name="copy"/> that comes back, or was
+    /// removed where that comes from, whatever the two stamps say. The slot took the row along, and since then only ends of batches can have added to it. The
+    /// other shard has heard of such an end too, or its copy names the batch as open. Then the row has to be joined with the copy. So it is where nothing was
+    /// removed: the row can only add what the copy has already. One gap is left: if the leaf has opened from a snapshot since, it does not know which part of the row
+    /// a batch added that the copy still names, so an amount that was deleted elsewhere stays with it. To drop the row would lose the batch's confirmed change.
+    /// </summary>
+    private bool IsAllInReturningCopy(string key, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes, HashSet<string>? withEnds) =>
+        WasGivenAway(key) && !copy.IsTombstone && notes.KnowsDeletesUnder(key, copy.Timestamp) && notes.SaysWhatIsOpen(key) && !IsAnyOverHere(key, NamedOpen(key, notes), withEnds);
 }

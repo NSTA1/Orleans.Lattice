@@ -78,6 +78,9 @@ public partial class BPlusLeafGrainTests
         /// <summary>The keys that batches have ended for here, as the leaf's sidecar keeps them.</summary>
         internal Dictionary<Guid, HashSet<string>> Witnesses { get; } = [];
 
+        /// <summary>Those of <see cref="Witnesses"/> that say that the batch was aborted.</summary>
+        internal HashSet<Guid> AbortedWitnesses { get; } = [];
+
         /// <summary>While set, a write of <see cref="Witnesses"/> waits for it.</summary>
         internal TaskCompletionSource? HoldWitnesses { get; set; }
 
@@ -283,7 +286,7 @@ public partial class BPlusLeafGrainTests
             var factory = Substitute.For<IGrainFactory>();
             factory.GetGrain<ILeafSnapshotStorageGrain>(Arg.Any<Guid>()).Returns(store);
             var witness = Substitute.For<ILeafTerminalWitnessGrain>();
-            witness.LoadAsync().Returns(_ => [.. Witnesses.Select(static of => new AppliedTerminalWitness(of.Key, [.. of.Value], DateTime.UtcNow.Ticks))]);
+            witness.LoadAsync().Returns(_ => [.. Witnesses.Select(of => new AppliedTerminalWitness(of.Key, [.. of.Value], DateTime.UtcNow.Ticks) { IsAborted = AbortedWitnesses.Contains(of.Key) })]);
             witness.ApplyAsync(Arg.Any<AppliedTerminalWitness[]?>(), Arg.Any<Guid[]?>()).Returns(async call =>
             {
                 if (HoldWitnesses is { } hold)
@@ -292,7 +295,11 @@ public partial class BPlusLeafGrainTests
                 foreach (var removed in call.ArgAt<Guid[]?>(1) ?? [])
                     Witnesses.Remove(removed);
                 foreach (var added in call.ArgAt<AppliedTerminalWitness[]?>(0) ?? [])
+                {
+                    if (added.IsAborted)
+                        AbortedWitnesses.Add(added.TransactionId);
                     Witnesses[added.TransactionId] = [.. Witnesses.GetValueOrDefault(added.TransactionId) ?? [], .. added.Keys];
+                }
             });
             factory.GetGrain<ILeafTerminalWitnessGrain>(Arg.Any<Guid>(), Arg.Any<string?>()).Returns(witness);
             factory.GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>()).Returns(Sibling);

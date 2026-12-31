@@ -119,6 +119,29 @@ public sealed class CarriedPrepareRecordTests
         });
     }
 
+    /// <summary>v10.6.0 reads a witness as if it did not say that the batch was aborted, and what it wrote does not.</summary>
+    [Test]
+    public void A_witness_says_that_its_batch_was_aborted_and_an_older_silo_reads_the_rest()
+    {
+        using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
+        var witnesses = services.GetRequiredService<Serializer<AppliedTerminalWitness>>();
+        var older = services.GetRequiredService<Serializer<WitnessWithoutOutcome>>();
+        var witness = new AppliedTerminalWitness(Guid.NewGuid(), ["k"], 7) { IsAborted = true };
+
+        var readByOlder = older.Deserialize(witnesses.SerializeToArray(witness));
+        var ofOlder = witnesses.Deserialize(older.SerializeToArray(new(witness.TransactionId, ["k"], 7)));
+
+        Assert.That(witnesses.Deserialize(witnesses.SerializeToArray(witness)).IsAborted, Is.True);
+        Assert.That((readByOlder.TransactionId, readByOlder.Keys.Single(), readByOlder.RecordedAtTicks), Is.EqualTo((witness.TransactionId, "k", 7L)));
+        Assert.That((ofOlder.TransactionId, ofOlder.Keys.Single(), ofOlder.IsAborted), Is.EqualTo((witness.TransactionId, "k", false)));
+    }
+
+    [GenerateSerializer]
+    internal readonly record struct WitnessWithoutOutcome(
+        [property: Id(0)] Guid TransactionId,
+        [property: Id(1)] string[] Keys,
+        [property: Id(2)] long RecordedAtTicks);
+
     /// <summary>A name that a batch is over survives the new leaf's birth and row. One from a build without the mark is of an open batch, as it was (issue #7131).</summary>
     [Test]
     public void The_mark_of_a_batch_that_is_over_survives_and_is_missing_from_an_older_build()

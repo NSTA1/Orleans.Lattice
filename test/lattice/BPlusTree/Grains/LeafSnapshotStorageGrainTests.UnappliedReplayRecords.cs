@@ -85,6 +85,20 @@ public sealed partial class LeafSnapshotStorageGrainTests
             Is.EquivalentTo(new[] { (both, storedNamesNone ? "bk" : "abk"), (one, "k") }));
     }
 
+    [Test]
+    public async Task Merged_capture_keeps_that_a_batch_was_aborted([Values] bool storedSaysSo)
+    {
+        var batch = Guid.NewGuid();
+        var (stored, offered) = (UnappliedBlob(100, 50), UnappliedBlob(200, 40));
+        stored.UnstoredWitnesses = [new(batch, ["a"], 7) { IsAborted = storedSaysSo }];
+        offered.UnstoredWitnesses = [new(batch, ["b"], 9) { IsAborted = !storedSaysSo }];
+        var (grain, _) = CreateGrain();
+        await grain.SaveAsync(stored, CancellationToken.None);
+        await grain.SaveAsync(offered, CancellationToken.None);
+
+        Assert.That((await grain.LoadAsync(CancellationToken.None))!.UnstoredWitnesses!.Single().IsAborted, Is.True);
+    }
+
     /// <summary>A key whose batch was open elsewhere is kept if either side names it (issue #7043).</summary>
     [Test]
     public async Task Merged_capture_keeps_the_batches_open_elsewhere_of_both_sides([Values] bool offeredNamesNone)
