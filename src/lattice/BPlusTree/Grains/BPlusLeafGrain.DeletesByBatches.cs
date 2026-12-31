@@ -89,9 +89,10 @@ internal sealed partial class BPlusLeafGrain
 
     private async Task ApplyDecidedChangesAsync(Dictionary<Guid, string> batches)
     {
-        foreach (var (batch, key) in batches)
+        var statuses = await StatusesBeforeWriteAsync(batches.Keys, batches.Values.First());
+        foreach (var batch in batches.Keys)
         {
-            if (await StatusBeforeDeleteAsync(batch, key) == TxStatus.Committed)
+            if (statuses.GetValueOrDefault(batch) == TxStatus.Committed)
                 await ApplyAheadOfItsEndAsync(batch);
         }
     }
@@ -301,9 +302,11 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private async Task ApplyDecidedDeletesOfElsewhereAsync(string key)
     {
-        foreach (var (batch, delete, _) in OpenDeletesOf(key).Where(open => _pendingTx?.GetValueOrDefault(open.Batch)?.ContainsKey(key) != true).ToArray())
+        var elsewhere = OpenDeletesOf(key).Where(open => _pendingTx?.GetValueOrDefault(open.Batch)?.ContainsKey(key) != true).ToArray();
+        var statuses = await StatusesBeforeWriteAsync([.. elsewhere.Select(static open => open.Batch)], key);
+        foreach (var (batch, delete, _) in elsewhere)
         {
-            if (await StatusBeforeDeleteAsync(batch, key) != TxStatus.Committed || !DeclaresKey(key))
+            if (statuses.GetValueOrDefault(batch) != TxStatus.Committed || !DeclaresKey(key))
                 continue;
             var beside = ChangesMadeBeside(batch, key, delete);
             if (beside is { LaterUnder: not null })

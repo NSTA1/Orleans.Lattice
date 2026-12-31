@@ -319,9 +319,10 @@ internal sealed partial class BPlusLeafGrain
             return;
 
         Guid[] batches = [.. pending.Where(batch => batch.Value.Keys.Any(Reaches)).Select(static batch => batch.Key)];
+        var statuses = await StatusesBeforeWriteAsync(batches, startInclusive);
         foreach (var batch in batches)
         {
-            if (await StatusBeforeDeleteAsync(batch, startInclusive) == TxStatus.Committed)
+            if (statuses.GetValueOrDefault(batch) == TxStatus.Committed)
                 await ApplyAheadOfItsEndAsync(batch);
         }
 
@@ -351,16 +352,22 @@ internal sealed partial class BPlusLeafGrain
         }
     }
 
-    /// <summary>What has become of the batch. A delete or write that cannot learn that is not made.</summary>
-    private async Task<TxStatus> StatusBeforeDeleteAsync(Guid batch, string key)
+    /// <summary>
+    /// What has become of the <paramref name="batches"/>. Very many can be open on one key, and a write may not wait for a question about each, so all are asked for at once.
+    /// A delete or write that cannot learn it is not made. A batch that is not in the answer has not ended.
+    /// </summary>
+    private async Task<Dictionary<Guid, TxStatus>> StatusesBeforeWriteAsync(IReadOnlyCollection<Guid> batches, string key)
     {
+        List<Guid> asked = [.. batches.Where(static batch => batch != Guid.Empty)];
+        if (asked.Count == 0 || await GetRegistryTreeIdAsync() is not { } registryTreeId)
+            return [];
         try
         {
-            return await ResolvePendingStatusForTerminalAsync(batch);
+            return asked.Count == 1 ? new() { [asked[0]] = await ResolvePendingStatusForTerminalAsync(asked[0]) } : await GetBatchStatusesForSettlementAsync(registryTreeId, asked);
         }
         catch (Exception ex) when (TxRegistryTransportFault.IsTransportFailure(ex))
         {
-            throw LatticeTransactionOutcomeUnavailableException.Create(state.State.TreeId ?? string.Empty, key, 1, [batch], ex, isWrite: true);
+            throw LatticeTransactionOutcomeUnavailableException.Create(state.State.TreeId ?? string.Empty, key, 1, asked, ex, isWrite: true);
         }
     }
 

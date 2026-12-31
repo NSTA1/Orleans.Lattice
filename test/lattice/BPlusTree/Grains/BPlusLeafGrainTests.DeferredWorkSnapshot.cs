@@ -125,7 +125,21 @@ public partial class BPlusLeafGrainTests
         internal IShardRootGrain ShardRoot { get; } = Substitute.For<IShardRootGrain>();
         /// <summary>The silo's queue of leaves that opened over their limit. Without it the leaf does not wait.</summary>
         internal OpenedLeafDivisionQueue? DivisionQueue { get; init; }
-        internal ITxRegistryGrain Registry { get; } = Substitute.For<ITxRegistryGrain>();
+        internal ITxRegistryGrain Registry { get; } = RegistryThatIsAskedForMany();
+
+        /// <summary>A question for many batches gets what is set up for each of them.</summary>
+        private static ITxRegistryGrain RegistryThatIsAskedForMany()
+        {
+            var registry = Substitute.For<ITxRegistryGrain>();
+            registry.GetStatusManyForSettlementAsync(Arg.Any<IReadOnlyList<Guid>>()).Returns(async call =>
+            {
+                Dictionary<Guid, TxStatus> statuses = [];
+                foreach (var batch in call.ArgAt<IReadOnlyList<Guid>>(0))
+                    statuses[batch] = await registry.GetStatusForSettlementAsync(batch);
+                return statuses;
+            });
+            return registry;
+        }
 
         /// <summary>The leaf has no row yet: a division bears it.</summary>
         internal bool Unborn { init => _row = value ? new() : _row; }

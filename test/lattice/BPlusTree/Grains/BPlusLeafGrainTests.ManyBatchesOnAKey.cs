@@ -114,6 +114,38 @@ public partial class BPlusLeafGrainTests
             return cost;
         }
     }
+
+    /// <summary>
+    /// A write asks what has become of the batches that it would come after. It does so once for all of them, applies those that are decided, and asks nothing if none is open on its key.
+    /// </summary>
+    [Test]
+    public Task A_write_asks_once_for_all_the_batches_on_its_key([Values(0, 1, 200)] int count, [Values("an increase", "a delete", "a value")] string write) => OneTurnAtATimeAsync(async () =>
+    {
+        var shard = new StoryShard(maxLeafKeys: 1024);
+        await shard.OpenRootAsync();
+        await shard.Root.SetAsync("m11k", GCounterState(("r8", 8)));
+        // Without one on the key there are five on others.
+        for (var i = 0; i < (count == 0 ? 5 : count); i++)
+        {
+            var key = count == 0 ? $"m12k{i}" : "m11k";
+            StoryBatch batch = write == "an increase" ? new(1) { Values = { [key] = [] }, Deletes = { key } }
+                : new(1) { Values = { [key] = GCounterState(("r1", 1)) }, Changes = { [key] = (GCounterDeltaBytes("r1", 1), LatticeMergeMode.GCounter) } };
+            Assert.That(await shard.PrepareAsync(batch), Is.True);
+        }
+
+        List<string> asked = [];
+        shard.OnRegistryAsked = asked.Add;
+
+        await (write switch
+        {
+            "an increase" => shard.Root.ApplyCrdtDeltaAsync("m11k", LatticeMergeMode.GCounter, GCounterDeltaBytes("r4", 4)),
+            "a delete" => shard.Root.DeleteAsync("m11k"),
+            _ => shard.Root.SetAsync("m11k", "plain"u8.ToArray()),
+        });
+
+        Assert.That(asked, Has.Count.EqualTo(count > 0 ? 1 : 0));
+    });
+
     /// <summary>The key held 256. All batches delete it, and the changes come after them.</summary>
     private static async Task<DeletedBatchLeaf> LeafWithManyBatchesOnAKeyAsync(int batches, int changes, bool haveEnded)
     {

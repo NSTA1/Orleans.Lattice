@@ -59,7 +59,7 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>Only a write of a key that an open batch changes asks, and it asks once for each batch.</summary>
     [Test]
-    public async Task A_plain_write_asks_the_registry_once_for_each_batch_that_changes_one_of_its_keys()
+    public async Task A_plain_write_asks_the_registry_once_for_all_the_batches_that_change_its_keys()
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
         await it.OpenAsync();
@@ -77,7 +77,9 @@ public partial class BPlusLeafGrainTests
         Assert.That(it.Leaf.Registry.ReceivedCalls(), Is.Empty);
 
         await it.Leaf.Grain.SetManyAsync([.. keys.Select(static key => new KeyValuePair<string, byte[]>(key, [1]))]);
-        Assert.That(it.Leaf.Registry.ReceivedCalls().Select(static call => call.GetArguments()[0]), Is.EquivalentTo(new object[] { two, one }));
+        var asked = it.Leaf.Registry.ReceivedCalls().Where(static call => call.GetMethodInfo().Name == nameof(ITxRegistryGrain.GetStatusManyForSettlementAsync)).ToArray();
+        Assert.That(asked, Has.Length.EqualTo(1));
+        Assert.That(asked[0].GetArguments()[0], Is.EquivalentTo(new[] { two, one }));
     }
 
     /// <summary>A write that cannot learn what has become of the batch is not made, as a delete is not.</summary>

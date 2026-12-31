@@ -36,11 +36,10 @@ internal sealed partial class BPlusLeafGrain
             .Distinct()];
 
         Dictionary<string, List<Guid>>? confirmed = null;
-        var statuses = new Dictionary<Guid, TxStatus>();
+        var statuses = await StatusesBeforeWriteAsync([.. awaited.Select(static open => open.Batch).Distinct()], startInclusive);
         foreach (var (key, batch) in awaited)
         {
-            if (!statuses.TryGetValue(batch, out var status))
-                statuses[batch] = status = await StatusBeforeDeleteAsync(batch, key);
+            var status = statuses.GetValueOrDefault(batch);
             // As for a read: such a batch brings nothing, and its end need not come here.
             if (status == TxStatus.Aborted)
                 ClearSagaShadow(batch);
