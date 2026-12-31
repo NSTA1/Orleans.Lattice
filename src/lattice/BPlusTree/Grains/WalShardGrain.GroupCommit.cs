@@ -26,6 +26,14 @@ internal sealed partial class WalShardGrain
     /// </summary>
     internal TimeProvider GatherClock { get; set; } = TimeProvider.System;
 
+    /// <summary>
+    /// A wait shorter than this is not begun: the write leaves at once. A timer on Windows
+    /// ends only at the next tick of its clock, about 15.6 ms apart, so a wait of 2 ms
+    /// would there take most of a storage call. Replaced only by tests.
+    /// </summary>
+    internal TimeSpan ShortestGatherWait { get; set; } =
+        OperatingSystem.IsWindows() ? TimeSpan.FromMilliseconds(15.625) : TimeSpan.Zero;
+
     /// <summary>Flushes started by this activation. Guarded by <see cref="_stateGate"/>.</summary>
     private long _flushesStarted;
 
@@ -59,7 +67,7 @@ internal sealed partial class WalShardGrain
         }
 
         var wait = GatherTimeLeftLocked();
-        if (wait <= TimeSpan.Zero || _drainCts is { IsCancellationRequested: true })
+        if (wait <= TimeSpan.Zero || wait < ShortestGatherWait || _drainCts is { IsCancellationRequested: true })
         {
             return true;
         }

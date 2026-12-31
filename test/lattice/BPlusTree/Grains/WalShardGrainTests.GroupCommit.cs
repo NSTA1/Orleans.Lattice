@@ -154,6 +154,21 @@ public partial class WalShardGrainTests
     }
 
     [Test]
+    public async Task A_wait_the_clock_cannot_keep_is_not_begun()
+    {
+        var (grain, store, clock) = await CreateGatheringGrainAsync(new LatticeOptions());
+        grain.ShortestGatherWait = GatherTime + TimeSpan.FromMilliseconds(1);
+
+        var writes = new[] { Append(grain, "a"), Append(grain, "b") };
+        await store.ReachedAsync(2);
+        store.EndAll();
+        await Task.WhenAll(writes).WaitAsync(Patience);
+
+        Assert.That(clock.Delays, Is.Empty);
+        Assert.That(store.Sizes, Is.EqualTo(new[] { 1, 1 }));
+    }
+
+    [Test]
     public async Task One_very_slow_storage_call_hardly_lengthens_the_wait()
     {
         var (grain, store, clock) = await CreateGatheringGrainAsync(new LatticeOptions());
@@ -202,6 +217,7 @@ public partial class WalShardGrainTests
         var clock = new GatherTestClock();
         var grain = await CreateGrainAsync(store, new LatticeOptions());
         grain.GatherClock = clock;
+        grain.ShortestGatherWait = TimeSpan.Zero;
 
         var writes = new[] { Append(grain, "a"), Append(grain, "b") };
         await store.ReachedAsync(2);
@@ -285,6 +301,7 @@ public partial class WalShardGrainTests
         var clock = new GatherTestClock();
         var grain = await CreateGrainAsync(store, options);
         grain.GatherClock = clock;
+        grain.ShortestGatherWait = TimeSpan.Zero;
         var warmUp = Append(grain, "warm-up");
         await store.ReachedAsync(1);
         clock.Advance(call ?? StorageCall);
