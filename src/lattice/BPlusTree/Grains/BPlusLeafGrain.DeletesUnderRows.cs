@@ -272,9 +272,9 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// A change that names a batch's plain value was made on it, so that batch was confirmed before. An opening reads its end
-    /// only after all changes, and the value would lose to them (issue #7172).
+    /// only after all changes, and the value would lose to them (issue #7172). <see langword="true"/> if it is such a value, which is then under the change and was not deleted there.
     /// </summary>
-    private void TakeBatchValueItWasMadeOn(string key, HybridLogicalClock named)
+    private bool TakeBatchValueItWasMadeOn(string key, HybridLogicalClock named)
     {
         foreach (var batch in _batchesByKey.Of(key) ?? [])
         {
@@ -282,9 +282,11 @@ internal sealed partial class BPlusLeafGrain
                 && !IsCrdtChange(batch, key))
             {
                 MergeIntoProjection(key, value);
-                return;
+                return true;
             }
         }
+
+        return false;
     }
 
     /// <summary>Drops what a replayed change was not added to, before it is added.</summary>
@@ -293,8 +295,7 @@ internal sealed partial class BPlusLeafGrain
         if (change.BuildsOnDelete is not { } delete)
             return;
         // A record of the same stamp is that value itself, logged once more when the batch ended.
-        if (change.Timestamp != delete)
-            TakeBatchValueItWasMadeOn(change.Key, delete);
+        var isBatchsValue = change.Timestamp != delete && TakeBatchValueItWasMadeOn(change.Key, delete);
 
         // A change logged beside this one can stand behind it in the log. The delete removed that one. Every
         // later change names the same delete, and one entry is enough.
@@ -311,7 +312,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         if (!Cache.TryPeekRow(change.Key, out var row, out _) || row.IsTombstone || row.Timestamp > delete
-            || (row.Timestamp == delete && (ownDelete == delete || !IsCrdtRow(change.Key) || HasReplacedWhatIsOlder(change.Key, row) || HoldsUntoldCopy(change.Key, row))))
+            || (row.Timestamp == delete && (isBatchsValue || ownDelete == delete || !IsCrdtRow(change.Key) || HasReplacedWhatIsOlder(change.Key, row) || HoldsUntoldCopy(change.Key, row))))
             return;
 
         // It stays marked as copied, or a later copy of the key would be refused (issue #7032).

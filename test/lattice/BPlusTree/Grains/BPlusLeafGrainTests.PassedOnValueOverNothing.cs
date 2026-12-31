@@ -43,4 +43,36 @@ public partial class BPlusLeafGrainTests
         for (var opening = 1; opening <= 3; opening++)
             Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected), $"{how}, opening {opening}");
     });
+
+    /// <summary>
+    /// The same batch has ended, its value was read, and the counter was increased then. The increase says what it was made on. An opening reads it before the batch's end, and
+    /// puts the value under it: the value is no older amount that was deleted there.
+    /// </summary>
+    [Test]
+    public Task A_passed_on_plain_value_stays_under_an_increase_that_was_made_on_it(
+        [Values(1, 3)] int timesPassedOn, [Values] bool snapshotBeforeTheEnd, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0);
+        await it.OpenAsync();
+        var batch = Guid.NewGuid();
+        var at = Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60);
+        for (var i = 0; i < timesPassedOn; i++)
+        {
+            using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
+            using var stamps = LatticeOriginalPrepareStampContext.With(new() { [it.Key] = at });
+            await PrepareAsync(it.Leaf.Grain, batch, GCounterState(("v", 4)), it.Key);
+        }
+
+        if (snapshotBeforeTheEnd)
+            await StoreSnapshotAsync(it);
+        it.Decide(batch);
+        await EndAsync(it, batch, (GCounterState(("v", 4)), []), saysChange: false, stamp: at);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(4), "the batch has ended");
+        await it.WriteAsync(it.Key, 32);
+
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(36), "the open leaf");
+        await it.PadAsync();
+        for (var opening = 1; opening <= 3; opening++)
+            Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(36), $"{how}, opening {opening}");
+    });
 }
