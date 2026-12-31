@@ -102,11 +102,19 @@ internal sealed partial class ShardRootGrain
         => _leafGrains.GetOrAdd(leafId, static (id, gf) => gf.GetGrain<IBPlusLeafGrain>(id), grainFactory);
 
     /// <summary>
-    /// For a walk over many leaves: the reference that is kept for point calls, if there is one. Orleans builds the copiers of
-    /// all methods of the interface for each new one. Not kept here, so that a scan does not leave one behind for every leaf of the shard.
+    /// How many leaf references a walk adds to those that calls by key have kept. One takes about a kilobyte, and a shard can have very
+    /// many leaves, of which a scan reads each.
+    /// </summary>
+    internal const int MaxLeafGrainsKeptByScans = 256;
+
+    /// <summary>
+    /// For a walk over many leaves. Orleans builds the copiers of all methods of the leaf's interface for each new reference,
+    /// about three kilobytes, so the ones that are there are used, and new ones are kept as long as there are few.
     /// </summary>
     private IBPlusLeafGrain LeafGrainForScan(GrainId leafId)
-        => _leafGrains.TryGetValue(leafId, out var existing) ? existing : grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
+        => _leafGrains.TryGetValue(leafId, out var existing) ? existing
+            : _leafGrains.Count < MaxLeafGrainsKeptByScans ? ResolveLeafGrainSlow(leafId)
+            : grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private IBPlusInternalGrain ResolveInternalGrain(GrainId internalId)

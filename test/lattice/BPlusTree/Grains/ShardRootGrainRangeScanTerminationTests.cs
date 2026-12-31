@@ -296,27 +296,35 @@ public class ShardRootGrainRangeScanTerminationTests
     }
 
     /// <summary>
-    /// A new reference builds the copiers of every method of the leaf's interface, once for each leaf that a
-    /// scan reads (epic #7131). A scan keeps none itself: it would leave one behind for every leaf of the shard.
+    /// A new reference builds the copiers of every method of the leaf's interface (epic #7131), so a scan makes one for each
+    /// leaf once, not each time.
     /// </summary>
     [Test]
-    public async Task A_scan_uses_the_leaf_reference_that_a_point_call_has_kept_and_keeps_none()
+    public async Task Scans_and_counts_make_one_reference_for_a_leaf()
     {
         var h = CreateForwardChain([null]);
 
-        await h.Grain.GetSortedKeysBatchAsync(null, null, pageSize: 100);
-        await h.Grain.GetSortedKeysBatchAsync(null, null, pageSize: 100);
-        h.Factory.Received(2).GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>());
-
-        await h.Grain.SetAsync("a1", [1]);
-        h.Factory.ClearReceivedCalls();
         await h.Grain.GetSortedKeysBatchAsync(null, null, pageSize: 100);
         await h.Grain.GetSortedKeysBatchReverseAsync(null, null, pageSize: 100);
         await h.Grain.GetSortedEntriesBatchAsync(null, null, pageSize: 100);
         await h.Grain.GetSortedEntriesBatchReverseAsync(null, null, pageSize: 100);
         await h.Grain.CountAsync();
         await h.Grain.CountWithMovedAwayAsync();
-        h.Factory.DidNotReceive().GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>());
+
+        h.Factory.Received(1).GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>());
+    }
+
+    /// <summary>A shard can have very many leaves, and a scan reads each: it must not leave a reference behind for all of them.</summary>
+    [Test]
+    public async Task A_scan_keeps_a_bounded_number_of_leaf_references()
+    {
+        const int leaves = ShardRootGrain.MaxLeafGrainsKeptByScans + 20;
+        var h = CreateForwardChain(new string?[leaves]);
+
+        await h.Grain.CountAsync();
+        await h.Grain.CountAsync();
+
+        h.Factory.Received(leaves + 20).GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>());
     }
 
     // ========================================================================
