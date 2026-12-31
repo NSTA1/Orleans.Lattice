@@ -292,7 +292,9 @@ internal sealed partial class BPlusLeafGrain
     {
         if (change.BuildsOnDelete is not { } delete)
             return;
-        TakeBatchValueItWasMadeOn(change.Key, delete);
+        // A record of the same stamp is that value itself, logged once more when the batch ended.
+        if (change.Timestamp != delete)
+            TakeBatchValueItWasMadeOn(change.Key, delete);
 
         // A change logged beside this one can stand behind it in the log. The delete removed that one. Every
         // later change names the same delete, and one entry is enough.
