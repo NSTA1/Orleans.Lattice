@@ -269,7 +269,7 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>Drops what a replayed change was not added to, before it is added.</summary>
     private void DropWhatWasDeletedUnder(in LatticeMutation change)
     {
-        if (change.BuildsOnDelete is not { } delete)
+        if (change.BuildsOnDelete is not { } delete || (IsOtherShards(change) && OtherShardsCopies.IsToldPlainValue(change)))
             return;
         TakeBatchValueItWasMadeOn(change.Key, delete);
 

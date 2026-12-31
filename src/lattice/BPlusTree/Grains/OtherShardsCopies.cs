@@ -18,12 +18,35 @@ internal static class OtherShardsCopies
         record is { Kind: MutationKind.Set or MutationKind.Delete, IsMerge: true, IsPrepared: false, IsBackstop: false, IsRowLeftByCommit: false };
 
     /// <summary>
-    /// Whether another shard's <paramref name="record"/> is passed over: the row here is what this shard has done itself. A counter, set or map is no exception,
-    /// for all that was in the other's row had been copied here before. But what the end of a batch left there may have nothing to say it here, and is joined.
+    /// Whether <paramref name="record"/> is a copied plain value that says so: it names itself as what replaced all that is older. Of another shard's late copy that is
+    /// not noted. Its stamp says the same, and the note would outlive the row and take away what this shard does after it from a clock that is behind.
+    /// </summary>
+    internal static bool IsToldPlainValue(in LatticeMutation record) => IsCopy(record) && record.BuildsOnDelete == record.Timestamp;
+
+    /// <summary>
+    /// Whether another shard's <paramref name="record"/> is passed over: the row here is what this shard has done itself. What the end of a batch left there
+    /// may have nothing to say it here, and is joined with a counter, set or map.
+    /// <para>
+    /// A late copy of a counter, set or map says nothing over a copy either. A move takes the last page of a row after the slot has been sealed, so all that was
+    /// added there is in it or was passed on by itself, and all that is sent later is no more than that. Its amounts would come back over a delete,
+    /// or be added to a plain value that replaced them. If this shard has the slot again, the copy it came back with is newer still.
+    /// </para>
     /// A record with the stamp of the <paramref name="row"/> is that very row: the other shard has taken it over, and since this one has the slot, it is a copy that came back.
     /// </summary>
-    internal static bool IsPassedOver(in LatticeMutation record, bool hasRow, bool isStillACopy, bool isCrdt, HybridLogicalClock row) =>
-        record.IsMerge && hasRow && !isStillACopy && record.Timestamp != row && (!isCrdt || IsCopy(record));
+    internal static bool IsPassedOver(in LatticeMutation record, bool hasRow, bool isStillACopy, bool isCrdt, HybridLogicalClock row)
+    {
+        if (!record.IsMerge || !hasRow || record.Timestamp == row)
+            return false;
+        if (!IsCopy(record))
+            return !isStillACopy && !isCrdt;
+        return !isStillACopy || (record is { Kind: MutationKind.Set, IsTombstone: false } && (isCrdt || record.JoinedAs is not (null or LatticeMergeMode.LwwRegister)));
+    }
+
+    /// <summary>
+    /// Whether this shard's own write or delete had lost to a newer row when it was logged. One that brings its stamp along, as a call that is repeated does, can lose to a late
+    /// copy that the leaf had read. Without the word it would look like one that was taken by a leaf that had not read it, and that counts.
+    /// </summary>
+    internal static bool HadLost(in LatticeMutation record) => record.DeleteScope?.SparedKeys is not null && record.Kind is MutationKind.Set or MutationKind.Delete;
 
     /// <summary>
     /// Whether the row is a copy once a copy, <paramref name="record"/>, has been applied to it. The record's own mark does not say so in two cases. A slot

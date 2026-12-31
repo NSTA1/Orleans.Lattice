@@ -1,3 +1,4 @@
+using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
 
@@ -10,8 +11,8 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// </summary>
 /// <remarks>
 /// C own copy (2), L the late record, K a late delete that is newer than L, N and R a further own copy (4), newer than all and older than L,
-/// s the leaf stores a snapshot and goes on, S it stores one and opens, O it opens, W it changes the key, p and then e or a: a batch prepares
-/// that, and is committed or aborted.
+/// s the leaf stores a snapshot and goes on, S it stores one and opens, O it opens, W it changes the key, U the same by a call that brings a stamp
+/// below the late one's, p and then e or a: a batch prepares that, and is committed or aborted.
 /// </remarks>
 public partial class BPlusLeafGrainTests
 {
@@ -20,7 +21,7 @@ public partial class BPlusLeafGrainTests
     /// increase goes on top of what is there. So an increase that is read after a late delete counts alone, 3, and one that the leaf had already done when
     /// it read the delete keeps what it was made on, 5: in the order of the log and from a stored row alike.
     /// </summary>
-    private sealed class LateStoryModel(string change, bool lateIsValue, double lateAt, int late = 9)
+    private sealed class LateStoryModel(string change, bool lateIsValue, double lateAt, int late = 9, bool isCounter = false)
     {
         private enum Whose { Nobody, Copy, Other, Own }
 
@@ -51,8 +52,10 @@ public partial class BPlusLeafGrainTests
                         _stored = (_live, _log.Count);
                     Open();
                     return;
-                case 'W' when change == "deletes" && _live.Value is null:
+                case 'W' or 'U' when change == "deletes" && _live.Value is null:
                     return; // nothing to delete, and nothing is logged
+                case 'U' when _live.Whose == Whose.Other:
+                    return; // it has lost to what the leaf had read, and its record says so
                 case 'C' when change == "adds" && _live is { Whose: Whose.Own, HasCopy: false }:
                     step = 'J'; // the copy is joined with the increase that is here, and both are logged
                     break;
@@ -60,13 +63,14 @@ public partial class BPlusLeafGrainTests
 
             var stamp = step switch
             {
-                'C' => 0, 'R' => 0.5, 'L' => lateAt, 'K' => lateAt + 0.25, 'N' => 2000, 'W' or 'J' => ++_clock, 'p' => _preparedAt = ++_clock, _ => _preparedAt,
+                'C' => 0, 'R' => 0.5, 'U' => lateAt > 1 ? 500 : 0.7, 'L' => lateAt, 'K' => lateAt + 0.25, 'N' => 2000,
+                'W' or 'J' => ++_clock, 'p' => _preparedAt = ++_clock, _ => _preparedAt,
             };
             _log.Add((step, stamp));
             if (step is 'L' or 'K')
                 return;
             _live = After(_live, step, stamp);
-            _clock = Math.Max(_clock, step == 'N' ? stamp : 0);
+            _clock = Math.Max(_clock, step is 'N' or 'U' ? stamp : 0);
         }
 
         /// <param name="fromTheRowHere">The leaf stores what it has first, or reads on.</param>
@@ -100,9 +104,12 @@ public partial class BPlusLeafGrainTests
             'J' => new(5, Math.Max(stamp, row.Stamp), Whose.Own, true, true),
             'C' or 'R' or 'N' => row.Whose == Whose.Nobody || (row.Whose != Whose.Own && stamp > row.Stamp) ? new(what == 'C' ? 2 : 4, stamp, Whose.Copy, true) : row,
             'L' or 'K' when row.Whose == Whose.Own || (row.Whose != Whose.Nobody && stamp <= row.Stamp) => row,
+            // All that is in a late counter had been copied here before.
+            'L' when lateIsValue && isCounter && row.Whose == Whose.Copy => row,
             'L' when lateIsValue => new(late, stamp, Whose.Other, true),
             'L' or 'K' => new(null, stamp, Whose.Other, true),
-            'W' or 'e' => new(
+            'U' when row.Whose is Whose.Copy or Whose.Own && stamp < row.Stamp => row,
+            'W' or 'U' or 'e' => new(
                 change switch { "writes" => 3, "deletes" => null, _ => (row.Value ?? 0) + (row.HasIncrease ? 0 : 3) }, Math.Max(stamp, row.Stamp), Whose.Own, row.HasCopy, true),
             _ => row,
         };
@@ -111,7 +118,7 @@ public partial class BPlusLeafGrainTests
     private static IEnumerable<string> LateStories(bool isPlain)
     {
         foreach (var more in isPlain ? "sSOKNR" : "sSOK")
-        foreach (var does in new[] { "", "W", "pe", "pa", "p" })
+        foreach (var does in isPlain ? new[] { "", "W", "U", "UW", "pe", "pa", "p" } : ["", "W", "pe", "pa", "p"])
         {
             foreach (var order in InAnyOrder($"L{more}{does}").Distinct())
             {
@@ -133,7 +140,7 @@ public partial class BPlusLeafGrainTests
 
     [Test]
     public async Task A_late_copy_counts_as_the_rule_says_whatever_else_happens(
-        [Values("writes", "deletes", "deletes a counter, undeclared", "adds", "adds, undeclared")] string what, [Values("nothing", "a batch there", "it was here")] string before,
+        [Values("writes", "deletes", "deletes a counter, undeclared", "adds", "adds, undeclared")] string what, [Values("nothing", "nothing, and the copies tell", "a batch there", "it was here")] string before,
         [Values] bool lateIsValue, [Values] bool isAhead)
     {
         var change = what.Split(',', ' ')[0];
@@ -142,7 +149,7 @@ public partial class BPlusLeafGrainTests
         foreach (var steps in LateStories(IsPlainStory(what)))
         {
             played++;
-            var model = new LateStoryModel(change, lateIsValue, isAhead ? 1000 : 1, late: IsPlainStory(what) ? 9 : 2);
+            var model = new LateStoryModel(change, lateIsValue, isAhead ? 1000 : 1, late: IsPlainStory(what) ? 9 : 2, isCounter: !IsPlainStory(what));
             foreach (var step in steps)
                 model.Take(step);
             var right = $"{Shown(model.Shown)} {OpenedAgain()} {OpenedAgain()} {OpenedAgain()} {Shown(model.Backup())}";
@@ -178,6 +185,8 @@ public partial class BPlusLeafGrainTests
     private static async Task<string> TellLateStoryAsync(string steps, string what, string before, bool lateIsValue, bool isAhead)
     {
         var isPlain = IsPlainStory(what);
+        // A copy that is sent by this build says what it stands on, and a plain value names itself.
+        var tells = before.EndsWith("tell", StringComparison.Ordinal);
         var deletes = what.StartsWith("deletes", StringComparison.Ordinal);
         var mode = isPlain ? LatticeMergeMode.LwwRegister : LatticeMergeMode.GCounter;
         var it = what.EndsWith("undeclared", StringComparison.Ordinal) ? new DeletedBatchLeaf(mode, range: true, 0, 0) { Undeclared = true } : new DeletedBatchLeaf(mode, range: true, 0, 0);
@@ -199,7 +208,9 @@ public partial class BPlusLeafGrainTests
                 case 'L' or 'K':
                     var at = isAhead ? copied with { WallClockTicks = copied.WallClockTicks + TimeSpan.FromMinutes(1).Ticks } : Later(copied, 1);
                     var isValue = step == 'L' && lateIsValue;
-                    var late = isValue ? BuildCommittedSet(it.Key, HeldAs(it, isPlain ? 9 : 2)) with { JoinedAs = isPlain ? null : mode } : BuildDelete(it.Key, treeId: MaterialiserTreeId);
+                    var late = isValue
+                        ? BuildCommittedSet(it.Key, HeldAs(it, isPlain ? 9 : 2)) with { JoinedAs = !isPlain ? mode : tells ? LatticeMergeMode.LwwRegister : null, KnowsDeletes = tells, BuildsOnDelete = tells && isPlain ? at : null }
+                        : BuildDelete(it.Key, treeId: MaterialiserTreeId);
                     // A shard that had written the row itself logs the copy of it without the mark.
                     Log(it.Leaf, 1, late with { Timestamp = step == 'K' ? Later(at, 0.25) : at, ShardIndex = step == 'K' ? 2 : 1, IsMerge = true, IsMigrated = isPlain || !isValue });
                     break;
@@ -213,6 +224,10 @@ public partial class BPlusLeafGrainTests
                     break;
                 case 'W':
                     await (deletes ? it.Leaf.Grain.DeleteAsync(it.Key) : it.WriteAsync(it.Key, 3));
+                    break;
+                case 'U':
+                    using (LatticeHlcOverrideContext.With(isAhead ? copied with { WallClockTicks = copied.WallClockTicks + TimeSpan.FromSeconds(30).Ticks } : Later(copied, 0.7)))
+                        await (deletes ? it.Leaf.Grain.DeleteAsync(it.Key) : it.WriteAsync(it.Key, 3));
                     break;
                 case 'p' when deletes:
                     await PrepareDeleteAsync(it, batch);
@@ -246,8 +261,13 @@ public partial class BPlusLeafGrainTests
         // A thousandth is a step of the counter.
         static HybridLogicalClock Later(HybridLogicalClock stamp, double by) => stamp with { Counter = stamp.Counter + (int)(by * 1000) };
 
-        Task CopyAsync(int amount, HybridLogicalClock at) =>
-            it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Create(HeldAs(it, amount), at) }, isCrossShardMigration: true);
+        Task CopyAsync(int amount, HybridLogicalClock at)
+        {
+            var row = LwwValue<byte[]>.Create(HeldAs(it, amount), at);
+            return tells
+                ? CopyBatch.SendAsync(new LwwEntry(it.Key, row, mode) { DeletedUpTo = isPlain ? at : default(HybridLogicalClock), OpenChanges = [] }, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true))
+                : it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = row }, isCrossShardMigration: true);
+        }
 
         async Task OpenAgainAsync()
         {

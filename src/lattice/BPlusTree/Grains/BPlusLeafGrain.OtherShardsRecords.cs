@@ -55,6 +55,8 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
+        if (OtherShardsCopies.HadLost(record))
+            return;
         if (OtherShardsCopies.IsCopy(record))
         {
             DropPreparesInCopy(record);
@@ -125,9 +127,10 @@ internal sealed partial class BPlusLeafGrain
     {
         if (!_appliesOtherShardsRecord)
         {
-            // Under a newer copy of the other shard the row stays that one's.
-            if (!IsBelowLateCopy(key, row.IsMigrated, row.Timestamp))
-                _rowsOfOtherShards?.Remove(key);
+            // Under a newer copy of the other shard the row stays that one's, and so it does if this shard's write has lost to it.
+            if (_rowsOfOtherShards?.Contains(key) == true && !IsBelowLateCopy(key, row.IsMigrated, row.Timestamp)
+                && !(Cache.TryPeekRow(key, out var held, out _) && held.Timestamp > row.Timestamp))
+                _rowsOfOtherShards.Remove(key);
         }
         else if (!Cache.ContainsKey(key))
             (_rowsOfOtherShards ??= []).Add(key);
@@ -158,8 +161,8 @@ internal sealed partial class BPlusLeafGrain
     /// (issue #4929), and it can be this shard's.
     /// </summary>
     private bool IsOverOwnRow(in LatticeMutation record) =>
-        record.IsMerge && IsOtherShards(record)
-        && OtherShardsCopies.IsPassedOver(record, Cache.TryPeekRow(record.Key, out var row, out _), IsStillACopy(row), IsCrdtRow(record.Key), row.Timestamp) && IsOutOfReach(record, record.Key);
+        record.IsMerge && IsOtherShards(record) && _rowsOfOtherShards?.Contains(record.Key) != true
+        && OtherShardsCopies.IsPassedOver(record, Cache.TryPeekRow(record.Key, out var row, out _), IsStillACopy(row), IsCrdtRow(record.Key), row.Timestamp);
 
     /// <summary>
     /// Call when this shard's <paramref name="copy"/> of a row is read. What another shard has prepared for the key before it is done in the copy, and the
@@ -212,6 +215,13 @@ internal sealed partial class BPlusLeafGrain
         _preparesOfOtherShards?.Remove((batch, key));
         _batchesByKey.Remove([key], batch);
     }
+
+    /// <summary>
+    /// What a direct write or delete of <paramref name="key"/> stamped <paramref name="stamp"/> has to record if it loses to a row that is known only from another shard
+    /// (<see cref="OtherShardsCopies.HadLost"/>); <see langword="null"/> as good as always.
+    /// </summary>
+    private DeleteScope? ScopeIfLostToOtherShard(string key, HybridLogicalClock stamp) =>
+        _rowsOfOtherShards is { Count: > 0 } rows && rows.Contains(key) && Cache.TryPeekRow(key, out var row, out _) && row.Timestamp > stamp ? new() { SparedKeys = [key] } : null;
 
     /// <summary>Whether another shard's copy is older than the delete that the row is: it says nothing, and does not make a counter of the row.</summary>
     private bool IsUnderNewerDelete(in LatticeMutation record) =>

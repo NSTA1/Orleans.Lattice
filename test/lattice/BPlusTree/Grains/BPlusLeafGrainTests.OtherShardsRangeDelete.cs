@@ -191,6 +191,66 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// The shard that had the key before deleted it in a batch and wrote it again, and the copy that came here has the write. The batch's end is read after
+    /// the copy, and removes nothing.
+    /// </summary>
+    [Test]
+    public async Task A_batchs_delete_from_before_the_key_came_here_does_not_remove_the_copy(
+        [Values] bool isCounter, [Values] bool ofAnotherCluster, [Values(1, 2)] int shard, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = isCounter ? new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = true } : new DeletedBatchLeaf(LatticeMergeMode.LwwRegister, range: true, 0, 0);
+        await it.OpenAsync();
+        var there = Guid.NewGuid();
+        var prepared = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        // Every batch is marked but one of another cluster, which has the stamp it got there.
+        Log(it.Leaf, 1, BuildDelete(it.Key, treeId: MaterialiserTreeId) with
+        {
+            Timestamp = prepared, ShardIndex = shard, IsPrepared = true, TransactionId = there, PrepareStampOriginal = !ofAnotherCluster, OriginClusterId = ofAnotherCluster ? "elsewhere" : null,
+        });
+        Log(it.Leaf, 1, BuildTerminal(there, committed: true) with { ShardIndex = shard });
+        it.Decide(there);
+        await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Create(HeldAs(it, 2), prepared with { Counter = prepared.Counter + 1 }) }, isCrossShardMigration: true);
+        await it.PadAsync();
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(2));
+        Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null) is { } value ? it.Decode(value) : (int?)null, Is.EqualTo(2), "a backup");
+    }
+
+    /// <summary>
+    /// The increase was made when the leaf had not read the other shard's newer value yet, and its stamp is below that. It is acknowledged, and goes on top.
+    /// </summary>
+    [Test]
+    public async Task An_increase_from_a_clock_behind_another_shards_value_counts_after_an_opening_and_in_a_backup([Values] bool inABatch, [Values] bool copyTells)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 0) { Undeclared = true };
+        await it.OpenAsync();
+        var copied = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        var late = copied with { WallClockTicks = copied.WallClockTicks + TimeSpan.FromMinutes(1).Ticks };
+        await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Create(HeldAs(it, 2), copied) }, isCrossShardMigration: true);
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, HeldAs(it, 9)) with
+        {
+            Timestamp = late, ShardIndex = 1, IsMerge = true, IsMigrated = true,
+            JoinedAs = copyTells ? LatticeMergeMode.LwwRegister : null, KnowsDeletes = copyTells, BuildsOnDelete = copyTells ? late : null,
+        });
+        if (inABatch)
+        {
+            var batch = Guid.NewGuid();
+            await PrepareAsync(it, batch, await StageAsync(it, 3));
+            await it.CommitAsync(batch);
+        }
+        else
+        {
+            await it.WriteAsync(it.Key, 3);
+        }
+
+        await it.PadAsync();
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(5), "precondition: the leaf has not read the value");
+
+        Assert.That(FoldOf(it.Leaf.Wal, it.Key, clusterId: null) is { } value ? it.Decode(value) : (int?)null, Is.EqualTo(12), "a backup");
+        Assert.That(await ReadAfterAsync(it, "opens from the log", it.Key), Is.EqualTo(12), "an opening");
+    }
+
+    /// <summary>
     /// The batch is still open when the key is copied here, and a newer change is in the copy: the row is above the prepare and lacks its change. A move
     /// first passes on every prepare that is open, so this shard has logged it too, and the end counts wherever it is read.
     /// </summary>
