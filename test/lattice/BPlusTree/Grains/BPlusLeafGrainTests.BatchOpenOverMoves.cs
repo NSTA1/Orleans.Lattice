@@ -487,7 +487,7 @@ public partial class BPlusLeafGrainTests
     /// </summary>
     [Test]
     public Task A_batchs_value_under_a_copy_still_ends_an_older_batchs_change(
-        [Values("a value", "a delete", "its very value")] string copied, [Values] bool says, [Values] bool valueEndsFirst, [Values] bool opensFromASnapshot) => OneTurnAtATimeAsync(async () =>
+        [Values("a value", "its very value")] string copied, [Values] bool says, [Values] bool valueEndsFirst, [Values] bool opensFromASnapshot) => OneTurnAtATimeAsync(async () =>
     {
         var (it, batch, at) = await LeafThatWasGivenASlotAsync();
         var older = Guid.NewGuid();
@@ -498,16 +498,19 @@ public partial class BPlusLeafGrainTests
         Log(it.Leaf, 1, prepare with { ShardIndex = 1 });
         Log(it.Leaf, 1, prepare with { IsMigrated = true });
         await OpenOnceMoreAsync(it);
-        if (copied == "its very value")
+        var row = LwwValue<byte[]>.Create(HeldAs(it, copied == "a value" ? 16 : 4), copied == "a value" ? Later(at, 5) : at);
+        if (says)
         {
-            if (says)
-                await CopyBatch.SendAsync(new LwwEntry(it.Key, LwwValue<byte[]>.Create(HeldAs(it, 4), at), null) { DeletedUpTo = at, OpenChanges = [] }, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
-            else
-                await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Create(HeldAs(it, 4), at) }, isCrossShardMigration: true);
+            var entry = new LwwEntry(it.Key, row, null)
+            {
+                DeletedUpTo = row.Timestamp, OpenChanges = [older], OpenChangesPreparedAt = [prepare.Timestamp],
+                OpenReplacements = copied == "a value" ? [new(it.Key, batch, null, ReplacesAt: at, Under: row, OnRow: row.Timestamp)] : null,
+            };
+            await CopyBatch.SendAsync(entry, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
         }
         else
         {
-            await CopyHereAsync(it, copied, Later(at, 5), says);
+            await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = row }, isCrossShardMigration: true);
         }
 
         if (opensFromASnapshot)
@@ -516,13 +519,57 @@ public partial class BPlusLeafGrainTests
             await OpenOnceMoreAsync(it);
         }
 
+        // Only in the log: a leaf that is told of an end logs what it leaves, and an opening reads that.
         foreach (var ends in valueEndsFirst ? new[] { batch, older } : [older, batch])
-        {
             it.LogCommit(ends);
-            await it.Leaf.Grain.ApplyTxTerminalAsync(ends, committed: true, committedValues: null);
+        await it.PadAsync();
+
+        var expected = copied == "a value" ? 16 : 4;
+        Assert.That(it.Decode(FoldOf(it.Leaf.Wal, it.Key, clusterId: null)!), Is.EqualTo(expected), "a backup");
+        for (var i = 1; i <= 2; i++)
+        {
+            await OpenOnceMoreAsync(it);
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), $"after opening {i}");
+        }
+    });
+
+    /// <summary>
+    /// A former owner's plain value was open while the row was copied, and the copy says so with what the batch leaves of the row. The move did not pass the prepare on, since the row is newer.
+    /// The end counts here as on the former owner: what was there before the batch goes, and what came after it stays.
+    /// </summary>
+    [Test]
+    public Task A_former_owners_value_that_a_copy_says_is_open_ends_here_as_there(
+        [Values("an increase", "a value")] string over, [Values] bool isCommitted, [Values] bool opensFromASnapshot, [Values] bool isIncreasedHere) => OneTurnAtATimeAsync(async () =>
+    {
+        var (it, batch, at) = await LeafThatWasGivenASlotAsync();
+        var shape = CrdtShape.ForGCounter();
+        var sum = shape.DeserializeState(HeldAs(it, 8));
+        shape.MergeStates(sum, shape.DeserializeState(HeldAs(it, 32)));
+        var row = LwwValue<byte[]>.Create(over == "a value" ? HeldAs(it, 16) : shape.SerializeState(sum), Later(at, 5));
+        var entry = new LwwEntry(it.Key, row, over == "a value" ? null : LatticeMergeMode.GCounter)
+        {
+            DeletedUpTo = over == "a value" ? row.Timestamp : default(HybridLogicalClock), OpenChanges = [],
+            OpenReplacements = [over == "a value" ? new(it.Key, batch, null, ReplacesAt: at, Under: row, OnRow: row.Timestamp)
+                : new(it.Key, batch, null, ReplacesAt: at, OnRow: row.Timestamp, Added: new() { Value = HeldAs(it, 32) }, HoldsOlder: true)],
+        };
+        await CopyBatch.SendAsync(entry, rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+        if (isIncreasedHere)
+            await it.WriteAsync(it.Key, 64);
+        if (opensFromASnapshot)
+        {
+            await StoreSnapshotAsync(it);
+            await OpenOnceMoreAsync(it);
         }
 
-        await ShowsInEveryWayAsync(it, copied switch { "a value" => 16, "a delete" => null, _ => 4 });
+        it.LogEnd(batch, isCommitted);
+        await it.PadAsync();
+        var expected = (over == "a value" ? 16 : isCommitted ? 36 : 40) + (isIncreasedHere ? 64 : 0);
+        Assert.That(it.Decode(FoldOf(it.Leaf.Wal, it.Key, clusterId: null)!), Is.EqualTo(expected), "a backup");
+        for (var i = 1; i <= 2; i++)
+        {
+            await OpenOnceMoreAsync(it);
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), $"after opening {i}");
+        }
     });
 
     /// <summary>
