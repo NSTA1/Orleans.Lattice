@@ -51,7 +51,45 @@ public partial class BPlusLeafGrainTests
         }
     }
 
-    /// <summary>A snapshot describes each open batch of the key.</summary>
+    /// <summary>The changes are kept for the batch beside what they add up to. That may not cost as much as adding them up.</summary>
+    [Test]
+    public async Task A_backup_beside_one_batch_costs_hardly_more_than_without_it()
+    {
+        await CostAsync(1);
+
+        Assert.That(await CostAsync(1), Is.LessThan(1.25 * await CostAsync(0)));
+
+        static async Task<double> CostAsync(int batches)
+        {
+            var it = await LeafWithManyBatchesOnAKeyAsync(batches, 2_000, haveEnded: true);
+            var before = GC.GetTotalAllocatedBytes(precise: true);
+            FoldOf(it.Leaf.Wal, it.Key, clusterId: null);
+            return GC.GetTotalAllocatedBytes(precise: true) - before;
+        }
+    }
+
+    /// <summary>Most trees have neither counters nor batches. Their records are only stored, so no object is made for each.</summary>
+    [Test]
+    public async Task A_backup_of_plain_values_makes_no_object_for_each_record()
+    {
+        const int records = 4_000;
+        await CostAsync(records);
+
+        Assert.That(await CostAsync(2 * records) - await CostAsync(records), Is.LessThan(16 * records));
+
+        static async Task<double> CostAsync(int records)
+        {
+            var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+            await it.OpenAsync();
+            for (var i = 0; i < records; i++)
+                await it.Leaf.Grain.SetAsync(it.Key, [1, 2, 3]);
+            var before = GC.GetTotalAllocatedBytes(precise: true);
+            FoldOf(it.Leaf.Wal, it.Key, clusterId: null);
+            return GC.GetTotalAllocatedBytes(precise: true) - before;
+        }
+    }
+
+    /// <summary>A snapshot of a leaf that has settled a change describes each open batch of the key.</summary>
     [Test]
     public async Task A_snapshot_beside_many_batches_of_one_key_costs_as_much_as_there_are()
     {

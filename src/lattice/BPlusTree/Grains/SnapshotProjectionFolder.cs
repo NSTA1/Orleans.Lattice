@@ -1146,10 +1146,21 @@ internal sealed partial class SnapshotProjectionFolder(
         return AddTo(shape, _entries.TryGetValue(key, out var existing) && !existing.IsTombstone ? existing.Value : null, delta);
     }
 
+    // The change that was read last, for the list of the changes in the row. Bytes tells which one that is.
+    private (byte[]? Bytes, object? Read) _lastDelta;
+
     private byte[] AddTo(CrdtShape shape, byte[]? state, byte[] delta)
     {
+        var read = shape.DeserializeDelta(StripForFold(delta));
+        var sum = AddTo(shape, state, read);
+        _lastDelta = (delta, read);
+        return sum;
+    }
+
+    private byte[] AddTo(CrdtShape shape, byte[]? state, object delta)
+    {
         var typedState = state is { Length: > 0 } ? shape.DeserializeState(StripForFold(state)) : shape.CreateEmpty();
-        shape.MergeDelta(typedState, shape.DeserializeDelta(StripForFold(delta)));
+        shape.MergeDelta(typedState, delta);
         return shape.SerializeState(typedState);
     }
 
