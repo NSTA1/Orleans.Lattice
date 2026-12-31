@@ -3880,6 +3880,7 @@ internal sealed partial class BPlusLeafGrain(
             {
                 state.State.SettledAtBirth = [.. settledAtBirth];
                 AdoptSettledAtBirth(settledAtBirth, Named(init.BatchesOpenAtBirth));
+                TakeInPreparesBeforeBirth(settledAtBirth, init.BatchesOpenAtBirth);
                 changed = true;
             }
             else if (!bornHere)
@@ -5941,6 +5942,8 @@ internal sealed partial class BPlusLeafGrain(
                     // And a copy that says what is open where it comes from says it of all that is older than what it stands on.
                     DeleteScope = settled is not null || anew is not null || (joinCrdt && joinedAs is LatticeMergeMode.LwwRegister && buildsOnDelete == toStore.Timestamp)
                         || (isTold && buildsOnDelete is not null && NamedOpen(key, notes) is not null)
+                        // A delete that is here already and comes once more: a change that it named as open the first time, and does not any more, has been removed since. Only this record tells an opening.
+                        || (joinCrdt && _carriedPreparesUpTo is not null && toStore.IsTombstone && under is { IsTombstone: true } && under.Timestamp == toStore.Timestamp && NamedOpen(key, notes) is not null)
                         // An opening has to know such a batch, as this leaf does: the change that its end brings counts, although it is older than the copy.
                         || (joinCrdt && joinedAs is null or LatticeMergeMode.LwwRegister && NamedOpen(key, notes) is { Length: > 0 })
                         || ((joinCrdt ? toStore.IsTombstone : !string.IsNullOrEmpty(toStore.OriginClusterId))

@@ -128,8 +128,18 @@ internal sealed partial class BPlusLeafGrain
         foreach (var batch in named)
         {
             var preparedAt = scope.OpenBatchesPreparedAt is { } stamps ? RowNotes.PreparedAt(batch, named, stamps) : null;
-            if (!IsHereOrOver(batch, copy.Key, preparedAt ?? copy.Timestamp, removed))
+            // The record names every batch that was open where it was logged. Of a value or delete it says so, and then the stamp of its prepare tells whether it is in the row or older.
+            var replacesAt = scope.WhatStays is { } stays ? Array.Find(stays, one => one.Batch == batch).ReplacesAt : null;
+            if (IsHereOrOver(batch, copy.Key, replacesAt ?? preparedAt ?? copy.Timestamp, removed))
+                continue;
+            if (replacesAt is not { } at)
+            {
                 AddOpenElsewhere(copy.Key, batch, preparedAt, copy.Timestamp);
+                continue;
+            }
+
+            AddOpenElsewhere(copy.Key, batch);
+            RecordShadowMarkerStamp(copy.Key, batch, at);
         }
     }
 

@@ -79,6 +79,18 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A value or delete (X) is open while the key is deleted and copied, and is decided. The new shard's leaf has divided (h), and then reads its log anew (t): the copied row's record names every batch that was open where it
+    /// was logged, and says of this one what it replaces. Taken for a change that has not come, it hid the key until the next opening.
+    /// </summary>
+    [Test]
+    public Task A_key_can_be_read_after_the_leaf_has_read_its_log_anew_beside_a_decided_value(
+        [Values("XpHdc|g>hquet", "XpHdc|g>huqet", "XpHdc|g>hqeut", "XpHdc|g>hquetf", "XpHdc|g>hqetuf")] string order, [Values] bool isDelete) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order.Replace('X', isDelete ? 'r' : 'v'), "m11k", isResize, maxLeafKeys: 6);
+        await StaysAsync(from, to, "m11k", 2, opens: true, isTrimmed: true);
+    });
+
+    /// <summary>
     /// The new shard's leaf has divided (h) since the sweep told it of the batch, and the key was written, so the end brings no value for it and only says that the key was left out. The leaf that has the key
     /// now has to hear that.
     /// </summary>
@@ -107,5 +119,31 @@ public partial class BPlusLeafGrainTests
         await from.EndAsync(batch!, logs: true);
 
         Assert.That(home.Witnesses.GetValueOrDefault(batch!.Id)?.Contains("m11k") == true, Is.EqualTo(isAway));
+    });
+
+    /// <summary>
+    /// The new shard's leaf divides (h) beside a change that was passed on to it. The new leaf has never read that prepare: it stands in the log below its birth. A delete or plain write there has to say all the same
+    /// that it came after it. A backup reads the whole log, and brought the deleted amount back. The last letter deletes the key on the new shard (D) or writes 16 (W), and without an e the end comes after that.
+    /// </summary>
+    [Test]
+    public Task A_backup_does_not_bring_back_a_change_that_was_removed_on_a_leaf_born_beside_it(
+        [Values("pc|g>hqeD", "pc|hg>qeD", "pch|g>qeD", "pc|g>hqD", "pc|g>hqeW", "pc|hg>qeW", "pch|g>qeW")] string story, [Values] bool startsEmpty) => EachWayAsync(async isResize =>
+    {
+        StoryBatch? batch = null;
+        var (order, isWritten) = (story[..^1], story[^1] == 'W');
+        var (_, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, maxLeafKeys: 6, startsEmpty: startsEmpty, whenDone: open => batch = open['q']);
+
+        if (isWritten)
+            await to.Root.SetAsync("m11k", GCounterState(("r16", 16)));
+        else
+            await to.Root.DeleteAsync("m11k");
+        if (!order.EndsWith('e'))
+            await to.EndAsync(batch!, logs: true);
+
+        long? expected = isWritten ? 16 : null;
+        Assert.That(await AmountAsync(to, "m11k"), Is.EqualTo(expected), "the leaf");
+        Assert.That(FoldOf(to.Wal, "m11k", clusterId: "here") is { } folded ? ((GCounter)CrdtShape.ForGCounter().DeserializeState(folded)).Value : (long?)null, Is.EqualTo(expected), "a backup");
+        Crash(to);
+        Assert.That(await AmountAsync(to, "m11k"), Is.EqualTo(expected), "the leaf after an opening");
     });
 }

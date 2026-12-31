@@ -3236,10 +3236,17 @@ internal sealed partial class BPlusLeafGrain
                         beside = null;
                     }
 
-                    if (isDelete)
-                        DeleteWhatCameBefore(kvp.Key, LwwValue<byte[]>.Tombstone(originalStamp) with { OriginClusterId = origin }, isOtherShards: false, beside, transactionId);
-                    else if (OrderOfDeliveredValue(transactionId, kvp.Key) == BatchValueOrder.ByPrepares)
-                        CancelOlderChanges(kvp.Key, new() { Value = installed, Timestamp = originalStamp, OriginClusterId = origin }, isOtherShards: false);
+                    var removes = false;
+                    if (isDelete || OrderOfDeliveredValue(transactionId, kvp.Key) == BatchValueOrder.ByPrepares)
+                    {
+                        LwwValue<byte[]> replacing = new() { Value = isDelete ? null : installed, Timestamp = originalStamp, OriginClusterId = origin, IsTombstone = isDelete };
+                        removes = HasOpenChangeBefore(kvp.Key, replacing);
+                        if (isDelete)
+                            DeleteWhatCameBefore(kvp.Key, replacing, isOtherShards: false, beside, transactionId);
+                        else
+                            CancelOlderChanges(kvp.Key, replacing, isOtherShards: false);
+                    }
+
                     // A live row AT the stamp of a delete is the placeholder that an older build
                     // stored, and the tombstone wins the tie.
                     if (IsRowAtOrAboveOriginalStamp(kvp.Key, originalStamp)
@@ -3248,6 +3255,8 @@ internal sealed partial class BPlusLeafGrain
                         // All that the row holds may have come before the value all the same.
                         if (!isDelete)
                             StoreAboveWhatCameBefore(transactionId, kvp.Key, new() { Value = installed, Timestamp = originalStamp, OriginClusterId = origin, VectorClock = vc }, beside);
+                        if (removes)
+                            TellRowAgain(kvp.Key);
                         continue;
                     }
 
