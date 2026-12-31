@@ -101,6 +101,31 @@ public partial class LatticeGrainTests
         Assert.That(ex!.DeclaredMode, Is.EqualTo(LatticeMergeMode.MvRegister));
     }
 
+    /// <summary>
+    /// The atomic batches in one tree. Those over several trees and the plans of atomic actions are refused by their own coordinators
+    /// (<c>CommitAsync_refuses_a_value_of_another_kind_than_the_tree_declares</c>, <c>ExecuteAsync_refuses_a_plain_value_for_a_tree_of_another_kind_when_the_plan_is_new</c>).
+    /// </summary>
+    [Test]
+    public void SetManyAtomicAsync_throws_mode_mismatch_when_tree_declared_as_crdt(
+        [Values("batch", "batch with an id", "batch with deletes", "guarded batch", "guarded batch with an id")] string call, [Values(LatticeMergeMode.PnCounter, LatticeMergeMode.OrSet, LatticeMergeMode.OrMap)] LatticeMergeMode declared)
+    {
+        var (grain, factory) = CreateGrain(mergeModeResolver: ResolverFor(declared));
+        List<KeyValuePair<string, byte[]>> entries = [new("k1", Encoding.UTF8.GetBytes("v1"))];
+        var guard = LatticePredicateNode.Member("Votes");
+
+        var ex = Assert.ThrowsAsync<LatticeReplicationModeMismatchException>(() => call switch
+        {
+            "batch" => grain.SetManyAtomicAsync(entries),
+            "batch with an id" => grain.SetManyAtomicAsync(entries, "op"),
+            "batch with deletes" => grain.SetManyAtomicAsync(entries, ["k2"], "op"),
+            "guarded batch" => grain.SetManyAtomicWhereAsync(entries, guard),
+            _ => grain.SetManyAtomicWhereAsync(entries, guard, "op"),
+        });
+
+        Assert.That((ex!.DeclaredMode, ex.AttemptedMode), Is.EqualTo((declared, LatticeMergeMode.LwwRegister)));
+        factory.DidNotReceive().GetGrain<IAtomicWriteGrain>(Arg.Any<string>(), Arg.Any<string>());
+    }
+
     // --- CRDT write surface rejected under the wrong mode ---
 
     [Test]

@@ -587,7 +587,21 @@ by itself, so it is not enough to start nothing by hand:
    again on the next pass. A host that does not reload its options has to be
    restarted for it.
 2. Start no resize, reshard, merge or snapshot until the upgrade is over.
-3. Wait until nothing is under way. For every tree that `GetAllTreeIdsAsync`
+3. Make no atomic batch write a whole counter, set or map as a plain value into
+   a tree that is declared for replication with such a kind, and let those that
+   are open end. This holds for every cluster that replicates the tree, and until
+   its last silo of 10.6.0 has gone. The calls are:
+   * `Set` with a value, `Set<T>` and `SetWhere<T>` on the builder that
+     `BeginAtomicWrite` returns;
+   * `SetManyAtomicAsync` for several trees;
+   * a `TreeWrite` step of an atomic action.
+
+   Otherwise what such a batch wrote can be missing from the key, if something
+   was added to it before the batch ended. A later release refuses these calls
+   with `LatticeReplicationModeMismatchException`, so do not start them again:
+   write the change with a `Stage*` method of the accessor, or outside the batch
+   where the accessor has none (see [Atomic writes](atomic-writes.md)).
+4. Wait until nothing is under way. For every tree that `GetAllTreeIdsAsync`
    returns:
    * `IsResizeCompleteAsync`, `IsReshardCompleteAsync`, `IsMergeCompleteAsync`
      and `IsSnapshotCompleteAsync` return `true`.
@@ -601,8 +615,8 @@ by itself, so it is not enough to start nothing by hand:
 
    Do not use `GetSplitActivityAsync` for this. It is not refreshed while
    automatic splitting is off.
-4. Replace all silos.
-5. Set both options back.
+5. Replace all silos.
+6. Set both options back.
 
 The reason: a silo of 10.6.0 that moves slots does not pass on all that the
 newer silos need to know about atomic batches that are still open, so a key that
