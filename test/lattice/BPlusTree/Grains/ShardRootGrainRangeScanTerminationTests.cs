@@ -24,6 +24,7 @@ public class ShardRootGrainRangeScanTerminationTests
     {
         public required ShardRootGrain Grain { get; init; }
         public required IReadOnlyList<IBPlusLeafGrain> Leaves { get; init; }
+        public required IGrainFactory Factory { get; init; }
     }
 
     /// <summary>
@@ -91,6 +92,7 @@ public class ShardRootGrainRangeScanTerminationTests
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<ShardRootGrain>.Instance,
                 TestMutationObservers.NoObservers()),
             Leaves = leaves,
+            Factory = factory,
         };
     }
 
@@ -149,6 +151,7 @@ public class ShardRootGrainRangeScanTerminationTests
                 Microsoft.Extensions.Logging.Abstractions.NullLogger<ShardRootGrain>.Instance,
                 TestMutationObservers.NoObservers()),
             Leaves = leaves,
+            Factory = factory,
         };
     }
 
@@ -290,6 +293,30 @@ public class ShardRootGrainRangeScanTerminationTests
                 new[] { keys.Keys.Capacity, keysBackwards.Keys.Capacity, page.Entries.Capacity, pageBackwards.Entries.Capacity },
                 Is.All.LessThanOrEqualTo(4));
         });
+    }
+
+    /// <summary>
+    /// A new reference builds the copiers of every method of the leaf's interface, once for each leaf that a
+    /// scan reads (epic #7131). A scan keeps none itself: it would leave one behind for every leaf of the shard.
+    /// </summary>
+    [Test]
+    public async Task A_scan_uses_the_leaf_reference_that_a_point_call_has_kept_and_keeps_none()
+    {
+        var h = CreateForwardChain([null]);
+
+        await h.Grain.GetSortedKeysBatchAsync(null, null, pageSize: 100);
+        await h.Grain.GetSortedKeysBatchAsync(null, null, pageSize: 100);
+        h.Factory.Received(2).GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>());
+
+        await h.Grain.SetAsync("a1", [1]);
+        h.Factory.ClearReceivedCalls();
+        await h.Grain.GetSortedKeysBatchAsync(null, null, pageSize: 100);
+        await h.Grain.GetSortedKeysBatchReverseAsync(null, null, pageSize: 100);
+        await h.Grain.GetSortedEntriesBatchAsync(null, null, pageSize: 100);
+        await h.Grain.GetSortedEntriesBatchReverseAsync(null, null, pageSize: 100);
+        await h.Grain.CountAsync();
+        await h.Grain.CountWithMovedAwayAsync();
+        h.Factory.DidNotReceive().GetGrain<IBPlusLeafGrain>(Arg.Any<GrainId>());
     }
 
     // ========================================================================

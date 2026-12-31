@@ -2838,7 +2838,7 @@ internal sealed partial class ShardRootGrain(
         while (true)
         {
             StandDownIfCeilingFired(scan, currentId);
-            var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(currentId);
+            var leaf = LeafGrainForScan(currentId);
             var leafCount = 0;
             LeafChainLink link;
             bool trusted;
@@ -3017,7 +3017,7 @@ internal sealed partial class ShardRootGrain(
         while (true)
         {
             StandDownIfCeilingFired(scan, currentId);
-            var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(currentId);
+            var leaf = LeafGrainForScan(currentId);
             var page = await leaf.CountAndNextSiblingAsync(null, null);
             if (page.Count > 0)
                 return new ShardAnyPage { Found = true };
@@ -3133,7 +3133,7 @@ internal sealed partial class ShardRootGrain(
         while (true)
         {
             StandDownIfCeilingFired(scan, currentId);
-            var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(currentId);
+            var leaf = LeafGrainForScan(currentId);
             LeafChainLink link;
             bool trusted;
             if (hasActiveSplit || hasMovedAway)
@@ -3273,7 +3273,7 @@ internal sealed partial class ShardRootGrain(
         while (true)
         {
             StandDownIfCeilingFired(scan, currentId);
-            var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(currentId);
+            var leaf = LeafGrainForScan(currentId);
             // Push the [startInclusive, endExclusive) bound to the leaf so it
             // returns only the in-range keys; the per-slot ownership filter is
             // then applied to that already-bounded set. Both constraints must
@@ -4578,7 +4578,7 @@ internal sealed partial class ShardRootGrain(
         {
             StandDownIfCeilingFired(scan, leafId);
             var readStarted = Stopwatch.GetTimestamp();
-            var leafGrain = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
+            var leafGrain = LeafGrainForScan(leafId);
             // Pass continuationToken as afterExclusive so the leaf filters
             // at the source - avoids transferring keys that would be
             // discarded here. The optional predicate is evaluated inside the
@@ -4773,7 +4773,7 @@ internal sealed partial class ShardRootGrain(
         {
             StandDownIfCeilingFired(scan, leafId);
             var step = new ReverseStep(leafId, keys.Count, chain, Stopwatch.GetTimestamp(), right);
-            var leafGrain = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
+            var leafGrain = LeafGrainForScan(leafId);
 
             // With nothing checked yet, a page cut off while this leaf is being read would
             // hand back no rows, and the next attempt would get no further. So check what
@@ -4997,7 +4997,7 @@ internal sealed partial class ShardRootGrain(
         {
             StandDownIfCeilingFired(scan, leafId);
             var readStarted = Stopwatch.GetTimestamp();
-            var leafGrain = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
+            var leafGrain = LeafGrainForScan(leafId);
             // Pass continuationToken as afterExclusive so the leaf filters
             // at the source - avoids serializing byte[] values that would be
             // discarded here.
@@ -5178,7 +5178,7 @@ internal sealed partial class ShardRootGrain(
         {
             StandDownIfCeilingFired(scan, leafId);
             var step = new ReverseStep(leafId, entries.Count, chain, Stopwatch.GetTimestamp(), right);
-            var leafGrain = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
+            var leafGrain = LeafGrainForScan(leafId);
 
             // With nothing checked yet, a page cut off while this leaf is being read would
             // hand back no rows, and the next attempt would get no further. So check what
@@ -5398,7 +5398,7 @@ internal sealed partial class ShardRootGrain(
         {
             StandDownIfCeilingFired(scan, leafId);
             var readStarted = Stopwatch.GetTimestamp();
-            var leafGrain = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
+            var leafGrain = LeafGrainForScan(leafId);
             var leafKeys = await ReadLeafKeysAsync(scan, leafId, leafGrain, effectiveStart, endExclusive, afterExclusive: continuationToken, beforeExclusive: null, predicate: predicate);
             ReserveScanPageRows(keys, leafKeys.Count, pageSize);
             scan.Budget.RecordLeafVisited();
@@ -5546,7 +5546,7 @@ internal sealed partial class ShardRootGrain(
         {
             StandDownIfCeilingFired(scan, leafId);
             var readStarted = Stopwatch.GetTimestamp();
-            var leafGrain = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
+            var leafGrain = LeafGrainForScan(leafId);
             var leafEntries = await ReadLeafEntriesAsync(scan, leafId, leafGrain, effectiveStart, endExclusive, afterExclusive: continuationToken, beforeExclusive: null, predicate: predicate);
             ReserveScanPageRows(entries, leafEntries.Count, pageSize);
             scan.Budget.RecordLeafVisited();
