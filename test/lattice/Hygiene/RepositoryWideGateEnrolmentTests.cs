@@ -132,6 +132,8 @@ public sealed class RepositoryWideGateEnrolmentTests
                 "resolves the production symbols each refinement note's abstraction-gap register names (issue #5156), not instrument declarations",
             ["RefinementSurfaceCensusTests"] =
                 "asserts every grain class in src is named by a TLA+ refinement note or listed in spec/UNMODELLED.md (issue #5157), not instrument declarations",
+            ["RequestContextTypeTests"] =
+                "asserts every value in a request context is of a type that the last release has, not instrument declarations",
             ["RegistryAcquisitionSeamGuardTests"] =
                 "asserts every ILatticeRegistry acquisition in src goes through the timing seam, not instrument declarations",
             ["RoutingForceRefreshGuardTests"] =
