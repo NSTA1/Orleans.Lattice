@@ -20,7 +20,8 @@ public partial class BPlusLeafGrainTests
             "rHuwf!c!|!g!>", "rHwuf!c!|!g!>", "pHqwe!c!|!g!>", "pHwqe!c!|!g!>", "vHuaf!c!|!g!>", "rHuaf!c!|!g!>", "pHqae!c!|!g!>", "pHaqe!c!|!g!>", "vHudf!c!|!g!>", "rHduf!c!|!g!>", "pHqde!c!|!g!>")] string order) => EachWayAsync(async isResize =>
     {
         var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, maxLeafKeys: 6, storesRowsLate: true);
-        int? expected = order.Contains('w') ? order[0] == 'p' ? 18 : 16 : order.Contains('d') ? null : order[0] switch { 'v' => 5, 'r' => 1, _ => 11 };
+        // A change that was decided (q) before the write is replaced by it, as on a leaf that has not divided. One decided after it is added.
+        int? expected = order.Contains('w') ? order[0] == 'p' && order.IndexOf('w') < order.IndexOf('q') ? 18 : 16 : order.Contains('d') ? null : order[0] switch { 'v' => 5, 'r' => 1, _ => 11 };
         await StaysAsync(from, to, "m11k", expected, opens: true);
     });
 
