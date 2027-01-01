@@ -81,11 +81,15 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
     }
 
     /// <summary>
-    /// A leaf of a merge's receiving shard restarts while the merge runs and loses the prepare it
-    /// was given. The batch commits once the shard owns the key.
+    /// A leaf of a merge's receiving shard restarts while the merge runs. The batch commits once the
+    /// shard owns the key.
     /// </summary>
+    /// <param name="losesThePrepare">
+    /// Whether the leaf has lost the prepare it was given. It keeps it by the merge's note on the map, and a registry of
+    /// v10.6.0 takes no such note.
+    /// </param>
     [Test]
-    public async Task An_atomic_delete_survives_a_restart_of_the_receiving_leaf_during_a_merge_of_two_shards()
+    public async Task An_atomic_delete_survives_a_restart_of_the_receiving_leaf_during_a_merge_of_two_shards([Values] bool losesThePrepare)
     {
         var (tree, router, _) = await CreateTreeAsync(SlowFoldPrefix, maxLeafKeys: 4, shardCount: 2);
         for (var i = 0; i < 160; i++)
@@ -96,6 +100,7 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
         HasWaitedForBatches.In(tree);
         var fold = _cluster.GrainFactory.GetGrain<ITreeShardConsolidationGrain>($"{tree}/1");
         var survivor = _cluster.GrainFactory.GetGrain<IShardRootGrain>($"{tree}/0");
+        s_registryTakesNoMergeNotes = losesThePrepare;
         DecisionHold.Arm();
         var write = router.SetManyAtomicAsync([new(written, Encoding.UTF8.GetBytes("saga"))], [deleted], Guid.NewGuid().ToString("N"));
         try
@@ -106,7 +111,7 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
             var leaf = (await survivor.GetLeafIdForKeyAsync(deleted))!.Value;
             Assert.That(await HoldsPrepareAsync(leaf, deleted), Is.True, "PRECONDITION: the merge brought the prepare");
             await RestartAsync(leaf);
-            Assert.That(await HoldsPrepareAsync(leaf, deleted), Is.False, "PRECONDITION: the restarted leaf lost it");
+            Assert.That(await HoldsPrepareAsync(leaf, deleted), Is.EqualTo(!losesThePrepare), "PRECONDITION: whether the restarted leaf has it");
             for (var pass = 0; pass < 300 && !await fold.IsIdleAsync(); pass++)
                 await fold.RunConsolidationPassAsync();
             Assert.That((await router.GetRoutingAsync(forceRefresh: true)).Map.Resolve(deleted), Is.Zero, "PRECONDITION: the merge finished");
@@ -121,6 +126,9 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
         await AssertDeletedAsync(router, deleted, "after the commit");
         Assert.That(await ReadAsync(router, written), Is.EqualTo("saga"));
     }
+
+    /// <summary>Whether a merge's note is refused as by a registry of v10.6.0.</summary>
+    private static volatile bool s_registryTakesNoMergeNotes;
 
     private async Task<bool> HoldsPrepareAsync(Orleans.Runtime.GrainId leaf, string key) =>
         (await _cluster.GrainFactory.GetGrain<IBPlusLeafGrain>(leaf).GetPendingMutationsForSlotsAsync([0], 1)).Any(p => p.Key == key);

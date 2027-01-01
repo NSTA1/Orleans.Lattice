@@ -73,6 +73,7 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
         ReadBackFault.Disarm();
         PreparedReportRefusal.Disarm();
         DecisionHold.Release();
+        s_registryTakesNoMergeNotes = false;
     }
 
     private async Task<(string Tree, ILattice Router, IShardRootGrain Shard)> CreateTreeAsync(string prefix, int? maxLeafKeys = null, int shardCount = 1)
@@ -638,6 +639,9 @@ public sealed partial class AtomicWriteBackstopOriginalStampIntegrationTests
                         break;
                 }
             }
+
+            if (s_registryTakesNoMergeNotes && context.InterfaceMethod?.Name == nameof(ILatticeRegistry.NoteFoldAsync))
+                throw new TypeLoadException(WalAppendFenceMethodProbe.UnresolvedAliasPrefix + " (test: a registry of v10.6.0)");
 
             await context.Invoke();
         }
