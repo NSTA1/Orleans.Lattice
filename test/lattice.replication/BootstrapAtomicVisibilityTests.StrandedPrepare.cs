@@ -129,12 +129,12 @@ public partial class BootstrapAtomicVisibilityTests
 
     /// <summary>
     /// Issue #7103: the scan finds the row, and then a batch commits a new value whose delivery does not
-    /// come and whose decision ages out. A plain read hides the row from then on. The export has to read it by
-    /// its own decisions, which do not know the batch. The leaf ends such a batch by itself once it reads its log
+    /// come and whose decision ages out. The export must not leave the key out. It reads the new value, because
+    /// the decision is still on record. The leaf ends such a batch by itself once it reads its log
     /// again, which a timer makes it do at any time, so the test keeps it from that.
     /// </summary>
     [Test]
-    public async Task Export_ships_the_row_it_found_when_a_later_batch_hides_it_from_a_plain_read()
+    public async Task Export_ships_a_key_it_found_when_a_later_batch_commits_and_its_decision_ages_out()
     {
         const string key = "stranded-later";
         var (tree, registry) = await WriteRowsAsync(key);
@@ -155,9 +155,9 @@ public partial class BootstrapAtomicVisibilityTests
         {
             var rows = await ExportedRowsAsync(key);
 
-            Assert.That(plain, Is.Null, "precondition: a plain read does not find the row");
-            // The last pass adds what batches have committed since the export began.
-            Assert.That(rows, Is.EqualTo(new[] { (false, (byte)5, Hlc(5_500)), (false, (byte)6, Hlc(5_600)) }));
+            Assert.That(plain, Is.EqualTo(new byte[] { 6 }), "a plain read finds what the batch has committed");
+            // The last pass adds what batches have committed since the export began, here the same value again.
+            Assert.That(rows, Is.EqualTo(new[] { (false, (byte)6, Hlc(5_600)), (false, (byte)6, Hlc(5_600)) }));
         }
         finally
         {
