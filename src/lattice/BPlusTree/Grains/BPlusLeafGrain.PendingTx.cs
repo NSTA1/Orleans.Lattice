@@ -805,7 +805,7 @@ internal sealed partial class BPlusLeafGrain
                 if (deltaBucket is not null
                     && deltaBucket.TryGetValue(kvp.Key, out var dm))
                 {
-                    DropWhatThePrepareWasMadeOn(kvp.Key, DeleteNamed(deletesNamed, kvp.Key));
+                    DropWhatThePrepareWasMadeOn(transactionId, kvp.Key, DeleteNamed(deletesNamed, kvp.Key), kvp.Value.Timestamp);
                     // CRDT-mode prepared entry: fold the typed delta into
                     // this leaf's current visible state rather than installing
                     // the prepared merged-state value last-writer-wins. The
@@ -826,7 +826,7 @@ internal sealed partial class BPlusLeafGrain
                     var folded = FoldPreparedCrdtDelta(kvp.Key, dm.Delta, dm.Mode, foldStamp);
                     if (kvp.Value.IsMigrated)
                         NoteEndedSinceCopy(kvp.Key, new(transactionId, kvp.Value.Timestamp, dm.Delta, dm.Mode), Cache.TryPeekRow(kvp.Key, out var before, out _) ? before : default, foldStamp);
-                    toStore = kvp.Value with { Value = folded, Timestamp = foldStamp, ExpiresAtTicks = ExpiryWithChange(kvp.Key, kvp.Value.ExpiresAtTicks) };
+                    toStore = kvp.Value with { Value = folded, Timestamp = foldStamp, ExpiresAtTicks = ExpiryWithChange(kvp.Key, kvp.Value.ExpiresAtTicks, kvp.Value.Timestamp) };
                 }
                 StoreEntry(kvp.Key, toStore);
                 if (deltaBucket?.ContainsKey(kvp.Key) != true)
@@ -990,14 +990,14 @@ internal sealed partial class BPlusLeafGrain
                 if (deltaBucket is not null
                     && deltaBucket.TryGetValue(kvp.Key, out var dmFg))
                 {
-                    DropWhatThePrepareWasMadeOn(kvp.Key, DeleteNamed(deletesNamed, kvp.Key));
+                    DropWhatThePrepareWasMadeOn(transactionId, kvp.Key, DeleteNamed(deletesNamed, kvp.Key), kvp.Value.Timestamp);
                     var above = OpenDeleteAbove(kvp.Key, kvp.Value, fromOtherShards?.Contains(kvp.Key) == true, DeleteNamed(deletesNamed, kvp.Key));
                     var foldStamp = StampOfChange(kvp.Key, kvp.Value.Timestamp, replayStamping ? null : terminalStamp);
                     var over = OpenBatchesOver(kvp.Key, kvp.Value.Timestamp);
                     var foldedFg = FoldPreparedCrdtDelta(kvp.Key, dmFg.Delta, dmFg.Mode, foldStamp);
                     if (kvp.Value.IsMigrated)
                         NoteEndedSinceCopy(kvp.Key, new(transactionId, kvp.Value.Timestamp, dmFg.Delta, dmFg.Mode), Cache.TryPeekRow(kvp.Key, out var beforeIt, out _) ? beforeIt : default, foldStamp);
-                    StoreEntry(kvp.Key, kvp.Value with { Value = foldedFg, Timestamp = foldStamp, ExpiresAtTicks = ExpiryWithChange(kvp.Key, kvp.Value.ExpiresAtTicks) });
+                    StoreEntry(kvp.Key, kvp.Value with { Value = foldedFg, Timestamp = foldStamp, ExpiresAtTicks = ExpiryWithChange(kvp.Key, kvp.Value.ExpiresAtTicks, kvp.Value.Timestamp) });
                     AdvanceProjectionClock(foldStamp);
                     NoteRowBelowOpenDelete(kvp.Key, above);
                     // CRDT commit: record the per-key merge mode after StoreEntry
@@ -1216,9 +1216,9 @@ internal sealed partial class BPlusLeafGrain
         return AddChange(shape, delta, isLive ? existing.Value : null);
     }
 
-    /// <summary>The expiry of the row once a change is added to it. As with a direct change, the later one counts, so a batch's change, which has none, leaves that of the row as it is.</summary>
-    private long ExpiryWithChange(string key, long expiresAtTicks) =>
-        Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone ? Math.Max(row.ExpiresAtTicks, expiresAtTicks) : expiresAtTicks;
+    /// <summary>The expiry of the row once a batch's change is added to it. As with a direct change, the later one counts, so a batch's change, which has none, leaves that of the row as it is, unless that has passed.</summary>
+    private long ExpiryWithChange(string key, long expiresAtTicks, HybridLogicalClock preparedAt) =>
+        Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && !BringsExpiredBack(row, preparedAt, MayBeReplicated) ? Math.Max(row.ExpiresAtTicks, expiresAtTicks) : expiresAtTicks;
 
     /// <summary>
     /// The stamp of a row once a batch's change is added to it: just above the change's prepare, the row, and the newest delete that the leaf knows under it. A
@@ -3226,7 +3226,8 @@ internal sealed partial class BPlusLeafGrain
                     if (preparedAt is { } at)
                         above = OpenDeleteAbove(kvp.Key, new() { Timestamp = at, OriginClusterId = origin }, isOtherShards: false, HybridLogicalClock.Zero);
                     madeOn = changes.TryGet(kvp.Key, out _) ? LatticeTerminalMadeOnContext.Of(kvp.Key) : null;
-                    DropWhatThePrepareWasMadeOn(kvp.Key, madeOn);
+                    // An end that does not say when the batch was prepared counts as prepared now, so that what it has confirmed can be read.
+                    DropWhatThePrepareWasMadeOn(transactionId, kvp.Key, madeOn, preparedAt ?? stamp);
                     if (madeOn is not null)
                         (_deletesFromPassedOnChanges ??= new(StringComparer.Ordinal)).Add(kvp.Key);
                     NoteOlderMayBeUnderValues(kvp.Key, preparedAt ?? default, origin);
@@ -3304,7 +3305,7 @@ internal sealed partial class BPlusLeafGrain
                         Value = installed,
                         Timestamp = keyStamp,
                         IsTombstone = isDelete,
-                        ExpiresAtTicks = joins ? ExpiryWithChange(kvp.Key, 0) : 0,
+                        ExpiresAtTicks = joins ? ExpiryWithChange(kvp.Key, 0, preparedAt ?? stamp) : 0,
                         OriginClusterId = origin,
                         VectorClock = vc,
                         TransactionId = transactionId,
@@ -3367,7 +3368,7 @@ internal sealed partial class BPlusLeafGrain
                     Value = installed,
                     Timestamp = keyStamp,
                     IsTombstone = isDelete,
-                    ExpiresAtTicks = joins ? ExpiryWithChange(kvp.Key, 0) : 0,
+                    ExpiresAtTicks = joins ? ExpiryWithChange(kvp.Key, 0, preparedAt ?? stamp) : 0,
                     OriginClusterId = origin,
                     VectorClock = vc,
                     IsMigrated = migrated,

@@ -1664,7 +1664,8 @@ internal sealed partial class BPlusLeafGrain
                 Timestamp = joinedWith.Timestamp >= mutation.Timestamp && !joined.AsSpan().SequenceEqual(heldBytes)
                     ? joinedWith.Timestamp with { Counter = joinedWith.Timestamp.Counter + 1 }
                     : mutation.Timestamp,
-                ExpiresAtTicks = Math.Max(incoming.ExpiresAtTicks, joinedWith.ExpiresAtTicks),
+                // A batch's change that brought an expired row back says so with no expiry.
+                ExpiresAtTicks = mutation is { IsBackstop: true, ExpiresAtTicks: 0 } && BringsExpiredBack(joinedWith, mutation.Timestamp, MayBeReplicated) ? 0 : Math.Max(incoming.ExpiresAtTicks, joinedWith.ExpiresAtTicks),
             };
             // A copy of v10.6.0 in a tree that declares its kind goes by its stamp alone, as when it came: what adds nothing can have been changed after the delete there.
             var goesByStamp = IsCrdtTree && mutation is { IsMerge: true, KnowsDeletes: false };

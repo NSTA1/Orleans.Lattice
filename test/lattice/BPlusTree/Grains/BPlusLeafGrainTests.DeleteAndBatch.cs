@@ -664,7 +664,7 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(7));
     }
 
-    /// <summary>docs/lattice/ttl.md: "A durable (no-TTL) CRDT write leaves any existing expiry unchanged." So a counter that had expired stays so, as it does under a direct increase.</summary>
+    /// <summary>docs/lattice/ttl.md: "A durable (no-TTL) CRDT write leaves any existing expiry unchanged." A batch's change that comes once the key has expired brings it back where the tree declares its kind.</summary>
     [Test]
     public async Task A_counter_a_batch_brings_leaves_the_expiry_as_it_is([Values] bool expired)
     {
@@ -677,7 +677,7 @@ public partial class BPlusLeafGrainTests
         await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = (await RowOfAnotherShardAsync(it, 10)).Value! });
 
         var held = (await it.ReadAsync(it.Key), it.Leaf.Grain.EntriesForTest[it.Key].ExpiresAtTicks);
-        Assert.That(held, Is.EqualTo((expired ? (int?)null : 12, expiry)), "the open leaf");
+        Assert.That(held, Is.EqualTo(expired ? (12, 0L) : (12, expiry)), "the open leaf");
         await it.PadAsync();
         it.Leaf.Crash();
         await it.Leaf.ActivateAsync();

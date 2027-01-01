@@ -44,11 +44,13 @@ internal sealed partial class BPlusLeafGrain
     /// The delete a CRDT change of <paramref name="key"/> that is prepared now has to name. If there is none its record names zero, since
     /// v10.6.0 says nothing at all. Notes nothing, as the change is not in the row yet.
     /// </summary>
-    private HybridLogicalClock? DeleteUnderPrepare(string key)
+    /// <param name="key">The key.</param>
+    /// <param name="preparedAt">The stamp of the prepare, if an expired row is to count as deleted (<see cref="HadExpired"/>).</param>
+    private HybridLogicalClock? DeleteUnderPrepare(string key, HybridLogicalClock preparedAt = default)
     {
         var known = NotedDeleteUnder(key);
         if (Cache.TryPeekRow(key, out var row, out _))
-            return (row.IsTombstone || HasReplacedWhatIsOlder(key, row)) && !(known >= row.Timestamp) ? row.Timestamp : known;
+            return (row.IsTombstone || HasReplacedWhatIsOlder(key, row) || CountsAsDeleted(row, preparedAt)) && !(known >= row.Timestamp) ? row.Timestamp : known;
 
         foreach (var (passed, tombstone) in _recentDeletes ?? [])
         {
@@ -64,7 +66,7 @@ internal sealed partial class BPlusLeafGrain
     /// or late, after the batch that replaced the row here has ended. Another cluster's stamp does not tell that, as its clock can be behind.
     /// </summary>
     private HybridLogicalClock NamedByChange(string key, HybridLogicalClock stamp, bool isCarried) =>
-        (DeleteUnderPrepare(key) is { } delete && !(isCarried && delete > stamp && string.IsNullOrEmpty(LatticeOriginContext.Current)) ? delete : HybridLogicalClock.Zero) is var here
+        (DeleteUnderPrepare(key, stamp) is { } delete && !(isCarried && delete > stamp && string.IsNullOrEmpty(LatticeOriginContext.Current)) ? delete : HybridLogicalClock.Zero) is var here
         && isCarried && LatticeTerminalMadeOnContext.Of(key) is { } madeOn && madeOn > here ? madeOn : here;
 
     private static HybridLogicalClock? DeleteNamed(Dictionary<string, HybridLogicalClock>? named, string key) =>
@@ -82,16 +84,86 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// What is older than the delete that the prepare names was gone when the change was made. The opening may not have
-    /// read that delete yet.
+    /// read that delete yet. The same for a row that had expired at <paramref name="preparedAt"/>.
     /// </summary>
-    private void DropWhatThePrepareWasMadeOn(string key, HybridLogicalClock? delete)
+    private void DropWhatThePrepareWasMadeOn(Guid batch, string key, HybridLogicalClock? delete, HybridLogicalClock preparedAt)
     {
+        var hasRow = Cache.TryPeekRow(key, out var before, out _);
+        if (hasRow && CountsAsDeleted(before, preparedAt))
+        {
+            DropExpired(key, before);
+            NoteExpiredRowRemoved(batch, key, before.Timestamp);
+        }
+
         if (delete is not { } named || named == HybridLogicalClock.Zero)
             return;
         TakeBatchValueItWasMadeOn(key, named);
         if (Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && (row.Timestamp < named || WasOlderBeforeEarlyCommit(key, named)))
             ReplaceWithDelete(key, named);
-        NoteDeleteUnder(key, named);
+        // It may name a row that had expired. A later write with a new expiry has brought that back, and then nothing was deleted.
+        if (!hasRow || before.IsTombstone || before.ExpiresAtTicks <= preparedAt.WallClockTicks || before.Timestamp <= named)
+            NoteDeleteUnder(key, named);
+    }
+
+    /// <summary>
+    /// The end of the <paramref name="batch"/> has removed an expired row. Logged as a delete at the row's stamp, before which the batches that had ended lie: an opening reads their ends only after all
+    /// changes, and does not see otherwise what was in the row.
+    /// </summary>
+    private void NoteExpiredRowRemoved(Guid batch, string key, HybridLogicalClock stamp)
+    {
+        if (!_replayBarrierSatisfied)
+            return;
+        var scope = ScopeOfOpenBatches(key);
+        (_rowsToTell ??= []).Add(RowLeftByCommit(key, LwwValue<byte[]>.Tombstone(stamp), LatticeMergeMode.LwwRegister, delete: null) with
+        {
+            TransactionId = batch, KnowsDeletes = false, DeleteScope = scope with { OpenBatches = [.. scope.OpenBatches ?? [], batch] },
+        });
+    }
+
+    /// <summary>
+    /// Whether the <paramref name="row"/> had expired when a batch's change was prepared at <paramref name="preparedAt"/>. It goes by the stamps alone, so that
+    /// an open leaf, an opening, a backup and another owner of the key say the same. A row that was written after the prepare goes with its expiry, and the change with it.
+    /// </summary>
+    internal static bool HadExpired(in LwwValue<byte[]> row, HybridLogicalClock preparedAt) =>
+        !row.IsTombstone && row.ExpiresAtTicks != 0 && row.ExpiresAtTicks <= preparedAt.WallClockTicks && row.Timestamp < preparedAt;
+
+    /// <summary>
+    /// Whether a change that was prepared then starts from nothing (<see cref="HadExpired"/>). Not in a tree that declares its kind: another cluster may get the batch before the write with the expiry, and could
+    /// not know. The change brings the row back there, as in v10.6.0 (<see cref="BringsExpiredBack"/>).
+    /// </summary>
+    private bool CountsAsDeleted(in LwwValue<byte[]> row, HybridLogicalClock preparedAt) => HadExpired(row, preparedAt) && !MayBeReplicated;
+
+    /// <summary>
+    /// Whether a change that was prepared then ends the expiry of the <paramref name="row"/>, in a tree that declares its kind. Also if the row is newer than the change: an opening that reads the log again finds
+    /// the expiry first, and then the batch.
+    /// </summary>
+    internal static bool BringsExpiredBack(in LwwValue<byte[]> row, HybridLogicalClock preparedAt, bool isDeclared) =>
+        isDeclared && !row.IsTombstone && row.ExpiresAtTicks <= preparedAt.WallClockTicks;
+
+    /// <summary>Removes the row as a clean-up does: with a delete at the row's own stamp, which changes name from then on.</summary>
+    private void DropExpired(string key, in LwwValue<byte[]> row)
+    {
+        ReplaceWithDelete(key, row.Timestamp);
+        NoteDeleteUnder(key, row.Timestamp);
+    }
+
+    /// <summary>
+    /// A direct change would stay hidden in the expired <paramref name="row"/>. But if the open change of a batch was prepared after the expiry, the key lives again with that, and both start from
+    /// nothing. Returns whether the row was removed.
+    /// </summary>
+    private bool DropExpiredBelowOpenChange(string key, in LwwValue<byte[]> row, long expiresAtTicks)
+    {
+        foreach (var batch in _batchesByKey.Of(key) ?? [])
+        {
+            if (IsCrdtChange(batch, key) && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var change) == true
+                && CountsAsDeleted(row, change.Timestamp) && expiresAtTicks <= change.Timestamp.WallClockTicks)
+            {
+                DropExpired(key, row);
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private bool WasOlderBeforeEarlyCommit(string key, HybridLogicalClock delete) =>

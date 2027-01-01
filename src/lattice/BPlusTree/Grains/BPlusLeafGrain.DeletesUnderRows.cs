@@ -335,6 +335,13 @@ internal sealed partial class BPlusLeafGrain
             return;
         }
 
+        // A row that had expired when the change was made. A change that was added to it would have its expiry.
+        if (row.Timestamp == delete && change.ExpiresAtTicks == 0 && CountsAsDeleted(row, change.Timestamp))
+        {
+            ReplaceWithDelete(change.Key, delete);
+            return;
+        }
+
         if (row.Timestamp == delete && (isBatchsValue || ownDelete == delete || !IsCrdtRow(change.Key) || HasReplacedWhatIsOlder(change.Key, row) || HoldsUntoldCopy(change.Key, row)))
             return;
 

@@ -7,11 +7,13 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 public partial class BPlusLeafGrainTests
 {
     private static readonly long LaterExpiry = new DateTime(2399, 1, 1, 0, 0, 0, DateTimeKind.Utc).Ticks;
+    private static readonly long PassedExpiry = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc).Ticks;
     private static readonly long EarlierExpiry = new DateTime(2398, 1, 1, 0, 0, 0, DateTimeKind.Utc).Ticks;
 
     /// <summary>
-    /// Y and y change the key with a later and an earlier expiry, i without one. s writes a plain value with the earlier expiry, t without, d deletes. v prepares a batch that changes the
+    /// Y and y change the key with a later and an earlier expiry, e with one that has passed, i without one. s writes a plain value with the earlier expiry, t without, d deletes. v prepares a batch that changes the
     /// key by 1, p one that writes it as the plain value 2, V and P end them. The first step has the amount 8, the second 16, and so on. Only a plain value or a delete ends an expiry.
+    /// A change that was prepared after the key had expired starts from nothing. One that was prepared before goes with the key.
     /// </summary>
     [TestCase("YvV", true, 9, 'Y')]
     [TestCase("vYV", true, 17, 'Y')]
@@ -26,6 +28,16 @@ public partial class BPlusLeafGrainTests
     [TestCase("YpvVyP", true, 131, 'y')]
     [TestCase("ypYvVP", true, 35, 'Y')]
     [TestCase("YpsvVP", true, 33, 'y')]
+    [TestCase("evV", true, 1, null)]
+    [TestCase("veV", true, 17, 'e')]
+    [TestCase("eivV", true, 1, null)]
+    [TestCase("eviV", true, 33, null)]
+    [TestCase("evVi", true, 65, null)]
+    [TestCase("evYVi", true, 169, 'Y')]
+    [TestCase("tevVY", true, 129, 'Y')]
+    [TestCase("pevVP", true, 1, null)]
+    [TestCase("evV", false, 1, null)]
+    [TestCase("veV", false, 17, 'e')]
     [TestCase("YvV", false, 9, 'Y')]
     [TestCase("vYV", false, 17, 'Y')]
     [TestCase("svV", false, 9, 'y')]
@@ -39,7 +51,7 @@ public partial class BPlusLeafGrainTests
                 var it = CounterLeaf(mode, undeclared: true);
                 await it.OpenAsync();
                 await PlayExpiryAsync(it, story, mode, isPrepared);
-                var expected = (amount, expiry switch { 'Y' => LaterExpiry, 'y' => EarlierExpiry, _ => 0 });
+                var expected = (amount, expiry switch { 'Y' => LaterExpiry, 'y' => EarlierExpiry, 'e' => PassedExpiry, _ => 0 });
 
                 Assert.That(Held(it), Is.EqualTo(expected), $"{mode}, the open leaf");
                 await it.PadAsync();
@@ -75,6 +87,33 @@ public partial class BPlusLeafGrainTests
         Assert.That((await it.ReadAsync(it.Key), it.Leaf.Grain.EntriesForTest[it.Key].ExpiresAtTicks), Is.EqualTo((9, LaterExpiry)), "after it opened again");
     }
 
+    /// <summary>
+    /// The first batch was prepared before the key expired and ends first, hidden. The second was prepared after, so the key lives again with its change alone, also once the log has been read.
+    /// </summary>
+    [Test]
+    public Task A_batch_that_ended_in_an_expired_key_does_not_come_back_with_the_next([Values("opens from the log", "opens from a snapshot")] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        var (first, second) = (Guid.NewGuid(), Guid.NewGuid());
+        using (LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter))
+        {
+            await it.PrepareAsync(first, 1);
+            await it.WriteAsync(it.Key, 8, PassedExpiry);
+            await it.PrepareAsync(second, 4);
+        }
+
+        await it.CommitAsync(first);
+        Assert.That(await it.ReadAsync(it.Key), Is.Null);
+        await it.CommitAsync(second);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(4), "the open leaf");
+        await it.PadAsync();
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(4), how);
+        var stored = FoldedRow(it.Leaf.Wal, it.Key)!.Value;
+        Assert.That((it.Decode(stored.Value!), stored.ExpiresAtTicks), Is.EqualTo((4, 0L)), "in a backup");
+    });
+
     private static async Task PlayExpiryAsync(DeletedBatchLeaf it, string story, LatticeMergeMode mode, bool isPrepared)
     {
         var (change, plain, amount) = (Guid.NewGuid(), Guid.NewGuid(), 8);
@@ -83,8 +122,8 @@ public partial class BPlusLeafGrainTests
         {
             switch (step)
             {
-                case 'Y' or 'y' or 'i':
-                    await it.WriteAsync(it.Key, amount, step switch { 'Y' => LaterExpiry, 'y' => EarlierExpiry, _ => 0 });
+                case 'Y' or 'y' or 'e' or 'i':
+                    await it.WriteAsync(it.Key, amount, step switch { 'Y' => LaterExpiry, 'y' => EarlierExpiry, 'e' => PassedExpiry, _ => 0 });
                     break;
                 case 's' or 't':
                     await it.Leaf.Grain.SetAsync(it.Key, await PlainAsync(mode, amount), step == 's' ? EarlierExpiry : 0);

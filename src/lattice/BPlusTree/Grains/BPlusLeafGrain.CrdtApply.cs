@@ -397,6 +397,8 @@ internal sealed partial class BPlusLeafGrain
         var foldDelta = StripDeltaForFold(deltaBytes);
         var typedDelta = shape.DeserializeDelta(foldDelta);
         var hasRow = Cache.TryPeekRow(key, out var existing, out var existingDeferred);
+        if (hasRow && existing.ExpiresAtTicks != 0 && DropExpiredBelowOpenChange(key, existing, expiresAtTicks))
+            hasRow = Cache.TryPeekRow(key, out existing, out existingDeferred);
         var hasExistingRow = hasRow
             && !existing.IsTombstone
             && (existingDeferred || existing.Value is { Length: > 0 });

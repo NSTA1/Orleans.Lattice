@@ -700,6 +700,9 @@ internal sealed partial class SnapshotProjectionFolder(
                 if (!whole.AsSpan().SequenceEqual(row.Value))
                     RemoveRow(change.Key);
             }
+            // As on the live leaf: a row that had expired when the change was made.
+            else if (hasRow && row.Timestamp == delete && change.ExpiresAtTicks == 0 && CountsAsDeleted(row, change.Timestamp))
+                DropExpired(change.Key, row);
             else if (hasRow && !IsThatRow(change, row) && (row.Timestamp < delete || (!row.IsTombstone && row.Timestamp == delete && GetMode(change.Key) is not null
                 && !HoldsUntoldCopy(change.Key, row) && !(_deletesUnderRows.TryGetValue(change.Key, out var own) && own == delete))))
                 MergeIntoEntries(change.Key, LwwValue<byte[]>.Tombstone(BPlusLeafGrain.StampToDropAt(change, delete, row)) with { IsMigrated = row.IsMigrated });
@@ -711,6 +714,18 @@ internal sealed partial class SnapshotProjectionFolder(
 
         if (!_deletesUnderRows.TryGetValue(change.Key, out var held) || held < delete)
             _deletesUnderRows[change.Key] = delete;
+    }
+
+    /// <summary>As on the live leaf.</summary>
+    private bool CountsAsDeleted(in LwwValue<byte[]> row, HybridLogicalClock preparedAt) => DeclaredKind is null && BPlusLeafGrain.HadExpired(row, preparedAt);
+
+    private void DropExpired(string key, in LwwValue<byte[]> row)
+    {
+        RemoveRow(key);
+        _rowParts.Remove(key);
+        _entries[key] = LwwValue<byte[]>.Tombstone(row.Timestamp) with { IsMigrated = row.IsMigrated };
+        if (!_deletesUnderRows.TryGetValue(key, out var held) || held < row.Timestamp)
+            _deletesUnderRows[key] = row.Timestamp;
     }
 
     /// <summary>Whether <paramref name="copy"/> is the <paramref name="row"/> once more. The delete it names is then the plain value that the row began with, and removes nothing.</summary>
@@ -784,7 +799,7 @@ internal sealed partial class SnapshotProjectionFolder(
             Timestamp = row.Timestamp >= mutation.Timestamp && !joined.AsSpan().SequenceEqual(held)
                 ? row.Timestamp with { Counter = row.Timestamp.Counter + 1 }
                 : mutation.Timestamp,
-            ExpiresAtTicks = Math.Max(copied.ExpiresAtTicks, row.ExpiresAtTicks),
+            ExpiresAtTicks = mutation is { IsBackstop: true, ExpiresAtTicks: 0 } && BPlusLeafGrain.BringsExpiredBack(row, mutation.Timestamp, DeclaredKind is not null) ? 0 : Math.Max(copied.ExpiresAtTicks, row.ExpiresAtTicks),
         };
         return true;
     }
@@ -1301,7 +1316,7 @@ internal sealed partial class SnapshotProjectionFolder(
                 var above = OpenDeleteAbove(key, value, isOtherShards, NamedBy(txId, key));
                 if (row.IsTombstone && !(_deletesUnderRows.TryGetValue(key, out var under) && under >= row.Timestamp))
                     _deletesUnderRows[key] = row.Timestamp;
-                MergeIntoEntries(key, value with { Value = folded, Timestamp = stamp, ExpiresAtTicks = Math.Max(value.ExpiresAtTicks, row.ExpiresAtTicks) });
+                MergeIntoEntries(key, value with { Value = folded, Timestamp = stamp, ExpiresAtTicks = BPlusLeafGrain.BringsExpiredBack(row, value.Timestamp, DeclaredKind is not null) ? value.ExpiresAtTicks : Math.Max(value.ExpiresAtTicks, row.ExpiresAtTicks) });
                 RecordMode(key, dm.Mode);
                 if (above is { } note)
                     _rowsBelowOpenDeletes[key] = note;
@@ -1346,6 +1361,8 @@ internal sealed partial class SnapshotProjectionFolder(
     {
         foreach (var key in deltaBucket.Keys)
         {
+            if (_entries.TryGetValue(key, out var expired) && bucket.TryGetValue(key, out var made) && CountsAsDeleted(expired, made.Timestamp))
+                DropExpired(key, expired);
             if (NamedBy(txId, key) is not { } named)
                 continue;
             TakeBatchValueItWasMadeOn(key, named);
@@ -1625,6 +1642,8 @@ internal sealed partial class SnapshotProjectionFolder(
     /// </summary>
     private void InstallPrepared(Guid txId, string key, LwwValue<byte[]> value)
     {
+        if (_entries.TryGetValue(key, out var expired) && _pendingTxDeltas.GetValueOrDefault(txId)?.ContainsKey(key) == true && CountsAsDeleted(expired, value.Timestamp))
+            DropExpired(key, expired);
         var stamp = value.Timestamp;
         if (_entries.TryGetValue(key, out var row) && row.Timestamp.CompareTo(stamp) >= 0)
         {
@@ -1638,7 +1657,7 @@ internal sealed partial class SnapshotProjectionFolder(
         if (_pendingTxDeltas.TryGetValue(txId, out var deltas) && deltas.TryGetValue(key, out var dm) && !IsOverAnotherValue(key, dm.Mode))
         {
             var folded = FoldPreparedCrdtDelta(key, dm.Delta, dm.Mode);
-            _entries[key] = value with { Value = folded, Timestamp = stamp, IsTombstone = false, ExpiresAtTicks = Math.Max(value.ExpiresAtTicks, row.ExpiresAtTicks) };
+            _entries[key] = value with { Value = folded, Timestamp = stamp, IsTombstone = false, ExpiresAtTicks = BPlusLeafGrain.BringsExpiredBack(row, value.Timestamp, DeclaredKind is not null) ? value.ExpiresAtTicks : Math.Max(value.ExpiresAtTicks, row.ExpiresAtTicks) };
             RecordMode(key, dm.Mode);
             return;
         }
