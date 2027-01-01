@@ -216,6 +216,8 @@ A target holds records when an earlier attempt was interrupted, or when the part
 
 If the target holds a different record, one the source does not have, or lacks one below its highest offset, the move fails with `InvalidOperationException` that names the offset. The pin is not flipped and the source stays live. Such a record can be a write that failed while the partition lived on that provider: its caller got an error, the source has since given the offset to another write, and before issue [#7017](https://github.com/NSTA1/Orleans.Lattice/issues/7017) was fixed the move did not notice. To go on, move to a different provider key. To use the same target, discard its copy with `ReclaimMovedWalSourceAsync` for that key and move again once the partition's retained range starts above the target's highest offset. The check runs whatever `VerifyAfterCopy` says, and it reads the compared range from both providers, so moving back to a provider that kept its copy reads that copy once.
 
+Comparing a long copy takes long, so most of it is done before the move fences the source, while the partition still accepts appends. That part only reads, and a tracked move reports it as `Verifying`. With the source fenced, the move compares only what the target holds above it, and a repeated attempt does not compare again what an earlier attempt compared or copied. So the time the partition refuses appends depends on what is left to copy, not on what the target already holds.
+
 ### Reverting and reclaiming
 
 Because a move only rewrites the pin, **reverting is just another move** back to the original key - the source still holds every entry it had, so the reverse move copies only what was written since and flips the pin back:

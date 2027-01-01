@@ -86,6 +86,9 @@ public sealed partial class LatticeAdminGrainWalMoveTests
         /// </summary>
         public long? ReadableThrough { get; set; }
 
+        /// <summary>Called with the exclusive start of every encoded read, before it is served.</summary>
+        public Action<long>? OnRead { get; set; }
+
         private int _appendCalls;
 
         public void Seed(params long[] offsets)
@@ -152,6 +155,7 @@ public sealed partial class LatticeAdminGrainWalMoveTests
             string treeId, int shardIndex, long fromOffsetExclusive, int maxEntries,
             IWalRecordEncoder encoder, CancellationToken cancellationToken)
         {
+            OnRead?.Invoke(fromOffsetExclusive);
             var readable = ReadableThrough ?? long.MaxValue;
             var page = _offsets.Where(o => o > fromOffsetExclusive && o <= readable).Take(maxEntries).ToArray();
             var segments = page.Select(_ => new ArraySegment<byte>([1])).ToArray();

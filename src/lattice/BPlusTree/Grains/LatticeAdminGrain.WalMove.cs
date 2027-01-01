@@ -1,4 +1,3 @@
-using System.Buffers;
 using System.Collections.Immutable;
 using Microsoft.Extensions.Logging;
 using Orleans.Lattice.Operations;
@@ -299,7 +298,12 @@ internal sealed partial class LatticeAdminGrain
             throw new LatticeWalProviderMissingException(physicalTreeId, partition, targetProviderKey);
         }
 
+        // Before the placement is read for the move: the check can take long, and
+        // the placement may change meanwhile.
         var registry = grainFactory.GetLatticeRegistry();
+        await CheckMoveTargetAheadAsync(
+            registry, physicalTreeId, partition, targetProviderKey, resolver, encoder, opts, cancellationToken);
+
         var pin = await registry.GetWalPlacementAsync(physicalTreeId);
         cancellationToken.ThrowIfCancellationRequested();
 
@@ -422,6 +426,8 @@ internal sealed partial class LatticeAdminGrain
         var (dstProvider, _) = resolver.ResolveWalProvider(physicalTreeId, movedPin, partition);
         var wal = grainFactory.GetGrain<IWalShardGrain>($"{physicalTreeId}/{partition}");
         var registry = grainFactory.GetLatticeRegistry();
+
+        var targetId = new MoveTargetId(physicalTreeId, partition, basePin.ResolveKey(partition), targetProviderKey);
 
         long srcHighest = -1, srcLowest = -1;
         long copiedFrom = -1, copiedThrough = -1;
@@ -548,10 +554,14 @@ internal sealed partial class LatticeAdminGrain
                     // an earlier placement, at an offset the source has since given to
                     // another record, or miss a record below one it holds. Checked on
                     // every attempt: the reconcile above commits a leftover once, and
-                    // only the first attempt would see it as new.
-                    if (await FirstDivergentOffsetAsync(
-                            srcProvider, dstProvider, physicalTreeId, partition, srcLowest, dstHighestBefore,
-                            opts.EffectiveCopyPageSize, encoder, cancellationToken) is { } divergent)
+                    // only the first attempt would see it as new. What was compared
+                    // while the source served is not compared again with it fenced,
+                    // or a long log would outlast the lease at every attempt.
+                    var check = await CompareMoveTargetAsync(
+                        srcProvider, dstProvider, physicalTreeId, partition,
+                        MoveTargetCheckStart(targetId, srcLowest, dstHighestBefore), dstHighestBefore,
+                        opts.EffectiveCopyPageSize, encoder, onPage: null, cancellationToken);
+                    if (check.DivergentAt is { } divergent)
                     {
                         throw new InvalidOperationException(
                             $"WAL move of {physicalTreeId}/{partition} aborted: the target does not hold the source's record at "
@@ -561,6 +571,7 @@ internal sealed partial class LatticeAdminGrain
                             + $"({nameof(ReclaimMovedWalSourceAsync)}) and retry once the source's retained range starts above "
                             + $"{dstHighestBefore}.");
                     }
+                    srcLowest = Math.Max(srcLowest, check.TrimmedTo);
                 }
                 if (WalMoveResumeCore.NeedsFloorReserve(dstHighestBefore, srcLowest)
                     || (dstLowestBefore >= 0 && dstLowestBefore < srcLowest))
@@ -676,85 +687,11 @@ internal sealed partial class LatticeAdminGrain
             // waiting out the quiesce lease. In that order: an activation that
             // came up before the release would stay fenced for the whole lease.
             await ReleaseFenceAndDeactivateSourceAsync(physicalTreeId, partition, moveId);
+            await RememberCopiedAsync(dstProvider, targetId, copiedThrough, cancellationToken);
             throw;
         }
 
         return new MoveCopyResult(copiedFrom, copiedThrough, srcHighest, dstHighest);
-    }
-
-    /// <summary>
-    /// The first offset in <c>[<paramref name="fromInclusive"/>, <paramref name="throughInclusive"/>]</c>
-    /// that only one of the two logs holds, or that they hold with different content;
-    /// <see langword="null"/> when the range is the same in both. An offset neither
-    /// holds is a hole of the source and is not a difference.
-    /// </summary>
-    private static async Task<long?> FirstDivergentOffsetAsync(
-        IWalStorageProvider source,
-        IWalStorageProvider target,
-        string physicalTreeId,
-        int partition,
-        long fromInclusive,
-        long throughInclusive,
-        int pageSize,
-        IWalRecordEncoder encoder,
-        CancellationToken cancellationToken)
-    {
-        WalShardEncodedPage sourcePage = default, targetPage = default;
-        int sourceIndex = 0, targetIndex = 0;
-        long sourceCursor = fromInclusive - 1, targetCursor = fromInclusive - 1;
-        while (true)
-        {
-            if (sourceIndex == sourcePage.Offsets.Length && sourceCursor < throughInclusive)
-            {
-                sourcePage = await source.ReadEncodedAsync(
-                    physicalTreeId, partition, sourceCursor, pageSize, encoder, cancellationToken);
-                sourceIndex = 0;
-                sourceCursor = sourcePage.Offsets.Length == 0 ? throughInclusive : sourcePage.Offsets.Span[^1];
-            }
-            if (targetIndex == targetPage.Offsets.Length && targetCursor < throughInclusive)
-            {
-                targetPage = await target.ReadEncodedAsync(
-                    physicalTreeId, partition, targetCursor, pageSize, encoder, cancellationToken);
-                targetIndex = 0;
-                targetCursor = targetPage.Offsets.Length == 0 ? throughInclusive : targetPage.Offsets.Span[^1];
-            }
-
-            var sourceOffset = OffsetAt(sourcePage, sourceIndex, throughInclusive);
-            var targetOffset = OffsetAt(targetPage, targetIndex, throughInclusive);
-            if (sourceOffset is null && targetOffset is null)
-            {
-                return null;
-            }
-            if (sourceOffset != targetOffset)
-            {
-                return Math.Min(sourceOffset ?? long.MaxValue, targetOffset ?? long.MaxValue);
-            }
-            if (!IsSameRecord(
-                    sourcePage.EncodedEntries.Span[sourceIndex++], targetPage.EncodedEntries.Span[targetIndex++], encoder))
-            {
-                return sourceOffset;
-            }
-        }
-
-        static long? OffsetAt(WalShardEncodedPage page, int index, long throughInclusive) =>
-            index < page.Offsets.Length && page.Offsets.Span[index] <= throughInclusive ? page.Offsets.Span[index] : null;
-    }
-
-    /// <summary>
-    /// Whether two encoded records are the same record. A provider that stores
-    /// decoded records re-encodes them on read, so bytes an older release wrote can
-    /// differ while the record does not; differing bytes are compared re-encoded.
-    /// </summary>
-    private static bool IsSameRecord(ArraySegment<byte> left, ArraySegment<byte> right, IWalRecordEncoder encoder)
-    {
-        return left.AsSpan().SequenceEqual(right) || Reencode(left).AsSpan().SequenceEqual(Reencode(right));
-
-        byte[] Reencode(ArraySegment<byte> encoded)
-        {
-            var writer = new ArrayBufferWriter<byte>(Math.Max(1, encoded.Count));
-            encoder.Encode(encoder.Decode(encoded), writer);
-            return writer.WrittenSpan.ToArray();
-        }
     }
 
     /// <summary>
@@ -919,7 +856,14 @@ internal sealed partial class LatticeAdminGrain
             }
         }
 
+        // Before the placement is read for the move, and before any source of the
+        // batch is fenced.
         var registry = grainFactory.GetLatticeRegistry();
+        await BoundedFanOut.RunAsync(requested.Count, opts.EffectiveMaxConcurrentPartitionMoves, i =>
+            CheckMoveTargetAheadAsync(
+                registry, physicalTreeId, requested[i].Partition, requested[i].TargetProviderKey,
+                resolver, encoder, opts, cancellationToken));
+
         var pin = await registry.GetWalPlacementAsync(physicalTreeId);
         cancellationToken.ThrowIfCancellationRequested();
 

@@ -198,9 +198,13 @@ from this specification.**
   the source has, which the rule "a gap is an offset that nobody was promised" does not allow for.
   Production therefore resyncs the target first, and stops if a record of the source is missing
   there or differs. The rules hold for it after that, by reading: a piece starts only when the one
-  before it is stored. The module has no such caller. Pinned by
-  `WalMoveTargetLeftoverIntegrationTests.A_leftover_above_a_gap_stops_the_move`.
-  Production symbols: `LatticeAdminGrain.FirstDivergentOffsetAsync`.
+  before it is stored. Most of the comparison runs while the source still takes writes, and only
+  the rest with it fenced. What was compared stays so, by reading: a record either log returns is
+  committed, no write replaces it, and a gap below a record both hold was settled when the source
+  was quiesced for the copy. The module has no such caller. Pinned by
+  `WalMoveTargetLeftoverIntegrationTests.A_leftover_above_a_gap_stops_the_move` and
+  `LatticeAdminGrainWalMoveTests.A_record_the_serving_source_has_not_stored_yet_does_not_stop_the_move`.
+  Production symbols: `LatticeAdminGrain.CheckMoveTargetAheadAsync`, `LatticeAdminGrain.CompareMoveTargetAsync`.
 - **Trims are not modelled.** Nothing here removes a confirmed batch on purpose. The trim sweep
   deletes rows without a manifest line at or below `TAIL`. A slow batch of the same silo can still be committed there.
   What protects it is that a trim goes only as far as every reader has acknowledged. That a batch of a replaced silo
