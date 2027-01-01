@@ -100,6 +100,61 @@ public partial class BPlusLeafGrainTests
         await HoldsAsync(to, 4 + (isAddedHere ? 16 : 0) + (sent != "the old change" ? 32 : 0), how);
     }
 
+    /// <summary>
+    /// As above, but the plain value (4) was written while the batch was open, so its change (2) belongs on top. The old owner opens once the map has changed, adds the change to what its snapshot has, and its last page is passed
+    /// over for that. The new owner has the change all the same: from its own prepare, or from the batch's end, which brings it, since a page has named the batch as open.
+    /// </summary>
+    [Test]
+    public Task A_change_that_belongs_on_a_plain_value_counts_although_the_last_page_of_a_move_is_passed_over(
+        [Values] bool hadRow, [Values] bool hasPrepare, [Values] bool endsFirst, [Values] bool opensBetween, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var (home, away) = (CounterLeaf(LatticeMergeMode.GCounter, undeclared: true), CounterLeaf(LatticeMergeMode.GCounter, undeclared: true));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        if (hadRow)
+            await home.Leaf.Grain.SetAsync(home.Key, GCounterState(("r8", 8)));
+        var (batch, at) = (Guid.NewGuid(), await NextStampAsync(home));
+        await PrepareChangeAsync(home, batch, LatticeMergeMode.GCounter, 2, at, isPassedOn: false);
+        if (hasPrepare)
+            await PrepareChangeAsync(away, batch, LatticeMergeMode.GCounter, 2, at, isPassedOn: true);
+        await home.Leaf.Grain.DriveStarvedCheckpointAsync();
+        await StoreSnapshotAsync(home);
+        await home.Leaf.Grain.SetAsync(home.Key, GCounterState(("t", 4)));
+        var written = (await home.Leaf.Grain.GetRawEntryAsync(home.Key))!.Value.Timestamp;
+        await SendPageAsync(home, away);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        home.LogCommit(batch);
+        away.Decide(batch);
+        home.Leaf.Crash();
+        home.Leaf.Map = RoutedToShard(home.Key, 1);
+        await home.Leaf.ActivateAsync();
+        var page = await home.Leaf.Grain.GetDeltaSinceForSlotsAndNextSiblingAsync(new VersionVector(), SlotOf(home), ConsolidationVirtualShardCount);
+        if (hadRow)
+            Assert.That((home.Decode(page.Delta.Entries[home.Key].Value!), page.Delta.Entries[home.Key].Timestamp < written), Is.EqualTo((10, true)), "precondition: the last page has the change on the old row");
+
+        if (endsFirst)
+            await EndAsync();
+        if (opensBetween)
+        {
+            away.Leaf.Crash();
+            await away.Leaf.ActivateAsync();
+        }
+
+        await SendLastPageAsync(home, away);
+        if (!endsFirst)
+            await EndAsync();
+
+        await HoldsAsync(away, 6, how);
+
+        async Task EndAsync()
+        {
+            away.LogCommit(batch);
+            using var stamp = LatticeOriginalPrepareStampContext.With(new() { [away.Key] = at });
+            using var change = LatticeTerminalChangeContext.With(new() { [away.Key] = (ChangeBy(LatticeMergeMode.GCounter, 2), LatticeMergeMode.GCounter) });
+            await away.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [away.Key] = GCounterState(("r2", 2)) });
+        }
+    });
+
     /// <summary>A batch's change, prepared here or passed on by the other shard, with the stamp it has there.</summary>
     private static async Task PrepareChangeAsync(DeletedBatchLeaf to, Guid batch, LatticeMergeMode mode, int amount, HybridLogicalClock at, bool isPassedOn)
     {
