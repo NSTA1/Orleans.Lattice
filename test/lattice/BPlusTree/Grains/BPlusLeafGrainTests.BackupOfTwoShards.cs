@@ -98,6 +98,16 @@ public partial class BPlusLeafGrainTests
         story.Told(2, story.First, Amounts(4, 64), LatticeMergeMode.GCounter, at: 2);
     });
 
+    /// <summary>A former owner logs the older change that the newer row of this shard lacks, and it is added. The next one logs the same change, and it counts once.</summary>
+    [Test]
+    public void A_backup_adds_an_older_change_under_a_newer_row_once_when_two_former_owners_tell_it() => BackupIs(100, story =>
+    {
+        story.Change(1, story.First, 64, at: 2);
+        story.Page(Amounts(4, 32), LatticeMergeMode.GCounter, at: 3, standsOn: null, open: [story.First]);
+        story.Told(1, story.First, Amounts(64), LatticeMergeMode.GCounter, at: 2);
+        story.Told(2, story.First, Amounts(64), LatticeMergeMode.GCounter, at: 2);
+    });
+
     private static byte[] Amounts(params int[] amounts) => GCounterState([.. amounts.Select(static amount => ($"r{amount}", amount))]);
 
     private static void BackupIs(int expected, Action<TwoShardLog> tell)

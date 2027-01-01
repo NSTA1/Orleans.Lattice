@@ -428,18 +428,21 @@ internal sealed partial class SnapshotProjectionFolder(
         var isOwn = isRow && !isCopy && !isOver;
         if (isOwn && !isAnotherShards)
             _copiedRows.Remove(mutation.Key);
-        var before = isRow && isCopy && OtherShardsCopies.IsToldChange(mutation) && _entries.TryGetValue(mutation.Key, out var found) ? found.Timestamp : default;
+        LwwValue<byte[]>? before = isRow && isCopy && OtherShardsCopies.IsToldChange(mutation) && _entries.TryGetValue(mutation.Key, out var found) ? found : null;
         ApplyKind(mutation);
         if (isOwn)
             _copiedRows.Remove(mutation.Key);
         // Not before: a copy is judged by the row it finds. A change that was passed over leaves the row what it was.
-        if (isRow && isCopy && !isOver && !(before != default && _entries.GetValueOrDefault(mutation.Key).Timestamp == before))
+        if (isRow && isCopy && !isOver && !(before is { } had && IsUntouched(mutation.Key, had)))
             _copiedRows.Add(mutation.Key);
         if (isCopy && !isOver && (mutation.Kind == MutationKind.Delete || mutation.IsTombstone))
             _copiedDeletes[mutation.Key] = mutation.Timestamp;
         if (offset >= 0 && CarriedPrepareRecord.Is(mutation with { OriginClusterId = LatticeRowOrigin.FromRecord(mutation.OriginClusterId, _localOrigin) }))
             NoteCarriedPrepare(mutation.TransactionId, mutation.Key, new(mutation.ShardIndex, partition, offset));
     }
+
+    // The stamp alone does not say it: a row that is dropped can leave a tombstone with its own stamp.
+    private bool IsUntouched(string key, in LwwValue<byte[]> row) => _entries.TryGetValue(key, out var now) && now.Timestamp == row.Timestamp && now.IsTombstone == row.IsTombstone && now.Value.AsSpan().SequenceEqual(row.Value);
 
     private bool LeavesACopy(in LatticeMutation record) => OtherShardsCopies.IsCopy(record)
         ? OtherShardsCopies.LeavesACopy(record, IsOtherShards(record), _entries.TryGetValue(record.Key, out var found), IsStillACopy(record.Key, found), found.Timestamp)
