@@ -394,15 +394,29 @@ public readonly record struct LatticeMutation
     [Newtonsoft.Json.JsonProperty]
     internal DeleteScope? DeleteScope { get; init; }
 
-    /// <summary>Mirrors <see cref="WalRecord.BuildsOnDelete"/> (issue #7021).</summary>
+    /// <summary>The stamps that few records carry, in one object. Lists of this record are copied as a whole wherever the log is read.</summary>
     [Id(29)]
     [Newtonsoft.Json.JsonProperty]
-    internal HybridLogicalClock? BuildsOnDelete { get; init; }
+    internal OtherStamps? Others { get; init; }
 
-    /// <summary>Mirrors <see cref="WalRecord.JoinedAs"/> (issue #7038).</summary>
+    /// <summary>Mirrors <see cref="WalRecord.BuildsOnDelete"/> (issue #7021).</summary>
+    internal HybridLogicalClock? BuildsOnDelete
+    {
+        get => Others?.BuildsOnDelete;
+        init => Others = OtherStamps.Of(value, Others?.ReplacedAt);
+    }
+
+    /// <summary><see cref="JoinedAs"/> in one byte: 0 for none, otherwise one more than the kind.</summary>
     [Id(30)]
     [Newtonsoft.Json.JsonProperty]
-    internal LatticeMergeMode? JoinedAs { get; init; }
+    internal byte JoinedAsCode { get; init; }
+
+    /// <summary>Mirrors <see cref="WalRecord.JoinedAs"/> (issue #7038).</summary>
+    internal LatticeMergeMode? JoinedAs
+    {
+        get => JoinedAsCode == 0 ? null : (LatticeMergeMode)(JoinedAsCode - 1);
+        init => JoinedAsCode = value is { } kind ? checked((byte)((int)kind + 1)) : (byte)0;
+    }
 
     /// <summary>Mirrors <see cref="WalRecord.KnowsDeletes"/> (issue #7049).</summary>
     [Id(31)]
@@ -412,28 +426,44 @@ public readonly record struct LatticeMutation
     /// <summary>Mirrors <see cref="WalRecord.IsRowLeftByCommit"/> (issue #7031).</summary>
     internal bool IsRowLeftByCommit => KnowsDeletes && Delta is null && !IsMerge && !IsMigrated;
 
-    /// <summary>Mirrors <see cref="WalRecord.StagedAs"/> (issue #7094).</summary>
+    /// <summary><see cref="StagedAs"/> in one byte: 0 for none, otherwise one more than the kind.</summary>
     [Id(32)]
     [Newtonsoft.Json.JsonProperty]
-    internal LatticeMergeMode? StagedAs { get; init; }
+    internal byte StagedAsCode { get; init; }
 
-    /// <summary>Mirrors <see cref="WalRecord.ValueOrder"/> (issue #7131).</summary>
+    /// <summary>Mirrors <see cref="WalRecord.StagedAs"/> (issue #7094).</summary>
+    internal LatticeMergeMode? StagedAs
+    {
+        get => StagedAsCode == 0 ? null : (LatticeMergeMode)(StagedAsCode - 1);
+        init => StagedAsCode = value is { } kind ? checked((byte)((int)kind + 1)) : (byte)0;
+    }
+
+    /// <summary><see cref="ValueOrder"/> in one byte: 0 for none, otherwise one more than the order.</summary>
     [Id(33)]
     [Newtonsoft.Json.JsonProperty]
-    internal BatchValueOrder? ValueOrder { get; init; }
+    internal byte ValueOrderCode { get; init; }
+
+    /// <summary>Mirrors <see cref="WalRecord.ValueOrder"/> (issue #7131).</summary>
+    internal BatchValueOrder? ValueOrder
+    {
+        get => ValueOrderCode == 0 ? null : (BatchValueOrder)(ValueOrderCode - 1);
+        init => ValueOrderCode = value is { } order ? checked((byte)((int)order + 1)) : (byte)0;
+    }
 
     /// <summary>Mirrors <see cref="WalRecord.ReplacedAt"/> (issue #7131).</summary>
-    [Id(34)]
-    [Newtonsoft.Json.JsonProperty]
-    internal HybridLogicalClock? ReplacedAt { get; init; }
+    internal HybridLogicalClock? ReplacedAt
+    {
+        get => Others?.ReplacedAt;
+        init => Others = OtherStamps.Of(Others?.BuildsOnDelete, value);
+    }
 
     /// <summary>Mirrors <see cref="WalRecord.TakesWholeValues"/> (issue #7131).</summary>
-    [Id(35)]
+    [Id(34)]
     [Newtonsoft.Json.JsonProperty]
     internal bool TakesWholeValues { get; init; }
 
     /// <summary>Mirrors <see cref="WalRecord.EndsAllKeys"/> (issue #7131).</summary>
-    [Id(36)]
+    [Id(35)]
     [Newtonsoft.Json.JsonProperty]
     internal bool EndsAllKeys { get; init; }
 

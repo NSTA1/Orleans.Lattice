@@ -1107,6 +1107,9 @@ internal static class TypeAliases
     /// <summary>Alias for the order by which a batch's value replaces the changes of others (#7131).</summary>
     internal const string BatchValueOrder = "ol.xvo";
 
+    /// <summary>Alias for the stamps beside its own that few records of the log carry (#7131).</summary>
+    internal const string OtherStamps = "ol.xos";
+
     /// <summary>Alias for <see cref="Orleans.Lattice.BPlusTree.State.RowBelowOpenDelete"/>.</summary>
     internal const string RowBelowOpenDelete = "ol.rbd";
 }

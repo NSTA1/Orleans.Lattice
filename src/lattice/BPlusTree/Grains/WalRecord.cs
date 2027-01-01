@@ -568,9 +568,16 @@ public readonly record struct WalRecord
     /// division hands it over, because it replaced all that is older. A plain value that a batch prepares names
     /// <see cref="HybridLogicalClock.Zero"/> if the key was empty (issue #7172). An older decoder skips it.
     /// </summary>
+    internal HybridLogicalClock? BuildsOnDelete
+    {
+        get => Others?.BuildsOnDelete;
+        init => Others = OtherStamps.Of(value, Others?.ReplacedAt);
+    }
+
+    /// <summary>The stamps that few records carry, in one object. Lists of this record are copied as a whole wherever the log is read.</summary>
     [Id(34)]
     [Newtonsoft.Json.JsonProperty]
-    internal HybridLogicalClock? BuildsOnDelete { get; init; }
+    internal OtherStamps? Others { get; init; }
 
     /// <summary>
     /// Set on a value that a shard split, merge or import copied in: the kind of CRDT value as which
@@ -580,9 +587,16 @@ public readonly record struct WalRecord
     /// <see langword="null"/> for a value that replaces the row, and from an older build. An older
     /// decoder skips it.
     /// </summary>
+    internal LatticeMergeMode? JoinedAs
+    {
+        get => JoinedAsCode == 0 ? null : (LatticeMergeMode)(JoinedAsCode - 1);
+        init => JoinedAsCode = value is { } kind ? checked((byte)((int)kind + 1)) : (byte)0;
+    }
+
+    /// <summary><see cref="JoinedAs"/> in one byte: 0 for none, otherwise one more than the kind.</summary>
     [Id(35)]
     [Newtonsoft.Json.JsonProperty]
-    internal LatticeMergeMode? JoinedAs { get; init; }
+    internal byte JoinedAsCode { get; init; }
 
     /// <summary>
     /// Set on a copied value whose sender knew every delete under it (issue #7049), and on a CRDT change of a leaf
@@ -598,9 +612,16 @@ public readonly record struct WalRecord
     /// (issue #7094). <see cref="Mode"/> stays as the tree has it, since a peer region refuses a record whose mode is
     /// not the one it has for the tree. An older decoder skips it and takes the prepare for a plain value.
     /// </summary>
+    internal LatticeMergeMode? StagedAs
+    {
+        get => StagedAsCode == 0 ? null : (LatticeMergeMode)(StagedAsCode - 1);
+        init => StagedAsCode = value is { } kind ? checked((byte)((int)kind + 1)) : (byte)0;
+    }
+
+    /// <summary><see cref="StagedAs"/> in one byte: 0 for none, otherwise one more than the kind.</summary>
     [Id(37)]
     [Newtonsoft.Json.JsonProperty]
-    internal LatticeMergeMode? StagedAs { get; init; }
+    internal byte StagedAsCode { get; init; }
 
     /// <summary>
     /// On a prepare of a whole value: by which order it replaces the CRDT changes that other batches make to its key
@@ -608,24 +629,33 @@ public readonly record struct WalRecord
     /// tree that declares a CRDT kind, and from an older build: the tree then decides
     /// (<see cref="BatchValueOrders.Of"/>). An older decoder skips it.
     /// </summary>
+    internal BatchValueOrder? ValueOrder
+    {
+        get => ValueOrderCode == 0 ? null : (BatchValueOrder)(ValueOrderCode - 1);
+        init => ValueOrderCode = value is { } order ? checked((byte)((int)order + 1)) : (byte)0;
+    }
+
+    /// <summary><see cref="ValueOrder"/> in one byte: 0 for none, otherwise one more than the order.</summary>
     [Id(38)]
     [Newtonsoft.Json.JsonProperty]
-    internal BatchValueOrder? ValueOrder { get; init; }
+    internal byte ValueOrderCode { get; init; }
 
     /// <summary>
     /// On a copied row that was put above the row it met: the stamp of the delete or plain value it stands on, or is, where that is older than what the
     /// record says (issue #7131). Another cluster's change is older or newer than that one. <see langword="null"/> on nearly every record. An older
     /// decoder skips it.
     /// </summary>
-    [Id(39)]
-    [Newtonsoft.Json.JsonProperty]
-    internal HybridLogicalClock? ReplacedAt { get; init; }
+    internal HybridLogicalClock? ReplacedAt
+    {
+        get => Others?.ReplacedAt;
+        init => Others = OtherStamps.Of(Others?.BuildsOnDelete, value);
+    }
 
     /// <summary>
     /// On the end of a committed batch: the tree declared <see cref="LatticeMergeMode.LwwRegister"/> when it was logged, so the batch's CRDT changes count as the
     /// whole values they bring (issue #7131). <see langword="false"/> from a build that does not say it. An older decoder skips it.
     /// </summary>
-    [Id(40)]
+    [Id(39)]
     [Newtonsoft.Json.JsonProperty]
     internal bool TakesWholeValues { get; init; }
 
@@ -633,7 +663,7 @@ public readonly record struct WalRecord
     /// On the end of a committed batch: the shard was told of the end alone, and of no key what became of it, so it is over for all keys (issue #7131). Otherwise a leaf waits for the keys that
     /// a copied row has named. <see langword="false"/> from a build that does not say it. An older decoder skips it.
     /// </summary>
-    [Id(41)]
+    [Id(40)]
     [Newtonsoft.Json.JsonProperty]
     internal bool EndsAllKeys { get; init; }
 

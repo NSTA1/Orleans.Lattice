@@ -76,12 +76,11 @@ internal static class WalRecordConverter
             IsMigrated = mutation.IsMigrated,
             Principal = mutation.Principal,
             DeleteScope = mutation.DeleteScope,
-            BuildsOnDelete = mutation.BuildsOnDelete,
+            Others = mutation.Others,
             JoinedAs = mutation.JoinedAs,
             KnowsDeletes = mutation.KnowsDeletes,
             StagedAs = mutation.StagedAs,
             ValueOrder = mutation.ValueOrder,
-            ReplacedAt = mutation.ReplacedAt,
             TakesWholeValues = mutation.TakesWholeValues,
             EndsAllKeys = mutation.EndsAllKeys,
         };
@@ -140,12 +139,11 @@ internal static class WalRecordConverter
             Principal = entry.Principal,
             // Builds that were never released logged range deletes with a scope and no list. They are read like those of v10.6.0.
             DeleteScope = entry is { Op: MutationKind.DeleteRange, MatchedKeys: null } ? null : entry.DeleteScope,
-            BuildsOnDelete = entry.BuildsOnDelete,
+            Others = entry.Others,
             JoinedAs = entry.JoinedAs,
             KnowsDeletes = entry.KnowsDeletes,
             StagedAs = entry.StagedAs,
             ValueOrder = entry.ValueOrder,
-            ReplacedAt = entry.ReplacedAt,
             TakesWholeValues = entry.TakesWholeValues,
             EndsAllKeys = entry.EndsAllKeys,
         };
