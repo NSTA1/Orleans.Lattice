@@ -453,4 +453,67 @@ public partial class BPlusLeafGrainTests
 
         await ShowsWithoutExpiryAsync(it, 32);
     });
+
+    /// <summary>The same in a backup that starts from rows which a leaf of an older build has stored: what a batch adds after the delete does not expire.</summary>
+    [Test]
+    public void A_batchs_change_in_a_backup_has_not_the_expiry_that_an_older_build_left_on_a_delete([Values] bool endIsInLog)
+    {
+        const string key = "k";
+        var (batch, deleted) = (Guid.NewGuid(), new HybridLogicalClock { WallClockTicks = DateTime.UtcNow.Ticks });
+        var folder = new SnapshotProjectionFolder(MaterialiserTreeId, new()) { Shard = 0 };
+        folder.SeedRow(key, LwwValue<byte[]>.Tombstone(deleted) with { ExpiresAtTicks = PassedExpiry });
+        folder.Apply(new()
+        {
+            TreeId = MaterialiserTreeId, Key = key, Kind = MutationKind.Set, IsPrepared = true, TransactionId = batch, Value = GCounterState(("r2", 2)), Delta = GCounterDeltaBytes("r2", 2), Mode = LatticeMergeMode.GCounter,
+            Timestamp = Later(deleted, 1), BuildsOnDelete = deleted,
+        });
+        if (endIsInLog)
+            folder.Apply(new() { TreeId = MaterialiserTreeId, Key = "0", Kind = MutationKind.TxCommit, TransactionId = batch, Timestamp = Later(deleted, 2) });
+        else
+            folder.ResolvePendingAgainst(new Dictionary<Guid, TxStatus> { [batch] = TxStatus.Committed }, null);
+
+        var row = folder.Entries[key];
+        Assert.That((row.IsTombstone, row.ExpiresAtTicks), Is.EqualTo((false, 0L)));
+    }
+
+    /// <summary>
+    /// A tree that declares a counter, in two clusters. One reads the delete first and the other the change it deleted: both hold the same row, and their digests agree. Where a silo of an older build has left the expiry on the
+    /// delete they do not agree, until a repair has sent the rows over. Both then have that expiry, and what is added after it does not expire.
+    /// </summary>
+    [Test]
+    public Task Two_clusters_agree_on_a_delete_whichever_they_read_first([Values] bool isOneOfAnOlderBuild) => OneTurnAtATimeAsync(async () =>
+    {
+        var at = new HybridLogicalClock { WallClockTicks = DateTime.UtcNow.AddMinutes(-1).Ticks };
+        var (one, other) = (await ClusterAsync("east"), await ClusterAsync("west"));
+        var change = new LatticeMutation { TreeId = MaterialiserTreeId, Key = one.Key, Kind = MutationKind.Set, Delta = GCounterDeltaBytes("i", 128), Mode = LatticeMergeMode.GCounter, Timestamp = Later(at, 1), ExpiresAtTicks = PassedExpiry };
+        var delete = new LatticeMutation { TreeId = MaterialiserTreeId, Key = one.Key, Kind = MutationKind.Delete, IsTombstone = true, Timestamp = Later(at, 2) };
+        Read(one, change, delete);
+        Read(other, delete, change);
+        if (isOneOfAnOlderBuild)
+        {
+            await RepairAsync(other, LwwValue<byte[]>.Tombstone(delete.Timestamp) with { ExpiresAtTicks = PassedExpiry });
+            Assert.That(await DigestAsync(one), Is.Not.EqualTo(await DigestAsync(other)), "precondition: the older build has the expiry");
+            var (its, theirs) = (RowOf(one), RowOf(other));
+            await RepairAsync(one, theirs);
+            await RepairAsync(other, its);
+        }
+
+        Assert.That((RowOf(one).IsTombstone, RowOf(one).ExpiresAtTicks, await DigestAsync(one)), Is.EqualTo((true, RowOf(other).ExpiresAtTicks, await DigestAsync(other))));
+
+        await one.WriteAsync(one.Key, 32);
+        await OpenOnceMoreAsync(one);
+        Assert.That((await one.ReadAsync(one.Key), RowOf(one).ExpiresAtTicks), Is.EqualTo((32, 0L)), "added after the delete");
+
+        static async Task<DeletedBatchLeaf> ClusterAsync(string id)
+        {
+            var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 1) { ClusterId = id };
+            await it.Leaf.ActivateAsync();
+            return it;
+        }
+
+        static void Read(DeletedBatchLeaf it, params LatticeMutation[] records) => Array.ForEach(records, record => ((ILeafProjection)it.Leaf.Grain).Apply(record));
+        static LwwValue<byte[]> RowOf(DeletedBatchLeaf it) => it.Leaf.Grain.EntriesForTest[it.Key];
+        static Task RepairAsync(DeletedBatchLeaf it, LwwValue<byte[]> row) => it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = row });
+        static async Task<string> DigestAsync(DeletedBatchLeaf it) => Convert.ToHexString((await it.Leaf.Grain.GetProjectionDigestAsync()).Hash);
+    });
 }

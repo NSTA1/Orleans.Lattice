@@ -128,6 +128,9 @@ internal sealed partial class SnapshotProjectionFolder(
             value = value with { OriginClusterId = null };
         }
 
+        // An older build can have stored a delete with the expiry of what it deleted. What a batch adds after it would expire with that.
+        if (value.IsTombstone)
+            value = value with { ExpiresAtTicks = 0 };
         MergeIntoEntries(key, value);
         if (mergeMode is { } mode)
         {
