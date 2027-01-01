@@ -714,6 +714,8 @@ internal sealed partial class ShardRootGrain(
             : await TraverseToLeafAsync(key);
         var leaf = grainFactory.GetGrain<IBPlusLeafGrain>(leafId);
         var raw = await leaf.GetRawEntryAsync(key);
+        if (await FindLeafBehindAsync(leafId, key) is { } behind)
+            raw = await ResolveLeafGrain(behind).GetRawEntryAsync(key);
         if (raw is null) return null;
         if (raw.Value.IsTombstone) return null;
         return raw;
@@ -845,6 +847,7 @@ internal sealed partial class ShardRootGrain(
             var soleResult = resolvePending
                 ? await soleLeaf.GetVisibleRawEntriesAsync(keys)
                 : await soleLeaf.GetRawEntriesAsync(keys);
+            await ReadRawAgainBehindAsync(soleLeafId, keys, soleResult, resolvePending);
             for (int i = 0; i < keys.Count; i++)
             {
                 var raw = soleResult[i];
@@ -879,6 +882,7 @@ internal sealed partial class ShardRootGrain(
             var leafResult = resolvePending
                 ? await leaf.GetVisibleRawEntriesAsync(bucket.Keys)
                 : await leaf.GetRawEntriesAsync(bucket.Keys);
+            await ReadRawAgainBehindAsync(leafId, bucket.Keys, leafResult, resolvePending);
 
             for (int i = 0; i < bucket.Keys.Count; i++)
             {
@@ -1632,6 +1636,7 @@ internal sealed partial class ShardRootGrain(
                 flatSplit = await PromoteRootAsync(flatSplit);
             }
 
+            await SendChangesBehindAsync(rootLeafId, deltas, mode, routing);
             await ForwardCrdtBatchToShadowIfNeededAsync(deltas);
             await MirrorAppliedRowsAsync(MirroredKeys(deltas));
             return;
@@ -1703,6 +1708,9 @@ internal sealed partial class ShardRootGrain(
                 split = await PromoteRootAsync(split);
             }
         }
+
+        foreach (var (leafId, bucket) in orderedBuckets)
+            await SendChangesBehindAsync(leafId, bucket.Slice, mode, routing);
 
         await ForwardCrdtBatchToShadowIfNeededAsync(deltas);
         await MirrorAppliedRowsAsync(MirroredKeys(deltas));

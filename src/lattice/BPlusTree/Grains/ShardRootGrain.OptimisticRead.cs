@@ -258,7 +258,8 @@ internal sealed partial class ShardRootGrain : IIncomingGrainCallFilter
         // A division the shard root is driving counts as an overlapping write,
         // as the point write that carried it inline did (issue #5847).
         var writeEpoch = _pointWriteAdmissionEpoch;
-        if (_interleavedPointWritesInFlight == 0 && _leafDivisionsInFlight == 0)
+        // A leaf of an older build answers for keys it has handed on, so there the proof is needed at once.
+        if (_interleavedPointWritesInFlight == 0 && _leafDivisionsInFlight == 0 && !MayMeetOlderLeaf)
         {
             byte[]? value;
             try

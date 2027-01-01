@@ -83,6 +83,15 @@ public partial class BPlusLeafGrainTests
         /// <summary>The stopped leaves that no call opens.</summary>
         internal HashSet<DeferredWorkLeaf> Down { get; } = [];
 
+        /// <summary>Whether a silo of v10.6.0 may run, as the shard root sees it.</summary>
+        internal bool MayRunOlderSilo { get; init; }
+
+        /// <summary>What every write of the shard root's row fails with, if it does.</summary>
+        internal Exception? RootRowFault { get; set; }
+
+        /// <summary>Answers a call of a leaf in its place, or returns <see langword="null"/>.</summary>
+        internal Func<GrainId, DeferredWorkLeaf, MethodInfo, object?[], object?>? InPlaceOfLeaf { get; set; }
+
         /// <summary>Whether the shard root leaves the calls of leaves unanswered.</summary>
         internal bool IsRootSilent { get; set; }
 
@@ -244,6 +253,8 @@ public partial class BPlusLeafGrainTests
             {
                 if (Strikes())
                     throw new IOException("the shard root's row was not stored");
+                if (RootRowFault is { } fault)
+                    throw fault;
                 _rootRow = Copy(row);
             };
             var context = Substitute.For<IGrainContext>();
@@ -253,6 +264,13 @@ public partial class BPlusLeafGrainTests
                 .AddSingleton(Serialization.GetRequiredService<DeepCopier>());
             if (_declared is { } declared)
                 services.AddSingleton<ILatticeMergeModeResolver>(new FixedMergeModeResolver(declared));
+            if (MayRunOlderSilo)
+            {
+                var gate = Substitute.For<IRoutedIncarnationGate>();
+                gate.MayRunOlderSilo.Returns(true);
+                services.AddSingleton(gate);
+            }
+
             context.ActivationServices.Returns(services.BuildServiceProvider());
             var factory = Substitute.For<IGrainFactory>();
             var options = TestOptionsResolver.Create(new LatticeOptions { WalPartitions = Wal.Length }, _maxLeafKeys, maxInternalChildren: 4, shardCount: 1, factory: factory);
@@ -328,6 +346,12 @@ public partial class BPlusLeafGrainTests
                     return Failed(method.ReturnType);
                 if (leaf.IsGone || _openings[id].IsFaulted)
                     _openings[id] = leaf.ActivateAsync();
+                if (InPlaceOfLeaf?.Invoke(id, leaf, method, args) is { } answer)
+                {
+                    Calls[method.Name] = Calls.GetValueOrDefault(method.Name) + 1;
+                    return answer;
+                }
+
                 return Call(method, args, () => leaf.Grain, _openings[id]);
             });
 

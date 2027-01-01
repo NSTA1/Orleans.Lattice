@@ -522,9 +522,10 @@ internal sealed partial class ShardRootGrain
 #endif
         var cache = ResolveLeafCacheGrain(leafId);
         RecordLeafAccess(leafId);
-        if (_cachedOptions?.OptimisticShardRootPointReads == true && !_leafRoutingStamps.ContainsKey(leafId)
+        // A leaf of an older build answers for keys it has handed on. Only its stamp says that it still has the key.
+        if (MayMeetOlderLeaf || (_cachedOptions?.OptimisticShardRootPointReads == true && !_leafRoutingStamps.ContainsKey(leafId)
             && (!_unstampedLeafProbeRetryAfter.TryGetValue(leafId, out var retryAfter)
-                || Environment.TickCount64 >= retryAfter))
+                || Environment.TickCount64 >= retryAfter)))
         {
             var epoch = _routingEpoch;
             var generation = _routingGeneration;
@@ -546,7 +547,8 @@ internal sealed partial class ShardRootGrain
                 }
             }
         }
-        return await cache.GetAsync(key);
+        var value = await cache.GetAsync(key);
+        return await FindLeafBehindAsync(leafId, key) is { } behind ? await ResolveLeafCacheGrain(behind).GetAsync(key) : value;
     }
 
     [AsyncMethodBuilder(typeof(PoolingAsyncValueTaskMethodBuilder<>))]
@@ -570,7 +572,10 @@ internal sealed partial class ShardRootGrain
         }
 
         var leaf = ResolveLeafGrain(leafId);
-        return await leaf.GetWithVersionAsync(key);
+        var found = await leaf.GetWithVersionAsync(key);
+        return MayMeetOlderLeaf && found.LeafRoutingEpoch == Guid.Empty && await FindLeafBehindAsync(leafId, key) is { } behind
+            ? await ResolveLeafGrain(behind).GetWithVersionAsync(key)
+            : found;
     }
 
     private async Task<bool> TraverseForExistsAsync(string key)
@@ -594,7 +599,8 @@ internal sealed partial class ShardRootGrain
 
         var cache = ResolveLeafCacheGrain(leafId);
         RecordLeafAccess(leafId);
-        return await cache.ExistsAsync(key);
+        var exists = await cache.ExistsAsync(key);
+        return await FindLeafBehindAsync(leafId, key) is { } behind ? await ResolveLeafCacheGrain(behind).ExistsAsync(key) : exists;
     }
 
     private async Task<Dictionary<string, byte[]>> TraverseForBatchReadAsync(List<string> keys)
@@ -617,7 +623,9 @@ internal sealed partial class ShardRootGrain
 #endif
             var rootCache = ResolveLeafCacheGrain(rootLeafId);
             RecordLeafAccess(rootLeafId);
-            return await rootCache.GetManyAsync(keys);
+            var fromRoot = await rootCache.GetManyAsync(keys);
+            await ReadAgainBehindAsync(rootLeafId, keys, fromRoot);
+            return fromRoot;
         }
 
         // Group keys by their target leaf.
@@ -668,7 +676,9 @@ internal sealed partial class ShardRootGrain
             {
                 var soleCache = ResolveLeafCacheGrain(leafId);
                 RecordLeafAccess(leafId);
-                return await soleCache.GetManyAsync(bucket);
+                var fromSole = await soleCache.GetManyAsync(bucket);
+                await ReadAgainBehindAsync(leafId, bucket, fromSole);
+                return fromSole;
             }
         }
 
@@ -719,6 +729,9 @@ internal sealed partial class ShardRootGrain
                 result[k] = v;
             }
         }
+
+        foreach (var (leafId, bucket) in leafBuckets)
+            await ReadAgainBehindAsync(leafId, bucket, result);
         return result;
     }
 
@@ -1435,6 +1448,9 @@ internal sealed partial class ShardRootGrain
         {
             var leafId = await ResolveWriteLeafAsync(key, path);
             var leafGrain = ResolveLeafGrain(leafId);
+            // Asked before, since the leaf decides. It can still divide in between.
+            if (await FindLeafBehindAsync(leafId, key) is { } behind)
+                leafGrain = ResolveLeafGrain(behind);
             var result = await LeafGetOrSetAsync(leafGrain, key, value, routing);
 
             // Propagate splits up the tree. A call that wrote nothing can still report a
@@ -1456,6 +1472,9 @@ internal sealed partial class ShardRootGrain
         {
             var leafId = await ResolveWriteLeafAsync(key, path);
             var leafGrain = ResolveLeafGrain(leafId);
+            // Asked before, as above.
+            if (await FindLeafBehindAsync(leafId, key) is { } behind)
+                leafGrain = ResolveLeafGrain(behind);
             var result = await LeafSetIfVersionAsync(leafGrain, key, value, expectedVersion, routing);
 
             // Propagate splits up the tree. A refused call can still report a division it
@@ -1482,6 +1501,11 @@ internal sealed partial class ShardRootGrain
 
             // Propagate splits up the tree.
             var splitResult = await PropagateSplitAsync(result.Split, path);
+            if (await FindLeafBehindAsync(leafId, key) is { } behind)
+            {
+                result = await ApplyCrdtDeltaRebindingUnboundLeafAsync(ResolveLeafGrain(behind), behind, key, mode, deltaBytes, expiresAtTicks, routing);
+                splitResult = SplitResult.Combine(splitResult, await PropagateSplitAsync(result.Split, path));
+            }
 
             return new CrdtApplyResult
             {

@@ -130,6 +130,17 @@ but a scan can still return the key with the old value until a shard merge remov
 row. This version no longer leaves such rows behind
 ([#6991](https://github.com/NSTA1/Orleans.Lattice/issues/6991)).
 
+### Reads and increments while v10.6.0 silos run
+
+When a leaf divides, it tells its shard root which leaf has the upper keys from then on.
+If that message is lost, a leaf of v10.6.0 goes on answering for keys it has handed on:
+a read says "not there", and a change of a counter or set is added to nothing. While a
+silo of v10.6.0 may run, a shard root of this version therefore asks a leaf where it
+ends when the leaf did not vouch for the key, and goes on to the next leaf if the key
+lies past that end. This costs one more call for each such read, `GetOrSetAsync`,
+`SetIfVersionAsync` and change of a counter or set, and ends with the upgrade. A shard
+root that itself still runs on v10.6.0 does not do this.
+
 ### Retry exhaustion
 
 `GetManyAsync` uses its optimistic retry budget first, then makes one bounded
