@@ -108,7 +108,7 @@ The leaf lookup cache (the per-silo `[StatelessWorker]` cache described in [Read
 
 ## Atomic writes
 
-`SetManyAtomicAsync` and `SetManyAtomicWhereAsync` accept no TTL, and their writes carry none: the saga stages every entry through the non-TTL batch write. Each committed entry therefore resolves against the key's current row by the same last-writer-wins [overwrite rule](#ttl-on-setasync) as a non-TTL `SetAsync` - where it wins, it clears any expiry the key had.
+`SetManyAtomicAsync` and `SetManyAtomicWhereAsync` accept no TTL, and their writes carry none: the saga stages every entry through the non-TTL batch write. Each committed entry therefore resolves against the key's current row by the same last-writer-wins [overwrite rule](#ttl-on-setasync) as a non-TTL `SetAsync` - where it wins, it clears any expiry the key had. A CRDT change of a batch is added to the row instead, and leaves the key's expiry as it is, as a [CRDT write without a TTL](#per-entry-ttl-on-crdt-writes) does.
 
 Before staging, the saga reads each key's pre-saga row, absolute expiry included, and treats a value that has already expired as absent. That capture feeds guard evaluation only - it is never used to restore a value. A guarded batch (`SetManyAtomicWhereAsync`) treats any key with no live pre-saga value (missing, deleted, or expired) as failing its predicate, whatever the predicate says, and a single failing key rejects the whole batch before anything is staged.
 

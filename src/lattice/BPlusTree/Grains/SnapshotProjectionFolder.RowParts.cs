@@ -79,7 +79,7 @@ internal sealed partial class SnapshotProjectionFolder
                 return false;
             StorePlainValue(key, under with { Timestamp = stamp });
             stamp = TreeShardConsolidationGrain.JustAbove(stamp);
-            MergeIntoEntries(key, row with { Value = sum, Timestamp = stamp });
+            MergeIntoEntries(key, row with { Value = sum, Timestamp = stamp, ExpiresAtTicks = Math.Max(under.ExpiresAtTicks, added.ExpiresAtTicks) });
             RecordMode(key, mode);
         }
         else
@@ -215,7 +215,7 @@ internal sealed partial class SnapshotProjectionFolder
         var (first, last) = (one.SumFrom ?? one.Place, one.Place);
         first = (other.SumFrom ?? other.Place) < first ? other.SumFrom ?? other.Place : first;
         last = other.Place > last ? other.Place : last;
-        return one with { Prepared = one.Prepared with { Timestamp = last }, Named = one.Named is null ? null : last, Delta = [], SumFrom = first };
+        return one with { Prepared = one.Prepared with { Timestamp = last, ExpiresAtTicks = Math.Max(one.Prepared.ExpiresAtTicks, other.Prepared.ExpiresAtTicks) }, Named = one.Named is null ? null : last, Delta = [], SumFrom = first };
     }
 
     private object Read(CrdtShape shape, in EndedChange change) => change.Read ?? shape.DeserializeDelta(StripForFold(change.Delta));
@@ -269,7 +269,7 @@ internal sealed partial class SnapshotProjectionFolder
         var isJoined = record.JoinedAs is { } and not LatticeMergeMode.LwwRegister;
         if (record.Delta is { } delta)
         {
-            NoteChangeInRow(record.Key, before, row.Timestamp, new(new() { Timestamp = record.Timestamp, OriginClusterId = record.OriginClusterId }, record.BuildsOnDelete, delta, record.Mode));
+            NoteChangeInRow(record.Key, before, row.Timestamp, new(new() { Timestamp = record.Timestamp, OriginClusterId = record.OriginClusterId, ExpiresAtTicks = record.ExpiresAtTicks > before.ExpiresAtTicks ? record.ExpiresAtTicks : 0 }, record.BuildsOnDelete, delta, record.Mode));
         }
         else if (isJoined && change is { } ended)
         {
@@ -425,7 +425,7 @@ internal sealed partial class SnapshotProjectionFolder
             foreach (var _ in later)
                 stamp = TreeShardConsolidationGrain.JustAbove(stamp);
             NoteCopyUnder(key);
-            MergeIntoEntries(key, row with { Value = left, Timestamp = stamp });
+            MergeIntoEntries(key, row with { Value = left, Timestamp = stamp, ExpiresAtTicks = later.Aggregate(under.ExpiresAtTicks, static (expiry, change) => Math.Max(expiry, change.Prepared.ExpiresAtTicks)) });
             RecordMode(key, later[^1].Mode);
         }
         else if (!under.IsTombstone && isOver && LaterOpenAbove(key, replaces.Timestamp) is { } above)

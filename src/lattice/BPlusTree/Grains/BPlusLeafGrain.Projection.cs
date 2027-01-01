@@ -1574,7 +1574,8 @@ internal sealed partial class BPlusLeafGrain
             // after MergeIntoProjection because its StoreRow write evicts any
             // prior recorded mode.
             Cache.SetMergeMode(mutation.Key, mutation.Mode);
-            NoteChangeBeside(over, mutation.Key, mutation.Delta, mutation.Mode, mutation.ExpiresAtTicks);
+            // The record has the later one of the row's expiry and its own.
+            NoteChangeBeside(over, mutation.Key, mutation.Delta, mutation.Mode, mutation.ExpiresAtTicks > priorExpiry ? mutation.ExpiresAtTicks : 0);
             NoteLateChange(mutation, priorRow, priorKind, earlier);
             AdvanceProjectionClock(foldedStamp);
             return;
@@ -1663,8 +1664,7 @@ internal sealed partial class BPlusLeafGrain
                 Timestamp = joinedWith.Timestamp >= mutation.Timestamp && !joined.AsSpan().SequenceEqual(heldBytes)
                     ? joinedWith.Timestamp with { Counter = joinedWith.Timestamp.Counter + 1 }
                     : mutation.Timestamp,
-                // A batch's value ends the row's expiry, as it does on the open leaf.
-                ExpiresAtTicks = mutation.IsBackstop ? 0 : Math.Max(incoming.ExpiresAtTicks, joinedWith.ExpiresAtTicks),
+                ExpiresAtTicks = Math.Max(incoming.ExpiresAtTicks, joinedWith.ExpiresAtTicks),
             };
             // A copy of v10.6.0 in a tree that declares its kind goes by its stamp alone, as when it came: what adds nothing can have been changed after the delete there.
             var goesByStamp = IsCrdtTree && mutation is { IsMerge: true, KnowsDeletes: false };
@@ -1674,7 +1674,7 @@ internal sealed partial class BPlusLeafGrain
             if (!SaysWhatWasDeleted(mutation))
                 NoteUnplacedChange(mutation.Key, mutation.Timestamp);
             Cache.SetMergeMode(mutation.Key, joinedAs);
-            NoteChangeBeside(over, mutation.Key, added.Delta, added.Mode, expiresAtTicks: null);
+            NoteChangeBeside(over, mutation.Key, added.Delta, added.Mode, expiresAtTicks: 0);
             AdoptWhatStays(mutation);
             NoteRowBelowOpenDelete(mutation.Key, below);
             if (mutation.IsMigrated || mutation.KnowsDeletes)
@@ -1692,7 +1692,7 @@ internal sealed partial class BPlusLeafGrain
         MergeIntoProjection(mutation.Key, mutation.IsMerge ? incoming : SettledInRow(mutation.Key, incoming));
         if (mutation is { IsBackstop: true, IsTombstone: false, JoinedAs: null } && GoesByPrepares(mutation.TransactionId, mutation.Key))
             CancelOlderChanges(mutation.Key, incoming, IsOtherShards(mutation), mutation.DeleteScope?.OpenBatches);
-        NoteChangeBeside(onDelete, mutation.Key, begun.Delta, begun.Mode, expiresAtTicks: null);
+        NoteChangeBeside(onDelete, mutation.Key, begun.Delta, begun.Mode, expiresAtTicks: 0);
         AdoptWhatStays(mutation);
         NoteRaisedByEnd(mutation);
         NoteRowBelowOpenDelete(mutation.Key, note);

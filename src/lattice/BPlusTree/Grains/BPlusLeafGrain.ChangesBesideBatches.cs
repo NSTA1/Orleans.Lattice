@@ -45,8 +45,8 @@ internal sealed partial class BPlusLeafGrain
         /// <summary>The stamp of the prepare. One that is made again has a newer one, and what was changed until then came before it.</summary>
         internal HybridLogicalClock PreparedAt { get; } = preparedAt;
 
-        /// <summary>The changes in their order. One of a batch has no expiry, and ends that of the row.</summary>
-        internal List<(byte[] Delta, LatticeMergeMode Mode, long? ExpiresAtTicks)> Changes { get; } = [];
+        /// <summary>The changes in their order. One without an expiry, as all of batches are, leaves that of the row as it is.</summary>
+        internal List<(byte[] Delta, LatticeMergeMode Mode, long ExpiresAtTicks)> Changes { get; } = [];
 
         /// <summary>The sum of earlier ones, if they were many, or if another leaf or a row that this one has read has told of them.</summary>
         internal LwwValue<byte[]>? Added { get; set; }
@@ -241,12 +241,12 @@ internal sealed partial class BPlusLeafGrain
         return over;
     }
 
-    private void NoteChangeBeside(List<(ChangesBeside Beside, bool IsAfter)>? over, string key, byte[] delta, LatticeMergeMode mode, long? expiresAtTicks)
+    private void NoteChangeBeside(List<(ChangesBeside Beside, bool IsAfter)>? over, string key, byte[] delta, LatticeMergeMode mode, long expiresAtTicks)
     {
         if (over is null)
             return;
         // An opening reads all changes before the first end, so very many batches can be over a change, most with the same list.
-        ((byte[] Delta, LatticeMergeMode Mode, long? ExpiresAtTicks)[] Changes, LwwValue<byte[]>? Before, LwwValue<byte[]>? Added)? summed = null;
+        ((byte[] Delta, LatticeMergeMode Mode, long ExpiresAtTicks)[] Changes, LwwValue<byte[]>? Before, LwwValue<byte[]>? Added)? summed = null;
         foreach (var (beside, isAfter) in over)
         {
             if (beside.IsGivenUp)
@@ -279,7 +279,7 @@ internal sealed partial class BPlusLeafGrain
         }
 
         // Also without a lambda.
-        bool IsNoted(List<(byte[] Delta, LatticeMergeMode Mode, long? ExpiresAtTicks)> changes)
+        bool IsNoted(List<(byte[] Delta, LatticeMergeMode Mode, long ExpiresAtTicks)> changes)
         {
             foreach (var noted in changes)
             {
@@ -394,7 +394,7 @@ internal sealed partial class BPlusLeafGrain
     })];
 
     /// <summary>What <paramref name="beside"/> says of the row stamped <paramref name="on"/>, with one more change if there is <paramref name="also"/> one.</summary>
-    private BatchOpenElsewhere? LeftBy(ChangesBeside beside, string key, (byte[] Delta, LatticeMergeMode Mode, long? ExpiresAtTicks)? also, HybridLogicalClock on)
+    private BatchOpenElsewhere? LeftBy(ChangesBeside beside, string key, (byte[] Delta, LatticeMergeMode Mode, long ExpiresAtTicks)? also, HybridLogicalClock on)
     {
         var kind = beside.Changes.Count > 0 ? beside.Changes[0].Mode : also?.Mode ?? beside.AddedAs ?? Cache.GetMergeMode(key);
         var sum = beside.Added;
@@ -402,7 +402,7 @@ internal sealed partial class BPlusLeafGrain
         {
             if (mode != kind)
                 return null;
-            sum = new() { Value = AddChange(key, delta, mode, sum?.Value), ExpiresAtTicks = expiresAtTicks is { } expiry ? Math.Max(expiry, sum?.ExpiresAtTicks ?? 0) : 0 };
+            sum = new() { Value = AddChange(key, delta, mode, sum?.Value), ExpiresAtTicks = Math.Max(expiresAtTicks, sum?.ExpiresAtTicks ?? 0) };
         }
 
         return new(key, beside.Batch, null, ReplacesAt: beside.PreparedAt, Under: beside.LaterUnder, OnRow: on, Added: sum, HoldsOlder: beside.HoldsOlder) { AddedAs = sum is null ? null : kind };
@@ -438,7 +438,7 @@ internal sealed partial class BPlusLeafGrain
         foreach (var one in OpenReplacementsOf(record.Key) ?? [])
         {
             var (beside, isAfter) = over.Find(known => known.Beside.Batch == one.Batch);
-            var left = beside is { IsGivenUp: false } ? LeftBy(beside, record.Key, isAfter ? (delta, mode, null) : null, record.Timestamp) : null;
+            var left = beside is { IsGivenUp: false } ? LeftBy(beside, record.Key, isAfter ? (delta, mode, 0) : null, record.Timestamp) : null;
             told.Add((one, isAfter || left is not { } older ? left : older with { HoldsOlder = true }));
         }
 
@@ -504,14 +504,14 @@ internal sealed partial class BPlusLeafGrain
         _keysInDoubt?.Remove(key);
         kind = beside.AddedAs ?? kind;
         if (kind is { } told && beside.Added is { } added)
-            Add(told, added.ExpiresAtTicks == 0 ? null : added.ExpiresAtTicks, (state, _) => state is null ? added.Value! : JoinedStates(RequireShape(key, told), state, added.Value!));
+            Add(told, added.ExpiresAtTicks, (state, _) => state is null ? added.Value! : JoinedStates(RequireShape(key, told), state, added.Value!));
         foreach (var (delta, mode, expiresAtTicks) in beside.Changes)
             Add(mode, expiresAtTicks, (_, stamp) => FoldPreparedCrdtDelta(key, delta, mode, stamp));
 
         if (beside.HasChanges)
             NoteRowLeftByCommit(beside.Batch, key, beside.Changes.Count > 0 ? beside.Changes[^1].Mode : kind.GetValueOrDefault(), named: null);
 
-        void Add(LatticeMergeMode mode, long? expiresAtTicks, Func<byte[]?, HybridLogicalClock, byte[]> withIt)
+        void Add(LatticeMergeMode mode, long expiresAtTicks, Func<byte[]?, HybridLogicalClock, byte[]> withIt)
         {
             Cache.TryPeekRow(key, out var row, out _);
             NotePlainValueUnder(key, row);
@@ -519,7 +519,7 @@ internal sealed partial class BPlusLeafGrain
                 NoteDeleteUnder(key, row.Timestamp);
             var stamp = TreeShardConsolidationGrain.JustAbove(row.Timestamp);
             var folded = withIt(row.IsTombstone ? null : row.Value, stamp);
-            StoreEntry(key, last with { Value = folded, Timestamp = stamp, ExpiresAtTicks = expiresAtTicks is { } expiry ? Math.Max(expiry, row.ExpiresAtTicks) : 0 });
+            StoreEntry(key, last with { Value = folded, Timestamp = stamp, ExpiresAtTicks = Math.Max(expiresAtTicks, row.ExpiresAtTicks) });
             Cache.SetMergeMode(key, mode);
             AdvanceProjectionClock(stamp);
             PublishVersionAdvance(stamp);

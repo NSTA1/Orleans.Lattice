@@ -175,9 +175,9 @@ public sealed class SnapshotProjectionFolderDeleteScopeTests
         Assert.That(((GCounter)CrdtShape.ForGCounter().DeserializeState(row.Value!)).Value, Is.EqualTo(3));
     }
 
-    /// <summary>A batch's counter that came without a prepare is joined with the row and ends its expiry, as on the open leaf.</summary>
+    /// <summary>docs/lattice/ttl.md: "A durable (no-TTL) CRDT write leaves any existing expiry unchanged." So with a batch's counter that came without a prepare, as on the open leaf.</summary>
     [Test]
-    public void A_counter_a_batch_brings_is_joined_and_ends_the_expiry()
+    public void A_counter_a_batch_brings_is_joined_and_leaves_the_expiry_as_it_is()
     {
         var shapes = new CrdtShapeRegistry();
         shapes.Register(TreeId, CrdtShape.ForGCounter());
@@ -192,7 +192,7 @@ public sealed class SnapshotProjectionFolderDeleteScopeTests
         });
 
         Assert.That(((GCounter)CrdtShape.ForGCounter().DeserializeState(folder.Entries["k"].Value!)).Value, Is.EqualTo(15));
-        Assert.That(folder.Entries["k"].ExpiresAtTicks, Is.Zero);
+        Assert.That(folder.Entries["k"].ExpiresAtTicks, Is.EqualTo(99));
     }
 
     [Test]

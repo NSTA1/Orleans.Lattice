@@ -76,7 +76,10 @@ public partial class BPlusLeafGrainTests
         Assert.That(opened, Is.EqualTo(open), "after an opening");
     });
 
-    /// <summary>The same with the change of an atomic batch. Its end is in the log before the leaf hears of it.</summary>
+    /// <summary>
+    /// The same with the change of an atomic batch. Its end is in the log before the leaf hears of it. docs/lattice/ttl.md: "A durable (no-TTL) CRDT write leaves any existing expiry unchanged."
+    /// So the counter starts from nothing once it is removed, and stays expired until then, as under a direct increase. A clean-up leaves the row while a batch is open on it.
+    /// </summary>
     [Test]
     public Task A_counter_that_is_cleaned_up_while_a_batch_changes_it_reads_the_same_after_an_opening(
         [Values] bool expired,
@@ -125,7 +128,7 @@ public partial class BPlusLeafGrainTests
         var open = await it.ReadAsync(it.Key);
         await it.PadAsync();
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(open), "after an opening");
-        Assert.That(open, Is.EqualTo(5).Or.EqualTo(expired ? 13 : 5));
+        Assert.That(open, Is.EqualTo(expired && cleaned != "before it is staged" ? null : (int?)5));
     });
 
     /// <summary>The expired row came as a copy. One that a silo of v10.6.0 sends during an upgrade does not say what had been deleted under it, and is not covered.</summary>

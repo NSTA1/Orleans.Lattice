@@ -81,11 +81,11 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
-    /// A batch's change takes the expiry off the counter. The leaf reads the change that had put it there again, so it has
-    /// to read the batch's again as well, unless a delete has removed that since.
+    /// docs/lattice/ttl.md: "A durable (no-TTL) CRDT write leaves any existing expiry unchanged." A batch's change is added to a counter that will expire, and the
+    /// leaf reads both again. It has to, unless a delete has removed the batch's since.
     /// </summary>
     [Test]
-    public Task A_batchs_change_that_no_delete_has_removed_since_still_ends_the_expiry(
+    public Task A_batchs_change_that_no_delete_has_removed_since_leaves_the_expiry_as_it_is(
         [Values(LatticeMergeMode.GCounter)] LatticeMergeMode mode, [Values("never", "before the batch", "after a first batch")] string deleted,
         [Values(0, 1)] int rangeIn, [ValueSource(nameof(WaysToReadTheLog))] string how, [Values(0, 1)] int readLast) => OneTurnAtATimeAsync(async () =>
     {
@@ -97,13 +97,14 @@ public partial class BPlusLeafGrainTests
             await it.WriteAsync(it.Key, 2);
         if (deleted != "never")
             await it.DeleteAsync();
-        await it.Leaf.Grain.ApplyCrdtDeltaAsync(it.Key, mode, GCounterDeltaBytes("r8", 8), DateTimeOffset.UtcNow.AddHours(-1).UtcTicks);
+        await it.Leaf.Grain.ApplyCrdtDeltaAsync(it.Key, mode, GCounterDeltaBytes("r8", 8), LaterExpiry);
         await CommitAsync(5);
         var expected = deleted == "never" ? 15 : 13;
-        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        Assert.That((await it.ReadAsync(it.Key), it.Leaf.Grain.EntriesForTest[it.Key].ExpiresAtTicks), Is.EqualTo((expected, LaterExpiry)), "the open leaf");
         await it.PadAsync();
 
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(expected), "after it has read its log");
+        Assert.That(it.Leaf.Grain.EntriesForTest[it.Key].ExpiresAtTicks, Is.EqualTo(LaterExpiry), "after it has read its log");
 
         async Task CommitAsync(int amount)
         {

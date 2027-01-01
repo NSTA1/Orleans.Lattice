@@ -157,7 +157,7 @@ internal sealed partial class BPlusLeafGrain
         if (MayBeReplicated || _endedSinceCopy?.TryGetValue(key, out var since) != true || since.Copy.Stamp != default || RowNow(key) is not { } row || since.Row != row.Stamp || NotedDeleteUnder(key) > preparedAt)
             return null;
         var beside = new ChangesBeside(batch, preparedAt) { HoldsOlder = since.Changes.Any(change => change.PreparedAt < preparedAt), Row = row };
-        beside.Changes.AddRange(since.Changes.Where(change => change.PreparedAt > preparedAt).Select(static change => (change.Delta, change.Kind, (long?)null)));
+        beside.Changes.AddRange(since.Changes.Where(change => change.PreparedAt > preparedAt).Select(static change => (change.Delta, change.Kind, 0L)));
         return beside;
     }
 

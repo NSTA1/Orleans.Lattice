@@ -188,6 +188,7 @@ This is the **v10.x** changelog. Earlier release lines are archived: v9.x in [`C
 - **Core - A leaf that is only read finishes its division.** A leaf that its shard could once not reach kept its division open until the next write, and the shard linked it again and again, with a warning each time. The next link now closes it. Also in v10.6.0. ([#6711](https://github.com/NSTA1/Orleans.Lattice/issues/6711)) (`Orleans.Lattice`)
 - **Replication - After an outage a peer catches up in large batches again.** Failures brought the batch size down to one, and the whole backlog then went out one change at a time. The size now grows while it is sent. Also in v10.6.0. ([#7131](https://github.com/NSTA1/Orleans.Lattice/issues/7131)) (`Orleans.Lattice.Replication`)
 - **WAL - A log in Azure Tables no longer returns entries of a refused write.** After a trim that stopped half way, or beside a silo with `EliminateCandidateRowOnHotPath` off, some offsets could come twice, and leaves could then not read the log. No confirmed entry was lost. Also in v10.6.0. ([#7131](https://github.com/NSTA1/Orleans.Lattice/issues/7131)) (`Orleans.Lattice.Storage.AzureTable`)
+- **CRDT - A batch leaves the expiry of a key as it is.** A change that an atomic batch makes to a counter, set or map with a TTL no longer clears that TTL, as a direct change does not. Before, the key could stay for good. In v10.6.0 this depended on when the batch was prepared. ([#7131](https://github.com/NSTA1/Orleans.Lattice/issues/7131)) (`Orleans.Lattice`)
 
 ### Security
 

@@ -826,7 +826,7 @@ internal sealed partial class BPlusLeafGrain
                     var folded = FoldPreparedCrdtDelta(kvp.Key, dm.Delta, dm.Mode, foldStamp);
                     if (kvp.Value.IsMigrated)
                         NoteEndedSinceCopy(kvp.Key, new(transactionId, kvp.Value.Timestamp, dm.Delta, dm.Mode), Cache.TryPeekRow(kvp.Key, out var before, out _) ? before : default, foldStamp);
-                    toStore = kvp.Value with { Value = folded, Timestamp = foldStamp };
+                    toStore = kvp.Value with { Value = folded, Timestamp = foldStamp, ExpiresAtTicks = ExpiryWithChange(kvp.Key, kvp.Value.ExpiresAtTicks) };
                 }
                 StoreEntry(kvp.Key, toStore);
                 if (deltaBucket?.ContainsKey(kvp.Key) != true)
@@ -842,7 +842,7 @@ internal sealed partial class BPlusLeafGrain
                     // (whose byte-row write evicts any prior recorded mode) so a
                     // snapshot capture labels the committed key faithfully.
                     Cache.SetMergeMode(kvp.Key, dmMode.Mode);
-                    NoteChangeBeside(over, kvp.Key, dmMode.Delta, dmMode.Mode, expiresAtTicks: null);
+                    NoteChangeBeside(over, kvp.Key, dmMode.Delta, dmMode.Mode, expiresAtTicks: 0);
                     NoteRowLeftByCommit(transactionId, kvp.Key, dmMode.Mode, DeleteNamed(deletesNamed, kvp.Key));
                 }
                 AdvanceProjectionClock(toStore.Timestamp);
@@ -997,13 +997,13 @@ internal sealed partial class BPlusLeafGrain
                     var foldedFg = FoldPreparedCrdtDelta(kvp.Key, dmFg.Delta, dmFg.Mode, foldStamp);
                     if (kvp.Value.IsMigrated)
                         NoteEndedSinceCopy(kvp.Key, new(transactionId, kvp.Value.Timestamp, dmFg.Delta, dmFg.Mode), Cache.TryPeekRow(kvp.Key, out var beforeIt, out _) ? beforeIt : default, foldStamp);
-                    StoreEntry(kvp.Key, kvp.Value with { Value = foldedFg, Timestamp = foldStamp });
+                    StoreEntry(kvp.Key, kvp.Value with { Value = foldedFg, Timestamp = foldStamp, ExpiresAtTicks = ExpiryWithChange(kvp.Key, kvp.Value.ExpiresAtTicks) });
                     AdvanceProjectionClock(foldStamp);
                     NoteRowBelowOpenDelete(kvp.Key, above);
                     // CRDT commit: record the per-key merge mode after StoreEntry
                     // so a snapshot capture labels the committed key faithfully.
                     Cache.SetMergeMode(kvp.Key, dmFg.Mode);
-                    NoteChangeBeside(over, kvp.Key, dmFg.Delta, dmFg.Mode, expiresAtTicks: null);
+                    NoteChangeBeside(over, kvp.Key, dmFg.Delta, dmFg.Mode, expiresAtTicks: 0);
                     NoteRowLeftByCommit(transactionId, kvp.Key, dmFg.Mode, DeleteNamed(deletesNamed, kvp.Key));
                     continue;
                 }
@@ -1215,6 +1215,10 @@ internal sealed partial class BPlusLeafGrain
 
         return AddChange(shape, delta, isLive ? existing.Value : null);
     }
+
+    /// <summary>The expiry of the row once a change is added to it. As with a direct change, the later one counts, so a batch's change, which has none, leaves that of the row as it is.</summary>
+    private long ExpiryWithChange(string key, long expiresAtTicks) =>
+        Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone ? Math.Max(row.ExpiresAtTicks, expiresAtTicks) : expiresAtTicks;
 
     /// <summary>
     /// The stamp of a row once a batch's change is added to it: just above the change's prepare, the row, and the newest delete that the leaf knows under it. A
@@ -3300,7 +3304,7 @@ internal sealed partial class BPlusLeafGrain
                         Value = installed,
                         Timestamp = keyStamp,
                         IsTombstone = isDelete,
-                        ExpiresAtTicks = 0,
+                        ExpiresAtTicks = joins ? ExpiryWithChange(kvp.Key, 0) : 0,
                         OriginClusterId = origin,
                         VectorClock = vc,
                         TransactionId = transactionId,
@@ -3363,6 +3367,7 @@ internal sealed partial class BPlusLeafGrain
                     Value = installed,
                     Timestamp = keyStamp,
                     IsTombstone = isDelete,
+                    ExpiresAtTicks = joins ? ExpiryWithChange(kvp.Key, 0) : 0,
                     OriginClusterId = origin,
                     VectorClock = vc,
                     IsMigrated = migrated,
@@ -3376,12 +3381,12 @@ internal sealed partial class BPlusLeafGrain
                 {
                     // Its owner joins the batch's own value; what this leaf's row held went there with the division.
                     if (joins)
-                        passedOn[kvp.Key] = leaving with { Value = kvp.Value };
+                        passedOn[kvp.Key] = leaving with { Value = kvp.Value, ExpiresAtTicks = 0 };
                 }
                 else if (joins)
                 {
                     Cache.SetMergeMode(kvp.Key, backstopMode);
-                    NoteChangeBeside(over, kvp.Key, delivered.Delta, backstopMode, expiresAtTicks: null);
+                    NoteChangeBeside(over, kvp.Key, delivered.Delta, backstopMode, expiresAtTicks: 0);
                     NoteRowBelowOpenDelete(kvp.Key, above);
                     NoteBroughtChangeSettled(transactionId, kvp.Key, backstopOffset);
                     if (preparedAt is { } then && string.IsNullOrEmpty(origin) && changes.TryGet(kvp.Key, out var brought))

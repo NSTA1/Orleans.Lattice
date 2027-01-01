@@ -114,10 +114,15 @@ public partial class BPlusLeafGrainTests
             if (read.Exists(held => held != right))
                 wrong.Add($"{before}: {string.Join(", ", read)} and not {right}");
 
-            async Task<int?> ReadAsync() => await ReadAmountAsync(shard, x, mode);
+            // An expired row stays expired under a batch's change, so what it holds is read from the leaf.
+            async Task<int?> ReadAsync() => before.Contains("expired") ? HeldBy(shard, x, mode) : await ReadAmountAsync(shard, x, mode);
         }
 
         Assert.That(wrong, Is.Empty, string.Join('\n', wrong));
+
+        static int? HeldBy(StoryShard shard, string key, LatticeMergeMode mode) => shard.Leaves.Values
+            .Select(leaf => leaf.Grain.EntriesForTest.TryGetValue(key, out var row) && row is { IsTombstone: false, Value: { } held } ? CounterLeaf(mode, undeclared: false).Decode(held) : (int?)null)
+            .Single(static held => held is not null);
     });
 
     /// <summary>The key has been deleted, or written as a plain value, since the value was kept out. The second end does not bring it back.</summary>

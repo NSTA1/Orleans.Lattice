@@ -89,7 +89,7 @@ public partial class BPlusLeafGrainTests
             await WriteAsync(Neighbour, 1);
         }
 
-        private byte[] Change(int amount) =>
+        internal byte[] Change(int amount) =>
             mode == LatticeMergeMode.GCounter ? GCounterDeltaBytes($"r{amount}", amount) : SingleAddOrSetDelta($"{amount}");
 
         /// <summary>
@@ -664,19 +664,20 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(7));
     }
 
-    /// <summary>Such a value ends the row's expiry, also after an opening: a batch's value can be read once it is confirmed.</summary>
+    /// <summary>docs/lattice/ttl.md: "A durable (no-TTL) CRDT write leaves any existing expiry unchanged." So a counter that had expired stays so, as it does under a direct increase.</summary>
     [Test]
-    public async Task A_counter_a_batch_brings_ends_the_expiry([Values] bool expired)
+    public async Task A_counter_a_batch_brings_leaves_the_expiry_as_it_is([Values] bool expired)
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: true, 0, 1);
         await it.OpenAsync();
-        await it.Leaf.Grain.ApplyCrdtDeltaAsync(it.Key, LatticeMergeMode.GCounter, GCounterDeltaBytes("r2", 2), DateTime.UtcNow.AddHours(expired ? -1 : 1).Ticks);
+        var expiry = DateTime.UtcNow.AddHours(expired ? -1 : 1).Ticks;
+        await it.Leaf.Grain.ApplyCrdtDeltaAsync(it.Key, LatticeMergeMode.GCounter, GCounterDeltaBytes("r2", 2), expiry);
         var batch = Guid.NewGuid();
         it.LogCommit(batch);
         await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, new Dictionary<string, byte[]> { [it.Key] = (await RowOfAnotherShardAsync(it, 10)).Value! });
 
         var held = (await it.ReadAsync(it.Key), it.Leaf.Grain.EntriesForTest[it.Key].ExpiresAtTicks);
-        Assert.That(held, Is.EqualTo((12, 0L)), "the open leaf");
+        Assert.That(held, Is.EqualTo((expired ? (int?)null : 12, expiry)), "the open leaf");
         await it.PadAsync();
         it.Leaf.Crash();
         await it.Leaf.ActivateAsync();

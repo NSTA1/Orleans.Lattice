@@ -205,6 +205,8 @@ internal sealed partial class SnapshotProjectionFolder(
         var kind = GetMode(key);
         var earlier = _rowsBeforeLateChanges.TryGetValue(key, out var noted) ? noted : ((HybridLogicalClock Delete, LwwValue<byte[]> Row, LatticeMergeMode? Kind)?)null;
         MergeIntoEntries(key, BuildFoldedCrdtSet(change));
+        if (!before.IsTombstone && before.ExpiresAtTicks > _entries[key].ExpiresAtTicks)
+            _entries[key] = _entries[key] with { ExpiresAtTicks = before.ExpiresAtTicks };
         RecordMode(key, change.Mode);
 
         var isOthers = LatticeRowOrigin.FromRecord(change.OriginClusterId, _localOrigin) is not null || IsOtherShards(change);
@@ -782,7 +784,7 @@ internal sealed partial class SnapshotProjectionFolder(
             Timestamp = row.Timestamp >= mutation.Timestamp && !joined.AsSpan().SequenceEqual(held)
                 ? row.Timestamp with { Counter = row.Timestamp.Counter + 1 }
                 : mutation.Timestamp,
-            ExpiresAtTicks = mutation.IsBackstop ? 0 : Math.Max(copied.ExpiresAtTicks, row.ExpiresAtTicks),
+            ExpiresAtTicks = Math.Max(copied.ExpiresAtTicks, row.ExpiresAtTicks),
         };
         return true;
     }
@@ -1299,7 +1301,7 @@ internal sealed partial class SnapshotProjectionFolder(
                 var above = OpenDeleteAbove(key, value, isOtherShards, NamedBy(txId, key));
                 if (row.IsTombstone && !(_deletesUnderRows.TryGetValue(key, out var under) && under >= row.Timestamp))
                     _deletesUnderRows[key] = row.Timestamp;
-                MergeIntoEntries(key, value with { Value = folded, Timestamp = stamp });
+                MergeIntoEntries(key, value with { Value = folded, Timestamp = stamp, ExpiresAtTicks = Math.Max(value.ExpiresAtTicks, row.ExpiresAtTicks) });
                 RecordMode(key, dm.Mode);
                 if (above is { } note)
                     _rowsBelowOpenDeletes[key] = note;
@@ -1636,7 +1638,7 @@ internal sealed partial class SnapshotProjectionFolder(
         if (_pendingTxDeltas.TryGetValue(txId, out var deltas) && deltas.TryGetValue(key, out var dm) && !IsOverAnotherValue(key, dm.Mode))
         {
             var folded = FoldPreparedCrdtDelta(key, dm.Delta, dm.Mode);
-            _entries[key] = value with { Value = folded, Timestamp = stamp, IsTombstone = false };
+            _entries[key] = value with { Value = folded, Timestamp = stamp, IsTombstone = false, ExpiresAtTicks = Math.Max(value.ExpiresAtTicks, row.ExpiresAtTicks) };
             RecordMode(key, dm.Mode);
             return;
         }
