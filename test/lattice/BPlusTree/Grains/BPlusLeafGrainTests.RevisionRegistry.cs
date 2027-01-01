@@ -66,41 +66,11 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
-    /// Reflective accessor for the static
-    /// <see cref="ConcurrentDictionary{TKey, TValue}"/> holding the
-    /// published <see cref="StrongBox{T}"/> per leaf. Used by the
-    /// structural-invariant tests below to assert that bumps reuse a
-    /// stable <see cref="StrongBox{T}"/> reference and don't allocate
-    /// per call. If a future refactor reverts the dict value type to
-    /// <c>long</c> the cast in this helper fails and every dependent
-    /// test fails loudly, surfacing the regression at unit-test time
-    /// rather than only as a microbench allocation regression months
-    /// later.
+    /// The published <see cref="StrongBox{T}"/> of the leaf. The structural tests below use it to assert that a bump
+    /// writes into the same box and allocates nothing.
     /// </summary>
-    private static StrongBox<long>? ReadRegistryBoxForTest(GrainId leafId)
-    {
-        var field = typeof(BPlusLeafGrain).GetField(
-            "LeafRevisionRegistry",
-            BindingFlags.NonPublic | BindingFlags.Static)
-            ?? throw new InvalidOperationException(
-                "LeafRevisionRegistry field not found on BPlusLeafGrain - the static field's "
-                + "name has changed; update this test helper to match.");
-
-        var dict = field.GetValue(null)
-            ?? throw new InvalidOperationException("LeafRevisionRegistry field returned null");
-
-        if (dict is not ConcurrentDictionary<GrainId, StrongBox<long>> typed)
-        {
-            throw new InvalidOperationException(
-                "LeafRevisionRegistry field is not a ConcurrentDictionary<GrainId, StrongBox<long>> "
-                + $"(got {dict.GetType().FullName}). The optimisation contract requires the value "
-                + "type to be StrongBox<long> so bumps can update a stable mutable field via "
-                + "Volatile.Write without re-allocating per tick. If the registry's value type has "
-                + "intentionally changed, also update this test helper.");
-        }
-
-        return typed.TryGetValue(leafId, out var box) ? box : null;
-    }
+    private static StrongBox<long>? ReadRegistryBoxForTest(GrainId leafId) =>
+        LeafRevisionTables.Of().Revisions.GetValueOrDefault(leafId);
 
     [Test]
     public void TryGetLeafRevision_returns_false_for_unbumped_leaf()

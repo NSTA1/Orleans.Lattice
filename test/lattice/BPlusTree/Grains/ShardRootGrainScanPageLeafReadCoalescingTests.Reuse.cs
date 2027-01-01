@@ -53,28 +53,8 @@ public partial class ShardRootGrainScanPageLeafReadCoalescingTests
         _publishedRevisions.Clear();
     }
 
-    /// <summary>
-    /// Reflective handle on the static registry <see cref="BPlusLeafGrain"/>
-    /// publishes expiry horizons into, with the same fail-loud contract as
-    /// <see cref="RegistryForTest"/>.
-    /// </summary>
-    private static ConcurrentDictionary<GrainId, StrongBox<long>> HorizonRegistryForTest()
-    {
-        var field = typeof(BPlusLeafGrain).GetField(
-            "LeafExpiryHorizonRegistry",
-            BindingFlags.NonPublic | BindingFlags.Static)
-            ?? throw new InvalidOperationException(
-                "LeafExpiryHorizonRegistry field not found on BPlusLeafGrain - the static field's "
-                + "name has changed. These arms drive it directly; update this helper to match.");
-
-        var value = field.GetValue(null)
-            ?? throw new InvalidOperationException("LeafExpiryHorizonRegistry field returned null");
-
-        return value as ConcurrentDictionary<GrainId, StrongBox<long>>
-            ?? throw new InvalidOperationException(
-                "LeafExpiryHorizonRegistry is not a ConcurrentDictionary<GrainId, StrongBox<long>> "
-                + $"(got {value.GetType().FullName}).");
-    }
+    /// <summary>Where <see cref="BPlusLeafGrain"/> publishes expiry horizons for a grain that runs in no silo.</summary>
+    private static ConcurrentDictionary<GrainId, StrongBox<long>> HorizonRegistryForTest() => LeafRevisionTables.Of().ExpiryHorizons;
 
     /// <summary>
     /// Publishes <paramref name="horizonTicks"/> as the leaf's expiry horizon
@@ -103,32 +83,8 @@ public partial class ShardRootGrainScanPageLeafReadCoalescingTests
             "precondition: and must read back the value just published");
     }
 
-    /// <summary>
-    /// Reflective handle on the static registry <see cref="BPlusLeafGrain"/>
-    /// publishes cookies into. It throws rather than returning null on every
-    /// shape change, so a rename or a value-type change surfaces as a named
-    /// failure here instead of silently reverting these arms to the
-    /// absent-cookie path they are written to avoid.
-    /// </summary>
-    private static ConcurrentDictionary<GrainId, StrongBox<long>> RegistryForTest()
-    {
-        var field = typeof(BPlusLeafGrain).GetField(
-            "LeafRevisionRegistry",
-            BindingFlags.NonPublic | BindingFlags.Static)
-            ?? throw new InvalidOperationException(
-                "LeafRevisionRegistry field not found on BPlusLeafGrain - the static field's name "
-                + "has changed. These arms drive it directly; update this helper to match, and do "
-                + "not assume the arms still reach the clause they name until the positive arm "
-                + "passes again.");
-
-        var value = field.GetValue(null)
-            ?? throw new InvalidOperationException("LeafRevisionRegistry field returned null");
-
-        return value as ConcurrentDictionary<GrainId, StrongBox<long>>
-            ?? throw new InvalidOperationException(
-                "LeafRevisionRegistry is not a ConcurrentDictionary<GrainId, StrongBox<long>> "
-                + $"(got {value.GetType().FullName}).");
-    }
+    /// <summary>Where <see cref="BPlusLeafGrain"/> publishes cookies for a grain that runs in no silo.</summary>
+    private static ConcurrentDictionary<GrainId, StrongBox<long>> RegistryForTest() => LeafRevisionTables.Of().Revisions;
 
     /// <summary>
     /// Publishes <paramref name="revision"/> for <paramref name="leafId"/> and

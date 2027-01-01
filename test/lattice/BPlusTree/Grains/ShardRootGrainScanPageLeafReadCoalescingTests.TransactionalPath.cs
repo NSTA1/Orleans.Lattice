@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Reflection;
 using System.Runtime.CompilerServices;
 using Orleans.Lattice.BPlusTree.Grains;
 
@@ -27,28 +26,8 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 /// </summary>
 public partial class ShardRootGrainScanPageLeafReadCoalescingTests
 {
-    /// <summary>
-    /// Reflective handle on the static registry <see cref="BPlusLeafGrain"/>
-    /// records transactional reads into, with the same fail-loud contract as
-    /// <see cref="RegistryForTest"/>.
-    /// </summary>
-    private static ConcurrentDictionary<GrainId, StrongBox<long>> TransactionalReadRegistryForTest()
-    {
-        var field = typeof(BPlusLeafGrain).GetField(
-            "LeafTransactionalReadRegistry",
-            BindingFlags.NonPublic | BindingFlags.Static)
-            ?? throw new InvalidOperationException(
-                "LeafTransactionalReadRegistry field not found on BPlusLeafGrain - the static "
-                + "field's name has changed. These arms drive it directly; update this helper.");
-
-        var value = field.GetValue(null)
-            ?? throw new InvalidOperationException("LeafTransactionalReadRegistry field returned null");
-
-        return value as ConcurrentDictionary<GrainId, StrongBox<long>>
-            ?? throw new InvalidOperationException(
-                "LeafTransactionalReadRegistry is not a ConcurrentDictionary<GrainId, StrongBox<long>> "
-                + $"(got {value.GetType().FullName}).");
-    }
+    /// <summary>Where <see cref="BPlusLeafGrain"/> records transactional reads for a grain that runs in no silo.</summary>
+    private static ConcurrentDictionary<GrainId, StrongBox<long>> TransactionalReadRegistryForTest() => LeafRevisionTables.Of().TransactionalReads;
 
     /// <summary>
     /// Records that a read of <paramref name="leafId"/> consulted the
