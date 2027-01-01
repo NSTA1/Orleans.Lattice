@@ -28,7 +28,7 @@ public partial class BPlusLeafGrainTests
         var open = new StoryBatch(4);
         foreach (var key in new[] { stays, moves })
         {
-            open.Values[key] = wrote == "delete" ? [] : await PlainAsync(mode, 4);
+            open.Values[key] = wrote == "delete" ? [] : await PlainAsync(mode, wrote == "change" && existed ? 12 : 4);
             if (wrote == "delete")
                 open.Deletes.Add(key);
             if (wrote == "change")
@@ -62,19 +62,86 @@ public partial class BPlusLeafGrainTests
 
         long[] head = [.. shard.Wal.Select(static wal => wal.NewestOffset + 1)];
         List<object?> read = [];
+        Dictionary<string, (LwwValue<byte[]> Value, LatticeMergeMode? Mode)> joined = [];
         for (var i = 0; i < 2; i++)
         {
             var rows = await leaves[i].Grain.FoldTailOntoFrozenGatedAsync(frozen[i], head, gate, CancellationToken.None);
             var row = rows.FirstOrDefault(row => row.Key == (i == 0 ? stays : moves));
             read.Add(row.Key is null || row.Value.IsTombstone ? null : CounterLeaf(mode, undeclared: true).Decode(row.Value.Value!));
+            ShardRootGrain.FoldRowsIntoUnion(rows, joined);
         }
+
+        // As the shard root joins them. The old leaf still holds the prepare of the key that has moved.
+        foreach (var key in new[] { stays, moves })
+            read.Add(joined.GetValueOrDefault(key).Value is { IsTombstone: false, Value: { } value } ? CounterLeaf(mode, undeclared: true).Decode(value) : null);
 
         await shard.Registry.ReleaseCaptureGateAsync(gate.Token);
         object? before = existed ? 8L : null;
         object? after = wrote switch { "value" => 4L, "delete" => null, _ => existed ? 12L : 4L };
         var expected = batch == "undecided" ? before : after;
-        Assert.That(read.Select(static one => one is null ? null : (object)Convert.ToInt64(one)), Is.EqualTo(new[] { expected, expected }), "the key that stays, the key that moves");
+        Assert.That(read.Select(static one => one is null ? null : (object)Convert.ToInt64(one)), Is.EqualTo(new[] { expected, expected, expected, expected }), "the key that stays, the key that moves, and both once the leaves are joined");
     });
+
+    /// <summary>
+    /// The earlier leaf has added the batch's 2 to nothing. On the same stamp the later leaf has it too, whatever the writers are called, and its row counts: also a delete.
+    /// On an older stamp the later leaf lacks the 2, and it is added there: to what was increased meanwhile too, and to nothing if that is a delete.
+    /// </summary>
+    [TestCase("same stamp", 10, 10)]
+    [TestCase("same stamp", null, null)]
+    [TestCase("older stamp", 8, 10)]
+    [TestCase("older stamp", 40, 42)]
+    [TestCase("older stamp", null, 2)]
+    [TestCase("newer stamp", 42, 42)]
+    [TestCase("newer stamp", null, null)]
+    public void The_leaf_that_has_the_key_counts_when_a_shards_leaves_are_joined(string later, int? has, int? expected)
+    {
+        foreach (var first in new[] { "A", "z" })
+        {
+            byte[] State(int sum, bool withBatch)
+            {
+                var state = new GCounter();
+                if (sum > 2)
+                    state.Increment(first, withBatch ? sum - 2 : sum);
+                if (withBatch)
+                    state.Increment("b", 2);
+                return JsonLatticeSerializer<GCounter>.Default.Serialize(state);
+            }
+
+            HybridLogicalClock At(long time) => new() { WallClockTicks = time };
+            var stamp = At(later switch { "older stamp" => 90, "same stamp" => 100, _ => 110 });
+            var row = has is { } sum ? LwwValue<byte[]>.Create(State(sum, withBatch: later != "older stamp"), stamp) with { ExpiresAtTicks = 500 } : LwwValue<byte[]>.Tombstone(stamp);
+            Dictionary<string, (LwwValue<byte[]> Value, LatticeMergeMode? Mode)> joined = [];
+            var kinds = new SnapshotProjectionFolder(MaterialiserTreeId, new CrdtShapeRegistry());
+
+            ShardRootGrain.FoldRowsIntoUnion([new("k", LwwValue<byte[]>.Create(State(2, withBatch: true), At(100)), LatticeMergeMode.GCounter)], joined, kinds);
+            ShardRootGrain.FoldRowsIntoUnion([new("k", row, LatticeMergeMode.GCounter)], joined, kinds);
+
+            var read = joined["k"].Value;
+            Assert.That(read.IsTombstone ? null : (long?)JsonLatticeSerializer<GCounter>.Default.Deserialize(read.Value!).Value, Is.EqualTo(expected), first);
+            Assert.That(read.ExpiresAtTicks, Is.EqualTo(has is null ? 0 : 500), "the expiry of what was there");
+            Assert.That(read.Timestamp, Is.EqualTo(later == "newer stamp" ? stamp : At(100)));
+        }
+    }
+
+    /// <summary>The earlier leaf holds what two batches prepared, and the later one has the first of them already. Each counts once.</summary>
+    [Test]
+    public void A_change_that_both_leaves_have_counts_once_when_a_shards_leaves_are_joined()
+    {
+        Dictionary<string, (LwwValue<byte[]> Value, LatticeMergeMode? Mode)> joined = [];
+        foreach (var (time, state) in new[] { (110L, GCounterState(("b", 2), ("c", 3))), (100L, GCounterState(("A", 8), ("b", 2))) })
+            ShardRootGrain.FoldRowsIntoUnion([new("k", LwwValue<byte[]>.Create(state, new() { WallClockTicks = time }), LatticeMergeMode.GCounter)], joined, new(MaterialiserTreeId, new()));
+        Assert.That(JsonLatticeSerializer<GCounter>.Default.Deserialize(joined["k"].Value.Value!).Value, Is.EqualTo(13));
+    }
+
+    /// <summary>A whole value is not added to anything: the newer one counts, and the later leaf's on the same stamp. Also if the bytes are those of a counter.</summary>
+    [Test]
+    public void The_newer_whole_value_counts_when_a_shards_leaves_are_joined([Values(90, 100, 110)] long later, [Values(LatticeMergeMode.LwwRegister, null)] LatticeMergeMode? mode)
+    {
+        Dictionary<string, (LwwValue<byte[]> Value, LatticeMergeMode? Mode)> joined = [];
+        foreach (var (time, state) in new[] { (100L, GCounterState(("z", 1))), (later, GCounterState(("A", 2))) })
+            ShardRootGrain.FoldRowsIntoUnion([new("k", LwwValue<byte[]>.Create(state, new() { WallClockTicks = time }), mode)], joined, new(MaterialiserTreeId, new()));
+        Assert.That(JsonLatticeSerializer<GCounter>.Default.Deserialize(joined["k"].Value.Value!).Value, Is.EqualTo(later < 100 ? 1 : 2));
+    }
 
     /// <summary>A write runs beside the cut while that reads the log for the batch's prepare. What the cut has in its rows lies below where the tail begins, so it is not counted once more.</summary>
     [Test]

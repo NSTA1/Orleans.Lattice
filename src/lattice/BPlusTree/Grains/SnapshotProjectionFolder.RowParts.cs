@@ -97,6 +97,12 @@ internal sealed partial class SnapshotProjectionFolder
         return true;
     }
 
+    /// <summary>The newer row <paramref name="change"/> added to the older <paramref name="row"/>, or <see langword="null"/> if the newer one counts alone.</summary>
+    internal LwwValue<byte[]>? AddedTo(in LwwValue<byte[]> row, in LwwValue<byte[]> change, LatticeMergeMode mode) =>
+        !change.IsTombstone && change.Value is { } added && Joined(row, added, mode) is { } sum
+            ? change with { Value = sum, ExpiresAtTicks = row.IsTombstone || row.IsExpired(change.Timestamp.WallClockTicks) ? change.ExpiresAtTicks : Math.Max(change.ExpiresAtTicks, row.ExpiresAtTicks) }
+            : null;
+
     /// <summary>The state <paramref name="added"/> to <paramref name="under"/>, or <see langword="null"/> if that is another kind of value.</summary>
     private byte[]? Joined(in LwwValue<byte[]> under, byte[] added, LatticeMergeMode mode)
     {

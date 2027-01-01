@@ -31,7 +31,7 @@ public class SnapshotBaselineUnionFoldTests
             LwwValue<byte[]>.Create([payload], new HybridLogicalClock { WallClockTicks = ticks, Counter = 0 }),
             mode);
 
-    /// <summary>The pre-change shape, kept verbatim as the differential oracle.</summary>
+    /// <summary>The pre-change shape, kept as the differential oracle, except that the later leaf's row counts on the same stamp (issue #7131).</summary>
     private static List<LeafSnapshotRow> MaterialiseWithSortedTree(
         IReadOnlyList<IReadOnlyList<LeafSnapshotRow>> leaves)
     {
@@ -44,7 +44,7 @@ public class SnapshotBaselineUnionFoldTests
             {
                 if (union.TryGetValue(row.Key, out var existing))
                 {
-                    var merged = LwwValue<byte[]>.Merge(existing, row.Value);
+                    var merged = existing.Timestamp == row.Value.Timestamp ? row.Value : LwwValue<byte[]>.Merge(existing, row.Value);
                     union[row.Key] = merged;
                     if (ReferenceEquals(merged.Value, row.Value.Value)
                         || merged.Timestamp.Equals(row.Value.Timestamp))

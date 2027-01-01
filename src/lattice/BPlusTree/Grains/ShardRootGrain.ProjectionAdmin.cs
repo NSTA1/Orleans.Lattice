@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 
@@ -490,9 +491,10 @@ internal sealed partial class ShardRootGrain
         // Pass 2 (fold + union): fold each leaf's own (frontier, capturedHead]
         // tail on top of its frozen cache and union the results. Leaves own
         // disjoint key ranges, so a collision here can only be a donor-orphan
-        // duplicate left behind by an adaptive split; LWW-merging on collision
-        // keeps the highest-timestamp variant (the snapshot leaf's read-time
-        // IsKeyOwned filter then drops the orphan for the non-owning shard).
+        // duplicate left behind by an adaptive split, or what a batch that was
+        // open at a division prepared on the donor: FoldRowsIntoUnion says which
+        // row counts (the snapshot leaf's read-time IsKeyOwned filter then drops
+        // the orphan for the non-owning shard).
         //
         // The folds are fanned out because, unlike the chain walk above, this
         // pass is order-independent: every fold targets an already-captured head
@@ -531,6 +533,7 @@ internal sealed partial class ShardRootGrain
             StringComparer.Ordinal);
         if (frozen.Count > 0)
         {
+            var kinds = new SnapshotProjectionFolder(TreeId, context.ActivationServices?.GetService<CrdtShapeRegistry>() ?? new(), context.ActivationServices?.GetService<ILatticeEnvelopeCodec>(), MetricTreeId);
             var window = Math.Min(foldConcurrency, frozen.Count);
             var inFlight = new Task<IReadOnlyList<LeafSnapshotRow>>[window];
             for (var i = 0; i < window; i++)
@@ -566,7 +569,7 @@ internal sealed partial class ShardRootGrain
                             union.EnsureCapacity((int)estimate);
                     }
 
-                    FoldRowsIntoUnion(rows, union);
+                    FoldRowsIntoUnion(rows, union, kinds);
                 }
             }
             catch
@@ -674,6 +677,9 @@ internal sealed partial class ShardRootGrain
     /// Folds one leaf's rows into the cross-leaf snapshot union with a single
     /// hash probe per row.
     /// </summary>
+    /// <param name="rows">The leaf's rows. The leaves come in the order of the chain.</param>
+    /// <param name="union">What the leaves before it have.</param>
+    /// <param name="kinds">Adds a change to a counter, set or map. Without it the newer row counts alone.</param>
     /// <remarks>
     /// Synchronous by necessity: <c>ref</c> locals - and therefore
     /// <see cref="CollectionsMarshal.GetValueRefOrAddDefault{TKey,TValue}"/> -
@@ -688,7 +694,8 @@ internal sealed partial class ShardRootGrain
     /// </remarks>
     internal static void FoldRowsIntoUnion(
         IReadOnlyList<LeafSnapshotRow> rows,
-        Dictionary<string, (LwwValue<byte[]> Value, LatticeMergeMode? Mode)> union)
+        Dictionary<string, (LwwValue<byte[]> Value, LatticeMergeMode? Mode)> union,
+        SnapshotProjectionFolder? kinds = null)
     {
         for (var i = 0; i < rows.Count; i++)
         {
@@ -697,6 +704,22 @@ internal sealed partial class ShardRootGrain
             if (!existed)
             {
                 slot = (row.Value, row.MergeMode);
+                continue;
+            }
+
+            // A division moves keys to a later leaf of the chain. The earlier one can still hold what an open batch prepared for them, and adds it to nothing.
+            if (slot.Value.Timestamp == row.Value.Timestamp)
+            {
+                // The later leaf has added the same change to the key's value.
+                slot = (row.Value, row.MergeMode);
+                continue;
+            }
+
+            if (slot.Value.Timestamp > row.Value.Timestamp && slot.Mode is { } kind && kind != LatticeMergeMode.LwwRegister
+                && kinds?.AddedTo(row.Value, slot.Value, kind) is { } sum)
+            {
+                // The later leaf lacks the change.
+                slot.Value = sum;
                 continue;
             }
 
