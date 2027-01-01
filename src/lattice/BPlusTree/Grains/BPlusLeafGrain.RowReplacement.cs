@@ -84,6 +84,7 @@ internal sealed partial class BPlusLeafGrain
         AdoptSettledAtBirth(null, []);
         _preparesOpenElsewhere = null;
         _namedAt = null;
+        _preparesNamedAtBirth = null;
         _raisedByEnds = null;
         _deletesFromPassedOnChanges = null;
         ForgetValuesOfOldPrepares();

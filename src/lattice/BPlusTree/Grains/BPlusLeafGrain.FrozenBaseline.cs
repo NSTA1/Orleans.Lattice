@@ -62,15 +62,24 @@ internal sealed partial class BPlusLeafGrain
                 "FreezeProjectionAsync was called on a leaf whose tree id is unset; the shard root "
                 + "must only freeze leaves it has already attached.");
 
-        // Read each partition's WAL head BEFORE copying the cache. This leaf is
-        // non-reentrant, so no foreground write on this activation can interleave
-        // between the head read and the cache copy: every owned record at an
+        // Before the heads are read. Writes run beside this call while it waits for the log, and what they fold into the cache
+        // meanwhile lies below heads that are read afterwards.
+        var unread = await ReadPreparesNamedAtBirthAsync(treeId, cancellationToken);
+
+        // Read each partition's WAL head BEFORE copying the cache: every owned record at an
         // offset below the head has already been folded into the warm cache, and
         // any record appended at or above the head lands in the fold tail. The
         // head is therefore the exact per-partition frontier the cache reflects,
         // unlike the persisted checkpoint, which lags the warm cache and would
         // make the tail re-fold records already present (double-counting CRDTs).
         var heads = await CaptureWalHeadsByPartitionAsync(treeId);
+
+        // A bulk write runs beside this call. Its record can be in the log below these heads while its rows are not in the cache
+        // yet, and it is confirmed a moment later. The rows and the tail would both lack it, and an incremental backup that goes
+        // on from here as well. So the writes that began before the heads were read are waited for. One that began later
+        // may be in the rows and in the tail: that is the same row twice.
+        if (!await DrainMutationsAdmittedBeforeAsync(allowance: 0))
+            throw new TimeoutException($"Leaf {context.GrainId} could not be copied for a snapshot: a write that began before has not ended within {_mutationDrainDeadline}. Open the snapshot again.");
 
         // Copy the committed cache rows under this single grain turn; the
         // resulting list is a self-contained value snapshot that survives
@@ -125,7 +134,9 @@ internal sealed partial class BPlusLeafGrain
             frontier[p] = head - 1;
         }
 
-        var pending = FlattenPendingForFreeze();
+        var held = FlattenPendingForFreeze();
+        IReadOnlyList<LeafBaselinePendingEntry> pending = unread.Count == 0 ? held
+            : [.. held, .. unread.Where(entry => !held.Any(one => one.TransactionId == entry.TransactionId && one.Key == entry.Key) && IsAwaited(entry.TransactionId, entry.Key))];
 
         return new LeafBaselineFreeze
         {
@@ -142,6 +153,104 @@ internal sealed partial class BPlusLeafGrain
             RecentlyTerminal = _recentlyTerminal is { Count: > 0 } terminal
                 ? [.. terminal]
                 : Array.Empty<Guid>(),
+        };
+    }
+
+    /// <summary>Whether the leaf was told at its birth that the batch is open on the key, and has neither its prepare nor its end.</summary>
+    private bool IsAwaited(Guid batch, string key) =>
+        _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) != true && !IsTerminalWitnessed(batch, key)
+        && StillOpenSinceBirth().Any(open => open.Batch == batch && open.Key == key);
+
+    /// <summary>What <see cref="ReadPreparesNamedAtBirthAsync"/> has found, or <see langword="null"/> where the log has no prepare any more. The log is read once for each batch and key.</summary>
+    private Dictionary<(Guid Batch, string Key), LeafBaselinePendingEntry?>? _preparesNamedAtBirth;
+
+    /// <summary>How many of the newest records <see cref="ReadPreparesNamedAtBirthAsync"/> reads first. Each further step is four times as wide.</summary>
+    private const int FirstReadForNamedPrepares = 1024;
+
+    /// <summary>
+    /// The prepares of the batches that were open when a division made this leaf. It knows their names, and has the prepares only once it has opened again.
+    /// The end of such a batch in the tail, or a decision that has not reached the leaf, would find nothing in the base.
+    /// They stand anywhere below the birth. A batch that is open was mostly prepared a short while ago, so the log is read from its end backwards.
+    /// </summary>
+    private async Task<List<LeafBaselinePendingEntry>> ReadPreparesNamedAtBirthAsync(string treeId, CancellationToken cancellationToken)
+    {
+        var awaited = state.State.BatchesOpenAtBirth is null ? [] : StillOpenSinceBirth().Where(open => IsAwaited(open.Batch, open.Key)).Select(static open => (open.Batch, open.Key)).ToHashSet();
+        if (awaited.Count == 0)
+        {
+            _preparesNamedAtBirth = null;
+            return [];
+        }
+
+        var found = _preparesNamedAtBirth ??= [];
+        foreach (var known in found.Keys.Except(awaited).ToArray())
+            found.Remove(known);
+        var unknown = awaited.Except(found.Keys).ToArray();
+        if (unknown.Length > 0)
+        {
+            var heads = await CaptureWalHeadsByPartitionAsync(treeId);
+            var ownership = LeafReplayOwnership.Capture(state.State, await ResolveReplayShardMapAsync(treeId));
+            var options = await GetOptionsAsync();
+            foreach (var named in unknown.GroupBy(open => PartitionOfKey(open.Key, heads.Length)))
+            {
+                var missing = named.ToHashSet();
+                var reader = new ReplaySliceReader(grainFactory.GetGrain<ILeafReplayCoordinatorGrain>($"{treeId}/{named.Key}"), treeId, named.Key, options.WalReplaySliceBudget, ownership.Filter);
+                long width = FirstReadForNamedPrepares;
+                for (var to = heads[named.Key] - 1; to >= 0 && missing.Count > 0; to -= width, width *= 4)
+                {
+                    foreach (var (prepare, entry) in await ReadPreparesAsync(reader, named.Key, Math.Max(-1, to - width), to, missing, cancellationToken))
+                    {
+                        found[prepare] = entry;
+                        missing.Remove(prepare);
+                    }
+                }
+
+                foreach (var prepare in missing)
+                    found[prepare] = null;
+            }
+        }
+
+        return [.. found.Values.OfType<LeafBaselinePendingEntry>()];
+    }
+
+    /// <summary>The newest prepares of <paramref name="wanted"/> in the part of the log above <paramref name="from"/> up to <paramref name="to"/>. One that this shard has logged itself goes before another shard's.</summary>
+    private async Task<Dictionary<(Guid Batch, string Key), LeafBaselinePendingEntry>> ReadPreparesAsync(
+        ReplaySliceReader reader, int partition, long from, long to, HashSet<(Guid Batch, string Key)> wanted, CancellationToken cancellationToken)
+    {
+        Dictionary<(Guid Batch, string Key), LeafBaselinePendingEntry> found = [];
+        HashSet<(Guid Batch, string Key)> own = [];
+        while (from < to)
+        {
+            var slice = await reader.ReadSliceAsync(from, to, null, cancellationToken);
+            if (slice.Count == 0 || slice[^1].Offset <= from)
+                break;
+            foreach (var (offset, mutation) in slice.Select(static entry => (entry.Offset, entry.Mutation)))
+            {
+                var prepare = (mutation.TransactionId, mutation.Key);
+                if (!mutation.IsPrepared || !wanted.Contains(prepare) || (IsOtherShards(mutation) && own.Contains(prepare)))
+                    continue;
+                if (!IsOtherShards(mutation))
+                    own.Add(prepare);
+                found[prepare] = AsPending(mutation, partition, offset);
+            }
+
+            from = slice[^1].Offset;
+        }
+
+        return found;
+    }
+
+    private LeafBaselinePendingEntry AsPending(in LatticeMutation prepare, int partition, long offset)
+    {
+        var isDelete = prepare.IsTombstone || prepare.Kind == MutationKind.Delete;
+        CarriedPrepareRecord? carried = CarriedPrepareRecord.Is(prepare) ? new(prepare.ShardIndex, partition, offset) : null;
+        return new(prepare.TransactionId, prepare.Key, new()
+        {
+            Value = isDelete ? null : prepare.Value, Timestamp = prepare.Timestamp, IsTombstone = isDelete, ExpiresAtTicks = isDelete ? 0 : prepare.ExpiresAtTicks,
+            OriginClusterId = LatticeRowOrigin.FromRecord(prepare.OriginClusterId, LocalOrigin), VectorClock = prepare.VectorClock,
+        }, prepare.Delta, prepare.ChangeKind)
+        {
+            StampedHere = prepare.PrepareStampOriginal && !prepare.IsMigrated, ValueOrder = prepare.ValueOrder,
+            CarriedShard = carried?.Shard, CarriedPartition = carried?.Partition ?? 0, CarriedOffset = carried?.Offset ?? 0,
         };
     }
 
