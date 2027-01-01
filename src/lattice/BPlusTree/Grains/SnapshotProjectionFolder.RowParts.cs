@@ -329,7 +329,14 @@ internal sealed partial class SnapshotProjectionFolder
         if (kind == LatticeMergeMode.LwwRegister || (own.Kind != kind && own.Kind != LatticeMergeMode.LwwRegister) || crdtShapes.TryGet(_shapeTreeId, kind) is not { } shape)
             return;
         var state = record.IsBackstop ? record.Value : AddTo(shape, null, record.Delta!);
-        if (state is null || Joined(own.Row, state, kind) is not { } before)
+        if (state is null)
+            return;
+        // A batch's row has its own expiry, not the one of what other shards did. It is all there is if this shard's row had expired before, or is older than what the row says was replaced elsewhere.
+        var startsAnew = record.Delta is null
+            && (record.BuildsOnDelete >= own.Row.Timestamp || AddsNothingTo(new() { Timestamp = record.Timestamp, ExpiresAtTicks = record.ExpiresAtTicks }, own.Row));
+        if (record.Delta is null)
+            row = row with { ExpiresAtTicks = startsAnew ? record.ExpiresAtTicks : Math.Max(own.Row.ExpiresAtTicks, record.ExpiresAtTicks) };
+        if ((startsAnew ? state : Joined(own.Row, state, kind)) is not { } before)
             return;
         // With the stamp of what this shard has done itself, as on the live leaf.
         var at = own.Row.Timestamp > record.Timestamp ? own.Row.Timestamp : record.Timestamp;

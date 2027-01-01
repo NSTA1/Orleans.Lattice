@@ -141,7 +141,12 @@ internal sealed partial class BPlusLeafGrain
         };
         if (state is null || (own.Kind != kind && own.Kind != LatticeMergeMode.LwwRegister))
             return;
-        var before = own.Row.Value is { Length: > 0 } held ? JoinedStates(RequireShape(key, kind), held, state) : state;
+        // A batch's row has its own expiry, not the one of what other shards did. It is all there is if this shard's row had expired before, or is older than what the row says was replaced elsewhere.
+        var startsAnew = record.Delta is null
+            && (record.BuildsOnDelete >= own.Row.Timestamp || AddsNothingTo(new() { Timestamp = record.Timestamp, ExpiresAtTicks = record.ExpiresAtTicks }, own.Row));
+        if (record.Delta is null)
+            row = row with { ExpiresAtTicks = startsAnew ? record.ExpiresAtTicks : Math.Max(own.Row.ExpiresAtTicks, record.ExpiresAtTicks) };
+        var before = !startsAnew && own.Row.Value is { Length: > 0 } held ? JoinedStates(RequireShape(key, kind), held, state) : state;
         // With the stamp of what this shard has done itself, or a page would not see that it was replaced elsewhere since.
         var at = own.Row.Timestamp > record.Timestamp ? own.Row.Timestamp : record.Timestamp;
         (_ownPartsOfRows ??= new(StringComparer.Ordinal))[key] = (row with { Value = before, Timestamp = at }, kind, record.BuildsOnDelete > (own.Under ?? default) ? record.BuildsOnDelete : own.Under);

@@ -963,9 +963,9 @@ internal sealed partial class SnapshotProjectionFolder(
         && _pendingTxDeltas.GetValueOrDefault(record.TransactionId)?.ContainsKey(record.Key) == true && !_preparesOfOtherShards.Contains((record.TransactionId, record.Key))
         && HasOpenReplacementSince(record.Key, record.BuildsOnDelete.GetValueOrDefault());
 
-    /// <summary>Whether a batch that is open here has prepared a delete or a plain value of the key after <paramref name="stamp"/>.</summary>
+    /// <summary>Whether a batch that is open here has prepared a delete or a plain value of the key, or a change that a value has emptied since, after <paramref name="stamp"/>.</summary>
     private bool HasOpenReplacementSince(string key, HybridLogicalClock stamp) =>
-        _batchesByKey.Of(key)?.Exists(batch => !_preparedChanges.Contains((batch, key)) && _pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(key) != true
+        _batchesByKey.Of(key)?.Exists(batch => _pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(key) != true
             && _pendingTx.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true && prepared.Timestamp > stamp) == true;
 
     private void NoteWhoseRecord(in LatticeMutation record)
