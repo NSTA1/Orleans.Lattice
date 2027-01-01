@@ -177,12 +177,15 @@ public class TtlMultiShardIntegrationTests
             await tree.SetAsync($"live-{i:D3}", Bytes("v"));
 
         for (int i = 0; i < 20; i++)
-            await tree.SetAsync($"ttl-{i:D3}", Bytes("t"), TimeSpan.FromMilliseconds(200));
+            await tree.SetAsync($"ttl-{i:D3}", Bytes("t"), TimeSpan.FromHours(1));
 
         var pre = await tree.CountPerShardAsync();
         Assert.That(pre.Sum(), Is.EqualTo(60));
 
-        await Task.Delay(TimeSpan.FromMilliseconds(500));
+        // Only now a short life, so a slow machine cannot lose a key before the first count.
+        for (int i = 0; i < 20; i++)
+            await tree.SetAsync($"ttl-{i:D3}", Bytes("t"), TimeSpan.FromMilliseconds(1));
+        await Task.Delay(TimeSpan.FromMilliseconds(100));
 
         var post = await tree.CountPerShardAsync();
         Assert.That(post.Sum(), Is.EqualTo(40),
