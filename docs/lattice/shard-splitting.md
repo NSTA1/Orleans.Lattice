@@ -615,11 +615,10 @@ by itself, so it is not enough to start nothing by hand:
 
    Do not use `GetSplitActivityAsync` for this. It is not refreshed while
    automatic splitting is off.
-5. Replace all silos. In a tree that is not declared for replication with a
-   counter, set or map, let the atomic batches that change one with a `Stage*`
-   method end before a silo is stopped. Otherwise, if another batch that is open
-   at that moment writes the same key, what one of the two wrote can be missing
-   from it. A tree that is declared with the kind is not affected.
+5. Replace all silos. Before you stop one, let the atomic batches and atomic
+   actions that write a counter, set or map end. Otherwise what was written to
+   such a key while they were open can be missing from it. This applies to every
+   tree, also to one that is declared for replication.
 6. Set both options back.
 
 The reason: a silo of 10.6.0 that moves slots does not pass on all that the
