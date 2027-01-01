@@ -666,6 +666,19 @@ internal sealed class LoopbackReplicationTransport : IReplicationTransport
             };
         }
 
+        if (result.Deferred)
+        {
+            // As LatticeReplicationGrpcService.Push answers it: not applied, so the
+            // sender keeps its cursor and ships the batch again. An accepted ack
+            // here would lose the batch.
+            return new ReplicationAck
+            {
+                Accepted = false,
+                HighestAppliedHlc = result.HighWaterMark,
+                BootstrapEpoch = bootstrapEpoch,
+            };
+        }
+
         Interlocked.Increment(ref _batchesAccepted);
         return new ReplicationAck
         {
@@ -728,6 +741,7 @@ internal sealed class FaultInjectingReplicationApplier : IReplicationApplier
     private int _entryCarryingCallCount;
     private int _injectedFailures;
     private int _faultBudget;
+    private int _deferBudget;
 
     public FaultInjectingReplicationApplier(IReplicationApplier inner, ReplicationPeerStats peerStats, string localClusterId)
     {
@@ -776,6 +790,20 @@ internal sealed class FaultInjectingReplicationApplier : IReplicationApplier
         Interlocked.Exchange(ref _faultBudget, count);
     }
 
+    /// <summary>Batches still owed by <see cref="DeferBatches"/>.</summary>
+    public int RemainingDeferBudget => Volatile.Read(ref _deferBudget);
+
+    /// <summary>
+    /// The next <paramref name="count"/> entry-carrying <see cref="ApplyBatchAsync"/>
+    /// calls answer <see cref="ApplyResult.Deferred"/> and apply nothing, as the
+    /// applier does below the floor of an open bootstrap import.
+    /// </summary>
+    public void DeferBatches(int count)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+        Interlocked.Exchange(ref _deferBudget, count);
+    }
+
     public Task<ApplyResult> ApplyAsync(WalRecord entry, CancellationToken cancellationToken = default)
         => _inner.ApplyAsync(entry, cancellationToken);
 
@@ -789,7 +817,7 @@ internal sealed class FaultInjectingReplicationApplier : IReplicationApplier
         }
 
         var rate = FailEveryNthCall;
-        var fail = (carriesEntries && TryConsumeFaultBudget()) || (rate > 0 && n % rate == 0);
+        var fail = (carriesEntries && TryConsume(ref _faultBudget)) || (rate > 0 && n % rate == 0);
         if (fail)
         {
             Interlocked.Increment(ref _injectedFailures);
@@ -808,19 +836,24 @@ internal sealed class FaultInjectingReplicationApplier : IReplicationApplier
             }
             throw new InvalidOperationException("Injected fixture-side receiver fault");
         }
+        if (carriesEntries && TryConsume(ref _deferBudget))
+        {
+            return new ApplyResult { Applied = false, HighWaterMark = HybridLogicalClock.Zero, Deferred = true };
+        }
+
         return await _inner.ApplyBatchAsync(entries, cancellationToken).ConfigureAwait(false);
     }
 
-    private bool TryConsumeFaultBudget()
+    private static bool TryConsume(ref int budget)
     {
         while (true)
         {
-            var remaining = Volatile.Read(ref _faultBudget);
+            var remaining = Volatile.Read(ref budget);
             if (remaining <= 0)
             {
                 return false;
             }
-            if (Interlocked.CompareExchange(ref _faultBudget, remaining - 1, remaining) == remaining)
+            if (Interlocked.CompareExchange(ref budget, remaining - 1, remaining) == remaining)
             {
                 return true;
             }
