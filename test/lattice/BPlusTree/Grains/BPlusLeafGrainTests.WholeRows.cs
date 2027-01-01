@@ -800,7 +800,7 @@ public partial class BPlusLeafGrainTests
     {
         var shapes = new CrdtShapeRegistry();
         shapes.Register(MaterialiserTreeId, CrdtShape.ForGCounter());
-        var folder = new SnapshotProjectionFolder(MaterialiserTreeId, shapes) { Shard = 0 };
+        var folder = new SnapshotProjectionFolder(MaterialiserTreeId, shapes, localOriginClusterId: pair.Born.ClusterId) { Shard = 0 };
         var deferred = new List<(LatticeMutation Record, int Partition, long Offset)>();
         for (var p = 0; p < DeferredWorkPartitions; p++)
         {

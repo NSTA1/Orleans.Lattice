@@ -544,7 +544,12 @@ internal sealed partial class SnapshotProjectionFolder(
                     NoteCopyReplacedBy(mutation);
                     if (BPlusLeafGrain.IsPlainRowLeftByCommit(mutation) && !IsOtherShards(mutation) && DeclaredKind is null && _entries.TryGetValue(mutation.Key, out var tied) && !tied.IsTombstone && tied.Timestamp == mutation.Timestamp)
                         RemoveRow(mutation.Key);
+                    var isPeersWholeState = IsPeersWholeState(mutation);
+                    if (isPeersWholeState && _entries.TryGetValue(mutation.Key, out var deleted) && deleted.IsTombstone)
+                        _deletesUnderRows[mutation.Key] = deleted.Timestamp;
                     StorePlainValue(mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone));
+                    if (isPeersWholeState && _entries[mutation.Key] is { IsTombstone: false } sum && sum.Timestamp == mutation.Timestamp)
+                        RecordMode(mutation.Key, mutation.Mode);
                     if (mutation is { IsBackstop: true, IsTombstone: false, JoinedAs: null } && OrderOfValue(mutation.TransactionId, mutation.Key) == BatchValueOrder.ByPrepares)
                         CancelChangesBeforeBatchDelete(mutation.Key, BuildLww(mutation, isTombstone: false), IsOtherShards(mutation), mutation.DeleteScope?.OpenBatches);
                 }
@@ -753,6 +758,11 @@ internal sealed partial class SnapshotProjectionFolder(
     /// <summary>As on the live leaf (issue #7169).</summary>
     private bool HasReplacedWhatIsOlder(string key, in LwwValue<byte[]> row) =>
         !row.IsTombstone && !row.IsMigrated && !_copiedRows.Contains(key) && GetMode(key) is null;
+
+    /// <summary>As on the live leaf: another cluster's whole state, joined with the row, has replaced nothing.</summary>
+    private bool IsPeersWholeState(in LatticeMutation write) =>
+        write is { Kind: MutationKind.Set, Mode: not LatticeMergeMode.LwwRegister, IsPrepared: false, IsBackstop: false, IsTombstone: false, Delta: null, JoinedAs: null }
+        && LatticeRowOrigin.FromRecord(write.OriginClusterId, _localOrigin) is not null;
 
     /// <summary>As on the live leaf: the rows can hold a change already, or its deletion.</summary>
     private bool WasDeletedSince(in LatticeMutation change)
@@ -1202,7 +1212,7 @@ internal sealed partial class SnapshotProjectionFolder(
     /// <summary>As on the live leaf (issue #7173).</summary>
     private void CancelChangesReplacedBy(in LatticeMutation write)
     {
-        if (_batchesByKey.Of(write.Key) is not { } batches)
+        if (_batchesByKey.Of(write.Key) is not { } batches || IsPeersWholeState(write))
             return;
         var (key, scope) = (write.Key, write.DeleteScope ?? DeleteScope.NoneOpen);
         foreach (var txId in batches)

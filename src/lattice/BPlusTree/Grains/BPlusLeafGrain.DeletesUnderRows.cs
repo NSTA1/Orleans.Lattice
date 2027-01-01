@@ -108,6 +108,29 @@ internal sealed partial class BPlusLeafGrain
         !row.IsTombstone && row.Timestamp != default && (Cache.HasReplacedCrdtRow(key) || (!row.IsMigrated && Cache.GetMergeMode(key) is null));
 
     /// <summary>
+    /// Whether the record is what the receiver of another cluster's whole state writes, in a tree that declares a CRDT kind: that state joined with the row (<c>ReplicationApplier</c>). It looks like
+    /// a plain value and has replaced nothing. So no change is cancelled for it, and one that it lacks counts although it is older (issue #7131). A caller's own plain write is refused in such a tree, and one from
+    /// before it was declared has this cluster's name. <see cref="WalCommitLogWriter"/> puts that on each record without one.
+    /// </summary>
+    private bool IsPeersWholeState(in LatticeMutation write) =>
+        write is { Kind: MutationKind.Set, Mode: not LatticeMergeMode.LwwRegister, IsPrepared: false, IsBackstop: false, IsTombstone: false, Delta: null, JoinedAs: null }
+        && RowOrigin(write.OriginClusterId) is not null;
+
+    /// <summary>Call before such a state is stored. It stands on the delete that the key held, if it did: what another cluster changed before that is gone.</summary>
+    private void NoteDeleteUnderWholeState(string key)
+    {
+        if (Cache.TryPeekRow(key, out var row, out _) && row.IsTombstone)
+            NoteDeleteUnder(key, row.Timestamp);
+    }
+
+    /// <summary>Call after such a state was stored. The row is of the declared kind, and no plain value.</summary>
+    private void NoteKindOfWholeState(string key, HybridLogicalClock stamp)
+    {
+        if (Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && row.Timestamp == stamp)
+            Cache.SetMergeMode(key, ResolveMergeMode());
+    }
+
+    /// <summary>
     /// Whether the change that comes in was made in another cluster, before the delete or plain value that <paramref name="row"/> is or stands on.
     /// There the change came first and is gone, so it is not added here either (issue #7131). A change that only says an older stamp and no other
     /// cluster was made just now.

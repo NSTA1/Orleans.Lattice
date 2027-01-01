@@ -197,7 +197,7 @@ internal sealed partial class BPlusLeafGrain
     {
         if (write.DeleteScope is not null && HasMarkers)
             SettleElsewhereBefore(write);
-        if (_batchesByKey.Of(write.Key) is not { } open)
+        if (_batchesByKey.Of(write.Key) is not { } open || IsPeersWholeState(write))
             return;
         var scoped = write.DeleteScope is null ? write with { DeleteScope = DeleteScope.NoneOpen } : write;
         foreach (var batch in open)

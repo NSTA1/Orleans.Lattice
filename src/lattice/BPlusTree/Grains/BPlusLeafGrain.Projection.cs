@@ -1714,7 +1714,12 @@ internal sealed partial class BPlusLeafGrain
         // Another shard raises its row by the same steps, so what its records have brought into the row can have this very stamp. It was replaced all the same, and a merge would go by expiry and bytes (issue #7131).
         if (IsPlainRowLeftByCommit(mutation) && !IsOtherShards(mutation) && !MayBeReplicated && Cache.TryPeekRow(mutation.Key, out var tied, out _) && !tied.IsTombstone && tied.Timestamp == mutation.Timestamp)
             RemoveEntry(mutation.Key);
+        var isPeersWholeState = IsPeersWholeState(mutation);
+        if (isPeersWholeState)
+            NoteDeleteUnderWholeState(mutation.Key);
         MergeIntoProjection(mutation.Key, mutation.IsMerge ? incoming : SettledInRow(mutation.Key, incoming));
+        if (isPeersWholeState)
+            NoteKindOfWholeState(mutation.Key, mutation.Timestamp);
         if (mutation is { IsBackstop: true, IsTombstone: false, JoinedAs: null } && GoesByPrepares(mutation.TransactionId, mutation.Key))
             CancelOlderChanges(mutation.Key, incoming, IsOtherShards(mutation), mutation.DeleteScope?.OpenBatches);
         NoteChangeBeside(onDelete, mutation.Key, begun.Delta, begun.Mode, expiresAtTicks: 0);

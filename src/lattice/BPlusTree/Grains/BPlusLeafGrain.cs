@@ -1556,7 +1556,12 @@ internal sealed partial class BPlusLeafGrain(
         else
         {
             Dictionary<string, LwwValue<byte[]>>? stranded = null;
+            var isPeersWholeState = RowOrigin(newEntry.OriginClusterId) is not null && IsCrdtTree;
+            if (isPeersWholeState)
+                NoteDeleteUnderWholeState(key);
             StoreAdmittedEntry(key, newEntry, ref stranded);
+            if (isPeersWholeState)
+                NoteKindOfWholeState(key, stamp);
             if (confirmedElsewhere is not null)
                 SettleWithDelete(key, confirmedElsewhere);
             // Foreground commit constructs a fresh LwwValue with the
