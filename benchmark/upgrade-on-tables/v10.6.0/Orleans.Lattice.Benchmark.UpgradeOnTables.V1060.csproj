@@ -16,6 +16,7 @@
   <ItemGroup>
     <Compile Include="..\*.cs" />
     <PackageReference Include="Orleans.Lattice.Storage.AzureTable" Version="10.6.0" />
+    <PackageReference Include="Orleans.Lattice.Replication" Version="10.6.0" />
   </ItemGroup>
 
   <ItemGroup>

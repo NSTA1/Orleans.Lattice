@@ -14,6 +14,12 @@ internal static class UpgradeStorage
 
     internal static string Members => Run + "Members";
 
+    /// <summary>What is added to the silos' ports, so that runs can go on side by side.</summary>
+    internal static int Ports => int.Parse(Environment.GetEnvironmentVariable("UPGRADE_PORTS") ?? "0");
+
+    /// <summary>Whether the log is not trimmed, so that it tells what became of each write.</summary>
+    internal static bool KeepsLog => Environment.GetEnvironmentVariable("UPGRADE_KEEPLOG") == "1";
+
     internal static string State => Run + "State";
 
     internal static string Reminders => Run + "Reminders";

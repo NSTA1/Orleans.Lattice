@@ -20,6 +20,7 @@
     <Compile Include="*.cs" />
     <ProjectReference Include="..\..\src\lattice\Orleans.Lattice.csproj" />
     <ProjectReference Include="..\..\src\lattice.storage.azuretable\Orleans.Lattice.Storage.AzureTable.csproj" />
+    <ProjectReference Include="..\..\src\lattice.replication\Orleans.Lattice.Replication.csproj" />
   </ItemGroup>
 
   <ItemGroup>
