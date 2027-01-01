@@ -135,6 +135,9 @@ internal sealed class LeafCacheGrain(
     /// </summary>
     internal static readonly TimeSpan RevisionTrustedFor = TimeSpan.FromSeconds(1);
 
+    /// <summary>What the leaves of this cache's cluster publish in this process.</summary>
+    private readonly LeafRevisionTables _revisionTables = LeafRevisionTables.Of(context);
+
     /// <summary>The clock that dates a refresh. Tests replace it.</summary>
     internal TimeProvider Clock { get; set; } = TimeProvider.System;
     private string? _treeId;
@@ -581,8 +584,8 @@ internal sealed class LeafCacheGrain(
         // Same-silo revision-cookie short-circuit. When the primary
         // leaf is activated on this silo, every state-advancing
         // operation on it (Set / Delete / saga prepare / saga
-        // terminal) bumps a process-wide cookie published via
-        // BPlusLeafGrain.LeafRevisionRegistry. We check the cookie
+        // terminal) bumps a cookie published via
+        // LeafRevisionTables. We check the cookie
         // BEFORE the TTL gate because saga-pending visibility relies
         // on every cache observing every revision change promptly:
         // if a saga's terminal mark drains the leaf's _pendingTx and
@@ -595,7 +598,7 @@ internal sealed class LeafCacheGrain(
         // double-checked TxRegistry snapshot retry cannot detect
         // (because the cache short-circuits the leaf RPC entirely).
         if (_lastSeenPrimaryRevision > 0
-            && BPlusLeafGrain.TryGetLeafRevision(primaryId, out var sameSiloRev))
+            && BPlusLeafGrain.TryGetLeafRevision(_revisionTables, primaryId, out var sameSiloRev))
         {
             if (sameSiloRev == _lastSeenPrimaryRevision
                 && Clock.GetElapsedTime(_lastRefreshTicks) < RevisionTrustedFor)
@@ -646,7 +649,7 @@ internal sealed class LeafCacheGrain(
         // missed advance. The cost of capturing early is at worst one
         // extra refresh per phantom advance, which is bounded by leaf
         // state-bumping cadence.
-        var preFetchRevision = BPlusLeafGrain.TryGetLeafRevision(primaryId, out var preRev)
+        var preFetchRevision = BPlusLeafGrain.TryGetLeafRevision(_revisionTables, primaryId, out var preRev)
             ? preRev
             : 0L;
 

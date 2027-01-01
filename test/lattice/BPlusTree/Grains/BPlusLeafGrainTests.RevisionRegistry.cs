@@ -111,7 +111,7 @@ public partial class BPlusLeafGrainTests
         // cross-grain refresh path.
         var leafId = GrainId.Create("leaf", $"unbumped-{Guid.NewGuid():N}");
 
-        var ok = BPlusLeafGrain.TryGetLeafRevision(leafId, out var revision);
+        var ok = BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out var revision);
 
         Assert.That(ok, Is.False);
         Assert.That(revision, Is.EqualTo(0));
@@ -124,7 +124,7 @@ public partial class BPlusLeafGrainTests
 
         await grain.SetAsync("k1", Encoding.UTF8.GetBytes("v1"));
 
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out var revision), Is.True);
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out var revision), Is.True);
         Assert.That(revision, Is.GreaterThanOrEqualTo(1));
     }
 
@@ -137,7 +137,7 @@ public partial class BPlusLeafGrainTests
         for (int i = 0; i < 5; i++)
         {
             await grain.SetAsync($"k{i}", Encoding.UTF8.GetBytes("v"));
-            Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out var rev), Is.True);
+            Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out var rev), Is.True);
             Assert.That(rev, Is.GreaterThan(previous), $"revision did not advance after write #{i}");
             previous = rev;
         }
@@ -148,11 +148,11 @@ public partial class BPlusLeafGrainTests
     {
         var (grain, leafId) = CreateLeafWithUniqueId(nameof(Delete_advances_revision_cookie));
         await grain.SetAsync("k1", Encoding.UTF8.GetBytes("v1"));
-        BPlusLeafGrain.TryGetLeafRevision(leafId, out var afterSet);
+        BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out var afterSet);
 
         await grain.DeleteAsync("k1");
 
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out var afterDelete), Is.True);
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out var afterDelete), Is.True);
         Assert.That(afterDelete, Is.GreaterThan(afterSet));
     }
 
@@ -162,11 +162,11 @@ public partial class BPlusLeafGrainTests
         var (grain, leafId) = CreateLeafWithUniqueId(nameof(DeleteRange_advances_revision_cookie));
         await grain.SetAsync("a", Encoding.UTF8.GetBytes("1"));
         await grain.SetAsync("b", Encoding.UTF8.GetBytes("2"));
-        BPlusLeafGrain.TryGetLeafRevision(leafId, out var afterSet);
+        BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out var afterSet);
 
         await grain.DeleteRangeAsync("a", "z");
 
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out var afterRange), Is.True);
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out var afterRange), Is.True);
         Assert.That(afterRange, Is.GreaterThan(afterSet));
     }
 
@@ -179,13 +179,13 @@ public partial class BPlusLeafGrainTests
         // "no advance" forever after a re-activation.
         var (grain, leafId) = CreateLeafWithUniqueId(nameof(OnDeactivateAsync_removes_revision_cookie_from_registry));
         await grain.SetAsync("k1", Encoding.UTF8.GetBytes("v1"));
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out _), Is.True, "precondition: cookie should be published");
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out _), Is.True, "precondition: cookie should be published");
 
         await ((IGrainBase)grain).OnDeactivateAsync(
             new DeactivationReason(DeactivationReasonCode.ShuttingDown, "test"),
             CancellationToken.None);
 
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out _), Is.False,
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out _), Is.False,
             "revision cookie should be removed from the registry on deactivation");
     }
 
@@ -203,12 +203,12 @@ public partial class BPlusLeafGrainTests
         // Re_activation_never_republishes_a_cookie_value_from_a_previous_activation.
         var (grain, leafId) = CreateLeafWithUniqueId(nameof(OnActivateAsync_publishes_a_revision_cookie));
 
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out _), Is.False,
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out _), Is.False,
             "precondition: nothing published before activation");
 
         await LeafActivationHarness.ActivateAsync(grain, CancellationToken.None);
 
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out var revision), Is.True,
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out var revision), Is.True,
             "activation must publish a cookie: the snapshot rehydrate and WAL replay rebuild the "
             + "projection without going through any bumping foreground site, so without an explicit "
             + "publish a re-activated leaf leaves the registry empty and a cache holding a cookie "
@@ -240,14 +240,14 @@ public partial class BPlusLeafGrainTests
         for (int i = 0; i < 5; i++)
         {
             await first.SetAsync($"k{i}", Encoding.UTF8.GetBytes("v"));
-            Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out var rev), Is.True);
+            Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out var rev), Is.True);
             observedUnderFirst.Add(rev);
         }
 
         await ((IGrainBase)first).OnDeactivateAsync(
             new DeactivationReason(DeactivationReasonCode.ShuttingDown, "test"),
             CancellationToken.None);
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out _), Is.False,
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out _), Is.False,
             "deactivation must remove the entry so the registry stays bounded by the live-leaf set");
 
         // Second activation of the same GrainId, driven through the same
@@ -258,7 +258,7 @@ public partial class BPlusLeafGrainTests
         for (int i = 0; i < 5; i++)
         {
             await second.SetAsync($"k{i}", Encoding.UTF8.GetBytes("v"));
-            Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out var rev), Is.True);
+            Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out var rev), Is.True);
             observedUnderSecond.Add(rev);
         }
 
@@ -377,7 +377,7 @@ public partial class BPlusLeafGrainTests
         var second = CreateGrain(replicaId: unique);
         await LeafActivationHarness.ActivateAsync(second, CancellationToken.None);
 
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out var republished), Is.True);
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out var republished), Is.True);
         Assert.That(
             republished,
             Is.GreaterThan(overrun),

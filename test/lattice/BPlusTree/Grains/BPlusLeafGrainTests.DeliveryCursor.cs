@@ -162,12 +162,12 @@ public partial class BPlusLeafGrainTests
 
         await it.WriteAsync(it.Neighbour, 4);
         var seen = (await it.Leaf.Grain.GetDeltaViaCacheRefreshAsync(LeafDeliveryCursor.Empty)).DeliveryCursor;
-        BPlusLeafGrain.TryGetLeafRevision(it.Leaf.Id, out var revision);
+        BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), it.Leaf.Id, out var revision);
 
         it.LogCommit(batch);
         await it.Leaf.Grain.DriveStarvedCheckpointAsync();
 
-        BPlusLeafGrain.TryGetLeafRevision(it.Leaf.Id, out var after);
+        BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), it.Leaf.Id, out var after);
         var given = await it.Leaf.Grain.GetDeltaViaCacheRefreshAsync(seen);
         Assert.That(given.Entries, Does.ContainKey(it.Key));
         var row = given.Entries[it.Key];

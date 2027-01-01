@@ -158,7 +158,7 @@ public partial class LeafCacheGrainTests
         var cache = new LeafCacheGrain(cacheContext, grainFactory, optionsMonitor, resolver, TestOriginClusterIdResolver.Default()) { Clock = new ManualTimeProvider() };
 
         // Pre-condition: registry has no entry for this leaf id.
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out _), Is.False,
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out _), Is.False,
             "precondition: registry must be empty for the cross-silo simulation");
 
         await cache.GetAsync("any");
@@ -220,7 +220,7 @@ public partial class LeafCacheGrainTests
         await ((IGrainBase)first).OnDeactivateAsync(
             new DeactivationReason(DeactivationReasonCode.ShuttingDown, "test"),
             CancellationToken.None);
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out _), Is.False,
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out _), Is.False,
             "deactivation must prune the registry entry");
 
         // Second activation of the same GrainId: one write -> cookie
@@ -277,7 +277,7 @@ public partial class LeafCacheGrainTests
         // Activation A: exactly one state advance.
         var first = BPlusLeafGrainTests.CreateLeafGrainForCrossFixtureUse(replicaId: unique);
         await first.SetAsync("k", Encoding.UTF8.GetBytes("v1"));
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out var cookieUnderFirst), Is.True);
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out var cookieUnderFirst), Is.True);
 
         await cache.GetAsync("any");   // RPC #1: stamps the activation-A cookie.
         await cache.GetAsync("any");   // skip: cookie unchanged.
@@ -291,7 +291,7 @@ public partial class LeafCacheGrainTests
         // activation A, which is precisely the shape that collides.
         var second = BPlusLeafGrainTests.CreateLeafGrainForCrossFixtureUse(replicaId: unique);
         await second.SetAsync("k", Encoding.UTF8.GetBytes("v2"));
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out var cookieUnderSecond), Is.True);
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out var cookieUnderSecond), Is.True);
         Assert.That(cookieUnderSecond, Is.Not.EqualTo(cookieUnderFirst),
             "precondition: activation B must not republish activation A's cookie value");
 
@@ -352,7 +352,7 @@ public partial class LeafCacheGrainTests
         await ((IGrainBase)first).OnDeactivateAsync(
             new DeactivationReason(DeactivationReasonCode.ShuttingDown, "test"),
             CancellationToken.None);
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out _), Is.False,
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out _), Is.False,
             "precondition: deactivation prunes the registry entry");
 
         // Re-activate with no writes at all. Everything the leaf does here

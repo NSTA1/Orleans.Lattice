@@ -37,7 +37,7 @@ public partial class BPlusLeafGrainTests
         ((LeafReference)reference).Lives = old.Grain;
         var cache = CacheBefore(old.Id, reference);
         Assert.That(await cache.GetAsync("a"), Is.EqualTo("before"u8.ToArray()), "precondition");
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(old.Id, out _), Is.True, "precondition: the cache goes by the revision");
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), old.Id, out _), Is.True, "precondition: the cache goes by the revision");
 
         var (reached, release) = (new TaskCompletionSource(), new TaskCompletionSource());
         Task Hold()

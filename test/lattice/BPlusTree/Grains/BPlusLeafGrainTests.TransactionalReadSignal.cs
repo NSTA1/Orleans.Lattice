@@ -19,7 +19,7 @@ namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 public partial class BPlusLeafGrainTests
 {
     private static long? TransactionalReadRevision(string replicaId) =>
-        BPlusLeafGrain.TryGetLeafTransactionalReadRevision(GrainId.Create("leaf", replicaId), out var revision)
+        BPlusLeafGrain.TryGetLeafTransactionalReadRevision(LeafRevisionTables.Of(), GrainId.Create("leaf", replicaId), out var revision)
             ? revision
             : null;
 

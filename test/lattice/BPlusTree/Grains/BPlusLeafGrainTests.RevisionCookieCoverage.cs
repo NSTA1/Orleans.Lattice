@@ -50,7 +50,7 @@ public partial class BPlusLeafGrainTests
     /// </para>
     /// </summary>
     private static long? RevisionCookie(string replicaId) =>
-        BPlusLeafGrain.TryGetLeafRevision(GrainId.Create("leaf", replicaId), out var revision)
+        BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), GrainId.Create("leaf", replicaId), out var revision)
             ? revision
             : null;
 
@@ -61,7 +61,7 @@ public partial class BPlusLeafGrainTests
     /// when no range read has published one on this silo.
     /// </summary>
     private static long? ExpiryHorizon(string replicaId) =>
-        BPlusLeafGrain.TryGetLeafExpiryHorizon(GrainId.Create("leaf", replicaId), out var horizon)
+        BPlusLeafGrain.TryGetLeafExpiryHorizon(LeafRevisionTables.Of(), GrainId.Create("leaf", replicaId), out var horizon)
             ? horizon
             : null;
 

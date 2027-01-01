@@ -7,7 +7,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// <summary>
 /// Same-silo revision registry partial for <see cref="Orleans.Lattice.BPlusTree.Grains.BPlusLeafGrain"/>.
 /// <para>
-/// Exposes a process-wide monotonic counter per leaf <see cref="GrainId"/>
+/// Exposes a monotonic counter per cluster and leaf <see cref="GrainId"/>
 /// that the local <see cref="LeafCacheGrain"/> activation can read
 /// synchronously to skip its <see cref="BPlusLeafGrain.GetDeltaSinceAsync"/>
 /// cross-grain refresh call when nothing has advanced on the primary
@@ -48,7 +48,7 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 internal sealed partial class BPlusLeafGrain
 {
     /// <summary>
-    /// Process-wide same-silo revision registry. Keyed by leaf
+    /// Same-silo revision registry of this leaf's cluster (<see cref="LeafRevisionTables"/>). Keyed by leaf
     /// <see cref="GrainId"/>; the value is a heap-allocated
     /// <see cref="StrongBox{T}"/> wrapping a per-leaf monotonic counter
     /// bumped on every state-advancing operation. The wrapper is shared
@@ -61,7 +61,10 @@ internal sealed partial class BPlusLeafGrain
     /// publishes its cookie during <c>OnActivateAsync</c>). Either way
     /// the cache falls back to its TTL gate while the entry is absent.
     /// </summary>
-    private static readonly ConcurrentDictionary<GrainId, StrongBox<long>> LeafRevisionRegistry = new();
+    private ConcurrentDictionary<GrainId, StrongBox<long>> LeafRevisionRegistry => _revisionTables.Revisions;
+
+    /// <summary>The tables of this leaf's own cluster, which every grain beside it reads.</summary>
+    private readonly LeafRevisionTables _revisionTables = LeafRevisionTables.Of(context);
 
     /// <summary>
     /// Bit width of the per-activation bump space reserved below each
@@ -254,7 +257,7 @@ internal sealed partial class BPlusLeafGrain
     /// completing, and a gate only ever inspects completed reads.
     /// </para>
     /// </summary>
-    private static readonly ConcurrentDictionary<GrainId, StrongBox<long>> LeafTransactionalReadRegistry = new();
+    private ConcurrentDictionary<GrainId, StrongBox<long>> LeafTransactionalReadRegistry => _revisionTables.TransactionalReads;
 
     /// <summary>
     /// Records that a range read of this leaf resolved uncommitted
@@ -263,9 +266,9 @@ internal sealed partial class BPlusLeafGrain
     /// steady-state path pays nothing beyond one count check at the call site.
     /// </summary>
     /// <param name="leafId">The leaf whose read consulted the registry.</param>
-    private static void PublishLeafTransactionalRead(GrainId leafId)
+    private void PublishLeafTransactionalRead(GrainId leafId)
     {
-        if (!TryGetLeafRevision(leafId, out var revision))
+        if (!TryGetLeafRevision(_revisionTables, leafId, out var revision))
         {
             // No cookie means every reuse gate already refuses this leaf; there
             // is no cookie value to name.
@@ -298,11 +301,12 @@ internal sealed partial class BPlusLeafGrain
     /// <paramref name="revision"/> equal to <c>c</c> must treat a settled read
     /// issued at <c>c</c> as not reusable. Issue #2823.
     /// </summary>
+    /// <param name="tables">The tables of the reader's own cluster.</param>
     /// <param name="leafId">The leaf to read the signal for.</param>
     /// <param name="revision">The recorded cookie, when present.</param>
-    internal static bool TryGetLeafTransactionalReadRevision(GrainId leafId, out long revision)
+    internal static bool TryGetLeafTransactionalReadRevision(LeafRevisionTables tables, GrainId leafId, out long revision)
     {
-        if (LeafTransactionalReadRegistry.TryGetValue(leafId, out var box))
+        if (tables.TransactionalReads.TryGetValue(leafId, out var box))
         {
             revision = Interlocked.Read(ref box.Value);
             return true;
@@ -347,7 +351,7 @@ internal sealed partial class BPlusLeafGrain
     /// finds no entry fails closed exactly as it does for an absent cookie.
     /// </para>
     /// </summary>
-    private static readonly ConcurrentDictionary<GrainId, StrongBox<long>> LeafExpiryHorizonRegistry = new();
+    private ConcurrentDictionary<GrainId, StrongBox<long>> LeafExpiryHorizonRegistry => _revisionTables.ExpiryHorizons;
 
     /// <summary>
     /// Publishes <paramref name="earliestExpiryTicks"/> as this leaf's expiry
@@ -360,7 +364,7 @@ internal sealed partial class BPlusLeafGrain
     /// The earliest expiry among surfaced rows, or <see cref="long.MaxValue"/>
     /// when none of them expires.
     /// </param>
-    private static void PublishLeafExpiryHorizon(GrainId leafId, long earliestExpiryTicks)
+    private void PublishLeafExpiryHorizon(GrainId leafId, long earliestExpiryTicks)
     {
         var box = LeafExpiryHorizonRegistry.GetOrAdd(leafId, static _ => new StrongBox<long>(long.MaxValue));
 
@@ -414,11 +418,12 @@ internal sealed partial class BPlusLeafGrain
     /// this silo. A <c>false</c> return means "unknown", never "nothing
     /// expires", and every caller must treat it as a refusal.
     /// </summary>
+    /// <param name="tables">The tables of the reader's own cluster.</param>
     /// <param name="leafId">The leaf to read the horizon for.</param>
     /// <param name="earliestExpiryTicks">The published horizon, when known.</param>
-    internal static bool TryGetLeafExpiryHorizon(GrainId leafId, out long earliestExpiryTicks)
+    internal static bool TryGetLeafExpiryHorizon(LeafRevisionTables tables, GrainId leafId, out long earliestExpiryTicks)
     {
-        if (LeafExpiryHorizonRegistry.TryGetValue(leafId, out var box))
+        if (tables.ExpiryHorizons.TryGetValue(leafId, out var box))
         {
             earliestExpiryTicks = Interlocked.Read(ref box.Value);
             return true;
@@ -458,9 +463,9 @@ internal sealed partial class BPlusLeafGrain
     /// activation entirely - correctly forces a cross-grain refresh.
     /// </para>
     /// </summary>
-    internal static bool TryGetLeafRevision(GrainId leafId, out long revision)
+    internal static bool TryGetLeafRevision(LeafRevisionTables tables, GrainId leafId, out long revision)
     {
-        if (LeafRevisionRegistry.TryGetValue(leafId, out var box))
+        if (tables.Revisions.TryGetValue(leafId, out var box))
         {
             revision = Interlocked.Read(ref box.Value);
             return true;
@@ -475,7 +480,7 @@ internal sealed partial class BPlusLeafGrain
     /// counter. Called from every state-advancing site on this leaf
     /// (each <c>state.State.Version.Tick</c>). The first call lazily
     /// publishes the activation's <see cref="StrongBox{T}"/> into the
-    /// process-wide registry (<see cref="PublishRevisionBox"/>);
+    /// cluster's registry (<see cref="PublishRevisionBox"/>);
     /// every subsequent call reads-and-writes <c>box.Value</c> directly
     /// (Orleans guarantees only one foreground turn touches a given
     /// activation at a time, so the local read+write is race-free

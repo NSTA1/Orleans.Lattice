@@ -86,6 +86,9 @@ internal sealed partial class ShardRootGrain
     /// </summary>
     internal static readonly TimeSpan SettledLeafReadKeptFor = TimeSpan.FromSeconds(30);
 
+    /// <summary>What the leaves of this root's cluster publish in this process.</summary>
+    private readonly LeafRevisionTables _revisionTables = LeafRevisionTables.Of(context);
+
     /// <summary>The clock of <see cref="SettledLeafReadKeptFor"/>. Tests replace it.</summary>
     internal TimeProvider SettledLeafReadClock { get; set; } = TimeProvider.System;
 
@@ -310,7 +313,7 @@ internal sealed partial class ShardRootGrain
         // Pre-stamp. The cookie is sampled BEFORE the read is issued, never
         // after it completes - see ScanPageLeafReadEntry.RevisionAtIssue for
         // why that order is load-bearing rather than incidental.
-        var revisionAtIssue = BPlusLeafGrain.TryGetLeafRevision(key.LeafId, out var issuedRevision)
+        var revisionAtIssue = BPlusLeafGrain.TryGetLeafRevision(_revisionTables, key.LeafId, out var issuedRevision)
             ? issuedRevision
             : (long?)null;
 
@@ -501,11 +504,11 @@ internal sealed partial class ShardRootGrain
         => entry.Read.IsCompletedSuccessfully
            && entry.RevisionAtIssue is { } issued
            && (Volatile.Read(ref entry.SettledAt) is var settledAt && (settledAt == 0 || SettledLeafReadClock.GetElapsedTime(settledAt) < SettledLeafReadKeptFor))
-           && BPlusLeafGrain.TryGetLeafRevision(key.LeafId, out var current)
+           && BPlusLeafGrain.TryGetLeafRevision(_revisionTables, key.LeafId, out var current)
            && current == issued
-           && BPlusLeafGrain.TryGetLeafExpiryHorizon(key.LeafId, out var horizon)
+           && BPlusLeafGrain.TryGetLeafExpiryHorizon(_revisionTables, key.LeafId, out var horizon)
            && DateTimeOffset.UtcNow.Ticks < horizon
-           && !(BPlusLeafGrain.TryGetLeafTransactionalReadRevision(key.LeafId, out var transactional)
+           && !(BPlusLeafGrain.TryGetLeafTransactionalReadRevision(_revisionTables, key.LeafId, out var transactional)
                 && transactional == issued);
 
     private void RegisterScanPageLeafRead(ScanPageLeafReadKey key, ScanPageLeafReadEntry entry)

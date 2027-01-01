@@ -97,7 +97,7 @@ public partial class ShardRootGrainScanPageLeafReadCoalescingTests
             _publishedRevisions.Add(leafId);
         }
 
-        Assert.That(BPlusLeafGrain.TryGetLeafExpiryHorizon(leafId, out var readBack), Is.True,
+        Assert.That(BPlusLeafGrain.TryGetLeafExpiryHorizon(LeafRevisionTables.Of(), leafId, out var readBack), Is.True,
             "precondition: the horizon must be readable through the accessor the shard uses");
         Assert.That(readBack, Is.EqualTo(horizonTicks),
             "precondition: and must read back the value just published");
@@ -152,7 +152,7 @@ public partial class ShardRootGrainScanPageLeafReadCoalescingTests
             _publishedRevisions.Add(leafId);
         }
 
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out var readBack), Is.True,
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), leafId, out var readBack), Is.True,
             "precondition: the cookie must be readable through the accessor the shard uses, or "
             + "every arm in this file degrades to the absent-cookie refusal and proves nothing");
         Assert.That(readBack, Is.EqualTo(revision),
@@ -320,7 +320,7 @@ public partial class ShardRootGrainScanPageLeafReadCoalescingTests
         // clock, past the expiry of a row the settled read surfaced.
         PublishExpiryHorizon(chain.LeafId, DateTimeOffset.UtcNow.Ticks - TimeSpan.TicksPerSecond);
 
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(chain.LeafId, out var unchanged), Is.True);
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), chain.LeafId, out var unchanged), Is.True);
         Assert.That(unchanged, Is.EqualTo(5150),
             "precondition: the cookie must still be the issue-time value, or this arm would be "
             + "reddening through the advanced-cookie clause and proving nothing about expiry");
@@ -414,7 +414,7 @@ public partial class ShardRootGrainScanPageLeafReadCoalescingTests
 
         // The leaf deactivates; a deactivating leaf removes its registry entry.
         RegistryForTest().TryRemove(chain.LeafId, out _);
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(chain.LeafId, out _), Is.False,
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), chain.LeafId, out _), Is.False,
             "precondition: the cookie must genuinely be unreadable, or this arm passes for the "
             + "reason the arm above already covers");
 
@@ -456,7 +456,7 @@ public partial class ShardRootGrainScanPageLeafReadCoalescingTests
         Assert.That(async () => await first, Throws.InstanceOf<InvalidOperationException>(),
             "precondition: the first attempt surfaces the leaf's fault");
 
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(chain.LeafId, out var stable), Is.True,
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), chain.LeafId, out var stable), Is.True,
             "precondition: the cookie is still published");
         Assert.That(stable, Is.EqualTo(31337),
             "precondition: and is unchanged, so only the success clause can refuse this entry");

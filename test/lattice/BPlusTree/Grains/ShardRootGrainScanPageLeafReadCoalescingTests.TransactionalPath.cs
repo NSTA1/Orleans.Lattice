@@ -72,7 +72,7 @@ public partial class ShardRootGrainScanPageLeafReadCoalescingTests
             _publishedRevisions.Add(leafId);
         }
 
-        Assert.That(BPlusLeafGrain.TryGetLeafTransactionalReadRevision(leafId, out var readBack), Is.True,
+        Assert.That(BPlusLeafGrain.TryGetLeafTransactionalReadRevision(LeafRevisionTables.Of(), leafId, out var readBack), Is.True,
             "precondition: the signal must be readable through the accessor the shard uses");
         Assert.That(readBack, Is.EqualTo(revision),
             "precondition: and must read back the value just published");
@@ -104,11 +104,11 @@ public partial class ShardRootGrainScanPageLeafReadCoalescingTests
 
         // A decision tombstone expires by the clock. No writer runs: the
         // cookie and the horizon are exactly as the settled read left them.
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(chain.LeafId, out var unchanged), Is.True);
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), chain.LeafId, out var unchanged), Is.True);
         Assert.That(unchanged, Is.EqualTo(7070),
             "precondition: the cookie must still be the issue-time value, or this arm would be "
             + "reddening through the advanced-cookie clause and proving nothing about the registry");
-        Assert.That(BPlusLeafGrain.TryGetLeafExpiryHorizon(chain.LeafId, out var horizon), Is.True);
+        Assert.That(BPlusLeafGrain.TryGetLeafExpiryHorizon(LeafRevisionTables.Of(), chain.LeafId, out var horizon), Is.True);
         Assert.That(horizon, Is.EqualTo(long.MaxValue),
             "precondition: the horizon must be unbounded, or this arm would be reddening through "
             + "the expiry clause and proving nothing about the registry");

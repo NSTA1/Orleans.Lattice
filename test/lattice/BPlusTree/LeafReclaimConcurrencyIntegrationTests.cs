@@ -37,6 +37,9 @@ public class LeafReclaimConcurrencyIntegrationTests
     private SmallLeafClusterFixture _fixture = null!;
     private TestCluster _cluster = null!;
 
+    private Orleans.Lattice.BPlusTree.Grains.LeafRevisionTables Tables => Orleans.Lattice.BPlusTree.Grains.LeafRevisionTables.Of(
+        new Orleans.Configuration.ClusterOptions { ServiceId = _cluster.Options.ServiceId, ClusterId = _cluster.Options.ClusterId });
+
     [OneTimeSetUp]
     public async Task OneTimeSetUp()
     {
@@ -339,7 +342,7 @@ public class LeafReclaimConcurrencyIntegrationTests
         // branch, which refreshes immediately. Replay materialises rows
         // without touching this, so an absent cookie here on a leaf that just
         // replayed is the defect, not an artefact of the probe.
-        var cookie = Orleans.Lattice.BPlusTree.Grains.BPlusLeafGrain.TryGetLeafRevision(leafId, out var rev)
+        var cookie = Orleans.Lattice.BPlusTree.Grains.BPlusLeafGrain.TryGetLeafRevision(Tables, leafId, out var rev)
             ? $"present({rev})"
             : "ABSENT";
 
@@ -958,7 +961,7 @@ public class LeafReclaimConcurrencyIntegrationTests
 
         var missing = chain
             .Where(id => !Orleans.Lattice.BPlusTree.Grains.BPlusLeafGrain
-                .TryGetLeafRevision(id, out _))
+                .TryGetLeafRevision(Tables, id, out _))
             .ToList();
 
         Assert.That(missing, Is.Empty,
@@ -1011,7 +1014,7 @@ public class LeafReclaimConcurrencyIntegrationTests
         foreach (var id in chain)
         {
             Assert.That(
-                Orleans.Lattice.BPlusTree.Grains.BPlusLeafGrain.TryGetLeafRevision(id, out var rev),
+                Orleans.Lattice.BPlusTree.Grains.BPlusLeafGrain.TryGetLeafRevision(Tables, id, out var rev),
                 Is.True,
                 $"leaf {id} published no cookie while active, so there is nothing to collide with; "
                 + "the fixture is not exercising what this guard claims to cover");
@@ -1027,7 +1030,7 @@ public class LeafReclaimConcurrencyIntegrationTests
         var collisions = new List<string>();
         foreach (var (id, previous) in before)
         {
-            if (!Orleans.Lattice.BPlusTree.Grains.BPlusLeafGrain.TryGetLeafRevision(id, out var now))
+            if (!Orleans.Lattice.BPlusTree.Grains.BPlusLeafGrain.TryGetLeafRevision(Tables, id, out var now))
             {
                 collisions.Add($"{id}: no cookie after replay (was {previous})");
                 continue;

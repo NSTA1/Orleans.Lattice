@@ -44,12 +44,12 @@ public partial class BPlusLeafGrainTests
         var id = ((IGrainBase)opened).GrainContext.GrainId;
         await ((IGrainBase)opened).OnActivateAsync(CancellationToken.None);
         await opened.ReplayBarrierForTest!;
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(id, out var revision), Is.True, "precondition: the new one publishes its revision");
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), id, out var revision), Is.True, "precondition: the new one publishes its revision");
 
         await leaving.SetAsync("other", [1]);
         await ((IGrainBase)leaving).OnDeactivateAsync(new(DeactivationReasonCode.ApplicationRequested, "test"), CancellationToken.None);
 
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(id, out var after), Is.True, "the new one's revision was taken out");
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), id, out var after), Is.True, "the new one's revision was taken out");
         Assert.That(after, Is.EqualTo(revision), "the one that has gone counted for the new one");
     }
 
@@ -61,10 +61,10 @@ public partial class BPlusLeafGrainTests
         var id = ((IGrainBase)leaving).GrainContext.GrainId;
         await ((IGrainBase)leaving).OnActivateAsync(CancellationToken.None);
         await leaving.SetAsync("other", [1]);
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(id, out _), Is.True, "precondition: the leaf publishes its revision");
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), id, out _), Is.True, "precondition: the leaf publishes its revision");
 
         var stillPublished = 0;
-        state.OnStateAccess = () => stillPublished += BPlusLeafGrain.TryGetLeafRevision(id, out _) ? 1 : 0;
+        state.OnStateAccess = () => stillPublished += BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), id, out _) ? 1 : 0;
         await ((IGrainBase)leaving).OnDeactivateAsync(new(DeactivationReasonCode.ApplicationRequested, "test"), CancellationToken.None);
 
         Assert.That(stillPublished, Is.Zero, "the revision was still published while the shutdown worked on");
@@ -79,16 +79,16 @@ public partial class BPlusLeafGrainTests
         var id = ((IGrainBase)older).GrainContext.GrainId;
         await ((IGrainBase)older).OnActivateAsync(CancellationToken.None);
         await older.SetAsync("other", [1]);
-        BPlusLeafGrain.TryGetLeafRevision(id, out var before);
+        BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), id, out var before);
 
         var newer = CreateGrain(replicaId: name);
         await ((IGrainBase)newer).OnActivateAsync(CancellationToken.None);
         await newer.ReplayBarrierForTest!;
-        BPlusLeafGrain.TryGetLeafRevision(id, out var opened);
+        BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), id, out var opened);
         await older.SetAsync("other", [2]);
 
         Assert.That(opened, Is.GreaterThan(before), "the number of the older one can come again");
-        Assert.That(BPlusLeafGrain.TryGetLeafRevision(id, out var after) && after == opened, Is.True, "the older one counts for the new one");
+        Assert.That(BPlusLeafGrain.TryGetLeafRevision(LeafRevisionTables.Of(), id, out var after) && after == opened, Is.True, "the older one counts for the new one");
     }
 
     private static async Task AssertAsksAsync(GrainId id)
