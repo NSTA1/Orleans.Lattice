@@ -103,6 +103,8 @@ public class WalCommitLogWriterMergedDispatchTests
                 {
                     var parts = (WalMergedAppendPart[])call[0];
                     MergedCalls.Add(parts);
+                    foreach (var record in parts.SelectMany(static part => part.Entries))
+                        Keys.Add(record.Key);
                     return Task.FromResult(merged?.Invoke(parts) ?? parts.Select(Append).ToArray());
                 });
         }
@@ -110,6 +112,9 @@ public class WalCommitLogWriterMergedDispatchTests
         public IWalShardGrain Grain { get; }
 
         public List<WalMergedAppendPart[]> MergedCalls { get; } = [];
+
+        /// <summary>The key of each record that reached this shard, except by a stamped call.</summary>
+        public System.Collections.Concurrent.ConcurrentBag<string> Keys { get; } = [];
 
         public int BatchCalls => Volatile.Read(ref _batchCalls);
 
@@ -124,6 +129,8 @@ public class WalCommitLogWriterMergedDispatchTests
 
         private async Task<IReadOnlyList<long>> BatchAsync(IReadOnlyList<WalRecord> entries)
         {
+            foreach (var record in entries)
+                Keys.Add(record.Key);
             if (Interlocked.Increment(ref _batchCalls) == 1)
             {
                 await _gate.Task;
@@ -238,6 +245,29 @@ public class WalCommitLogWriterMergedDispatchTests
             Assert.That(shard.BatchCalls, Is.EqualTo(1), "only the holder called the grain itself");
             Assert.That(results.Select(r => r.Single()), Is.Unique, "each boarder receives its own part's offset");
         });
+    }
+
+    /// <summary>
+    /// Silos of two clusters in one process have one tracker for a tree of the same name. A merged call goes to one
+    /// log, so a dispatch must never leave with those of the other cluster's writer.
+    /// </summary>
+    [Test]
+    public async Task Dispatches_of_two_clusters_in_one_process_each_reach_their_own_log()
+    {
+        var treeId = NewTree();
+        var (here, there) = (new GatedShard(), new GatedShard());
+        var writer = CreateWriter(here.Grain, Options(maxPending: 1));
+        var other = CreateWriter(there.Grain, Options(maxPending: 1));
+        var (holder, followers) = await HoldAndBoardAsync(writer, treeId, ["b", "c"]);
+        var others = new[] { "x", "y" }.Select(key => other.AppendManyAsync([Record(treeId, key)])).ToArray();
+        there.Release();
+        here.Release();
+
+        await holder.WaitAsync(TimeSpan.FromSeconds(20));
+        await Task.WhenAll([.. followers, .. others]).WaitAsync(TimeSpan.FromSeconds(20));
+
+        Assert.That(here.Keys.Order(), Is.EqualTo(new[] { "b", "c", "holder" }));
+        Assert.That(there.Keys.Order(), Is.EqualTo(new[] { "x", "y" }));
     }
 
     [Test]

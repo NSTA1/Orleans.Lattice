@@ -75,14 +75,19 @@ internal sealed class WalDispatchCarrier
 
     /// <summary>Creates a carrier for <paramref name="tracker"/>'s partition.</summary>
     /// <param name="tracker">The partition's writer tracker, which owns the admission semaphore.</param>
+    /// <param name="writer">The writer whose dispatches it takes.</param>
     /// <param name="maxPending">The partition's admission cap (<see cref="LatticeOptions.WalMaxPendingBatches"/>).</param>
     /// <param name="walPartitions">The tree's WAL partition count, for the dispatch histogram's tags.</param>
-    internal WalDispatchCarrier(WalCommitLogWriter.PartitionTracker tracker, int maxPending, int walPartitions)
+    internal WalDispatchCarrier(WalCommitLogWriter.PartitionTracker tracker, WalCommitLogWriter writer, int maxPending, int walPartitions)
     {
         _tracker = tracker;
+        Writer = writer;
         _maxPending = maxPending;
         _walPartitions = walPartitions;
     }
+
+    /// <summary>The writer whose dispatches it takes. They all go to that writer's log.</summary>
+    internal WalCommitLogWriter Writer { get; }
 
     /// <summary>The partition's writer tracker.</summary>
     internal WalCommitLogWriter.PartitionTracker Tracker => _tracker;

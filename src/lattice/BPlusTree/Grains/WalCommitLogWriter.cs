@@ -1315,7 +1315,7 @@ internal sealed class WalCommitLogWriter(
         // calls while each call carries more entries. The wait has the same
         // deadline and failures as a wait for a slot of its own.
         var seat = perTree.WalMergeConcurrentDispatches
-            ? tracker.TryBoard(perTree.WalMaxPendingBatches, walPartitions, _drainCts.Token)
+            ? tracker.TryBoard(this, perTree.WalMaxPendingBatches, walPartitions, _drainCts.Token)
             : null;
         double admissionWaitMs;
         try
@@ -2011,10 +2011,14 @@ internal sealed class WalCommitLogWriter(
         /// through <see cref="AcquireAsync"/>: a slot is free, the cap is opted out,
         /// the writer is draining, or merging is suspended.
         /// </summary>
+        /// <param name="writer">
+        /// The caller's writer. Silos of two clusters in one process share this tracker if they have a tree of the same name,
+        /// and a carrier's calls all go to one log: it takes the dispatches of one writer only.
+        /// </param>
         /// <param name="maxPending">The partition's admission cap.</param>
         /// <param name="walPartitions">The tree's WAL partition count, for the dispatch histogram's tags.</param>
         /// <param name="drainToken">The owning writer's drain token.</param>
-        internal WalDispatchSeat? TryBoard(int maxPending, int walPartitions, CancellationToken drainToken)
+        internal WalDispatchSeat? TryBoard(WalCommitLogWriter writer, int maxPending, int walPartitions, CancellationToken drainToken)
         {
             if (maxPending <= 0 || drainToken.IsCancellationRequested || IsMergeSuspended)
             {
@@ -2027,7 +2031,7 @@ internal sealed class WalCommitLogWriter(
             lock (_gate)
             {
                 var waiting = _boarding;
-                if (waiting is not null && waiting.TryBoard())
+                if (waiting is not null && ReferenceEquals(waiting.Writer, writer) && waiting.TryBoard())
                 {
                     carrier = waiting;
                 }
@@ -2038,7 +2042,7 @@ internal sealed class WalCommitLogWriter(
                         return null;
                     }
 
-                    carrier = new WalDispatchCarrier(this, _admissionCap, walPartitions);
+                    carrier = new WalDispatchCarrier(this, writer, _admissionCap, walPartitions);
                     carrier.TryBoard();
                     _boarding = carrier;
                     start = true;
