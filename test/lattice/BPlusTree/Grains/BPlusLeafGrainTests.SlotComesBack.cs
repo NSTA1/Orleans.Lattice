@@ -291,7 +291,7 @@ public partial class BPlusLeafGrainTests
     /// </summary>
     [Test]
     public Task A_row_that_comes_back_with_a_batchs_change_ends_the_name_that_the_leaf_has_from_its_birth(
-        [Values("has it", "names it", "is older")] string copy, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+        [Values("has it", "names it", "is older")] string copy, [Values] bool opensOnceMore, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
     {
         var home = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
         await home.OpenAsync();
@@ -303,6 +303,13 @@ public partial class BPlusLeafGrainTests
         home.Leaf.EditRow(row => (row.BatchesOpenAtBirth, row.LogEndsAtBirth) = ([new(home.Key, batch, null, ChangedAt: preparedAt)], [.. home.Leaf.Wal.Select(static _ => -1L)]));
         home.Leaf.Map = RoutedToShard(home.Key, 1);
         await home.Leaf.ActivateAsync();
+        if (opensOnceMore)
+        {
+            // From what the leaf has stored meanwhile, which has to say as much as its birth did.
+            await home.Leaf.Grain.CaptureSnapshotAsync();
+            home.Leaf.Crash();
+            await home.Leaf.ActivateAsync();
+        }
 
         home.Decide(batch);
         var isWhole = copy == "has it";
