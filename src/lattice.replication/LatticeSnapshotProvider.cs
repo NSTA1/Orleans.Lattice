@@ -619,9 +619,8 @@ internal sealed class LatticeSnapshotProvider(
                     await Task.Delay(UnprovenReadDelay, cancellationToken).ConfigureAwait(false);
                 }
 
-                // By the export's decisions, as the scan: a batch that committed since and whose
-                // decision the registry no longer reports hides the row from a plain read. Not for
-                // every key, because each such call carries all decisions with it.
+                // By the export's decisions, as the scan, so that both judge a batch the same way.
+                // Not for every key, because each such call carries all decisions with it.
                 using (LatticeRegistrySnapshotContext.BeginScope(snap0))
                 {
                     versioned = await lattice
