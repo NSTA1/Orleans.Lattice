@@ -730,6 +730,39 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// During an update from v10.6.0 the shard root can still be on the older version, which cannot be asked for a division. The leaf
+    /// tells it of one whose report was lost. If that fails, the next write reports it, and the leaf tries again.
+    /// </summary>
+    [Test]
+    public async Task A_division_whose_report_is_lost_is_linked_by_a_shard_root_that_cannot_be_asked([Values] bool failsOnce)
+    {
+        var rig = CreateSplitCompletionRig(maxLeafKeys: 3, asyncBatchCompletion: false, logsWrites: true);
+        await LoseADivisionReportAsync(rig);
+        var (lost, key) = (rig.State.State.UnlinkedSplitSiblingId, rig.State.State.UnlinkedSplitKey);
+        rig.ShardRoot.RequestLeafDivisionAsync(default, default).ReturnsForAnyArgs(Task.FromException<bool>(
+            new TypeLoadException(WalAppendFenceMethodProbe.UnresolvedAliasPrefix + " 'RequestLeafDivisionAsync'")));
+        var told = new List<SplitResult>();
+        rig.ShardRoot.LinkLeafSplitFromCaptureAsync(Arg.Do<SplitResult>(told.Add))
+            .Returns(_ => failsOnce && told.Count == 1 ? Task.FromException(new TimeoutException("busy")) : Task.CompletedTask);
+
+        await rig.LiveWatchdog().Turn(CancellationToken.None);
+        if (failsOnce)
+        {
+            Assert.That(rig.State.State.UnlinkedSplitSiblingId, Is.EqualTo(lost), "it is still owed");
+            var reported = await rig.Grain.SetAsync(SplitCompletionKey(0), SplitCompletionValue(100));
+            Assert.That(reported?.NewSiblingId, Is.EqualTo(lost), "nobody else delivers the link, so the write does");
+            await rig.LiveWatchdog().Turn(CancellationToken.None);
+        }
+
+        Assert.That(told, Has.Count.EqualTo(failsOnce ? 2 : 1));
+        Assert.That(told, Has.All.Matches<SplitResult>(split => split.NewSiblingId == lost && split.PromotedKey == key && split.Donor == SplitCompletionLeafId && split.ChildIsLeaf));
+        Assert.That(rig.State.State.UnlinkedSplitSiblingId, Is.Null, "the shard root has it");
+        await rig.LiveWatchdog().Turn(CancellationToken.None);
+        Assert.That(told, Has.Count.EqualTo(failsOnce ? 2 : 1), "once");
+        Assert.That(rig.Grain.DivisionRequestedForTest, Is.False);
+    }
+
+    /// <summary>
     /// The shard root counts a request, and serial reads there wait for it. A division that a write
     /// reports, or is running now, needs none, however long its link takes (issues #6951, #6958).
     /// </summary>

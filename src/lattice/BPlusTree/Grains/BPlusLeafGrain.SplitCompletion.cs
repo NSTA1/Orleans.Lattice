@@ -467,7 +467,17 @@ internal sealed partial class BPlusLeafGrain
             _divisionWatchdogRequests++;
             _divisionRequested = true;
             rearm = true;
-            _divisionRefused = !await DivisionShardRoot().RequestLeafDivisionAsync(context.GrainId, requestedByWrite: false);
+            try
+            {
+                _divisionRefused = !await DivisionShardRoot().RequestLeafDivisionAsync(context.GrainId, requestedByWrite: false);
+            }
+            catch (Exception ex) when (HasUnlinkedSplit && _splitGate.CurrentCount > 0 && WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
+            {
+                // The shard root is still on v10.6.0 and knows no such request, but it links a division it is told of.
+                _divisionRefused = true;
+                await LinkCaptureSplitAsync(UnlinkedSplitResult());
+            }
+
             if (_divisionRefused)
             {
                 // The shard root holds as many divisions as it will: "not now". A busy
