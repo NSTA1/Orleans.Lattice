@@ -9,6 +9,7 @@ using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 using Orleans.Lattice.Storage.AzureTable.Tests.Fakes;
+using Orleans.Runtime;
 using Orleans.Serialization;
 using Orleans.TestingHost;
 
@@ -178,6 +179,82 @@ public sealed class WalMoveTargetLeftoverIntegrationTests
             {
                 await _tree.SetAsync($"during-{written:D2}", Encoding.UTF8.GetBytes("x"));
                 written++;
+            }
+        }
+    }
+
+    /// <summary>
+    /// A coordinator left over from a lost silo is in the middle of its copy when its successor
+    /// moves the log. The log is then written at the target, and trimmed or not, and the old one
+    /// goes on.
+    /// </summary>
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task A_second_coordinator_that_moves_the_log_meanwhile_loses_nothing(bool isTrimmed)
+    {
+        // On another silo, as there: two moves through one provider wait for each other.
+        await _cluster.StartAdditionalSiloAsync();
+        var management = _cluster.Client.GetGrain<IManagementGrain>(0);
+        var here = await SiloOfAsync(_admin);
+        var second = _admin;
+        for (var i = 0; (await SiloOfAsync(second)).Equals(here); i++)
+        {
+            second = _cluster.Client.GetGrain<ILatticeAdmin>($"second-{i}");
+        }
+
+        List<string> moved = [];
+        var copied = 0;
+        Task? other = null;
+        s_table.HoldTransaction = actions =>
+            actions.Any(a => a.Entity.RowKey.StartsWith('E')) && Interlocked.Increment(ref copied) == 2
+                ? other = MoveAndWriteAsync()
+                : null;
+
+        try
+        {
+            await _admin.ExecuteWalMoveAsync(_treeId, 0, AzureKey);
+        }
+        catch (Exception)
+        {
+            // Whether it notices is open. What it may not do is harm the log.
+        }
+
+        Assert.That(other, Is.Not.Null, "precondition: the first one stood in its copy");
+        await other!;
+        for (var i = 20; i < 40; i++)
+        {
+            await _tree.SetAsync($"during-{i:D2}", Encoding.UTF8.GetBytes("x"));
+        }
+
+        var log = await ReadAsync(Target());
+        var (before, after) = (log.TakeWhile(entry => OffsetOf(entry) <= OffsetOf(moved[^1])), log.SkipWhile(entry => OffsetOf(entry) <= OffsetOf(moved[^1])));
+        Assert.That(before, Is.EqualTo(isTrimmed ? [] : moved));
+        Assert.That(log.Select(OffsetOf), Is.Ordered.Ascending.And.Unique);
+        Assert.That(
+            after.Select(entry => entry[(entry.IndexOf(':') + 1)..]).Where(entry => entry.StartsWith("during-", StringComparison.Ordinal)),
+            Is.EqualTo(Enumerable.Range(0, 40).Select(i => $"during-{i:D2}=x")));
+        Assert.That((await _admin.GetWalPlacementAsync(_treeId)).Partitions[0].ProviderKey, Is.EqualTo(AzureKey));
+
+        static long OffsetOf(string entry) => long.Parse(entry[..entry.IndexOf(':')], System.Globalization.CultureInfo.InvariantCulture);
+
+        async Task<SiloAddress> SiloOfAsync(ILatticeAdmin admin)
+        {
+            await admin.GetWalPlacementAsync(_treeId);
+            return (await management.GetActivationAddress(admin))!;
+        }
+
+        async Task MoveAndWriteAsync()
+        {
+            Assert.That((await second.ExecuteWalMoveAsync(_treeId, 0, AzureKey)).Outcome, Is.EqualTo(WalMoveOutcome.Moved));
+            moved = await ReadAsync(s_source);
+            for (var i = 0; i < 20; i++)
+            {
+                await _tree.SetAsync($"during-{i:D2}", Encoding.UTF8.GetBytes("x"));
+            }
+
+            if (isTrimmed)
+            {
+                await Target().TrimAsync(_physical, 0, OffsetOf(moved[^1]), CancellationToken.None);
             }
         }
     }

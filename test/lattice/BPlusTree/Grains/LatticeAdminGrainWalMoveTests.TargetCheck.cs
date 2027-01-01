@@ -1,6 +1,7 @@
 using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.BPlusTree.State;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -233,6 +234,28 @@ public sealed partial class LatticeAdminGrainWalMoveTests
 
         Assert.That(atFence(), Is.EqualTo(1_000));
         Assert.That(harness.Target.Offsets, Is.EqualTo(Enumerable.Range(0, 2_000)));
+    }
+
+    /// <summary>A coordinator left over from a lost silo holds no fence while it copies.</summary>
+    [TestCase(1, 0, 0)]
+    [TestCase(2, 1, 0)]
+    [TestCase(3, 1, 1_000)]
+    public async Task A_coordinator_whose_successor_has_moved_the_log_leaves_the_target_alone(int lookedAt, int settled, int copied)
+    {
+        var harness = ServingHarness(log: 1_000, heads: [1_000, 1_500, 1_900], out _);
+        var (pin, moved) = (WalPlacementPin.Create(), WalPlacementPin.Create().WithPartition(0, SecondaryKey, 1));
+        var looks = 0;
+        harness.Registry.GetWalPlacementAsync(TreeId).Returns(_ => Task.FromResult(looks++ < lookedAt ? pin : moved));
+
+        var receipt = await Admin(harness).ExecuteWalMoveAsync(TreeId, 0, SecondaryKey);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(receipt.Outcome, Is.EqualTo(WalMoveOutcome.AlreadyAtTarget));
+            Assert.That(harness.Target.AppendedOffsets, Has.Count.EqualTo(copied), "nothing after the log lives there");
+            Assert.That(harness.Target.Reconciles, Is.EqualTo(settled));
+            Assert.That(harness.Target.Trims, Is.Empty);
+        });
     }
 
     /// <summary>A log that grows to the next of <paramref name="heads"/> each time the move asks how far it is readable.</summary>

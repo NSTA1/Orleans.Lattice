@@ -108,6 +108,15 @@ public sealed partial class LatticeAdminGrainWalMoveTests
         /// <summary>The visibility-barrier and highest-offset calls on this provider, in order.</summary>
         public List<string> Calls { get; } = new();
 
+        /// <summary>How often this log was settled.</summary>
+        public int Reconciles { get; private set; }
+
+        public Task ReconcileAsync(string treeId, int shardIndex, CancellationToken cancellationToken)
+        {
+            Reconciles++;
+            return Task.CompletedTask;
+        }
+
         /// <summary>When set, the visibility barrier fails with this.</summary>
         public Exception? VisibilityFault { get; set; }
 

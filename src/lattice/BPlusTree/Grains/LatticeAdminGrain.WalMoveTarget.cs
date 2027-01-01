@@ -41,6 +41,17 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 /// head, until less than a page is left or the writers keep up. With the source fenced
 /// the move copies what was written since.
 /// </para>
+/// <para>
+/// No fence is held during that, so a coordinator left over from a lost silo can still be
+/// copying when its successor has moved the log. It looks at the placement before each
+/// round, and what it does to the target in between harms no log that is live there: the
+/// reconcile is made for a second writer and deletes nothing that one may still commit,
+/// the trim removes only what the log's readers had released on the source before the
+/// move, and every offset it copies lies at or below that log's highest, where a store
+/// refuses an append, also once the record there has been trimmed. How far the source was
+/// released is read before the placement, because a source that is no longer the partition's
+/// log can be reclaimed.
+/// </para>
 /// </remarks>
 internal sealed partial class LatticeAdminGrain
 {
@@ -115,7 +126,7 @@ internal sealed partial class LatticeAdminGrain
             if (await target.GetLowestOffsetAsync(physicalTreeId, partition, cancellationToken) < 0
                 || await CompareMoveAheadAsync(copy, cancellationToken))
             {
-                await CopyMoveRoundsAsync(copy, cancellationToken);
+                await CopyMoveRoundsAsync(registry, copy, cancellationToken);
             }
         }
         catch (InvalidOperationException ex) when (ex is not LatticeSaturatedException)
@@ -168,7 +179,7 @@ internal sealed partial class LatticeAdminGrain
     /// Copies what the target lacks while the source serves, as far as no append is open
     /// below. Each round has only what was written during the one before it.
     /// </summary>
-    private async Task CopyMoveRoundsAsync(MoveCopy copy, CancellationToken cancellationToken)
+    private async Task CopyMoveRoundsAsync(ILatticeRegistry registry, MoveCopy copy, CancellationToken cancellationToken)
     {
         var (treeId, partition) = (copy.Id.PhysicalTreeId, copy.Id.Partition);
         var wal = grainFactory.GetGrain<IWalShardGrain>($"{treeId}/{partition}");
@@ -198,6 +209,13 @@ internal sealed partial class LatticeAdminGrain
 
             var left = through - Math.Max(cursor, lowest - 1);
             if (lowest < 0 || left <= copy.PageSize || left >= before)
+            {
+                return;
+            }
+
+            // No fence is held yet. A coordinator that another one has replaced stops here
+            // once the partition lives at the target.
+            if ((await registry.GetWalPlacementAsync(treeId)).ResolveKey(partition) != copy.Id.SourceKey)
             {
                 return;
             }

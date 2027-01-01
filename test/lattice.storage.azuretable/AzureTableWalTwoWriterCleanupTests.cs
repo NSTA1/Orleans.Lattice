@@ -77,6 +77,49 @@ public sealed class AzureTableWalTwoWriterCleanupTests
     }
 
     /// <summary>
+    /// A coordinator left over from a lost silo still copies a log that lives here meanwhile, to
+    /// places the live log has trimmed. Its silo has last seen a <c>TAIL</c> below them, so it
+    /// stores the rows; their commit is refused on the <c>TAIL</c> that has moved.
+    /// </summary>
+    [Test]
+    public async Task A_replaced_silo_cannot_bring_back_what_the_live_log_has_trimmed()
+    {
+        await using var old = Create();
+        await old.AppendBatchAsync(Tree, 0, Entry(0, "log"), CancellationToken.None);
+        await using var owner = Create();
+        await owner.ReconcileAsync(Tree, 0, CancellationToken.None);
+        for (var offset = 1; offset <= 4; offset++)
+        {
+            await owner.AppendBatchAsync(Tree, 0, Entry(offset, "log"), CancellationToken.None);
+        }
+
+        await owner.WaitForAppendVisibilityAsync(Tree, 0, CancellationToken.None);
+        await owner.TrimAsync(Tree, 0, 2, CancellationToken.None);
+
+        Assert.That(await ConfirmsAsync(old.AppendBatchAsync(Tree, 0, Entry(1, "log"), CancellationToken.None)), Is.False, "with what it last saw");
+        await AssertLiveAsync();
+        await old.ReconcileAsync(Tree, 0, CancellationToken.None);
+        Assert.That(await ConfirmsAsync(old.AppendBatchAsync(Tree, 0, Entry(1, "log"), CancellationToken.None)), Is.False, "after it has looked again");
+        await AssertLiveAsync();
+        await owner.ReconcileAsync(Tree, 0, CancellationToken.None);
+        await AssertLiveAsync();
+
+        async Task AssertLiveAsync()
+        {
+            await using var reader = Create();
+            var offsets = new List<long>();
+            await foreach (var entry in reader.ReadAsync(Tree, 0, -1, 100, CancellationToken.None))
+            {
+                offsets.Add(entry.Offset);
+            }
+
+            Assert.That(offsets, Is.EqualTo(new long[] { 3, 4 }));
+            Assert.That(await reader.GetLowestOffsetAsync(Tree, 0, CancellationToken.None), Is.EqualTo(3));
+            Assert.That(await reader.GetHighestOffsetAsync(Tree, 0, CancellationToken.None), Is.EqualTo(4));
+        }
+    }
+
+    /// <summary>
     /// Nothing was ever committed, so there is no <c>TAIL</c> whose version refuses the old
     /// silo's commit after the new owner has deleted its rows.
     /// </summary>
