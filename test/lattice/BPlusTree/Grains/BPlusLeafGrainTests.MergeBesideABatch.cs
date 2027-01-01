@@ -13,7 +13,7 @@ public partial class BPlusLeafGrainTests
 {
     [Test]
     public async Task A_merged_row_replaces_a_confirmed_change_that_is_older_and_loses_to_a_newer_one(
-        [Values] bool isNewer, [Values("before the merge", "after the merge", "never")] string ends, [Values] bool deletes, [Values] bool isDeclared)
+        [Values] bool isNewer, [Values("before the merge", "after the merge", "never")] string ends, [Values] bool deletes, [Values] bool isDeclared, [Values] bool ofPeer)
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = !isDeclared };
         await it.OpenAsync();
@@ -28,7 +28,7 @@ public partial class BPlusLeafGrainTests
         if (isNewer)
             at = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
 
-        await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = deletes ? LwwValue<byte[]>.Tombstone(at) : LwwValue<byte[]>.Create(GCounterState(("m", 4)), at) });
+        await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = deletes ? LwwValue<byte[]>.Tombstone(at) : LwwValue<byte[]>.Create(GCounterState(("m", 4)), at) with { OriginClusterId = ofPeer ? "peer" : null } });
 
         int? expected = !isNewer ? 10 : deletes ? null : 4;
         Assert.That(await ReadCounterAsync(it.Leaf.Grain, it.Key), Is.EqualTo(expected), "right after the merge");
@@ -36,7 +36,7 @@ public partial class BPlusLeafGrainTests
             await EndAsync();
         Assert.That(await ReadCounterAsync(it.Leaf.Grain, it.Key), Is.EqualTo(expected), "the batch's end has come, if it does");
         if (ends != "never")
-            Assert.That(FoldOf(it.Leaf.Wal, it.Key, null, declared: isDeclared ? LatticeMergeMode.GCounter : null) is { } folded ? (int?)((GCounter)CrdtShape.ForGCounter().DeserializeState(folded)).Value : null, Is.EqualTo(expected), "a backup");
+            Assert.That(FoldOf(it.Leaf.Wal, it.Key, isDeclared ? it.Leaf.ClusterId : null, declared: isDeclared ? LatticeMergeMode.GCounter : null) is { } folded ? (int?)((GCounter)CrdtShape.ForGCounter().DeserializeState(folded)).Value : null, Is.EqualTo(expected), "a backup");
         it.Leaf.Crash();
         await it.Leaf.ActivateAsync();
         Assert.That(await ReadCounterAsync(it.Leaf.Grain, it.Key), Is.EqualTo(expected), "opened again");

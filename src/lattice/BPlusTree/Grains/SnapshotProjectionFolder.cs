@@ -762,7 +762,7 @@ internal sealed partial class SnapshotProjectionFolder(
 
     /// <summary>As on the live leaf: another cluster's whole state, joined with the row, has replaced nothing.</summary>
     private bool IsPeersWholeState(in LatticeMutation write) =>
-        write is { Kind: MutationKind.Set, Mode: not LatticeMergeMode.LwwRegister, IsPrepared: false, IsBackstop: false, IsTombstone: false, Delta: null, JoinedAs: null }
+        write is { Kind: MutationKind.Set, Mode: not LatticeMergeMode.LwwRegister, IsPrepared: false, IsBackstop: false, IsMerge: false, IsTombstone: false, Delta: null, JoinedAs: null }
         && LatticeRowOrigin.FromRecord(write.OriginClusterId, _localOrigin) is not null;
 
     /// <summary>As on the live leaf: the rows can hold a change already, or its deletion.</summary>

@@ -117,7 +117,7 @@ internal sealed partial class BPlusLeafGrain
     /// before it was declared has this cluster's name. <see cref="WalCommitLogWriter"/> puts that on each record without one.
     /// </summary>
     private bool IsPeersWholeState(in LatticeMutation write) =>
-        write is { Kind: MutationKind.Set, Mode: not LatticeMergeMode.LwwRegister, IsPrepared: false, IsBackstop: false, IsTombstone: false, Delta: null, JoinedAs: null }
+        write is { Kind: MutationKind.Set, Mode: not LatticeMergeMode.LwwRegister, IsPrepared: false, IsBackstop: false, IsMerge: false, IsTombstone: false, Delta: null, JoinedAs: null }
         && RowOrigin(write.OriginClusterId) is not null;
 
     /// <summary>Call before such a state is stored. It stands on the delete or the plain value, from before the tree was declared, that the key held: what another cluster changed before that is gone.</summary>
