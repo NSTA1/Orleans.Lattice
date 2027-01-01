@@ -524,6 +524,8 @@ internal sealed partial class SnapshotProjectionFolder(
                     if (mutation is { IsTombstone: false, BuildsOnDelete: not null })
                         DropWhatWasDeletedUnder(mutation);
                     NoteCopyReplacedBy(mutation);
+                    if (BPlusLeafGrain.IsPlainRowLeftByCommit(mutation) && !IsOtherShards(mutation) && DeclaredKind is null && _entries.TryGetValue(mutation.Key, out var tied) && !tied.IsTombstone && tied.Timestamp == mutation.Timestamp)
+                        RemoveRow(mutation.Key);
                     StorePlainValue(mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone));
                     if (mutation is { IsBackstop: true, IsTombstone: false, JoinedAs: null } && OrderOfValue(mutation.TransactionId, mutation.Key) == BatchValueOrder.ByPrepares)
                         CancelChangesBeforeBatchDelete(mutation.Key, BuildLww(mutation, isTombstone: false), IsOtherShards(mutation), mutation.DeleteScope?.OpenBatches);

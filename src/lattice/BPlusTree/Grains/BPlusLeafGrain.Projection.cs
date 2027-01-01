@@ -1686,6 +1686,9 @@ internal sealed partial class BPlusLeafGrain
 
         var note = mutation is { IsTombstone: false, JoinedAs: { } and not LatticeMergeMode.LwwRegister } ? OpenDeleteAboveLogged(mutation) : null;
         var onDelete = OpenBatchesOverRowOf(mutation, out var begun);
+        // Another shard raises its row by the same steps, so what its records have brought into the row can have this very stamp. It was replaced all the same, and a merge would go by expiry and bytes (issue #7131).
+        if (IsPlainRowLeftByCommit(mutation) && !IsOtherShards(mutation) && !MayBeReplicated && Cache.TryPeekRow(mutation.Key, out var tied, out _) && !tied.IsTombstone && tied.Timestamp == mutation.Timestamp)
+            RemoveEntry(mutation.Key);
         MergeIntoProjection(mutation.Key, mutation.IsMerge ? incoming : SettledInRow(mutation.Key, incoming));
         if (mutation is { IsBackstop: true, IsTombstone: false, JoinedAs: null } && GoesByPrepares(mutation.TransactionId, mutation.Key))
             CancelOlderChanges(mutation.Key, incoming, IsOtherShards(mutation), mutation.DeleteScope?.OpenBatches);
@@ -1706,6 +1709,9 @@ internal sealed partial class BPlusLeafGrain
         // what the terminal settled.
         NoteBackstopRead(mutation);
     }
+
+    /// <summary>Whether the record is the row that the end of a batch left here with a plain value, which replaced all that the row held.</summary>
+    internal static bool IsPlainRowLeftByCommit(in LatticeMutation record) => record is { IsRowLeftByCommit: true, IsTombstone: false, JoinedAs: null or LatticeMergeMode.LwwRegister };
 
     /// <summary>
     /// Whether the record is a plain write, which replaces what the key held as a counter, set or map. One of another cluster is logged as a copy

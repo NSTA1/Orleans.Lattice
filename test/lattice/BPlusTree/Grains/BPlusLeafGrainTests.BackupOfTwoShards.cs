@@ -1,3 +1,4 @@
+using NSubstitute;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
@@ -106,6 +107,52 @@ public partial class BPlusLeafGrainTests
         story.Page(Amounts(4, 32), LatticeMergeMode.GCounter, at: 3, standsOn: null, open: [story.First]);
         story.Told(1, story.First, Amounts(64), LatticeMergeMode.GCounter, at: 2);
         story.Told(2, story.First, Amounts(64), LatticeMergeMode.GCounter, at: 2);
+    });
+
+    /// <summary>
+    /// A batch's plain value (4) replaces an older change (2), and what was added since (128, with an expiry) stays. Each shard logs the value and then the sum, just above its own row, so the former owner's sum has the very stamp
+    /// of this shard's value. The 2 that it brings into the row is gone all the same, whichever of them is read first: a merge of the two would go by the expiry.
+    /// </summary>
+    [Test]
+    public Task A_batchs_plain_value_replaces_what_another_shard_has_brought_under_its_very_stamp([Values("theirs first", "ours first", "ours between")] string order, [Values] bool expires, [Values] bool isLeaf) => OneTurnAtATimeAsync(async () =>
+    {
+        var story = new TwoShardLog();
+        var expiry = expires ? new DateTime(2399, 1, 1, 0, 0, 0, DateTimeKind.Utc).Ticks : 0;
+        HybridLogicalClock Raised(int steps) => story.At(3) with { Counter = story.At(3).Counter + steps };
+        void Left(int shard, int steps, byte[] value, bool isSum) => Log(story.Leaf, 1, BuildCommittedSet(story.Key, value) with
+        {
+            Timestamp = Raised(steps), ShardIndex = shard, TransactionId = story.Second, KnowsDeletes = true, JoinedAs = isSum ? LatticeMergeMode.GCounter : null, BuildsOnDelete = isSum ? Raised(steps - 1) : null, ExpiresAtTicks = isSum ? expiry : 0,
+        });
+        story.Change(1, story.First, 2, at: 1);
+        story.Log(1, BuildPreparedSet(story.Second, story.Key, Amounts(4)) with { PrepareStampOriginal = true }, at: 2);
+        story.Log(0, BuildCommittedSet(story.Key, Amounts(2, 128)) with
+        {
+            IsMerge = true, IsMigrated = true, JoinedAs = LatticeMergeMode.GCounter, KnowsDeletes = true, ExpiresAtTicks = expiry,
+            DeleteScope = DeleteScope.NoneOpen with { OpenBatches = [], CarriedPreparesUpTo = [-1, story.Leaf.Wal[1].NewestOffset], WhatStays = [new() { Key = story.Key, Batch = story.Second, ReplacesAt = story.At(2), OnRow = story.At(3), Added = new() { Value = Amounts(128), ExpiresAtTicks = expiry }, AddedAs = LatticeMergeMode.GCounter, HoldsOlder = true }] },
+        }, at: 3);
+        story.Told(0, story.First, Amounts(2, 128), LatticeMergeMode.GCounter, at: 3);
+        (int Shard, int Steps, bool IsSum)[] theirs = [(1, 1, false), (1, 2, true)], ours = [(0, 2, false), (0, 3, true)];
+        foreach (var (shard, steps, isSum) in order switch { "theirs first" => [.. theirs, .. ours], "ours first" => [.. ours, .. theirs], _ => new[] { ours[0], theirs[0], theirs[1], ours[1] } })
+            Left(shard, steps, !isSum ? Amounts(4) : shard == 1 ? Amounts(2, 4, 128) : Amounts(4, 128), isSum);
+        story.EndBoth();
+
+        LwwValue<byte[]> row;
+        if (isLeaf)
+        {
+            story.Leaf.Registry.GetStatusAsync(Arg.Any<Guid>()).Returns(TxStatus.Committed);
+            story.Leaf.EditRow(static row => row.ShardIndex = 0);
+            story.Leaf.Map = RoutedToShard(story.Key, 0);
+            await story.Leaf.ActivateAsync();
+            row = story.Leaf.Grain.EntriesForTest[story.Key];
+            if (story.Leaf.Grain.PersistedProjectionHash is { } digest)
+                Assert.That(digest, Is.EqualTo(story.Leaf.Grain.ComputeFullProjectionHashFromState()), "the leaf's digest");
+        }
+        else
+        {
+            row = FoldedRow(story.Leaf.Wal, story.Key)!.Value;
+        }
+
+        Assert.That((((GCounter)CrdtShape.ForGCounter().DeserializeState(row.Value!)).Value, row.ExpiresAtTicks), Is.EqualTo((132L, expiry)));
     });
 
     private static byte[] Amounts(params int[] amounts) => GCounterState([.. amounts.Select(static amount => ($"r{amount}", amount))]);

@@ -508,7 +508,10 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>What a backup shows of <paramref name="key"/> that reads the log from its start, as <see cref="SnapshotLeafGrain"/> does it.</summary>
-    private static byte[]? FoldOf(IReadOnlyList<GrowingWal> logs, string key, string? clusterId, IEnumerable<int>? order = null, LatticeMergeMode? declared = null, int summedFrom = 128, CrdtShapeRegistry? shapes = null)
+    private static byte[]? FoldOf(IReadOnlyList<GrowingWal> logs, string key, string? clusterId, IEnumerable<int>? order = null, LatticeMergeMode? declared = null, int summedFrom = 128, CrdtShapeRegistry? shapes = null) =>
+        FoldedRow(logs, key, clusterId, order, declared, summedFrom, shapes) is { IsTombstone: false, Value: { } value } ? value : null;
+
+    private static LwwValue<byte[]>? FoldedRow(IReadOnlyList<GrowingWal> logs, string key, string? clusterId = null, IEnumerable<int>? order = null, LatticeMergeMode? declared = null, int summedFrom = 128, CrdtShapeRegistry? shapes = null)
     {
         var folder = new SnapshotProjectionFolder(MaterialiserTreeId, shapes ?? new(), localOriginClusterId: clusterId) { Shard = 0, MaxChangesKeptSingly = summedFrom, DeclaredKind = declared ?? (string.IsNullOrEmpty(clusterId) ? null : LatticeMergeMode.GCounter) };
         List<LatticeMutation> deferred = [];
@@ -526,6 +529,6 @@ public partial class BPlusLeafGrainTests
         folder.CancelChangesBeforeDeletesOf(deferred);
         foreach (var record in folder.InApplyOrder(deferred))
             folder.Apply(record);
-        return folder.Entries.TryGetValue(key, out var row) && row is { IsTombstone: false, Value: { } value } ? value : null;
+        return folder.Entries.TryGetValue(key, out var row) ? row : null;
     }
 }
