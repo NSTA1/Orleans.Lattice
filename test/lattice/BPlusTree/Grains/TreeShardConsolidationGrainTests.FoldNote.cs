@@ -30,23 +30,25 @@ public partial class TreeShardConsolidationGrainTests
 
     /// <summary>
     /// Before the donor mirrors the first change of an open batch: a leaf of the survivor that opens after it would pass over it (issue #7131). The note of the last copy replaces this one, and a fold that is given up takes it back.
+    /// The note of the last copy replaces this one, and a fold that is given up takes it back. A fold that is resumed while it copies writes it again: a coordinator of v10.6.0 that began it wrote none.
     /// </summary>
     [Test]
-    public async Task A_fold_notes_itself_before_the_donor_opens_and_takes_the_note_back_when_it_is_given_up([Values] bool resumed, [Values] bool cancelled)
+    public async Task A_fold_notes_itself_before_the_donor_opens_and_takes_the_note_back_when_it_is_given_up(
+        [Values("", nameof(ShardConsolidationPhase.BeginShadowWrite), nameof(ShardConsolidationPhase.Drain))] string resumedIn, [Values] bool cancelled)
     {
-        var h = resumed ? CreateGrain(existingState: BoundInFlightState(ShardConsolidationPhase.BeginShadowWrite), leafEntries: DonorChain()) : CreateGrain(leafEntries: DonorChain());
+        var h = resumedIn.Length > 0 ? CreateGrain(existingState: BoundInFlightState(Enum.Parse<ShardConsolidationPhase>(resumedIn)), leafEntries: DonorChain()) : CreateGrain(leafEntries: DonorChain());
         h.Registry.When(r => r.NoteFoldAsync(Arg.Any<string>(), 1, Arg.Any<int?>(), Arg.Any<bool>()))
             .Do(call => h.Log.Record(call[2] is null ? "note.Removed" : call[3] is true ? "note.Started" : "note.LastCopy"));
 
-        await (resumed ? h.Grain.EnsureDrivenAsync() : h.Grain.StartAsync(0));
+        await (resumedIn.Length == 0 ? h.Grain.StartAsync(0) : h.Grain.EnsureDrivenAsync());
         if (cancelled)
             await h.Grain.CancelAsync();
         await TickUntilIdleAsync(h);
 
         Assert.That(
-            h.Log.Entries.Where(entry => entry.StartsWith("note.", StringComparison.Ordinal)),
-            Is.EqualTo((resumed, cancelled) switch { (true, true) => new[] { "note.Removed" }, (_, true) => ["note.Started", "note.Removed"], _ => ["note.Started", "note.LastCopy"] }));
-        if (!(resumed && cancelled))
+            h.Log.Entries.Where(entry => entry.StartsWith("note.", StringComparison.Ordinal)).Distinct(),
+            Is.EqualTo((resumedIn, cancelled) switch { ("", true) => new[] { "note.Started", "note.Removed" }, (_, true) => ["note.Removed"], _ => ["note.Started", "note.LastCopy"] }));
+        if (!cancelled && resumedIn != nameof(ShardConsolidationPhase.Drain))
             Assert.That(h.Log.IndexOf("note.Started"), Is.LessThan(h.Log.IndexOf("donor.BeginSplit")));
     }
 

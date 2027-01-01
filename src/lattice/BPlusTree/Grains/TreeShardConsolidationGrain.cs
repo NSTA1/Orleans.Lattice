@@ -921,7 +921,8 @@ internal sealed partial class TreeShardConsolidationGrain(
     /// </summary>
     internal async Task<bool> DrainAsync()
     {
-        // Repeated, because a shard that was on an earlier version meanwhile has lost it.
+        // Repeated, because a shard that was on an earlier version meanwhile has lost it. So is the note: a coordinator of v10.6.0 that began the fold wrote none, and its registry drops it.
+        await NoteFoldAsync(state.State.SurvivorShardIndex, beforeLastCopy: true);
         if (await AdmitOnSurvivorAsync())
             await OpenDonorWindowAsync(await GetDonorAsync());
 

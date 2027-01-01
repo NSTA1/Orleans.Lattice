@@ -457,19 +457,24 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>
     /// A fold is bringing the slot back and has given this shard an open batch's change (2). The leaf opens before the map changes, and stores how far it has read. It has to know the change then: a caller replaces or deletes the value that came
-    /// with the slot before the batch is decided, and that took the change for one of a batch that was over. The note that the fold leaves on the map when it starts says that the slot is coming.
+    /// with the slot before the batch is decided, and that took the change for one of a batch that was over. The note that the fold leaves on the map when it starts says that the slot is coming. Beside an older silo the leaf takes the
+    /// slots it has given away for ones that are coming, and the noted ones as well.
     /// </summary>
     [Test]
     public Task A_change_that_a_fold_has_brought_counts_although_the_leaf_opened_before_the_slot_was_here(
-        [Values] bool isDelete, [Values] bool hadSlot, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+        [Values] bool isDelete, [Values("had the slot", "never had it", "gave another one away, beside an older silo")] string before, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
     {
         var (home, away) = (CounterLeaf(LatticeMergeMode.GCounter, undeclared: true), CounterLeaf(LatticeMergeMode.GCounter, undeclared: true));
+        var hadSlot = before == "had the slot";
+        home.Leaf.BesideOlderSilo = before.EndsWith("silo");
         await home.OpenAsync();
         await away.OpenAsync();
         await away.WriteAsync(away.Key, 8);
         var (slots, count) = SlotInMapOf(home);
         if (hadSlot)
             await home.Leaf.Grain.MarkSlotsMovedAwayAsync(slots, count);
+        else if (home.Leaf.BesideOlderSilo)
+            await home.Leaf.Grain.MarkSlotsMovedAwayAsync([(slots[0] + 1) % count], count);
         var (batch, at) = (Guid.NewGuid(), await NextStampAsync(away));
         await PrepareChangeAsync(away, batch, LatticeMergeMode.GCounter, 2, at, isPassedOn: false);
         await PrepareChangeAsync(home, batch, LatticeMergeMode.GCounter, 2, at, isPassedOn: true);

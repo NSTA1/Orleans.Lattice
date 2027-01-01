@@ -10094,12 +10094,13 @@ internal sealed partial class BPlusLeafGrain
                 // get (IsMergedInto).
                 if (!isOpening)
                     return map;
-                if (state.State.MovedAwaySlots is { Length: > 0 } away && state.State.MovedAwayVirtualShardCount == map.VirtualShardCount
-                    && context.ActivationServices?.GetService<IRoutedIncarnationGate>() is { MayRunOlderSilo: true })
-                    return map.WithSlotsMaybeComingBack(away);
                 // Before its last copy a fold has passed on the changes of open batches. An opening that passes over them and stores how far it has read never gets to know those batches, and a write or delete
                 // of the key, once the slots are here, takes their changes for ended ones.
-                return map.SlotsOfStartedFoldsInto(leafShardIndex) is { } coming ? map.WithSlotsMaybeComingBack(coming) : map;
+                var coming = map.SlotsOfStartedFoldsInto(leafShardIndex);
+                if (state.State.MovedAwaySlots is { Length: > 0 } away && state.State.MovedAwayVirtualShardCount == map.VirtualShardCount
+                    && context.ActivationServices?.GetService<IRoutedIncarnationGate>() is { MayRunOlderSilo: true })
+                    coming = coming is null ? away : [.. coming.Union(away).Order()];
+                return coming is null ? map : map.WithSlotsMaybeComingBack(coming);
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
