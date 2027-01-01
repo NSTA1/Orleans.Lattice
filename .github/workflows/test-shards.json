@@ -72,9 +72,24 @@
         "note": "339 reflection-driven contract assertions, 66s of the BPlusTree root's 245s. Split out because it was the single largest contributor to the critical path leg."
       },
       {
+        "shard": "bplustree-a-b",
+        "include": ["BPlusTree.A", "BPlusTree.B"],
+        "note": "The fixtures of the BPlusTree root, in four shards by the first letter of the class. As one shard they had grown to more than 90 minutes and set the length of every run, whatever the number of legs. By letter, and not by class, so a new fixture needs no entry here."
+      },
+      {
+        "shard": "bplustree-c-l",
+        "include": ["BPlusTree.C", "BPlusTree.D", "BPlusTree.E", "BPlusTree.F", "BPlusTree.G", "BPlusTree.H", "BPlusTree.I", "BPlusTree.J", "BPlusTree.K", "BPlusTree.L"],
+        "note": "BPlusTree root, C to L, with the Coyote fixtures (BPlusTree.Coyote.)."
+      },
+      {
+        "shard": "bplustree-m-r",
+        "include": ["BPlusTree.M", "BPlusTree.N", "BPlusTree.O", "BPlusTree.P", "BPlusTree.Q", "BPlusTree.R"],
+        "note": "BPlusTree root, M to R."
+      },
+      {
         "shard": "bplustree",
         "include": ["BPlusTree."],
-        "note": "Topology, restart, durability and Coyote fixtures in the BPlusTree root."
+        "note": "BPlusTree root, S to Z and whatever the shards above do not claim."
       },
       {
         "shard": "primitives",

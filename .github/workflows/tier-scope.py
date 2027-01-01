@@ -84,13 +84,13 @@ empty changed-file list runs TLC (fail towards "run more").
 
 LEG CAP
 -------
-A member run is also planned onto at most `MEMBER_MAX_LEGS` legs rather than
-the full run's `FULL_MAX_LEGS`. Every leg pays a fixed overhead (checkout, SDK,
-restore, a whole-solution build, the TLA+ toolchain) of a few minutes, and a
-concurrent-job cap is spent per job, so a bucket with many open members queues
-on job count rather than on test time. Fewer legs per member trades a few
-minutes of one member's makespan for runner slots the other members are
-waiting on.
+A full run is planned onto at most `FULL_MAX_LEGS` legs and a member run onto
+at most `MEMBER_MAX_LEGS`. Both are 12, the `max-parallel` of the test legs in
+ci.yml: a leg above that would only wait. Every leg pays a fixed overhead
+(checkout, SDK, restore, a whole-solution build, the TLA+ toolchain) of a few
+minutes, and a concurrent-job cap is spent per job. So lower the member cap
+while a bucket has many open members that run at the same time; they queue on
+job count rather than on test time then.
 
 Usage:
   tier-scope.py --event EVENT [--base-ref REF] [--ref REF] [--changed-files FILE]
@@ -145,8 +145,8 @@ def load_tlc_inputs(path: Path = TLC_INPUTS_FILE) -> tuple[list[str], list[str]]
 
 TLC_INPUTS, TLC_EXCLUSIONS = load_tlc_inputs()
 
-FULL_MAX_LEGS = 10
-MEMBER_MAX_LEGS = 6
+FULL_MAX_LEGS = 12
+MEMBER_MAX_LEGS = 12
 
 
 def is_integration_branch(ref: str) -> bool:

@@ -1,3 +1,13 @@
+# Measured again for epic #7131 (2027-01-01), whose tests had outgrown their
+# rows. lattice / bplustree took 87 to 99 minutes at a price of 42 and is four
+# shards now: their rows are the test times of its classes in runs 53011906668
+# and 53017015143, which they share out with the time between the tests.
+# lattice / bplustree-grains is the median of its last six green items. Five
+# formal-tlc* rows (leaf-division, shard-ownership, wal-delete-order,
+# wal-durability, wal-two-phase-commit) are the median of their last six to
+# eight complete items in ci.yml and coverage.yml runs since 2026-12-26, and
+# were only raised. All other rows keep the provenance that follows.
+#
 # Refreshed after epic #6938 (2026-12-26) from its final ci.yml run 51860283389
 # (head a96c70241) and the group run before it, 51815400958 (head 0a9b5d7eb),
 # with two nightly runs beside them. Only rows that were off by more than a tenth
@@ -179,7 +189,7 @@ lattice	formal-tlc-scheduling	deterministic	48.03
 lattice	formal-tlc-scheduling-workload-b	deterministic	33.07
 lattice	formal-tlc-scheduling-shipping	deterministic	3.99
 lattice	formal-tlc-scheduling-shipping-variants	deterministic	14.47
-lattice	formal-tlc-shard-ownership	deterministic	9.40
+lattice	formal-tlc-shard-ownership	deterministic	20.30
 lattice	formal-tlc-shard-ownership-admission	deterministic	14.74
 lattice	formal-tlc-shard-ownership-range-delete	deterministic	21.50
 lattice	formal-tlc-shard-ownership-counter	deterministic	10.40
@@ -187,13 +197,13 @@ lattice	formal-tlc-shard-ownership-counter-variants	deterministic	20.60
 lattice	formal-tlc-shard-ownership-counter-base	deterministic	10.40
 lattice	formal-tlc-shard-ownership-counter-base-variants	deterministic	20.60
 lattice	formal-tlc-deferred-replay	deterministic	14.30
-lattice	formal-tlc-leaf-division	deterministic	11.90
+lattice	formal-tlc-leaf-division	deterministic	40.10
 lattice	formal-tlc-wal-leaf-position	deterministic	28.14
-lattice	formal-tlc-wal-delete-order	deterministic	41.60
-lattice	formal-tlc-wal-two-phase-commit	deterministic	8.26
+lattice	formal-tlc-wal-delete-order	deterministic	49.90
+lattice	formal-tlc-wal-two-phase-commit	deterministic	11.00
 lattice	formal-tlc-convergence	deterministic	4.21
 lattice	formal-tlc-replication-wal	deterministic	5.91
-lattice	formal-tlc-wal-durability	deterministic	18.98
+lattice	formal-tlc-wal-durability	deterministic	22.60
 lattice	formal-tlc-wal-durability-cross-silo	deterministic	2.51
 lattice	formal-tlc-wal-append-epoch	deterministic	0.52
 lattice	formal-tlc-wal-handoff-fence	deterministic	3.21
@@ -228,18 +238,28 @@ lattice	formal-tlc-smoke	deterministic	0.25
 # orphan-slot flake (#5112); its lattice/rest item from that failed leg is
 # excluded. The earlier replacement came from green run 40588531777 (head
 # aa3fe4b6f24cf340c2a5cc5b6416e0c145c8b570), now superseded.
-lattice	bplustree	deterministic	42.09
+lattice	bplustree-a-b	deterministic	24.00
+lattice	bplustree-c-l	deterministic	27.40
+lattice	bplustree-m-r	deterministic	24.20
+lattice	bplustree	deterministic	19.00
 # The lattice/rest (deterministic) row below is now the 10.4.0 refresh's
 # median (21 passing items, see the file header), raised once more for epic
 # #6938; the TRX history above records the figures it replaces.
 lattice	rest	deterministic	8.17
-lattice	bplustree	chaos	5.07
-lattice	bplustree-grains	deterministic	11.70
+# Not measured apart: the 6.1 of the one shard they were, in equal parts.
+lattice	bplustree-a-b	chaos	1.53
+lattice	bplustree-c-l	chaos	1.53
+lattice	bplustree-m-r	chaos	1.53
+lattice	bplustree	chaos	1.53
+lattice	bplustree-grains	deterministic	27.40
 lattice	bplustree-chaos	chaos	3.5
 lattice	bplustree-chaos-predicate	chaos	2.63
 lattice	bplustree-publicapi	deterministic	2.60
 lattice	crdt-views-wal	deterministic	3.75
-lattice	bplustree	coyote	0.84
+lattice	bplustree-c-l	coyote	0.84
+lattice	bplustree-a-b	coyote	0.0
+lattice	bplustree-m-r	coyote	0.0
+lattice	bplustree	coyote	0.0
 lattice	crdt-views-wal	chaos	0.37
 lattice	bplustree-state	deterministic	0.15
 lattice	primitives	deterministic	0.1

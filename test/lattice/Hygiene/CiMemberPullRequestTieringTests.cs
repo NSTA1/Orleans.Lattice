@@ -58,7 +58,7 @@ public sealed partial class CiMemberPullRequestTieringTests
             Is.Empty,
             "a pull request into '" + baseRef + "' must run every tier; skipping one here lets a Coyote or chaos "
                 + "regression merge without ever being executed. " + Describe(baseRef, decision));
-        Assert.That(decision["max_legs"], Is.EqualTo("10"), Describe(baseRef, decision));
+        Assert.That(decision["max_legs"], Is.EqualTo("12"), Describe(baseRef, decision));
     }
 
     [TestCase("push", "")]
