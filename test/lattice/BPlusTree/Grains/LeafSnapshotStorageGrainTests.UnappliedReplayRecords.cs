@@ -85,6 +85,22 @@ public sealed partial class LeafSnapshotStorageGrainTests
             Is.EquivalentTo(new[] { (both, storedNamesNone ? "bk" : "abk"), (one, "k") }));
     }
 
+    /// <summary>A witness that either side has in doubt is in doubt (issue #7131).</summary>
+    [Test]
+    public async Task Merged_capture_keeps_that_a_witness_is_in_doubt([Values] bool storedSaysSo)
+    {
+        var batch = Guid.NewGuid();
+        var (stored, offered) = (UnappliedBlob(100, 50), UnappliedBlob(200, 40));
+        stored.UnstoredWitnesses = [new(batch, ["a"], 7) { IsInDoubt = storedSaysSo }];
+        offered.UnstoredWitnesses = [new(batch, ["b"], 9) { IsInDoubt = !storedSaysSo }];
+        var (grain, _) = CreateGrain();
+        await grain.SaveAsync(stored, CancellationToken.None);
+        await grain.SaveAsync(offered, CancellationToken.None);
+
+        Assert.That(
+            (await grain.LoadAsync(CancellationToken.None))!.UnstoredWitnesses!.Select(static witness => (string.Concat(witness.Keys.Order()), witness.IsInDoubt)), Is.EqualTo(new[] { ("ab", true) }));
+    }
+
     [Test]
     public async Task Merged_capture_keeps_that_a_batch_was_aborted([Values] bool storedSaysSo)
     {

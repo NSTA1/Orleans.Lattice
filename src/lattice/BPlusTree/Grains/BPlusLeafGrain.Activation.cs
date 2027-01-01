@@ -4666,6 +4666,9 @@ internal sealed partial class BPlusLeafGrain
                 while (_loadedSnapshotOvertaken);
             }
 
+            if (rehydratedFromSnapshot)
+                await DoubtWitnessesOfOlderSiloAsync();
+
             // Step 0.5 (see above). A snapshot that failed to load is not the
             // absence of one (issue #4450): the replay fails closed, leaving the
             // persisted checkpoint and the cache untouched so the re-armed retry
@@ -6538,6 +6541,8 @@ internal sealed partial class BPlusLeafGrain
             await SelfTerminaliseResolvedPreparesAsync(cancellationToken);
             NoteDoubtsBesideGap();
             await SettleBeforeDecidedDeletesElsewhereAsync();
+            DoubtEndWithoutWitness();
+            await JoinStagedValuesOverMissingChangesAsync();
         }
 
         _stampsBeforeEarlyCommits = null;

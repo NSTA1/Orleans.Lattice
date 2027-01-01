@@ -1043,7 +1043,10 @@ internal sealed class LeafSnapshotStorageGrain(
             : [.. stored.Concat(offered)
                 .GroupBy(static witness => witness.TransactionId)
                 .Select(static of => new AppliedTerminalWitness(
-                    of.Key, [.. of.SelectMany(static witness => witness.Keys).Distinct()], of.Min(static witness => witness.RecordedAtTicks)) { IsAborted = of.Any(static witness => witness.IsAborted) })];
+                    of.Key, [.. of.SelectMany(static witness => witness.Keys).Distinct()], of.Min(static witness => witness.RecordedAtTicks))
+                {
+                    IsAborted = of.Any(static witness => witness.IsAborted), IsInDoubt = of.Any(static witness => witness.IsInDoubt),
+                })];
 
     private static long[]? HighestOffsets(long[]? stored, long[]? offered)
     {

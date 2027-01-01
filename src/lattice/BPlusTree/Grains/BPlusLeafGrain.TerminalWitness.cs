@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Orleans.Lattice.BPlusTree.State;
+using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.BPlusTree.Grains;
 
@@ -85,7 +86,7 @@ internal sealed partial class BPlusLeafGrain
         {
             if (witness.Keys is null || (_pendingWitnessRemoves?.Contains(witness.TransactionId) ?? false))
                 continue;
-            NoteAborted(witness);
+            NoteMarks(witness);
             var set = GetOrAddWitness(ref _terminalWitness, witness.TransactionId, witness.RecordedAtTicks);
             foreach (var key in witness.Keys)
             {
@@ -94,6 +95,150 @@ internal sealed partial class BPlusLeafGrain
             }
         }
     }
+
+    /// <summary>Whether the snapshot that this leaf opened from was taken by a silo of v10.6.0.</summary>
+    private bool _isSnapshotOfOlderSilo;
+
+    /// <summary>The batches whose witness is in doubt (<see cref="AppliedTerminalWitness.IsInDoubt"/>), by key.</summary>
+    private Dictionary<string, HashSet<Guid>>? _batchesInDoubt;
+
+    /// <summary>
+    /// Call before an opening from a snapshot reads its log, in a tree that declares a CRDT kind.
+    /// A silo of v10.6.0 takes a snapshot that claims the prepare of an open batch, lets go of the prepare once it has added the change in memory, and stores the witness (issue #7131). If it stops then, no row that is stored has the change, nor has any
+    /// snapshot that the next silo takes from there. So all witnesses are in doubt that lie beside a snapshot of that version. This leaf's own snapshots say which still are. A tree that declares no kind gets the whole value with the batch's end.
+    /// </summary>
+    private async ValueTask DoubtWitnessesOfOlderSiloAsync()
+    {
+        if (!_isSnapshotOfOlderSilo || !IsCrdtTree)
+            return;
+        await EnsureTerminalWitnessHydratedAsync();
+        var latest = 0L;
+        foreach (var (batch, witness) in _terminalWitness ?? [])
+        {
+            if (_abortedBatches?.Contains(batch) == true || _pendingWitnessAdds?.ContainsKey(batch) == true)
+                continue;
+            NoteMarks(new(batch, [.. witness.Keys], witness.RecordedAtTicks) { IsInDoubt = true });
+            latest = Math.Max(latest, witness.RecordedAtTicks);
+        }
+
+        // What is deleted from now on is deleted after them, whatever the other silo's clock said.
+        if (latest > 0)
+            AdvanceProjectionClock(new() { WallClockTicks = latest });
+    }
+
+    /// <summary>
+    /// Whether the row of <paramref name="key"/> may lack the change that the witness says was added. It does not count as settled then: the batch's end adds it once more, which changes nothing if the row has it. Not if the key was deleted or overwritten
+    /// since.
+    /// </summary>
+    private bool IsInDoubt(Guid batch, string key)
+    {
+        if (_batchesInDoubt?.GetValueOrDefault(key)?.Contains(batch) != true || _terminalWitness?.TryGetValue(batch, out var witness) != true || !witness.Keys.Contains(key)
+            || _pendingTx?.GetValueOrDefault(batch)?.ContainsKey(key) == true || IsSettledChangeReadAgain(batch, key, out _) || NotedDeleteUnder(key)?.WallClockTicks >= witness.RecordedAtTicks)
+            return false;
+        return !Cache.TryPeekRow(key, out var row, out _) || row.Timestamp.WallClockTicks < witness.RecordedAtTicks || !(row.IsTombstone || HasReplacedWhatIsOlder(key, row));
+    }
+
+    /// <summary>Whether all is over with the batch's change of <paramref name="key"/> here, so that it is not added when it comes once more.</summary>
+    private bool IsOverForGood(Guid batch, string key) => IsTerminalWitnessed(batch, key) && !IsInDoubt(batch, key);
+
+    /// <summary>The doubts that a snapshot names, the newest first. One whose batch ended long ago is of no use any more. Beyond the limit the witness counts as true again, as without this.</summary>
+    private IEnumerable<(Guid Batch, string Key)> DoubtsForSnapshot() => (_batchesInDoubt ?? [])
+        .SelectMany(static doubted => doubted.Value.Select(batch => (Batch: batch, doubted.Key))).Where(doubted => IsInDoubt(doubted.Batch, doubted.Key))
+        .OrderByDescending(doubted => _terminalWitness![doubted.Batch].RecordedAtTicks).Take(MaxWitnessKeysInSnapshot);
+
+    /// <summary>The newest end that an opening from a snapshot of v10.6.0 has read of a batch that this leaf has nothing of, neither a prepare nor a witness.</summary>
+    private (Guid Batch, HybridLogicalClock At)? _endWithoutWitness;
+
+    /// <summary>The same of batches that it has a prepare of. The snapshot can claim another prepare of theirs, in another part of the log.</summary>
+    private List<(Guid Batch, HybridLogicalClock At)>? _endsOfBatchesHere;
+
+    private void NoteEndWithoutWitness(Guid batch, HybridLogicalClock at)
+    {
+        if (!_isSnapshotOfOlderSilo || !IsCrdtTree || _terminalWitness?.ContainsKey(batch) == true)
+            return;
+        if (_pendingTx?.ContainsKey(batch) == true)
+            (_endsOfBatchesHere ??= []).Add((batch, at));
+        else if (!(_endWithoutWitness?.At >= at))
+            _endWithoutWitness = (batch, at);
+    }
+
+    /// <summary>What batches had staged as the whole value of a key, and an opening has carried out. Until it has read all it cannot say whether a change is missing below.</summary>
+    private List<(Guid Batch, string Key, LwwValue<byte[]> Value)>? _stagedValuesCarriedOut;
+
+    private void NoteStagedValueCarriedOut(Guid batch, string key, in LwwValue<byte[]> staged)
+    {
+        if (_batchesInDoubt is not null || (_isSnapshotOfOlderSilo && IsCrdtTree))
+            (_stagedValuesCarriedOut ??= []).Add((batch, key, staged));
+    }
+
+    /// <summary>The same with those that an earlier opening has left in the leaf's row.</summary>
+    private IEnumerable<(Guid Batch, string Key, LwwValue<byte[]> Value)> StagedValuesOfEndedBatches() => (_stagedValuesCarriedOut ?? [])
+        .Concat((state.State.UnresolvedReplayWork ?? []).Select(static left => left.Mutation)
+            .Where(prepare => prepare is { IsPrepared: true, IsTombstone: false, Delta: not null } && IsSettledChangeReadAgain(prepare.TransactionId, prepare.Key, out _))
+            .Select(static prepare => (prepare.TransactionId, prepare.Key, new LwwValue<byte[]> { Value = prepare.Value, Timestamp = prepare.Timestamp })));
+
+    /// <summary>
+    /// Call once an opening has carried out what it has read. That silo can also stop before it has stored the witness. The log has the batch's end then, and this leaf has nothing of the batch for the key: it may be one that does not change it, or one whose
+    /// change is missing. So the newest such end is in doubt for each key that another batch had changed and that was not deleted or overwritten since. It is in no stored witness, only in this leaf's own snapshots.
+    /// </summary>
+    private void DoubtEndWithoutWitness()
+    {
+        List<(Guid Batch, HybridLogicalClock At)> ends = [.. _endsOfBatchesHere ?? []];
+        if (_endWithoutWitness is { } unknown)
+            ends.Add(unknown);
+        (_endWithoutWitness, _endsOfBatchesHere) = (null, null);
+        if (ends.Count == 0)
+            return;
+        ends.Sort(static (one, other) => other.At.CompareTo(one.At));
+        var keys = (_pendingTx ?? []).SelectMany(open => open.Value.Where(change => IsCrdtChange(open.Key, change.Key)).Select(static change => (change.Key, change.Value.Timestamp)))
+            .Concat(StagedValuesOfEndedBatches().Select(static ended => (ended.Key, ended.Value.Timestamp)))
+            .Where(staged => !(NotedDeleteUnder(staged.Key) > staged.Timestamp)
+                && !(Cache.TryPeekRow(staged.Key, out var row, out _) && row.Timestamp > staged.Timestamp && (row.IsTombstone || HasReplacedWhatIsOlder(staged.Key, row))))
+            .Select(static staged => staged.Key).ToHashSet(StringComparer.Ordinal);
+        foreach (var key in keys)
+        {
+            var (batch, at) = ends.Find(end => !IsTerminalWitnessed(end.Batch, key) && _pendingTx?.GetValueOrDefault(end.Batch)?.ContainsKey(key) != true);
+            if (batch == Guid.Empty)
+                continue;
+            NoteMarks(new(batch, [key], at.WallClockTicks) { IsInDoubt = true });
+            GetOrAddWitness(ref _terminalWitness, batch, at.WallClockTicks).Add(key);
+        }
+    }
+
+    /// <summary>The same as <see cref="IsAnotherChangeMissing"/> for the batches that an opening has carried out before it had read all. It has added their changes alone.</summary>
+    private async ValueTask JoinStagedValuesOverMissingChangesAsync()
+    {
+        if (_batchesInDoubt is { Count: > 0 })
+        {
+            var kind = ResolveMergeMode();
+            foreach (var (batch, key, staged) in StagedValuesOfEndedBatches().ToList())
+            {
+                if (staged.Value is { Length: > 0 } value && IsAnotherChangeMissing(batch, key) && Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && !(NotedDeleteUnder(key) > staged.Timestamp))
+                    StoreJoined(batch, key, kind, value, row);
+            }
+
+            // This leaf's next snapshot can be from before that.
+            await LogRowsLeftByCommitsAsync();
+        }
+
+        _stagedValuesCarriedOut = null;
+    }
+
+    private void StoreJoined(Guid batch, string key, LatticeMergeMode kind, byte[] value, in LwwValue<byte[]> row)
+    {
+        if (!TryJoinCrdtStateIntoRow(key, kind, value, out var joined) || joined.AsSpan().SequenceEqual(row.Value))
+            return;
+        var sum = row with { Value = joined, Timestamp = row.Timestamp with { Counter = row.Timestamp.Counter + 1 } };
+        MergeIntoProjection(key, sum);
+        Cache.SetMergeMode(key, kind);
+        (_rowsToTell ??= []).Add(RowLeftByCommit(key, sum, kind, NotedDeleteUnder(key)) with { TransactionId = batch });
+    }
+
+    /// <summary>
+    /// Whether the row of <paramref name="key"/> may lack the change of another batch. If that one's end is over, the value that <paramref name="batch"/> has staged on top of it is all that still holds the change. It can hold one that was recorded later:
+    /// a reader sees a batch from its decision on.
+    /// </summary>
+    private bool IsAnotherChangeMissing(Guid batch, string key) => _batchesInDoubt?.GetValueOrDefault(key)?.Any(other => other != batch && IsInDoubt(other, key)) == true;
 
     /// <summary>
     /// Whether <paramref name="transactionId"/>'s terminal settled
@@ -106,10 +251,21 @@ internal sealed partial class BPlusLeafGrain
         && index.TryGetValue(transactionId, out var witness)
         && witness.Keys.Contains(key);
 
-    private void NoteAborted(in AppliedTerminalWitness witness)
+    /// <summary>What a record says of its batch besides the keys. Returns whether it is in doubt for a key for which this leaf did not know that.</summary>
+    private bool NoteMarks(in AppliedTerminalWitness witness)
     {
         if (witness.IsAborted)
             (_abortedBatches ??= []).Add(witness.TransactionId);
+        var isNew = false;
+        foreach (var key in witness.IsInDoubt ? witness.Keys ?? [] : [])
+        {
+            _batchesInDoubt ??= new(StringComparer.Ordinal);
+            if (!_batchesInDoubt.TryGetValue(key, out var batches))
+                _batchesInDoubt[key] = batches = [];
+            isNew |= batches.Add(witness.TransactionId);
+        }
+
+        return isNew;
     }
 
     /// <summary>Records that <paramref name="transactionId"/>'s terminal settled <paramref name="key"/> here.</summary>
@@ -249,6 +405,9 @@ internal sealed partial class BPlusLeafGrain
                 GetOrAddWitness(ref unstored, txid, witness.RecordedAtTicks).UnionWith(witness.Keys);
         }
 
+        foreach (var (batch, key) in DoubtsForSnapshot())
+            GetOrAddWitness(ref unstored, batch, _terminalWitness![batch].RecordedAtTicks).Add(key);
+
         return ToWitnesses(unstored);
     }
 
@@ -257,7 +416,7 @@ internal sealed partial class BPlusLeafGrain
     {
         foreach (var witness in witnesses ?? [])
         {
-            NoteAborted(witness);
+            NoteMarks(witness);
             foreach (var key in witness.Keys ?? [])
                 AddWitnessKey(witness.TransactionId, key, witness.RecordedAtTicks);
         }
@@ -298,7 +457,7 @@ internal sealed partial class BPlusLeafGrain
         {
             var keys = new string[witness.Keys.Count];
             witness.Keys.CopyTo(keys);
-            list[i++] = new AppliedTerminalWitness(txid, keys, witness.RecordedAtTicks) { IsAborted = _abortedBatches?.Contains(txid) == true };
+            list[i++] = new AppliedTerminalWitness(txid, keys, witness.RecordedAtTicks) { IsAborted = _abortedBatches?.Contains(txid) == true, IsInDoubt = _batchesInDoubt is not null && Array.Exists(keys, key => _batchesInDoubt.GetValueOrDefault(key)?.Contains(txid) == true) };
         }
 
         return list;
@@ -314,41 +473,37 @@ internal sealed partial class BPlusLeafGrain
         if (_terminalWitness is not { Count: > 0 } index)
             return null;
 
-        List<AppliedTerminalWitness>? moved = null;
+        Dictionary<Guid, (HashSet<string> Keys, long RecordedAtTicks)>? moved = null;
         foreach (var (txid, witness) in index)
         {
-            List<string>? keys = null;
             foreach (var key in witness.Keys)
             {
                 if (string.CompareOrdinal(key, splitKey) >= 0)
-                    (keys ??= []).Add(key);
+                    GetOrAddWitness(ref moved, txid, witness.RecordedAtTicks).Add(key);
             }
-
-            if (keys is not null)
-                (moved ??= []).Add(new AppliedTerminalWitness(txid, keys.ToArray(), witness.RecordedAtTicks) { IsAborted = _abortedBatches?.Contains(txid) == true });
         }
 
-        return moved?.ToArray();
+        return ToWitnesses(moved);
     }
 
     /// <summary>
     /// Whether <paramref name="current"/> names a (saga, key) pair that
-    /// <paramref name="sent"/> does not.
+    /// <paramref name="sent"/> does not, or says something else of its change.
     /// </summary>
-    private static bool HasWitnessNotIn(AppliedTerminalWitness[]? current, AppliedTerminalWitness[]? sent)
+    internal static bool HasWitnessNotIn(AppliedTerminalWitness[]? current, AppliedTerminalWitness[]? sent)
     {
         if (current is not { Length: > 0 })
             return false;
         if (sent is not { Length: > 0 })
             return true;
 
-        var known = new Dictionary<Guid, HashSet<string>>();
+        var known = new Dictionary<(Guid, bool), HashSet<string>>();
         foreach (var witness in sent)
         {
-            if (!known.TryGetValue(witness.TransactionId, out var keys))
+            if (!known.TryGetValue((witness.TransactionId, witness.IsInDoubt), out var keys))
             {
                 keys = new HashSet<string>(StringComparer.Ordinal);
-                known[witness.TransactionId] = keys;
+                known[(witness.TransactionId, witness.IsInDoubt)] = keys;
             }
 
             keys.UnionWith(witness.Keys);
@@ -356,7 +511,7 @@ internal sealed partial class BPlusLeafGrain
 
         foreach (var witness in current)
         {
-            if (!known.TryGetValue(witness.TransactionId, out var keys))
+            if (!known.TryGetValue((witness.TransactionId, witness.IsInDoubt), out var keys))
                 return true;
             foreach (var key in witness.Keys)
             {
@@ -385,12 +540,14 @@ internal sealed partial class BPlusLeafGrain
         {
             if (witness.TransactionId == Guid.Empty || witness.Keys is null)
                 continue;
-            NoteAborted(witness);
+            var isNewlyInDoubt = NoteMarks(witness);
             foreach (var key in witness.Keys)
             {
-                if (string.IsNullOrEmpty(key) || IsTerminalWitnessed(witness.TransactionId, key))
+                if (string.IsNullOrEmpty(key) || (!isNewlyInDoubt && IsTerminalWitnessed(witness.TransactionId, key)))
                     continue;
                 AddWitnessKey(witness.TransactionId, key, witness.RecordedAtTicks);
+                if (isNewlyInDoubt)
+                    GetOrAddWitness(ref _pendingWitnessAdds, witness.TransactionId, witness.RecordedAtTicks).Add(key);
                 changed = true;
             }
         }

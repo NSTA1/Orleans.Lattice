@@ -29,6 +29,7 @@ namespace Orleans.Lattice.BPlusTree.State;
 [GenerateSerializer]
 [Alias(TypeAliases.AppliedTerminalWitness)]
 [Immutable]
+[OmitDefaultMemberValues]
 internal readonly record struct AppliedTerminalWitness(
     [property: Id(0)] Guid TransactionId,
     [property: Id(1)] string[] Keys,
@@ -40,4 +41,11 @@ internal readonly record struct AppliedTerminalWitness(
     /// </summary>
     [Id(3)]
     public bool IsAborted { get; init; }
+
+    /// <summary>
+    /// Whether a silo of v10.6.0 had recorded it when this version took the leaf over. The stored rows can lack the batch's confirmed change then (issue #7131), and it is added when it comes once more, unless the key was deleted or overwritten after
+    /// <see cref="RecordedAtTicks"/>. Goes with the witness. A silo of v10.6.0 in between drops it, and the next leaf of this version sets it again.
+    /// </summary>
+    [Id(4)]
+    public bool IsInDoubt { get; init; }
 }

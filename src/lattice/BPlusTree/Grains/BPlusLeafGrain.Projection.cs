@@ -221,6 +221,24 @@ internal sealed partial class BPlusLeafGrain
 
     void ILeafProjection.Apply(in LatticeMutation mutation)
     {
+        if (RowsLoggedByOlderSilos.Is(mutation) && !HoldsWholeValueOf(mutation.TransactionId, mutation.Key))
+        {
+            var isOthers = IsOtherShards(mutation);
+            // While a delete is open, what came after it has to stay known: the row that was logged cannot tell.
+            if (!isOthers && Cache.TryPeekRow(mutation.Key, out var older, out _) && !older.IsTombstone && older.Timestamp < mutation.Timestamp && !OpenDeletesOf(mutation.Key).Any())
+                RemoveEntry(mutation.Key);
+            // Also below a newer row: that silo's clock can have been behind, and then the row lacks the change. What was deleted or replaced since stays gone, as with a row that this version logs.
+            ((ILeafProjection)this).Apply(RowsLoggedByOlderSilos.AsLoggedNow(mutation));
+            // The change is in it, so the prepare is over (NoteBackstopRead).
+            if (!isOthers)
+            {
+                DropSettledChange(mutation.TransactionId, mutation.Key);
+                _batchesInDoubt?.GetValueOrDefault(mutation.Key)?.Remove(mutation.TransactionId);
+            }
+
+            return;
+        }
+
         NoteWhoseRecord(mutation);
         try
         {
@@ -232,6 +250,10 @@ internal sealed partial class BPlusLeafGrain
             _wasACopy = false;
         }
     }
+
+    /// <summary>Whether the batch has staged a whole value of the key here, and no change. What a silo of v10.6.0 logs at its end is that value then, which has replaced the row.</summary>
+    private bool HoldsWholeValueOf(Guid batch, string key) =>
+        _pendingTx?.GetValueOrDefault(batch)?.TryGetValue(key, out var staged) == true && !staged.IsTombstone && !IsCrdtChange(batch, key);
 
     private void ApplyRecord(in LatticeMutation mutation)
     {

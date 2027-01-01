@@ -29,6 +29,9 @@ internal sealed partial class BPlusLeafGrain
     private void AdoptClock(LeafSnapshotBlob blob, HybridLogicalClock newestStamp)
     {
         AdvanceProjectionClock(newestStamp);
+        _isSnapshotOfOlderSilo = blob.LeafClock is null;
+        // Of an attempt before this one, which read the log from another place.
+        (_endWithoutWitness, _endsOfBatchesHere, _stagedValuesCarriedOut) = (null, null, null);
         if (blob.LeafClock is { } clock)
         {
             AdvanceProjectionClock(clock);

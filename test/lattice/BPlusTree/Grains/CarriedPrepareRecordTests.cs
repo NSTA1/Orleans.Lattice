@@ -1,3 +1,4 @@
+using System.Buffers;
 using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
@@ -119,21 +120,24 @@ public sealed class CarriedPrepareRecordTests
         });
     }
 
-    /// <summary>v10.6.0 reads a witness as if it did not say that the batch was aborted, and what it wrote does not.</summary>
+    /// <summary>v10.6.0 reads a witness as if it did not say that the batch was aborted, or that it is in doubt (issue #7131), and what it wrote does not. One that says neither takes no more bytes than one of v10.6.0.</summary>
     [Test]
-    public void A_witness_says_that_its_batch_was_aborted_and_an_older_silo_reads_the_rest()
+    public void A_witness_says_what_became_of_its_batch_and_an_older_silo_reads_the_rest()
     {
         using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
         var witnesses = services.GetRequiredService<Serializer<AppliedTerminalWitness>>();
         var older = services.GetRequiredService<Serializer<WitnessWithoutOutcome>>();
-        var witness = new AppliedTerminalWitness(Guid.NewGuid(), ["k"], 7) { IsAborted = true };
+        var witness = new AppliedTerminalWitness(Guid.NewGuid(), ["k"], 7) { IsAborted = true, IsInDoubt = true };
+        var bytesOfOlder = older.SerializeToArray(new(witness.TransactionId, ["k"], 7));
 
+        var read = witnesses.Deserialize(witnesses.SerializeToArray(witness));
         var readByOlder = older.Deserialize(witnesses.SerializeToArray(witness));
-        var ofOlder = witnesses.Deserialize(older.SerializeToArray(new(witness.TransactionId, ["k"], 7)));
+        var ofOlder = witnesses.Deserialize(bytesOfOlder);
 
-        Assert.That(witnesses.Deserialize(witnesses.SerializeToArray(witness)).IsAborted, Is.True);
+        Assert.That((read.IsAborted, read.IsInDoubt), Is.EqualTo((true, true)));
         Assert.That((readByOlder.TransactionId, readByOlder.Keys.Single(), readByOlder.RecordedAtTicks), Is.EqualTo((witness.TransactionId, "k", 7L)));
-        Assert.That((ofOlder.TransactionId, ofOlder.Keys.Single(), ofOlder.IsAborted), Is.EqualTo((witness.TransactionId, "k", false)));
+        Assert.That((ofOlder.TransactionId, ofOlder.Keys.Single(), ofOlder.IsAborted, ofOlder.IsInDoubt), Is.EqualTo((witness.TransactionId, "k", false, false)));
+        Assert.That(witnesses.SerializeToArray(witness with { IsAborted = false, IsInDoubt = false }), Has.Length.LessThanOrEqualTo(bytesOfOlder.Length));
     }
 
     [GenerateSerializer]

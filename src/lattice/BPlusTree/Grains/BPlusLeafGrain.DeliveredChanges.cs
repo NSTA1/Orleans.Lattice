@@ -74,9 +74,9 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>What the key holds now with the change, or joined with the whole <paramref name="value"/> of a batch that brings no change.</summary>
-    private byte[] WithDelivered(string key, LatticeMergeMode kind, byte[] value, DeliveredChanges changes)
+    private byte[] WithDelivered(Guid batch, string key, LatticeMergeMode kind, byte[] value, DeliveredChanges changes)
     {
-        if (!changes.TryGet(key, out var change))
+        if (!changes.TryGet(key, out var change) || IsAnotherChangeMissing(batch, key))
             return JoinCrdtStateIntoRow(key, kind, value);
         NoteCopyUnder(key);
         return AddChange(key, change.Delta, kind, Cache.TryGetRow(key, out var row) && !row.IsTombstone && row.Value is { Length: > 0 } held ? held : null);
@@ -103,5 +103,5 @@ internal sealed partial class BPlusLeafGrain
     /// ahead of a delete, or by the leaf that divided. That it is not in the row any more means it was deleted since.
     /// </summary>
     private bool IsChangeSettledHere(Guid batch, string key, DeliveredChanges changes) =>
-        KindDelivered(key, changes) != LatticeMergeMode.LwwRegister && (IsTerminalWitnessed(batch, key) || IsSettledChangeReadAgain(batch, key, out _) || IsKeptOutValueReplaced(batch, key));
+        KindDelivered(key, changes) != LatticeMergeMode.LwwRegister && (IsOverForGood(batch, key) || IsSettledChangeReadAgain(batch, key, out _) || IsKeptOutValueReplaced(batch, key));
 }

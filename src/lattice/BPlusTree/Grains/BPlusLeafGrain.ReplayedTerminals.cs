@@ -13,6 +13,7 @@ internal sealed partial class BPlusLeafGrain
         if (mutation.Kind == MutationKind.TxCommit)
         {
             CancelChangesUnderToldReplacements(mutation.TransactionId);
+            NoteEndWithoutWitness(mutation.TransactionId, mutation.Timestamp);
             // Nothing more comes of the batch, so no read has to wait for what the copies read so far have named.
             if (mutation.EndsAllKeys)
                 ClearSagaShadow(mutation.TransactionId);
@@ -248,7 +249,7 @@ internal sealed partial class BPlusLeafGrain
         HashSet<string>? overLongAgo = null;
         foreach (var mutation in preparedMutations)
         {
-            if (DeclaresKey(mutation.Key) && !IsTerminalWitnessed(transactionId, mutation.Key) && await WasEndedAndDeletedLongAgoAsync(transactionId, mutation))
+            if (DeclaresKey(mutation.Key) && !IsOverForGood(transactionId, mutation.Key) && await WasEndedAndDeletedLongAgoAsync(transactionId, mutation))
                 (overLongAgo ??= new(StringComparer.Ordinal)).Add(mutation.Key);
         }
 
@@ -265,7 +266,7 @@ internal sealed partial class BPlusLeafGrain
         var isPassedOver = false;
         foreach (var mutation in preparedMutations)
         {
-            if (IsTerminalWitnessed(transactionId, mutation.Key))
+            if (IsOverForGood(transactionId, mutation.Key))
                 continue;
             // The row is newer. If it holds what was changed beside the value, that comes under it. If not, the batch is over for this key, and that is noted: the leaf before can
             // hand it on once more when it opens, and then as a change that counts, although it was replaced (issue #7131).
@@ -350,7 +351,7 @@ internal sealed partial class BPlusLeafGrain
         // typed prepares, then re-route before draining, just as on the donor.
         foreach (var record in records)
         {
-            if (!record.IsPrepared || IsTerminalWitnessed(transactionId, record.Key))
+            if (!record.IsPrepared || IsOverForGood(transactionId, record.Key))
                 continue;
             ((ILeafProjection)this).Apply(WalRecordConverter.FromWalRecord(record));
         }

@@ -1004,6 +1004,11 @@ internal sealed partial class BPlusLeafGrain
                     // so a snapshot capture labels the committed key faithfully.
                     Cache.SetMergeMode(kvp.Key, dmFg.Mode);
                     NoteChangeBeside(over, kvp.Key, dmFg.Delta, dmFg.Mode, expiresAtTicks: 0);
+                    // What an opening carries out is joined once it has read the whole log (JoinStagedValuesOverMissingChanges).
+                    if (!_replayBarrierSatisfied)
+                        NoteStagedValueCarriedOut(transactionId, kvp.Key, kvp.Value);
+                    else if (IsAnotherChangeMissing(transactionId, kvp.Key) && kvp.Value.Value is { Length: > 0 } staged && Cache.TryPeekRow(kvp.Key, out var left, out _) && !left.IsTombstone)
+                        StoreJoined(transactionId, kvp.Key, dmFg.Mode, staged, left);
                     NoteRowLeftByCommit(transactionId, kvp.Key, dmFg.Mode, DeleteNamed(deletesNamed, kvp.Key));
                     continue;
                 }
@@ -3243,7 +3248,7 @@ internal sealed partial class BPlusLeafGrain
                     // Neither the change nor a join can overwrite a later write, so no original stamp
                     // applies; it is stored at the fresh stamp, which strictly
                     // dominates the row it already contains (StoreEntry is LWW).
-                    installed = WithDelivered(kvp.Key, backstopMode, kvp.Value, changes);
+                    installed = WithDelivered(transactionId, kvp.Key, backstopMode, kvp.Value, changes);
                     migrated = IsStillACopy(joinedWith);
                     anyFreshStamp = true;
                 }
@@ -3359,7 +3364,7 @@ internal sealed partial class BPlusLeafGrain
                 if (joins && Cache.TryGetRow(kvp.Key, out var row) && !row.IsTombstone && row.Timestamp != joinedWith.Timestamp
                     && DeleteBeingLoggedOver(kvp.Key) is null)
                 {
-                    installed = WithDelivered(kvp.Key, backstopMode, kvp.Value, changes);
+                    installed = WithDelivered(transactionId, kvp.Key, backstopMode, kvp.Value, changes);
                     keyStamp = preparedAt is { } made ? StampOfChange(kvp.Key, made, stamp) : stamp = Orleans.Lattice.HybridLogicalClock.Tick(row.Timestamp > stamp ? row.Timestamp : stamp);
                 }
 

@@ -38,6 +38,15 @@ public class CrdtShapeDeltaRunFoldTests
         Assert.That(
             shape.SerializeDelta!(linear),
             Is.EqualTo(shape.SerializeDelta!(pairwise)));
+
+        // A change that comes once more adds nothing, also below newer ones. A leaf that took over from v10.6.0 relies on that (issue #7131).
+        var state = shape.CreateEmpty();
+        foreach (var change in run)
+            shape.MergeDelta(state, change);
+        var once = shape.SerializeState(state);
+        foreach (var change in run)
+            shape.MergeDelta(state, change);
+        Assert.That(shape.SerializeState(state), Is.EqualTo(once), $"{shape.Mode}: a change that comes once more");
     }
 
     [Test]

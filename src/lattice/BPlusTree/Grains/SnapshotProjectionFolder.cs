@@ -228,6 +228,11 @@ internal sealed partial class SnapshotProjectionFolder(
     private bool HidesLateChangeInAnyOrder(string key, HybridLogicalClock delete) =>
         delete != HybridLogicalClock.Zero && HidesLateChange(key, delete) && MayHaveBeenCleanedUp?.Invoke(delete) != true;
 
+    private bool IsOpenDeleteOf(string key) => _pendingTx.Values.Any(prepared => prepared.TryGetValue(key, out var value) && value.IsTombstone);
+
+    private bool HoldsWholeValueOf(Guid batch, string key) =>
+        _pendingTx.GetValueOrDefault(batch)?.TryGetValue(key, out var staged) == true && !staged.IsTombstone && _pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(key) != true;
+
     private void RemoveRow(string key)
     {
         _rowsBelowOpenDeletes.Remove(key);
@@ -415,6 +420,15 @@ internal sealed partial class SnapshotProjectionFolder(
     /// <param name="offset">Its offset there, or -1 if that is not known.</param>
     public void Apply(in LatticeMutation mutation, int partition = 0, long offset = -1)
     {
+        if (RowsLoggedByOlderSilos.Is(mutation) && !HoldsWholeValueOf(mutation.TransactionId, mutation.Key))
+        {
+            // As on the live leaf.
+            if (!IsOtherShards(mutation) && _entries.TryGetValue(mutation.Key, out var older) && !older.IsTombstone && older.Timestamp < mutation.Timestamp && !IsOpenDeleteOf(mutation.Key))
+                RemoveRow(mutation.Key);
+            Apply(RowsLoggedByOlderSilos.AsLoggedNow(mutation), partition, offset);
+            return;
+        }
+
         if (IsToldOnceMore(mutation))
             return;
         ReplaceRowOfTwoShards(mutation);

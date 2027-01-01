@@ -62,6 +62,7 @@ internal sealed class LeafTerminalWitnessGrain(
         changed = false;
         var bySaga = new Dictionary<Guid, (HashSet<string> Keys, long RecordedAtTicks)>();
         var aborted = new HashSet<Guid>();
+        var inDoubt = new HashSet<Guid>();
         if (existing is not null)
         {
             foreach (var witness in existing)
@@ -71,6 +72,8 @@ internal sealed class LeafTerminalWitnessGrain(
                 bySaga[witness.TransactionId] = (new HashSet<string>(witness.Keys, StringComparer.Ordinal), witness.RecordedAtTicks);
                 if (witness.IsAborted)
                     aborted.Add(witness.TransactionId);
+                if (witness.IsInDoubt)
+                    inDoubt.Add(witness.TransactionId);
             }
         }
 
@@ -88,6 +91,8 @@ internal sealed class LeafTerminalWitnessGrain(
                 }
 
                 if (witness.IsAborted && aborted.Add(witness.TransactionId))
+                    changed = true;
+                if (witness.IsInDoubt && inDoubt.Add(witness.TransactionId))
                     changed = true;
                 foreach (var key in witness.Keys)
                 {
@@ -116,7 +121,7 @@ internal sealed class LeafTerminalWitnessGrain(
         {
             var keys = new string[entry.Keys.Count];
             entry.Keys.CopyTo(keys);
-            list.Add(new AppliedTerminalWitness(txid, keys, entry.RecordedAtTicks) { IsAborted = aborted.Contains(txid) });
+            list.Add(new AppliedTerminalWitness(txid, keys, entry.RecordedAtTicks) { IsAborted = aborted.Contains(txid), IsInDoubt = inDoubt.Contains(txid) });
         }
 
         return list;

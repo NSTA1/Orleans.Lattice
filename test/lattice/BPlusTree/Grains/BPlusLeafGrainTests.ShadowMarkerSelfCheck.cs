@@ -577,6 +577,48 @@ public partial class BPlusLeafGrainTests
         Assert.That(again!.Single(static witness => witness.IsAborted).Keys, Is.EquivalentTo(new[] { "a", "b" }));
     }
 
+    /// <summary>That a witness is in doubt (issue #7131) stays known where witnesses are stored together, and counts as news, also for a division that has sent the witness before.</summary>
+    [Test]
+    public void A_stored_witness_is_in_doubt_once_any_leaf_has_said_so([Values] bool isStoredWithout)
+    {
+        var (batch, other) = (Guid.NewGuid(), Guid.NewGuid());
+        List<AppliedTerminalWitness> stored = isStoredWithout ? [new(batch, ["a"], 1), new(other, ["a"], 1)] : [new(other, ["a"], 1)];
+        AppliedTerminalWitness[] told = [new(batch, ["a"], 2) { IsInDoubt = true }];
+
+        var merged = LeafTerminalWitnessGrain.Merge(stored, told, null, out var changed);
+        var again = LeafTerminalWitnessGrain.Merge(merged, [new(batch, ["b"], 3)], null, out _);
+        LeafTerminalWitnessGrain.Merge(again, told, null, out var changedByTheSame);
+
+        Assert.That((changed, changedByTheSame), Is.EqualTo((true, false)));
+        Assert.That(again!.Single(static witness => witness.IsInDoubt).Keys, Is.EquivalentTo(new[] { "a", "b" }));
+        Assert.That((BPlusLeafGrain.HasWitnessNotIn(told, [.. stored]), BPlusLeafGrain.HasWitnessNotIn(told, told)), Is.EqualTo((true, false)));
+    }
+
+    /// <summary>The leaf that divides hands it on for the keys that go, and the new one stores it, also if it was told of the witness before without it.</summary>
+    [Test]
+    public async Task A_division_hands_on_that_a_witness_is_in_doubt([Values] bool wasToldBefore)
+    {
+        var batch = Guid.NewGuid();
+        var ofDonor = new FakeLeafTerminalWitnessGrain();
+        await ofDonor.ApplyAsync([new(batch, ["c", "z"], DateTime.UtcNow.Ticks) { IsInDoubt = true }], null);
+        var state = new FakePersistentState<LeafNodeState>();
+        var (born, sidecar) = CreateGuidKeyedGrain(new());
+        if (wasToldBefore)
+            await born.InitializeSiblingAsync(new() { TreeId = "test-tree", LowKeyInclusive = "m", TerminalWitnesses = [new(batch, ["z"], 1)] });
+        var sibling = CreateSplitSiblingStub();
+        sibling.InitializeSiblingAsync(Arg.Any<SiblingInitialization>()).Returns(call => born.InitializeSiblingAsync(call.Arg<SiblingInitialization>()));
+        var donor = CreateGrain(
+            state, replicaId: Guid.NewGuid().ToString("N"), siblingStub: sibling,
+            configureGrainFactory: factory => factory.GetGrain<ILeafTerminalWitnessGrain>(Arg.Any<Guid>(), Arg.Any<string?>()).Returns(ofDonor));
+        await donor.SetAsync("m", Encoding.UTF8.GetBytes("1"));
+
+        ArmInterruptedSplit(state, sibling, splitKey: "m");
+        await donor.SetAsync("b", Encoding.UTF8.GetBytes("3"));
+
+        var adopted = sidecar.Witnesses!.Single();
+        Assert.That((adopted.TransactionId, adopted.Keys.Single(), adopted.IsInDoubt), Is.EqualTo((batch, "z", true)));
+    }
+
     [Test]
     public async Task A_registry_fault_keeps_every_witness()
     {
