@@ -298,7 +298,7 @@ internal sealed class CopyBatch(int capacity)
             OpenChanges: RequestContext.Get(LatticeEventConstants.CopyOpenChangesRequestContextKey) as Dictionary<string, Guid[]?>,
             OpenChangesPreparedAt: RequestContext.Get(LatticeEventConstants.CopyOpenChangesPreparedAtRequestContextKey) as Dictionary<string, HybridLogicalClock[]>,
             Silent: (RequestContext.Get(LatticeEventConstants.CopySilentRowsRequestContextKey) as string[])?.ToHashSet(StringComparer.Ordinal),
-            OpenReplacements: RequestContext.Get(LatticeEventConstants.CopyOpenReplacementsRequestContextKey) as Dictionary<string, State.BatchOpenElsewhere[]>);
+            OpenReplacements: (RequestContext.Get(LatticeEventConstants.CopyOpenReplacementsRequestContextKey) as StateDelta)?.OpenReplacements);
         Set(default);
         return notes;
     }
@@ -312,7 +312,8 @@ internal sealed class CopyBatch(int capacity)
         Set(LatticeEventConstants.CopyOpenChangesRequestContextKey, notes.OpenChanges);
         Set(LatticeEventConstants.CopyOpenChangesPreparedAtRequestContextKey, notes.OpenChangesPreparedAt);
         Set(LatticeEventConstants.CopySilentRowsRequestContextKey, notes.Silent?.ToArray());
-        Set(LatticeEventConstants.CopyOpenReplacementsRequestContextKey, notes.OpenReplacements);
+        // In a type that v10.6.0 has. It refuses a whole call with a value of a type that it does not know, and passes over a new member of one that it knows.
+        Set(LatticeEventConstants.CopyOpenReplacementsRequestContextKey, notes.OpenReplacements is null ? null : new StateDelta { Entries = [], Version = new(), OpenReplacements = notes.OpenReplacements });
     }
 
     private static void Set(string key, object? value)
