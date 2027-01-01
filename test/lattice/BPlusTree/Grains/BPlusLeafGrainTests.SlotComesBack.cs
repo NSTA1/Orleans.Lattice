@@ -232,6 +232,60 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The key was deleted here after the last snapshot, and the slot went away. A leaf that opens then has the row of the snapshot (8) again: it passes the delete over with all else that the log says of the key. What comes back (2) was written on that
+    /// delete and names it, but a leaf that has opened there as well says that it may not know all deletes. The one that it names is enough: the older row is gone. A row that is newer than the delete stays, and is joined. So is one
+    /// that holds the change (4) of a batch that has ended here and is still open where the copy comes from: the copy lacks that change, and a deleted amount too many is better than a confirmed one lost.
+    /// </summary>
+    [Test]
+    public Task A_row_that_was_deleted_before_its_slot_went_away_does_not_come_back_with_the_slot(
+        [Values("older", "newer", "older, with a change that the copy lacks")] string row, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var home = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await home.OpenAsync();
+        var (isRowNewer, hasChange, batch) = (row == "newer", row.EndsWith("lacks"), Guid.NewGuid());
+        if (isRowNewer)
+        {
+            await home.WriteAsync(home.Key, 4);
+            await home.Leaf.Grain.DeleteAsync(home.Key);
+        }
+
+        var deletedAt = isRowNewer ? (await home.Leaf.Grain.GetRawEntryAsync(home.Key))!.Value.Timestamp : default;
+        await home.WriteAsync(home.Key, 8);
+        if (hasChange)
+        {
+            await PrepareChangeAsync(home, batch, LatticeMergeMode.GCounter, 4, await NextStampAsync(home), isPassedOn: false);
+            await home.CommitAsync(batch);
+        }
+
+        await home.Leaf.Grain.DriveStarvedCheckpointAsync();
+        await StoreSnapshotAsync(home);
+        if (!isRowNewer)
+        {
+            await home.Leaf.Grain.DeleteAsync(home.Key);
+            deletedAt = (await home.Leaf.Grain.GetRawEntryAsync(home.Key))!.Value.Timestamp;
+        }
+
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        home.Leaf.Crash();
+        home.Leaf.Map = RoutedToShard(home.Key, 1);
+        await home.Leaf.ActivateAsync();
+        Assert.That((await home.Leaf.Grain.GetRawEntryAsync(home.Key))!.Value.IsTombstone, Is.False, "precondition: the opening has passed the delete over");
+
+        var written = LwwValue<byte[]>.Create(GCounterState(("elsewhere", 2)), Later(await home.Leaf.Grain.GetClockAsync(), 5));
+        var page = new CopyBatch(1);
+        page.Add(home.Key, written, new StateDelta
+        {
+            Entries = new() { [home.Key] = written }, Version = new VersionVector(), DeletesUnknownUpTo = written.Timestamp, DeletesUnderRows = new() { [home.Key] = deletedAt },
+            Kinds = new() { [home.Key] = LatticeMergeMode.GCounter }, OpenChanges = hasChange ? new() { [home.Key] = [batch] } : [],
+        });
+        await page.SendAsync(rows => home.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+        await home.Leaf.Grain.UnmarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        home.Leaf.Map = RoutedToShard(home.Key, 0);
+
+        await HoldsAsync(home, isRowNewer ? 10 : hasChange ? 14 : 2, how);
+    });
+
+    /// <summary>
     /// This shard gave the slot away with an older batch's change (2) open. The change was removed here when a newer batch that writes 4 ended. The shard in between has not heard of that end yet, and
     /// passes the change on once more when the slot comes back. It is the same prepare, and stays removed.
     /// </summary>

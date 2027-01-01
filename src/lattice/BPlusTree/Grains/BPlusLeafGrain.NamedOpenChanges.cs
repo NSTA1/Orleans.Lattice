@@ -586,7 +586,7 @@ internal sealed partial class BPlusLeafGrain
         {
             // The very row that left is back. It stays as it is: the other shard may have forgotten that it is a counter, set or map.
             var isUnchanged = copiedAt == held.Timestamp && held.Value.AsSpan().SequenceEqual(copy.Value);
-            if (removed is not null && !isUnchanged && IsAllInReturningCopy(key, copy, notes, withEnds))
+            if (removed is not null && !isUnchanged && IsAllInReturningCopy(key, held, copy, notes, withEnds))
             {
                 isOutdated = true;
                 // A plain value is made anew also if it is the newer one: the log then says that it has replaced the counter that was here.
@@ -644,7 +644,9 @@ internal sealed partial class BPlusLeafGrain
     /// removed: the row can only add what the copy has already. One gap is left: if the leaf has opened from a snapshot since, it does not know which part of the row
     /// a batch added that the copy still names, so an amount that was deleted elsewhere stays with it. To drop the row would lose the batch's confirmed change.
     /// Never in a tree that declares plain values: there the stamps say it all, and a copy does not name a batch's value that has ended here meanwhile.
+    /// A copy that may not know all deletes still knows the one that it names, and a row that is older than that is gone. A leaf that opened while the slot was away can have such a row: it passes over what
+    /// the log says of the key, also over the delete that came after the row (issue #7131).
     /// </summary>
-    private bool IsAllInReturningCopy(string key, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes, HashSet<string>? withEnds) =>
-        !HoldsWholeValuesOnly && WasGivenAway(key) && !copy.IsTombstone && notes.KnowsDeletesUnder(key, copy.Timestamp) && notes.SaysWhatIsOpen(key) && !IsAnyOverHere(key, NamedOpen(key, notes), withEnds);
+    private bool IsAllInReturningCopy(string key, in LwwValue<byte[]> held, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes, HashSet<string>? withEnds) =>
+        !HoldsWholeValuesOnly && WasGivenAway(key) && !copy.IsTombstone && (notes.KnowsDeletesUnder(key, copy.Timestamp) || held.Timestamp < notes.DeleteUnder(key)) && notes.SaysWhatIsOpen(key) && !IsAnyOverHere(key, NamedOpen(key, notes), withEnds);
 }
