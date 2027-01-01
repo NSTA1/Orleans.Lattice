@@ -149,6 +149,51 @@ public sealed class TestPollTests
     }
 
     [Test]
+    public async Task UntilDespiteFaultsAsync_goes_on_after_a_probe_that_throws()
+    {
+        var polls = 0;
+
+        await TestPoll.UntilDespiteFaultsAsync(
+            async () =>
+            {
+                await Task.Yield();
+                return ++polls >= 3 ? true : throw new InvalidOperationException("an injected fault");
+            },
+            "the call to succeed",
+            ShortTimeout,
+            ShortCadence);
+
+        Assert.That(polls, Is.EqualTo(3));
+    }
+
+    [Test]
+    public void UntilDespiteFaultsAsync_names_what_it_waited_for_and_the_last_fault()
+    {
+        var polls = 0;
+
+        Assert.That(
+            async () => await TestPoll.UntilDespiteFaultsAsync(
+                () => ++polls == 1 ? throw new InvalidOperationException("an injected fault") : Task.FromResult(false),
+                "the shrink to be done", ShortTimeout, ShortCadence),
+            Throws.InstanceOf<AssertionException>()
+                  .And.Message.Contains("the shrink to be done")
+                  .And.Message.Contains("an injected fault"));
+    }
+
+    [Test]
+    public void UntilDespiteFaultsAsync_does_not_wait_out_a_failed_assertion()
+    {
+        var polls = 0;
+
+        Assert.That(
+            async () => await TestPoll.UntilDespiteFaultsAsync(
+                () => { polls++; throw new AssertionException("a wrong value"); },
+                "the value to be right", ShortTimeout, ShortCadence),
+            Throws.InstanceOf<AssertionException>().And.Message.EqualTo("a wrong value"));
+        Assert.That(polls, Is.EqualTo(1));
+    }
+
+    [Test]
     public void A_null_condition_is_rejected_by_both_probe_shapes()
     {
         Assert.Multiple(() =>

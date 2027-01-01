@@ -165,4 +165,47 @@ public static class TestPoll
         Assert.Fail(
             $"Timed out after {effectiveTimeout.TotalMilliseconds:0}ms waiting for: {because}");
     }
+
+    /// <summary>
+    /// As <see cref="UntilAsync(Func{Task{bool}}, string, TimeSpan?, TimeSpan?)"/>, for a probe that
+    /// may throw while the test injects faults: a probe that throws has not held yet. The failure
+    /// quotes the last fault, so a wait that never ended because of it names it. A failed assertion
+    /// inside the probe is not a fault and ends the wait at once.
+    /// </summary>
+    /// <param name="condition">The observation to wait for.</param>
+    /// <param name="because">What the caller is waiting for, quoted in the failure.</param>
+    /// <param name="timeout">The deadline; defaults to <see cref="DefaultTimeout"/>.</param>
+    /// <param name="cadence">The sampling interval; defaults to <see cref="DefaultCadence"/>.</param>
+    public static async Task UntilDespiteFaultsAsync(
+        Func<Task<bool>> condition,
+        string because,
+        TimeSpan? timeout = null,
+        TimeSpan? cadence = null)
+    {
+        ArgumentNullException.ThrowIfNull(condition);
+
+        Exception? lastFault = null;
+        var effectiveTimeout = timeout ?? DefaultTimeout;
+        if (await TryUntilAsync(ProbeAsync, effectiveTimeout, cadence))
+        {
+            return;
+        }
+
+        Assert.Fail(
+            $"Timed out after {effectiveTimeout.TotalMilliseconds:0}ms waiting for: {because}"
+            + (lastFault is null ? string.Empty : $"{Environment.NewLine}The last fault of a probe: {lastFault}"));
+
+        async Task<bool> ProbeAsync()
+        {
+            try
+            {
+                return await condition();
+            }
+            catch (Exception ex) when (ex is not ResultStateException)
+            {
+                lastFault = ex;
+                return false;
+            }
+        }
+    }
 }
