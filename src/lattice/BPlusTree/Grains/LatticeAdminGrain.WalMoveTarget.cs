@@ -274,6 +274,14 @@ internal sealed partial class LatticeAdminGrain
             copy.SourceLowest = Math.Max(copy.SourceLowest, check.TrimmedTo);
         }
 
+        // Read after the source's lowest offset: a log that is the partition's is trimmed only as far as it was consumed. Once another
+        // activation has finished this move, the source can be reclaimed, and the target takes the partition's writes.
+        var pin = await grainFactory.GetLatticeRegistry().GetWalPlacementAsync(treeId);
+        if (!string.Equals(pin.ResolveKey(partition), copy.Id.SourceKey, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"WAL move of {treeId}/{partition} aborted: the partition is no longer on provider key '{copy.Id.SourceKey}'.");
+        }
+
         if (WalMoveResumeCore.NeedsFloorReserve(targetHighest, copy.SourceLowest)
             || (targetLowest >= 0 && targetLowest < copy.SourceLowest))
         {
