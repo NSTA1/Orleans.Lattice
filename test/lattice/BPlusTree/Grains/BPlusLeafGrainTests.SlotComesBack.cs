@@ -286,6 +286,38 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A leaf that a division made beside an open batch's change (2), and that opens from its row alone while the slot is away. The batch is decided where the slot is, and the row that comes back has the change and does not name the batch any more. Nothing more is to come,
+    /// so a read does not wait for the batch's end. It still does for a row that names the batch, or that is no newer than the change: that one can have been read before the prepare.
+    /// </summary>
+    [Test]
+    public Task A_row_that_comes_back_with_a_batchs_change_ends_the_name_that_the_leaf_has_from_its_birth(
+        [Values("has it", "names it", "is older")] string copy, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var home = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await home.OpenAsync();
+        await home.WriteAsync(home.Key, 8);
+        var (batch, held) = (Guid.NewGuid(), (await home.Leaf.Grain.GetRawEntryAsync(home.Key))!.Value.Timestamp);
+        var preparedAt = Later(held, 5);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        home.Leaf.Crash();
+        home.Leaf.EditRow(row => (row.BatchesOpenAtBirth, row.LogEndsAtBirth) = ([new(home.Key, batch, null, ChangedAt: preparedAt)], [.. home.Leaf.Wal.Select(static _ => -1L)]));
+        home.Leaf.Map = RoutedToShard(home.Key, 1);
+        await home.Leaf.ActivateAsync();
+
+        home.Decide(batch);
+        var isWhole = copy == "has it";
+        await SendAsync(new LwwEntry(home.Key, LwwValue<byte[]>.Create(isWhole ? GCounterState(("r8", 8), ("r2", 2)) : GCounterState(("r8", 8), ("later", 1)), Later(copy == "is older" ? held : preparedAt, 2)), LatticeMergeMode.GCounter)
+            { DeletedUpTo = default(HybridLogicalClock), OpenChanges = copy == "names it" ? [batch] : [], OpenChangesPreparedAt = copy == "names it" ? [preparedAt] : [] }, home);
+        await home.Leaf.Grain.UnmarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        home.Leaf.Map = RoutedToShard(home.Key, 0);
+
+        if (isWhole)
+            await HoldsAsync(home, 10, how);
+        else
+            Assert.ThrowsAsync<StaleShardRoutingException>(() => home.Leaf.Grain.GetAsync(home.Key));
+    });
+
+    /// <summary>
     /// This shard gave the slot away with an older batch's change (2) open. The change was removed here when a newer batch that writes 4 ended. The shard in between has not heard of that end yet, and
     /// passes the change on once more when the slot comes back. It is the same prepare, and stays removed.
     /// </summary>

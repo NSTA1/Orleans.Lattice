@@ -265,6 +265,9 @@ internal sealed partial class BPlusLeafGrain
 
             if ((told.DeletedAt ?? told.ChangedAt) is { } at)
                 (_preparesOpenElsewhere ??= [])[(batch, key)] = (at, told.DeletedAt is not null);
+            // A birth names a change no earlier than it was prepared. A later copy that does not name it any more has it.
+            if (!isSnapshot && told.ChangedAt is { } changedAt)
+                KeepNewer(_namedAt ??= [], (batch, key), changedAt);
             if (told.PreparedAt is { } stamp && _openElsewhere?.TryGetValue(key, out var open) == true && open.Contains(batch))
                 RecordShadowMarkerStamp(key, batch, stamp);
             if (told.ReplacesAt is not { } prepared)
