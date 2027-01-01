@@ -204,10 +204,10 @@ public sealed class WalMoveTargetLeftoverIntegrationTests
 
         List<string> moved = [];
         var copied = 0;
-        Task? other = null;
+        Task? writes = null;
         s_table.HoldTransaction = actions =>
             actions.Any(a => a.Entity.RowKey.StartsWith('E')) && Interlocked.Increment(ref copied) == 2
-                ? other = MoveAndWriteAsync()
+                ? MoveAsync()
                 : null;
 
         try
@@ -219,13 +219,8 @@ public sealed class WalMoveTargetLeftoverIntegrationTests
             // Whether it notices is open. What it may not do is harm the log.
         }
 
-        Assert.That(other, Is.Not.Null, "precondition: the first one stood in its copy");
-        await other!;
-        for (var i = 20; i < 40; i++)
-        {
-            await _tree.SetAsync($"during-{i:D2}", Encoding.UTF8.GetBytes("x"));
-        }
-
+        Assert.That(writes, Is.Not.Null, "precondition: the first one stood in its copy");
+        await writes!;
         var log = await ReadAsync(Target());
         var (before, after) = (log.TakeWhile(entry => OffsetOf(entry) <= OffsetOf(moved[^1])), log.SkipWhile(entry => OffsetOf(entry) <= OffsetOf(moved[^1])));
         Assert.That(before, Is.EqualTo(isTrimmed ? [] : moved));
@@ -243,18 +238,25 @@ public sealed class WalMoveTargetLeftoverIntegrationTests
             return (await management.GetActivationAddress(admin))!;
         }
 
-        async Task MoveAndWriteAsync()
+        async Task MoveAsync()
         {
             Assert.That((await second.ExecuteWalMoveAsync(_treeId, 0, AzureKey)).Outcome, Is.EqualTo(WalMoveOutcome.Moved));
             moved = await ReadAsync(s_source);
-            for (var i = 0; i < 20; i++)
-            {
-                await _tree.SetAsync($"during-{i:D2}", Encoding.UTF8.GetBytes("x"));
-            }
-
             if (isTrimmed)
             {
                 await Target().TrimAsync(_physical, 0, OffsetOf(moved[^1]), CancellationToken.None);
+            }
+
+            // Beside the first one, which goes on now: the log's shard can open on its silo, and
+            // settles the target there only once the piece that waits for this has ended.
+            writes = WriteAsync();
+        }
+
+        async Task WriteAsync()
+        {
+            for (var i = 0; i < 40; i++)
+            {
+                await _tree.SetAsync($"during-{i:D2}", Encoding.UTF8.GetBytes("x"));
             }
         }
     }
