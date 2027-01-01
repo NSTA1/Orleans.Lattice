@@ -162,8 +162,7 @@ public partial class BPlusLeafGrainTests
         var reported = Enum.Parse<TxStatus>(status);
         var registry = Substitute.For<ITxRegistryGrain>();
         var (state, batch, right) = (new FakePersistentState<LeafNodeState> { State = { TreeId = BackstopJoinTreeId } }, Guid.NewGuid(), Substitute.For<IBPlusLeafGrain>());
-        registry.GetStatusForTerminalAsync(batch).Returns(reported);
-        registry.GetRecordedStatusAsync(batch).Returns(TxStatus.Committed);
+        registry.GetStatusForSettlementAsync(batch).Returns(reported);
         var leaf = CreateGrain(state, leafStubs: new Dictionary<GrainId, IBPlusLeafGrain> { [StrandedSuccessorId] = right },
             configureGrainFactory: factory => factory.GetGrain<ITxRegistryGrain>(Arg.Any<string>()).Returns(registry));
         await PreparedSetAsync(leaf, batch, "a", [1]);

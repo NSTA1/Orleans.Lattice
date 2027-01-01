@@ -143,21 +143,35 @@ public partial class BPlusLeafGrainTests
 
     // ---- guards: pass on both arms ----
 
+    /// <summary>
+    /// Nobody can say how the batch ended, and nothing is on record. v10.6.0 answered that the key is not there, so an increase started from nothing. It lasts only until the answer can be had.
+    /// </summary>
     [Test]
-    public async Task GetAsync_with_an_indeterminate_registry_answer_still_hides_the_key()
+    public async Task Read_by_key_refuses_while_nobody_knows_how_the_batch_ended_and_a_scan_leaves_the_key_out()
     {
         LatticeRegistrySnapshotContext.Current = null;
-        var (grain, _) = BuildLeafWithRegistry(TxStatus.Indeterminate);
-        await SeedPreparedOverrideAsync(grain, Guid.NewGuid());
+        var (grain, registry) = BuildLeafWithRegistry(TxStatus.Indeterminate);
+        registry.GetStatusManyAsync(Arg.Any<IReadOnlyList<Guid>>()).Returns(call => call.Arg<IReadOnlyList<Guid>>().ToDictionary(static id => id, static _ => TxStatus.Indeterminate));
+        registry.GetRecordedStatusManyAsync(Arg.Any<IReadOnlyList<Guid>>()).Returns(static call => call.Arg<IReadOnlyList<Guid>>().ToDictionary(static id => id, static _ => TxStatus.InFlight));
+        var txid = Guid.NewGuid();
+        await SeedPreparedOverrideAsync(grain, txid);
+        Func<Task>[] reads =
+        [
+            () => grain.GetAsync("k"), () => grain.ExistsAsync("k"), () => grain.GetWithVersionAsync("k"), () => grain.GetManyAsync(["k"]), () => grain.GetVisibleRawEntriesAsync(["k"]),
+            () => grain.GetOrSetAsync("k", [7]),
+        ];
+        foreach (var read in reads)
+        {
+            var refused = Assert.ThrowsAsync<LatticeTransactionOutcomeUnavailableException>(() => read());
+            Assert.That((refused!.Key, refused.TransactionIds.Single()), Is.EqualTo(("k", txid)));
+        }
 
-        Assert.That(await grain.GetAsync("k"), Is.Null,
-            "registry says unknown -> hidden, unchanged by the unreachable-registry rule");
-        Assert.That(await grain.ExistsAsync("k"), Is.False);
+        Assert.That(await grain.GetKeysAsync(), Is.Empty);
+        Assert.That(await grain.CountAsync(), Is.Zero);
+
+        registry.GetStatusAsync(txid).Returns(TxStatus.Aborted);
+        Assert.That(await grain.GetAsync("k"), Is.Not.Null, "the row, once the answer is known");
     }
-
-    // The multi-key leaf paths do not honour Indeterminate -> hidden today; that
-    // pre-existing defect is tracked separately as #3665, so there is no
-    // multi-key guard here.
 
     [Test]
     public async Task GetAsync_with_a_non_transport_registry_fault_propagates_the_fault_unchanged()

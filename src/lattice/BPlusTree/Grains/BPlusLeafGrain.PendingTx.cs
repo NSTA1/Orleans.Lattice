@@ -1509,14 +1509,14 @@ internal sealed partial class BPlusLeafGrain
     /// deliberately no retry here - the caller owns retry policy.
     /// </para>
     /// <para>
-    /// Issue #7114: a batch the registry still has on record as aborted counts as
-    /// <see cref="TxStatus.Aborted"/>, also when its decision is no longer reported.
+    /// Issue #7114: a batch whose decision the registry no longer reports counts as what it still has on record.
+    /// A leaf can hold the prepare of a batch that ended long ago, and the key is not gone for that.
     /// </para>
     /// </summary>
     private async ValueTask<TxStatus> ResolvePendingStatusAsync(Guid txid, string? key = null)
     {
         var status = await ResolveReportedStatusAsync(txid, key);
-        return status == TxStatus.Indeterminate && await IsRecordedAsAbortedAsync(txid) ? TxStatus.Aborted : status;
+        return status == TxStatus.Indeterminate ? await GetDecisionOnRecordAsync(txid) : status;
     }
 
     /// <summary>The outcome of a batch as the registry reports it to a reader.</summary>
@@ -1865,7 +1865,7 @@ internal sealed partial class BPlusLeafGrain
             {
                 filtered[t] = ambient.TryGetValue(t, out var s) ? s : TxStatus.InFlight;
             }
-            await ResolveRecordedAbortsAsync(filtered);
+            await ResolveDecisionsOnRecordAsync(filtered);
             SelectContestedPrepares(pendingKeys, contested, filtered);
             await DropPreparesOlderThanMovedRowsAsync(pendingKeys, filtered);
             await ShowAsCommittedAsync(pendingKeys, filtered);
@@ -1914,7 +1914,7 @@ internal sealed partial class BPlusLeafGrain
                 treeId, key: null, pendingKeys.Count, txids, ex);
         }
 
-        await ResolveRecordedAbortsAsync(outcomes);
+        await ResolveDecisionsOnRecordAsync(outcomes);
         SelectContestedPrepares(pendingKeys, contested, outcomes);
         await DropPreparesOlderThanMovedRowsAsync(pendingKeys, outcomes);
         await ShowAsCommittedAsync(pendingKeys, outcomes);
@@ -2123,8 +2123,20 @@ internal sealed partial class BPlusLeafGrain
     {
         (txid, value, var selected) = await SelectPendingForKeyAsync(key, txid, value);
         var status = selected ?? await ResolvePendingStatusAsync(txid, key);
+        ThrowIfOutcomeIsUnknown(key, txid, status);
         await ThrowIfOtherValueIsMissingAsync(key, txid, value, isShown: HidesOrReplacesRow(status));
         return (txid, value, status);
+    }
+
+    /// <summary>
+    /// Refuses a read by key while nobody can say whether the batch that decides the key has committed. "Not there"
+    /// would be a wrong answer for a key that exists, and an increase that builds on it is lost. It lasts
+    /// only as long as the registry or the batch's coordinator cannot be asked. Scans and counts leave such a key out.
+    /// </summary>
+    private void ThrowIfOutcomeIsUnknown(string key, Guid txid, TxStatus status)
+    {
+        if (status == TxStatus.Indeterminate && !IsRecentlyTerminal(txid))
+            throw LatticeTransactionOutcomeUnavailableException.Create(state.State.TreeId ?? string.Empty, key, 1, [txid], null);
     }
 
     /// <summary>
@@ -4040,28 +4052,36 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// Whether the registry has an abort on record for a batch whose decision it no longer reports
-    /// (issue #7114). An aborted batch brings no value, so neither its marker nor its prepare hides the
-    /// row. The abort may never have removed them: a split can set the marker after the abort has passed,
-    /// and a dividing leaf hands it to a leaf that the abort does not reach, which finds the prepare in the
-    /// log when it opens again. The answer is the one a reader got before the retention ended, and gets
-    /// again once the record is dropped. A registry that cannot be asked counts as "no".
+    /// The decision the registry has on record for a batch that it no longer reports
+    /// (issue #7114), or <see cref="TxStatus.Indeterminate"/>. An aborted batch brings no value, so neither its
+    /// marker nor its prepare hides the row. The abort may never have removed them: a split can set the marker after the
+    /// abort has passed, and a dividing leaf hands it to a leaf that the abort does not reach, which finds the prepare in
+    /// the log when it opens again. In the same way a leaf can find the prepare of a batch that has committed. The answer
+    /// is the one a reader got before the retention ended. A registry that cannot be asked counts as "not on record".
     /// </summary>
-    private async ValueTask<bool> IsRecordedAsAbortedAsync(Guid txid)
+    /// <remarks>
+    /// Leaves that share one view of the decisions ask as well. A decision that is past its retention had been taken before
+    /// the view was, and a decision on record never changes, so each of them gets the same answer. The view also carries a
+    /// batch whose coordinator could not be reached as not reported. If that one is decided and recorded while the scan
+    /// runs, a later leaf shows its keys where an earlier one left them out.
+    /// </remarks>
+    private async ValueTask<TxStatus> GetDecisionOnRecordAsync(Guid txid)
     {
         try
         {
             return await GetRegistryTreeIdAsync() is { } registryTreeId
-                && await RegistryOf(registryTreeId, txid).GetRecordedStatusAsync(txid) == TxStatus.Aborted;
+                && await RegistryOf(registryTreeId, txid).GetRecordedStatusAsync(txid) is var recorded and (TxStatus.Committed or TxStatus.Aborted)
+                ? recorded
+                : TxStatus.Indeterminate;
         }
         catch (Exception)
         {
-            return false;
+            return TxStatus.Indeterminate;
         }
     }
 
-    /// <summary><see cref="IsRecordedAsAbortedAsync"/> for every batch of a read of several keys.</summary>
-    private async ValueTask ResolveRecordedAbortsAsync(Dictionary<Guid, TxStatus> outcomes)
+    /// <summary><see cref="GetDecisionOnRecordAsync"/> for every batch of a read of several keys.</summary>
+    private async ValueTask ResolveDecisionsOnRecordAsync(Dictionary<Guid, TxStatus> outcomes)
     {
         List<Guid>? unreported = null;
         foreach (var (txid, status) in outcomes)
@@ -4085,8 +4105,8 @@ internal sealed partial class BPlusLeafGrain
 
         foreach (var txid in unreported)
         {
-            if (recorded.GetValueOrDefault(txid) == TxStatus.Aborted)
-                outcomes[txid] = TxStatus.Aborted;
+            if (recorded.GetValueOrDefault(txid) is var decision and (TxStatus.Committed or TxStatus.Aborted))
+                outcomes[txid] = decision;
         }
     }
 

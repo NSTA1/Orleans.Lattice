@@ -126,9 +126,9 @@ internal sealed partial class BPlusLeafGrain
         if (_pendingTx?.ContainsKey(transactionId) != true || await GetRegistryTreeIdAsync() is not { } registryTreeId)
             return state.State.PrevSibling;
 
-        // Asked here and not told by the caller. Only a commit that is reported counts: not one that is
-        // masked, and none that has been forgotten.
-        if (await RegistryOf(registryTreeId, transactionId).GetStatusForTerminalAsync(transactionId) != TxStatus.Committed
+        // Asked here and not told by the caller. A commit on record counts as for an opening, also once it is no longer
+        // reported to readers: they wait for this value, and nobody else may bring it any more.
+        if (await RegistryOf(registryTreeId, transactionId).GetStatusForSettlementAsync(transactionId) != TxStatus.Committed
             || _pendingTx?.TryGetValue(transactionId, out var bucket) != true)
         {
             return state.State.PrevSibling;

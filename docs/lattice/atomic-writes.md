@@ -894,14 +894,28 @@ The two are kept apart because readers act on them differently.
 `InFlight` is an affirmative claim that the saga did not commit, so
 the read gate falls through to the pre-saga value. Making that claim
 for a saga that may well have committed would serve superseded data
-as current, with no error and no metric. `Indeterminate` instead
-*hides* the prepared key: absence asserts nothing, is never wrong
-about a value, and resolves correctly the moment the outcome becomes
-determinable again. Every read path applies this one rule - point
-reads, `GetManyAsync`, the key and entry scans, the counts, and the
-leaf statistics behind the diagnostics and storage-usage reports - so a
-key a point read hides is hidden from a multi-key read too (issue
-#3665). The same reading is produced when a cross-tree
+as current, with no error and no metric. So a leaf that gets
+`Indeterminate` asks the registry for the decision it still has **on
+record**, and uses that: a recorded commit shows the saga's value, and a
+recorded abort brings none, so the row is served. A recorded decision never
+changes, so every leaf of one read makes the same of it
+(issues [#7114](https://github.com/NSTA1/Orleans.Lattice/issues/7114),
+[#7118](https://github.com/NSTA1/Orleans.Lattice/issues/7118) and
+[#7131](https://github.com/NSTA1/Orleans.Lattice/issues/7131)).
+
+If nothing is on record either, nobody can say how the saga ended. Then
+
+- a read **by key** - `GetAsync`, `GetWithVersionAsync`, `ExistsAsync`,
+  `GetManyAsync`, and the read inside a typed write such as
+  `GCounter(key).IncrementAsync` - fails with
+  `LatticeTransactionOutcomeUnavailableException`. "Not there" would be
+  wrong for a key that exists, and an increase built on it would be lost.
+  `GetOrSetAsync` and `SetIfVersionAsync` fail in the same way;
+- the key and entry scans, the counts, and the leaf statistics behind the
+  diagnostics and storage-usage reports leave the key out, so that one saga
+  cannot stop every scan of a tree.
+
+`Indeterminate` is also the answer when a cross-tree
 saga's coordinator cannot be dialled at all (see
 [Cross-tree atomic writes](#cross-tree-multi-tree-atomic-writes)), and,
 on a multi-key read, when a leaf has no tree id bound yet and so has no
@@ -917,13 +931,6 @@ included. Hiding the key there would keep a committed, materialised
 value unreadable for as long as the row stays masked, and nothing
 guarantees the lazy purge that ends the mask ever runs on an idle
 registry shard (issue #4428).
-
-There is a second exception. If the registry answers `Indeterminate`, the
-leaf also asks for the recorded decision. A recorded abort brings no value,
-so the leaf treats the saga as aborted and serves the row. For any other
-answer, or none, the key stays hidden
-(issues [#7114](https://github.com/NSTA1/Orleans.Lattice/issues/7114) and
-[#7118](https://github.com/NSTA1/Orleans.Lattice/issues/7118)).
 
 A key that a shard split or a leaf split moved while a saga had it prepared
 is guarded at its new place, even if it has no row there yet, until the
@@ -974,16 +981,14 @@ matters most for the cross-cluster bootstrap export built from that
 snapshot - see
 [Snapshot Bootstrap](../lattice.replication/snapshot-bootstrap.md).
 
-The masked row remains readable to the callers that finish a prepare
-rather than disclose an outcome to a reader, through a deliberately
-narrow registry bypass: the leaf's activation-time self-terminalisation
+The masked row remains readable through a deliberately
+narrow registry bypass. Besides the reads above, these use it: the leaf's activation-time self-terminalisation
 sweep, a split's or a resize copy's prepared-bucket sweep, and a
 snapshot capture. A capture resolves a still-pending bucket against the
 decision the registry records, masked or not, because a capture is
 permanent: hiding the key would leave it absent from every restore while
 another key of the same committed batch, whose terminal already landed,
 is held post-saga ([#4619](https://github.com/NSTA1/Orleans.Lattice/issues/4619)).
-Read paths never read past the mask.
 
 The `Indeterminate` status is additive by value, so a mixed-version
 cluster stays wire-compatible: a node that predates the case takes the
@@ -998,8 +1003,9 @@ and a transient one. A read of a key under a prepared mutation then
 throws `LatticeTransactionOutcomeUnavailableException` instead of the
 raw transport exception. The rule, in one line:
 
-- registry says unknown (`Indeterminate`): the key is **hidden**, unless the
-  registry still has an abort on record;
+- registry says unknown (`Indeterminate`): the decision **on record** counts.
+  Without one, a read by key gets the same **typed, retryable error**, and a
+  scan or a count leaves the key out;
 - registry unreachable: **typed, retryable error**;
 - never a guessed value - neither the prepared nor the pre-saga value
   is served on the strength of a registry that did not answer.
@@ -1285,8 +1291,8 @@ instant, with any number of parked sagas.
   saga whose outcome actually decides it, on every read path alike: a
   committed saga whose commit has not yet reached the leaf (the newest
   one, if several have committed) surfaces its value; a saga whose
-  outcome is indeterminate hides the key, unless an abort is on record for
-  it; in-flight and aborted sagas
+  outcome is indeterminate counts as what is on record for it, and without a
+  record nobody knows the key's value; in-flight and aborted sagas
   are invisible whatever their age; and a prepare a newer row has
   already superseded never decides, because its commit would not
   overwrite that row. A parked saga therefore never shadows a later
@@ -1898,9 +1904,10 @@ coordinator's single decision write, applied uniformly across all trees.
 If the dial to the coordinator itself fails, the per-tree registry
 answers `Indeterminate` rather than `InFlight`: it has no evidence
 about the verdict, so it declines to answer instead of asserting
-"not committed". The prepared keys are then *hidden* rather than
-resolved to their pre-saga values, and resolve normally as soon as the
-coordinator is reachable again. See
+"not committed". A read of a prepared key then fails with
+`LatticeTransactionOutcomeUnavailableException`, and a scan leaves the key
+out, rather than resolve it to its pre-saga value. Both resolve normally as
+soon as the coordinator is reachable again. See
 [After the retention window](#after-the-retention-window-indeterminate-not-inflight).
 
 ### Cross-cluster cross-tree visibility (receiver barrier)

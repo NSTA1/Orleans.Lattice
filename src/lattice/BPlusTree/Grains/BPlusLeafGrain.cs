@@ -1121,6 +1121,7 @@ internal sealed partial class BPlusLeafGrain(
             if (pendingKeys.TryGetValue(key, out var pending))
             {
                 var status = ResolveReadOutcome(outcomes, pending.txid, pendingKeys.Count);
+                ThrowIfOutcomeIsUnknown(key, pending.txid, status);
                 var visibility = AtomicVisibilityGate.ResolveKey(status, IsRecentlyTerminal(pending.txid), pending.value.IsTombstone || pending.value.IsExpired(nowTicks));
                 if (visibility != PendingReadOutcome.FallThroughToPreSaga)
                     await ThrowIfOtherValueIsMissingAsync(key, pending.txid, pending.value, isShown: true);

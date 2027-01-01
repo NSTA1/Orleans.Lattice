@@ -22,6 +22,7 @@ internal sealed partial class BPlusLeafGrain
             if (pendingKeys.TryGetValue(key, out var pending))
             {
                 var status = ResolveReadOutcome(outcomes, pending.txid, pendingKeys.Count);
+                ThrowIfOutcomeIsUnknown(key, pending.txid, status);
                 // Metadata readers need committed tombstones and expired rows too.
                 var visibility = AtomicVisibilityGate.ResolveKey(
                     status, IsRecentlyTerminal(pending.txid), preparedHiddenByTombstoneOrExpiry: false);

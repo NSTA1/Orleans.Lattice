@@ -15,9 +15,11 @@ namespace Orleans.Lattice;
 /// prepare outcome it could not establish:
 /// <list type="bullet">
 ///   <item><description>
-///     the registry answers that the outcome is no longer known (an
+///     the registry answers that it does not report the outcome (an
 ///     indeterminate answer, for example an aged-out decision):
-///     the key reads as absent, because that condition is permanent;
+///     the decision it has on record counts. Without one, for example while the
+///     coordinator of a cross-tree batch cannot be reached, a read by key raises this
+///     exception, and a scan or a count leaves the key out;
 ///   </description></item>
 ///   <item><description>
 ///     the registry cannot be reached: this exception, because that condition is

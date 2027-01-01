@@ -103,9 +103,6 @@ internal sealed partial class BPlusLeafGrain
         (txid, prepared, var status) = await DecidePendingForReadAsync(key, txid, prepared);
         var outcome = AtomicVisibilityGate.ResolveKey(
             status, IsRecentlyTerminal(txid), prepared.IsTombstone || prepared.IsExpired(DateTimeOffset.UtcNow.Ticks));
-        if (outcome == PendingReadOutcome.Hidden && status == TxStatus.Indeterminate)
-            throw LatticeTransactionOutcomeUnavailableException.Create(state.State.TreeId ?? string.Empty, key, 1, [txid], null);
-
         return outcome switch
         {
             PendingReadOutcome.SurfacePrepared => Live(await AsCommittedAsync(key, txid, prepared)),
