@@ -30,8 +30,7 @@ internal static class SingleShapeRule
                     continue;
                 if (batch.EntryDeletes is { } deletes && i < deletes.Count && deletes[i])
                 {
-                    if (OnlyGrows(declared) && services.GetService<ILatticeOriginClusterIdResolver>()?.Resolve(batch.TreeId) is { Length: > 0 })
-                        throw Delete(batch.TreeId, declared, key);
+                    ThrowIfDeleteIsRefused(services, batch.TreeId, declared, key);
                     continue;
                 }
 
@@ -43,7 +42,7 @@ internal static class SingleShapeRule
         }
     }
 
-    /// <summary>The same for the tree writes of a plan, which hold plain values and deletes.</summary>
+    /// <summary>The same for the tree writes of a plan, which hold plain values and deletes. The undoing of a step is not asked.</summary>
     /// <exception cref="LatticeReplicationModeMismatchException">The plan breaks the rule.</exception>
     internal static void ThrowIfBroken(IServiceProvider services, AtomicActionPlan plan)
     {
@@ -54,7 +53,9 @@ internal static class SingleShapeRule
 
             foreach (var entry in step.Entries ?? [])
             {
-                if (!entry.Delete)
+                if (entry.Delete)
+                    ThrowIfDeleteIsRefused(services, step.TreeId, declared, entry.Key);
+                else
                     ThrowIfPlainValueIsRefused(step.TreeId, declared, entry.Key);
             }
         }
@@ -106,6 +107,12 @@ internal static class SingleShapeRule
     // As in LatticeGrain: what another cluster wrote comes in under its name and is of the declared kind already.
     private static LatticeMergeMode? DeclaredMode(IServiceProvider services, string treeId) =>
         LatticeOriginContext.Current is not null ? null : services.GetService<ILatticeMergeModeResolver>()?.Resolve(treeId);
+
+    private static void ThrowIfDeleteIsRefused(IServiceProvider services, string treeId, LatticeMergeMode declared, string key)
+    {
+        if (OnlyGrows(declared) && services.GetService<ILatticeOriginClusterIdResolver>()?.Resolve(treeId) is { Length: > 0 })
+            throw Delete(treeId, declared, key);
+    }
 
     private static void ThrowIfPlainValueIsRefused(string treeId, LatticeMergeMode declared, string key)
     {

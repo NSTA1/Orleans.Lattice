@@ -34,6 +34,42 @@ public sealed partial class AtomicActionGrainTests
         Assert.That((await grain.ExecuteAsync(Plan(true))).Status, Is.EqualTo(AtomicActionStatus.Committed), "the operation id stays free");
     }
 
+    /// <summary>Nothing can be taken away from such a value, so the clusters would differ for good. A batch's delete is refused for the same reason.</summary>
+    [TestCase(LatticeMergeMode.GCounter, true, true)]
+    [TestCase(LatticeMergeMode.GSet, true, true)]
+    [TestCase(LatticeMergeMode.GCounter, false, false)]
+    [TestCase(LatticeMergeMode.PnCounter, true, false)]
+    [TestCase(LatticeMergeMode.OrSet, true, false)]
+    public async Task ExecuteAsync_refuses_a_delete_of_what_only_grows_before_anything_is_written(LatticeMergeMode declared, bool isReplicated, bool isRefused)
+    {
+        var services = Declaring(declared);
+        var cluster = Substitute.For<ILatticeOriginClusterIdResolver>();
+        cluster.Resolve("t").Returns(isReplicated ? "here" : "");
+        services.GetService(typeof(ILatticeOriginClusterIdResolver)).Returns(cluster);
+        var (grain, state, factory) = CreateGrain(Catalog(), activationServices: services);
+        StubTree(factory);
+        var plan = new AtomicActionPlan
+        {
+            Steps =
+            [
+                new() { Kind = AtomicActionStepKind.TreeWrite, TreeId = "other", Entries = [new("fine", [1], false)] },
+                new() { Kind = AtomicActionStepKind.TreeWrite, TreeId = "t", Entries = [new("k", [], true)] },
+            ],
+        };
+
+        if (!isRefused)
+        {
+            Assert.That((await grain.ExecuteAsync(plan)).Status, Is.EqualTo(AtomicActionStatus.Committed));
+            return;
+        }
+
+        var refusal = Assert.ThrowsAsync<LatticeReplicationModeMismatchException>(() => grain.ExecuteAsync(plan))!;
+        Assert.That((refusal.TreeId, refusal.DeclaredMode), Is.EqualTo(("t", declared)));
+        Assert.That(refusal.Message, Does.Contain("'k'").And.Contain("time to live"));
+        Assert.That((state.State.Started, state.WriteCount), Is.EqualTo((false, 0)));
+        factory.DidNotReceiveWithAnyArgs().GetGrain<IAtomicWriteGrain>(default(string)!);
+    }
+
     [Test]
     public async Task ExecuteAsync_goes_on_with_a_plan_that_started_before_the_tree_was_declared()
     {

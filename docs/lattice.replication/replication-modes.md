@@ -191,8 +191,8 @@ and in whatever order they hear of it:
   one of another cluster that had not arrived by then. Only `RwSet` and `RwFlag` decide for the
   removal there, as they always do.
 
-**A kind that only grows cannot be deleted in a batch.** Nothing can be taken away from a `GCounter`,
-`GSet`, `MaxRegister`, `MinRegister` or `VersionVector`. The batch is refused with
+**A kind that only grows cannot be deleted in a batch or an atomic action.** Nothing can be taken
+away from a `GCounter`, `GSet`, `MaxRegister`, `MinRegister` or `VersionVector`. The call is refused with
 `LatticeReplicationModeMismatchException`, like a value of the wrong kind. To make such a key go away
 in all clusters, write one more change with a short time to live. Do this only for a key that is not
 used any more: a change made between its expiry and its clean-up is not visible, and is lost with it.

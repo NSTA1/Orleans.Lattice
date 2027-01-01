@@ -190,7 +190,8 @@ the coordinator runs on a newer silo, or the tree is recovered.
 as a CRDT mode is refused with `LatticeReplicationModeMismatchException` when it is first
 submitted, before anything is stored
 ([Replication modes](../lattice.replication/replication-modes.md#single-shape-per-tree)).
-A step that deletes a counter, set or map there is allowed, and removes the key's row, other than
+So is one that deletes a value of a kind that only grows, such as `GCounter`. A step that deletes
+any other counter, set or map there is allowed, and removes the key's row, other than
 the delete of a cross-tree atomic write: the undo of a failed action writes the old value back, and
 a change that empties the key would go on hiding that value. So clusters that change the key
 meanwhile can end up different, also after such an undo. Delete it
