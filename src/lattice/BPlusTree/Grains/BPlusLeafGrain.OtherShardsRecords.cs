@@ -67,6 +67,8 @@ internal sealed partial class BPlusLeafGrain
         if (record.IsPrepared)
         {
             _preparesOfOtherShards?.Remove((record.TransactionId, record.Key));
+            if (_takenForCopied?.Remove((record.TransactionId, record.Key)) == true)
+                _settledChanges?.Remove((record.TransactionId, record.Key));
             return;
         }
 
@@ -332,6 +334,8 @@ internal sealed partial class BPlusLeafGrain
                     MergeIntoProjection(copy.Key, change with { IsMigrated = IsStillACopy(row) });
             }
 
+            if (IsCrdtChange(batch, copy.Key) && !(copy.BuildsOnDelete >= change.Timestamp))
+                (_takenForCopied ??= []).Add((batch, copy.Key));
             DropPrepareInCopy(batch, copy.Key, prepared);
         }
     }
@@ -407,6 +411,12 @@ internal sealed partial class BPlusLeafGrain
     /// (<see cref="NoteRowLeftByCommit"/>): whoever reads the log alone, as a backup does, takes the change for done in the copy.
     /// </summary>
     private HashSet<(Guid Batch, string Key)>? _changesNotInCopy;
+
+    /// <summary>
+    /// The changes that were dropped because a copied row did not say that their batch was open. A write that a move passes on before it has passed on the open batches leaves such a row. If this shard has logged
+    /// the prepare itself behind it, the change is not in the row, and the prepare counts again: as settled it would be passed over, and the change would be gone from this opening on.
+    /// </summary>
+    private HashSet<(Guid Batch, string Key)>? _takenForCopied;
 
     /// <summary>Whether the batch changes a counter, set or map and was named to this shard as open on the key, which a move does before it copies the row.</summary>
     private bool IsChangeNamedOpen(Guid batch, string key) => IsCrdtChange(batch, key) && TryGetShadowedSagas(key, out var open) && open.Contains(batch);

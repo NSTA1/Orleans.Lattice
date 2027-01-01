@@ -1673,9 +1673,11 @@ internal sealed partial class SnapshotProjectionFolder(
     private bool IsSupersededByRow(string key, Guid txId, LwwValue<byte[]> value)
     {
         // As on the live leaf: what was prepared here has its place by its stamp, also beside a row that a division has logged again.
-        if (!_entries.TryGetValue(key, out var row) || (row.IsMigrated && !_stampedHere.Contains((txId, key))))
-            return false;
         if (_pendingTxDeltas.TryGetValue(txId, out var deltas) && deltas.TryGetValue(key, out var change) && !IsOverAnotherValue(key, change.Mode))
+            return false;
+        // As on the live leaf: what is left of a change that was removed is its whole value, and a copied row holds what removed it as any other does.
+        var wasRemoved = deltas?.ContainsKey(key) != true && _preparedChanges.Contains((txId, key));
+        if (!_entries.TryGetValue(key, out var row) || (row.IsMigrated && !wasRemoved && !_stampedHere.Contains((txId, key))))
             return false;
         return row.Timestamp.CompareTo(value.Timestamp) > 0 && !GoesAboveRow(txId, key, value);
     }

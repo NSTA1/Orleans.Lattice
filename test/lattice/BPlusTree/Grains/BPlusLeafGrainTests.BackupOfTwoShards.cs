@@ -202,6 +202,47 @@ public partial class BPlusLeafGrainTests
         Assert.That(shown is null ? (long?)null : ((GCounter)CrdtShape.ForGCounter().DeserializeState(shown)).Value, Is.EqualTo(34));
     }
 
+    /// <summary>
+    /// A write (32) was passed on by a move before the open batch's prepare was. The row does not say that the batch is open, and this shard logs the prepare behind it. So its change (2) is not in the row, and the end adds it.
+    /// </summary>
+    [Test]
+    public async Task A_change_that_is_passed_on_after_a_silent_copy_of_the_row_counts([Values] bool isBackup, [Values] bool isCopiedOnceMore)
+    {
+        var story = new TwoShardLog();
+        void Silent() => story.Log(0, BuildCommittedSet(story.Key, Amounts(32)) with { IsMerge = true, IsMigrated = true, JoinedAs = LatticeMergeMode.GCounter, KnowsDeletes = true }, at: 3);
+        story.Change(1, story.First, 2, at: 1);
+        story.Log(1, BuildCommittedSet(story.Key, Amounts(32)) with { Value = null, Delta = GCounterDeltaBytes("r32", 32), Mode = LatticeMergeMode.GCounter }, at: 3);
+        Silent();
+        story.Change(0, story.First, 2, at: 1);
+        if (isCopiedOnceMore)
+            Silent();
+        story.EndBoth();
+
+        var shown = isBackup ? FoldOf(story.Leaf.Wal, story.Key, clusterId: null) : await story.OpenAsync();
+
+        Assert.That(((GCounter)CrdtShape.ForGCounter().DeserializeState(shown!)).Value, Is.EqualTo(34));
+    }
+
+    /// <summary>A batch's plain value (4) came with the slot and has replaced an older batch's change (2). That one is decided and has not ended, so the backup brings it in itself: not over the value, though that is a copied row.</summary>
+    [Test]
+    public void A_backup_does_not_put_a_replaced_change_over_a_copied_value()
+    {
+        var story = new TwoShardLog();
+        story.Change(1, story.First, 2, at: 1);
+        story.Change(0, story.First, 2, at: 1);
+        foreach (var shard in new[] { 1, 0 })
+            story.Log(shard, BuildPreparedSet(story.Second, story.Key, Amounts(4)) with { PrepareStampOriginal = true, IsMigrated = shard == 0 }, at: 2);
+        story.Page(Amounts(4), LatticeMergeMode.LwwRegister, at: 2, standsOn: 2, open: [story.Second]);
+        var folder = new SnapshotProjectionFolder(MaterialiserTreeId, new()) { Shard = 0 };
+        foreach (var entry in story.Leaf.Wal[1].Entries)
+            folder.Apply(entry.Mutation, partition: 1, entry.Offset);
+        folder.Apply(BuildTerminal(story.Second, committed: true) with { ShardIndex = 0 });
+
+        folder.ResolvePendingAgainst(new Dictionary<Guid, TxStatus> { [story.First] = TxStatus.Committed }, alreadyTerminal: null);
+
+        Assert.That(((GCounter)CrdtShape.ForGCounter().DeserializeState(folder.Entries[story.Key].Value!)).Value, Is.EqualTo(4));
+    }
+
     private static byte[] Amounts(params int[] amounts) => GCounterState([.. amounts.Select(static amount => ($"r{amount}", amount))]);
 
     private static void BackupIs(int expected, Action<TwoShardLog> tell)
