@@ -475,6 +475,27 @@ public partial class BPlusLeafGrainTests
         Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(since switch { "deleted" => (int?)null, "overwritten" => 1, _ => 12 }));
     }
 
+    /// <summary>A batch wrote a whole value (4) over the counter (8), and its end came twice. That silo's row is the value alone then, and so is what it logs. It has replaced the 8, but not the change of the batch that is still open (2).</summary>
+    [Test]
+    public async Task A_batchs_whole_value_that_an_older_silo_logs_cancels_no_open_change(
+        [ValueSource(nameof(DeclaredKinds))] LatticeMergeMode mode, [Values("opens from the log", "online snapshot")] string how)
+    {
+        var it = CounterLeaf(mode, undeclared: false);
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        var (ended, open) = (Guid.NewGuid(), Guid.NewGuid());
+        await StagePlainAsync(it, ended, mode, 4);
+        await it.PrepareAsync(open, 2);
+        Log(it.Leaf, 1, BuildCommittedSet(it.Key, await ValueOfAsync(mode, 4)) with
+        {
+            Timestamp = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), Mode = mode, IsBackstop = true, TransactionId = ended, ShardIndex = 0,
+        });
+        it.LogCommit(ended);
+        it.LogCommit(open);
+
+        Assert.That(await ReadAfterAsync(it, how, it.Key), Is.EqualTo(6));
+    }
+
     /// <summary>The leaf has the prepare of that batch still. The logged row has the change, so the prepare is over: the key was deleted after that, and a later opening does not add the change again.</summary>
     [Test]
     public async Task A_prepare_is_over_once_an_older_silo_has_logged_the_row_with_its_change([ValueSource(nameof(DeclaredKinds))] LatticeMergeMode mode)

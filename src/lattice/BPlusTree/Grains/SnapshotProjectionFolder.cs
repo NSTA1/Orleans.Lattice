@@ -231,7 +231,7 @@ internal sealed partial class SnapshotProjectionFolder(
     private bool IsOpenDeleteOf(string key) => _pendingTx.Values.Any(prepared => prepared.TryGetValue(key, out var value) && value.IsTombstone);
 
     private bool HoldsWholeValueOf(Guid batch, string key) =>
-        _pendingTx.GetValueOrDefault(batch)?.TryGetValue(key, out var staged) == true && !staged.IsTombstone && _pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(key) != true;
+        _pendingTx.GetValueOrDefault(batch)?.TryGetValue(key, out var staged) == true && !staged.IsTombstone && !_preparedChanges.Contains((batch, key));
 
     private void RemoveRow(string key)
     {
@@ -1213,7 +1213,7 @@ internal sealed partial class SnapshotProjectionFolder(
     /// <summary>As on the live leaf (issue #7173).</summary>
     private void CancelChangesReplacedBy(in LatticeMutation write)
     {
-        if (_batchesByKey.Of(write.Key) is not { } batches || IsPeersWholeState(write))
+        if (_batchesByKey.Of(write.Key) is not { } batches || IsPeersWholeState(write) || RowsLoggedByOlderSilos.IsSilent(write))
             return;
         var (key, scope) = (write.Key, write.DeleteScope ?? DeleteScope.NoneOpen);
         foreach (var txId in batches)

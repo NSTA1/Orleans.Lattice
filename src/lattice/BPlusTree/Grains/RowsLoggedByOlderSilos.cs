@@ -14,6 +14,11 @@ internal static class RowsLoggedByOlderSilos
     internal static bool Is(in LatticeMutation record) =>
         record is { Kind: MutationKind.Set, IsBackstop: true, IsMigrated: false, IsPrepared: false, IsTombstone: false, Delta: null, JoinedAs: null, Mode: not LatticeMergeMode.LwwRegister };
 
+    /// <summary>
+    /// The same of a batch's whole value, which has replaced what was older, as the silo's row did (issue #7217), and which is read as a plain value. It does not say either which batches were open, and has not replaced their changes: it cancels none.
+    /// </summary>
+    internal static bool IsSilent(in LatticeMutation record) => Is(record) && record is { DeleteScope: null, KnowsDeletes: false };
+
     /// <summary>The same record as this version logs it.</summary>
     internal static LatticeMutation AsLoggedNow(in LatticeMutation record) => record with { JoinedAs = record.Mode };
 }

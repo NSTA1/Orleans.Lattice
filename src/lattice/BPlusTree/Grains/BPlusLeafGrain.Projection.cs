@@ -253,7 +253,7 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>Whether the batch has staged a whole value of the key here, and no change. What a silo of v10.6.0 logs at its end is that value then, which has replaced the row.</summary>
     private bool HoldsWholeValueOf(Guid batch, string key) =>
-        _pendingTx?.GetValueOrDefault(batch)?.TryGetValue(key, out var staged) == true && !staged.IsTombstone && !IsCrdtChange(batch, key);
+        _pendingTx?.GetValueOrDefault(batch)?.TryGetValue(key, out var staged) == true && !staged.IsTombstone && !IsCrdtChange(batch, key) && !WasChangeCancelled(batch, key);
 
     private void ApplyRecord(in LatticeMutation mutation)
     {
