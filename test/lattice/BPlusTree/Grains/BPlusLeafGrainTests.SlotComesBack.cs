@@ -69,6 +69,37 @@ public partial class BPlusLeafGrainTests
         await SendPageAsync(away, home);
     }
 
+    /// <summary>
+    /// The new owner has the plain value (4) that replaced a batch's change (2). The old one has opened since the map changed: it reads none of the key's records any more, but the batch's end, and its last page has the change
+    /// again, alone or on an older row (8). The value replaced all of that where it was written. What was added on either side after the value counts (issue #7131).
+    /// </summary>
+    [Test]
+    public async Task The_last_page_of_a_move_does_not_add_to_a_plain_value_what_that_had_replaced(
+        [Values] bool hadRow, [Values] bool isAddedHere, [Values("the old change", "a later change", "both")] string sent, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var (reopened, from, to) = (CounterLeaf(LatticeMergeMode.GCounter, undeclared: true), CounterLeaf(LatticeMergeMode.GCounter, undeclared: true), CounterLeaf(LatticeMergeMode.GCounter, undeclared: true));
+        foreach (var leaf in new[] { reopened, from, to })
+            await leaf.OpenAsync();
+        if (hadRow)
+            await reopened.Leaf.Grain.SetAsync(reopened.Key, GCounterState(("r8", 8)));
+        await reopened.WriteAsync(reopened.Key, 2);
+        await from.Leaf.Grain.SetAsync(from.Key, GCounterState(("r4", 4)));
+        await SendPageAsync(from, to);
+        if (isAddedHere)
+            await to.WriteAsync(to.Key, 16);
+
+        if (sent != "the old change")
+        {
+            await from.WriteAsync(from.Key, 32);
+            await SendLastPageAsync(from, to);
+        }
+
+        if (sent != "a later change")
+            await SendLastPageAsync(reopened, to);
+
+        await HoldsAsync(to, 4 + (isAddedHere ? 16 : 0) + (sent != "the old change" ? 32 : 0), how);
+    }
+
     /// <summary>A batch's change, prepared here or passed on by the other shard, with the stamp it has there.</summary>
     private static async Task PrepareChangeAsync(DeletedBatchLeaf to, Guid batch, LatticeMergeMode mode, int amount, HybridLogicalClock at, bool isPassedOn)
     {

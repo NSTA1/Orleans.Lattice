@@ -5823,7 +5823,8 @@ internal sealed partial class BPlusLeafGrain(
             var settled = joinCrdt ? SettledWhereItComesFrom(key, incoming, notes) : null;
             // A plain value that was written here has replaced all that is older, in a tree that does not declare its kind. The copy says no more than what is over.
             // So has one that a move brought here, over what the tree before a resize still says of its row when a batch ends.
-            var isPlainHere = joinCrdt && !IsCrdtTree && incoming.Timestamp < under.Timestamp && (HasReplacedWhatIsOlder(key, under) || (!isCrossShardMigration && IsOlderThanCopiedValue(key, incoming.Timestamp, under)));
+            // And one that this very move has brought, over its last page: a leaf there that has opened since the map changed can have added an old change to an old row, and says no more of it.
+            var isPlainHere = joinCrdt && !IsCrdtTree && incoming.Timestamp < under.Timestamp && (HasReplacedWhatIsOlder(key, under) || ((!isCrossShardMigration || LatticeFinaliseDrainContext.IsActive) && IsOlderThanCopiedValue(key, incoming.Timestamp, under)));
             var stays = joinCrdt && (isPlainHere || HasNothingToAdd(key, under, incoming, notes, withEnds));
             // As a copied delete that is older than what was written here.
             stays |= settled is not null && incoming.IsTombstone && !under.IsTombstone && under.Timestamp != default
