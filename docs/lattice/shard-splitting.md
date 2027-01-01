@@ -576,66 +576,6 @@ Automatic over-split healing, which folds shards back together once a tree's loa
   half each pass, isolating the hot slot in `O(log virtualSlotsPerShard)`
   splits.
 
-## Rolling upgrade from 10.6.0
-
-Do not let any shard hand virtual slots to another one while silos of 10.6.0
-and of a later release run side by side. Release 10.6.0 splits and folds shards
-by itself, so it is not enough to start nothing by hand:
-
-1. Set both `AutoSplitEnabled` and `ShardHealingEnabled` to `false`, on every
-   silo and in every per-tree override. Both are `true` by default and are read
-   again on the next pass. A host that does not reload its options has to be
-   restarted for it.
-2. Start no resize, reshard, merge or snapshot until the upgrade is over.
-3. Make no atomic batch write a whole counter, set or map as a plain value into
-   a tree that is declared for replication with such a kind, and let those that
-   are open end. This holds for every cluster that replicates the tree, and until
-   its last silo of 10.6.0 has gone. The calls are:
-   * `Set` with a value, `Set<T>` and `SetWhere<T>` on the builder that
-     `BeginAtomicWrite` returns;
-   * `SetManyAtomicAsync` for several trees;
-   * a `TreeWrite` step of an atomic action.
-
-   Otherwise what such a batch wrote can be missing from the key, if something
-   was added to it before the batch ended. A later release refuses these calls
-   with `LatticeReplicationModeMismatchException`, so do not start them again:
-   write the change with a `Stage*` method of the accessor, or outside the batch
-   where the accessor has none (see [Atomic writes](atomic-writes.md)).
-4. Wait until nothing is under way. For every tree that `GetAllTreeIdsAsync`
-   returns:
-   * `IsResizeCompleteAsync`, `IsReshardCompleteAsync`, `IsMergeCompleteAsync`
-     and `IsSnapshotCompleteAsync` return `true`.
-   * `DiagnoseAsync` reports no shard with `SplitInProgress` or `SampleFailed`,
-     in two reports with a different `SampledAt`.
-   * Every `Consolidation <id> started on tree` line in the logs of the silos
-     has a later line with the same id that says `committed` or `abandoned`.
-     The report alone does not show the end of a fold: the shard that gives its
-     slots away leaves the report when the shard map changes, and its last copy
-     comes after that.
-
-   Do not use `GetSplitActivityAsync` for this. It is not refreshed while
-   automatic splitting is off.
-5. Replace all silos. Before you stop one, let the atomic batches and atomic
-   actions that write a counter, set or map end. Otherwise what was written to
-   such a key while they were open can be missing from it. This applies to every
-   tree, also to one that is declared for replication.
-6. Set both options back.
-
-Expect many errors in the logs of the 10.6.0 silos meanwhile, up to some
-thousands a minute under load. They are harmless. A newer silo asks for calls
-that 10.6.0 does not have, gets that answer, and goes on without them. Each time
-the 10.6.0 silo logs an `Error` of the category
-`Orleans.Runtime.Messaging.Connection` that begins with
-`Exception reading message` and contains `Unable to resolve type alias`. They end
-when its last silo has gone. The newer silos do not log them.
-
-The reason for these steps: a silo of 10.6.0 that moves slots does not pass on all that the
-newer silos need to know about atomic batches that are still open, so a key that
-such a batch changes during the move can end up with a wrong value.
-
-Until the last silo of 10.6.0 has gone, range deletes can also slow the trimming
-of the write-ahead log, so it can grow for a while.
-
 ## Scope
 
 Shard splitting is an autonomic concern. The individual split coordinator is

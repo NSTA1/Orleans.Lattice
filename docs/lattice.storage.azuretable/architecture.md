@@ -81,8 +81,6 @@ The provider packs batches only while every silo of the cluster runs a release t
 
 Releases up to 10.6.0 cannot read a packed batch. During a rolling upgrade the new silos therefore store every batch as entry rows until the last old silo has gone, and pack from then on. A silo that is shutting down counts until it has stopped. If an old silo joins again later, the new silos stop packing while it is there.
 
-No shard may hand slots to another one during the upgrade either, and 10.6.0 does that by itself: see [Adaptive Shard Splitting - Rolling upgrade from 10.6.0](../lattice/shard-splitting.md#rolling-upgrade-from-1060) for what to switch off first.
-
 **Finish the upgrade, and do not add a silo of 10.6.0 or earlier afterwards.** It fails at the first packed batch it reads, trims or looks up, with `FormatException: The input string '...i' was not in a correct format`, so the calls that need such a log partition fail on that silo. It deletes no packed batch, and a silo of the newer release that opens the partition afterwards reads everything. Make sure, too, that each old silo has really stopped: one that keeps running after the cluster has given it up still confirms writes before they are in the log ([issue #7016](#acknowledged-writes-lost-under-pipelining-issue-7016)), and they are lost where another silo has written since.
 
 ### Acknowledged writes lost under pipelining (issue #7016)
