@@ -71,6 +71,13 @@ public partial class BPlusLeafGrainTests
             case "GetKeys":
                 Assert.That(await grain.GetKeysAsync(), Is.EquivalentTo(expected.Keys));
                 break;
+            case "GetMany" when status == TxStatus.Indeterminate && !alreadyTerminal:
+                // Nobody knows how the batch ended: a read by key says so, and a scan leaves its keys out.
+                foreach (var key in new[] { "deleted", "fresh", "k" })
+                    Assert.ThrowsAsync<LatticeTransactionOutcomeUnavailableException>(() => grain.GetManyAsync(["stable", key]), key);
+                Assert.That((await grain.GetManyAsync(["stable", "missing"])).Keys, Is.EqualTo(new[] { "stable" }));
+                Assert.That(await grain.GetKeysAsync(), Is.EqualTo(new[] { "stable" }));
+                break;
             default:
                 var actual = reader switch
                 {

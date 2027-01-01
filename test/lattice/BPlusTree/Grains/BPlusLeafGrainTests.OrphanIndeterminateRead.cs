@@ -78,19 +78,21 @@ public partial class BPlusLeafGrainTests
     }
 
     [Test]
-    public async Task Reads_still_hide_a_masked_prepare_whose_terminal_has_not_landed_here()
+    public async Task A_masked_prepare_whose_terminal_has_not_landed_here_refuses_a_read_by_key_and_stays_out_of_a_scan()
     {
-        // The control: with no terminal applied on this leaf the Indeterminate arm
-        // still hides the key rather than assert either value.
+        // The control: with no terminal applied on this leaf, and no decision on record,
+        // neither value may be told.
         var grain = CreateGrain();
         var txid = Guid.NewGuid();
         await grain.SetAsync("a", [9]);
+        await grain.SetAsync("b", [2]);
         await PreparedSetAsync(grain, txid, "a", [1]);
         var snapshot = new Dictionary<Guid, TxStatus> { [txid] = TxStatus.Indeterminate };
 
         using (LatticeRegistrySnapshotContext.BeginScope(snapshot))
         {
-            Assert.That(await grain.GetAsync("a"), Is.Null);
+            Assert.ThrowsAsync<LatticeTransactionOutcomeUnavailableException>(() => grain.GetAsync("a"));
+            Assert.That(await grain.GetKeysAsync(), Is.EqualTo(new[] { "b" }));
         }
     }
 }
