@@ -25,6 +25,8 @@ public class WalShardIncarnationSiteTests
             "GC trims only below every registered consumer's cursor, so no reader asks for a trimmed offset again.",
         ["src/lattice/BPlusTree/Grains/LatticeAdminGrain.WalMove.cs"] =
             "A WAL move copies the same entries at the same offsets to another provider; the source trim follows the flip.",
+        ["src/lattice/BPlusTree/Grains/LatticeAdminGrain.WalMoveTarget.cs"] =
+            "Trims the target of a WAL move, which no reader has yet, and only below the offset that the source itself has been trimmed to.",
         ["src/lattice.storage.file/FileWalStorageProvider.cs"] =
             "The provider's own TrimAsync implementation, not a caller.",
     };
