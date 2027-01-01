@@ -301,10 +301,10 @@ internal static class ObservedLatticeRegistry
                 MethodTag(nameof(ReassignSlotsAsync)));
 
         /// <inheritdoc />
-        public Task NoteFoldAsync(string treeId, int donorShardIndex, int? survivorShardIndex) =>
+        public Task NoteFoldAsync(string treeId, int donorShardIndex, int? survivorShardIndex, bool beforeLastCopy = false) =>
             Observe(
                 Stopwatch.GetTimestamp(),
-                Inner.NoteFoldAsync(treeId, donorShardIndex, survivorShardIndex),
+                Inner.NoteFoldAsync(treeId, donorShardIndex, survivorShardIndex, beforeLastCopy),
                 MethodTag(nameof(NoteFoldAsync)));
 
         /// <inheritdoc />

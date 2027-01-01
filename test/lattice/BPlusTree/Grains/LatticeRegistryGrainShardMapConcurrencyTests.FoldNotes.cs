@@ -39,6 +39,30 @@ public partial class LatticeRegistryGrainShardMapConcurrencyTests
         });
     }
 
+    /// <summary>The note of a fold that has only started says which slots are on their way, and to whom. It does not say yet that they count as folded in.</summary>
+    [Test]
+    public async Task A_note_from_before_the_last_copy_names_the_coming_slots_until_the_last_copy_replaces_it()
+    {
+        var grain = CreateGrainOverBackingStore();
+        await grain.SetShardMapAsync(TreeId, ShardMap.CreateDefault(8, 4));
+
+        await grain.NoteFoldAsync(TreeId, 3, 1, beforeLastCopy: true);
+        var started = (await grain.GetShardMapAsync(TreeId))!;
+        await grain.NoteFoldAsync(TreeId, 3, 1);
+        var lastCopy = (await grain.GetShardMapAsync(TreeId))!;
+        await grain.NoteFoldAsync("no-such-tree", 3, 1, beforeLastCopy: true);
+
+        Assert.That(await grain.GetEntryAsync("no-such-tree"), Is.Null, "a note makes no row for a tree that is gone");
+        Assert.Multiple(() =>
+        {
+            Assert.That(started.SlotsOfStartedFoldsInto(1), Is.EqualTo(new[] { 3, 7 }));
+            Assert.That(started.SlotsOfStartedFoldsInto(3), Is.Null);
+            Assert.That(started.IsFoldingInto(3, 1), Is.False);
+            Assert.That(lastCopy.SlotsOfStartedFoldsInto(1), Is.Null);
+            Assert.That(lastCopy.IsFoldingInto(3, 1), Is.True);
+        });
+    }
+
     [Test]
     public async Task A_donor_has_one_note_which_its_next_fold_replaces()
     {
@@ -97,7 +121,7 @@ public partial class LatticeRegistryGrainShardMapConcurrencyTests
     public void An_earlier_build_reads_a_map_that_carries_notes()
     {
         using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
-        var noted = new ShardMap { Slots = [0, 1, 0, 1], Version = 7, FoldNotes = [new(1, 0), new(3, 2)] };
+        var noted = new ShardMap { Slots = [0, 1, 0, 1], Version = 7, FoldNotes = [new(1, 0), new(3, 2, BeforeLastCopy: true)] };
         var bytes = services.GetRequiredService<Serializer<ShardMap>>().SerializeToArray(noted);
 
         var earlier = services.GetRequiredService<Serializer<EarlierShardMap>>().Deserialize(bytes)!;
@@ -115,7 +139,7 @@ public partial class LatticeRegistryGrainShardMapConcurrencyTests
     public void Json_grain_storage_keeps_the_notes_and_stores_a_map_without_any_as_before()
     {
         using var storage = new SiloJsonGrainStorage();
-        var noted = new ShardMap { Slots = [0, 1, 0, 1], Version = 7, FoldNotes = [new(1, 0), new(3, 2)] };
+        var noted = new ShardMap { Slots = [0, 1, 0, 1], Version = 7, FoldNotes = [new(1, 0), new(3, 2, BeforeLastCopy: true)] };
 
         var kept = storage.RoundTrip(new TreeShardConsolidationState { OriginalShardMap = noted }).OriginalShardMap!;
         var without = storage.Json.Serialize(ShardMap.CreateDefault(4, 2)).ToString();

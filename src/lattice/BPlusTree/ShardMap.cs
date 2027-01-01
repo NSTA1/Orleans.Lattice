@@ -48,7 +48,7 @@ public sealed class ShardMap
     public long Version { get; set; }
 
     /// <summary>
-    /// The shard folds that have started their last copy and have not changed this map yet
+    /// The shard folds that have started and have not changed this map yet
     /// (issue #6978), or <see langword="null"/> when there is none. Routing does not read it, so
     /// <see cref="Version"/> does not move with it. A build that does not know the member drops
     /// it, and its leaves then replay as they did before.
@@ -74,7 +74,7 @@ public sealed class ShardMap
     private int[]? _physicalShards;
 
     /// <summary>
-    /// Sorted slots that count as folding into the shard of the one leaf that holds this copy of the map, although no note says so
+    /// Sorted slots that count as folding into the shard of the one leaf that holds this copy of the map, although no note of a last copy says so
     /// (<see cref="WithSlotsMaybeComingBack"/>). Never sent or stored.
     /// </summary>
     [NonSerialized]
@@ -135,15 +135,32 @@ public sealed class ShardMap
         if (FoldNotes is not { } notes) return false;
         foreach (var note in notes)
         {
-            if (note.SurvivorShardIndex == shardIndex && note.DonorShardIndex == Slots[virtualSlot]) return true;
+            if (!note.BeforeLastCopy && note.SurvivorShardIndex == shardIndex && note.DonorShardIndex == Slots[virtualSlot]) return true;
         }
 
         return false;
     }
 
     /// <summary>
-    /// This map for a leaf that has given <paramref name="sortedSlots"/> away and cannot tell whether a fold is bringing them back, since the fold's coordinator may be of v10.6.0 and writes no
-    /// <see cref="FoldNotes"/> (issue #7131). <see cref="IsFoldingInto"/> then holds for them, and <see cref="FoldNotes"/> stay as they are.
+    /// The sorted slots of the folds that are bringing theirs to <paramref name="shardIndex"/> and have not started their last copy, or <see langword="null"/> if there are none (issue #7131).
+    /// </summary>
+    internal int[]? SlotsOfStartedFoldsInto(int shardIndex)
+    {
+        if (FoldNotes is not { } notes || !Array.Exists(notes, IsInto)) return null;
+        var slots = new List<int>();
+        for (var slot = 0; slot < Slots.Length; slot++)
+        {
+            if (Array.Exists(notes, note => IsInto(note) && note.DonorShardIndex == Slots[slot])) slots.Add(slot);
+        }
+
+        return slots.Count == 0 ? null : [.. slots];
+
+        bool IsInto(ShardFoldNote note) => note.BeforeLastCopy && note.SurvivorShardIndex == shardIndex;
+    }
+
+    /// <summary>
+    /// This map for a leaf that opens while <paramref name="sortedSlots"/> are on their way to it (<see cref="SlotsOfStartedFoldsInto"/>), or that has given them away and cannot tell, since the fold's coordinator may be of v10.6.0
+    /// and writes no <see cref="FoldNotes"/> (issue #7131). <see cref="IsFoldingInto"/> then holds for them, and <see cref="FoldNotes"/> stay as they are.
     /// </summary>
     internal ShardMap WithSlotsMaybeComingBack(int[] sortedSlots) => new() { Slots = Slots, Version = Version, FoldNotes = FoldNotes, _maybeComingBack = sortedSlots };
 

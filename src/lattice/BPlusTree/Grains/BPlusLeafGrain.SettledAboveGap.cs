@@ -81,7 +81,7 @@ internal sealed partial class BPlusLeafGrain
     /// an old delete of it first, and the leaf would refuse the copy.
     /// </summary>
     private bool IsMergedInto(ShardMap? map) =>
-        map?.FoldNotes is { } notes && Array.Exists(notes, note => note.SurvivorShardIndex == LogsAsShard);
+        map?.FoldNotes is { } notes && Array.Exists(notes, note => !note.BeforeLastCopy && note.SurvivorShardIndex == LogsAsShard);
 
     /// <summary>
     /// Call before anything decides by what the leaf holds: a delete, a conditional write, or a batch's condition. If the leaf owes

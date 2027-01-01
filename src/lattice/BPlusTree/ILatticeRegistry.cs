@@ -432,8 +432,8 @@ internal interface ILatticeRegistry : IGrainWithStringKey
 
     /// <summary>
     /// Notes on <paramref name="treeId"/>'s shard map that the fold of
-    /// <paramref name="donorShardIndex"/> into <paramref name="survivorShardIndex"/> has started
-    /// its last copy, or removes the donor's note when <paramref name="survivorShardIndex"/> is
+    /// <paramref name="donorShardIndex"/> into <paramref name="survivorShardIndex"/> has started, or
+    /// started its last copy, or removes the donor's note when <paramref name="survivorShardIndex"/> is
     /// <see langword="null"/> (issue #6978). A leaf of the survivor that replays its log reads the
     /// note with the map and keeps the rows the fold has copied to it.
     /// </summary>
@@ -446,7 +446,8 @@ internal interface ILatticeRegistry : IGrainWithStringKey
     /// <param name="treeId">The physical tree whose shards the fold moves rows between.</param>
     /// <param name="donorShardIndex">The shard being folded away.</param>
     /// <param name="survivorShardIndex">The shard that takes its slots, or <see langword="null"/> to remove the note.</param>
-    Task NoteFoldAsync(string treeId, int donorShardIndex, int? survivorShardIndex);
+    /// <param name="beforeLastCopy">See <see cref="ShardFoldNote.BeforeLastCopy"/>.</param>
+    Task NoteFoldAsync(string treeId, int donorShardIndex, int? survivorShardIndex, bool beforeLastCopy = false);
 
     /// <summary>
     /// Atomically allocates a fresh physical shard index for an adaptive split

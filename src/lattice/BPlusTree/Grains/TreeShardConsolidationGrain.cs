@@ -422,6 +422,7 @@ internal sealed partial class TreeShardConsolidationGrain(
         // rather than a parallel implementation.
         try
         {
+            await NoteFoldAsync(state.State.SurvivorShardIndex, beforeLastCopy: true);
             await AdmitOnSurvivorAsync();
             await OpenDonorWindowAsync(donor);
         }
@@ -485,6 +486,8 @@ internal sealed partial class TreeShardConsolidationGrain(
 
         async Task UndoStartAsync()
         {
+            // If this fails, the saved intent stands, and the resume backs out.
+            await NoteFoldAsync(survivorShardIndex: null);
             Restore(previous);
             try
             {
@@ -800,6 +803,7 @@ internal sealed partial class TreeShardConsolidationGrain(
         var donor = await GetDonorAsync();
         try
         {
+            await NoteFoldAsync(state.State.SurvivorShardIndex, beforeLastCopy: true);
             await AdmitOnSurvivorAsync();
             await OpenDonorWindowAsync(donor);
         }
@@ -1445,6 +1449,7 @@ internal sealed partial class TreeShardConsolidationGrain(
         var donor = await GetDonorAsync();
         await donor.AbortSplitAsync();
         await EndSurvivorAdmissionAsync();
+        await NoteFoldAsync(survivorShardIndex: null);
 
         var previous = Snapshot();
         state.State.InProgress = false;
@@ -1489,23 +1494,21 @@ internal sealed partial class TreeShardConsolidationGrain(
             state.State.OperationId, state.State.DonorShardIndex, state.State.SurvivorShardIndex, TreeId,
             state.State.Phase, physicalTreeId);
 
-        // Before the state write: a crash between the two repeats both.
-        await NoteFoldAsync(survivorShardIndex: null);
         await AbandonUnreportedAsync(donorFrozen);
     }
 
     /// <summary>
-    /// Notes on the physical tree's shard map that this fold has started its last copy, or removes
+    /// Notes on the physical tree's shard map that this fold has started, or has started its last copy, or removes
     /// that note (issue #6978). See <see cref="ILatticeRegistry.NoteFoldAsync"/>. A registry on an
     /// earlier build does not know the call; the fold then goes on without the note, as it did on
     /// that build.
     /// </summary>
-    private async Task NoteFoldAsync(int? survivorShardIndex)
+    private async Task NoteFoldAsync(int? survivorShardIndex, bool beforeLastCopy = false)
     {
         try
         {
             await grainFactory.GetLatticeRegistry().NoteFoldAsync(
-                await GetPhysicalTreeIdAsync(), state.State.DonorShardIndex, survivorShardIndex);
+                await GetPhysicalTreeIdAsync(), state.State.DonorShardIndex, survivorShardIndex, beforeLastCopy);
         }
         catch (Exception ex) when (WalAppendFenceMethodProbe.IsDefiniteMethodUnknown(ex))
         {
@@ -1539,6 +1542,8 @@ internal sealed partial class TreeShardConsolidationGrain(
         }
 
         await EndSurvivorAdmissionAsync();
+        // Before the state write: a crash between the two repeats both.
+        await NoteFoldAsync(survivorShardIndex: null);
         var previous = Snapshot();
         state.State.InProgress = false;
         state.State.Complete = false;

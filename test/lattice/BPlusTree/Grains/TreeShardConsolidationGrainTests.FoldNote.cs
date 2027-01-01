@@ -28,6 +28,47 @@ public partial class TreeShardConsolidationGrainTests
             Is.EqualTo(new[] { "registry.NoteFold", "donor.EnterReject", "registry.ReassignSlots" }));
     }
 
+    /// <summary>
+    /// Before the donor mirrors the first change of an open batch: a leaf of the survivor that opens after it would pass over it (issue #7131). The note of the last copy replaces this one, and a fold that is given up takes it back.
+    /// </summary>
+    [Test]
+    public async Task A_fold_notes_itself_before_the_donor_opens_and_takes_the_note_back_when_it_is_given_up([Values] bool resumed, [Values] bool cancelled)
+    {
+        var h = resumed ? CreateGrain(existingState: BoundInFlightState(ShardConsolidationPhase.BeginShadowWrite), leafEntries: DonorChain()) : CreateGrain(leafEntries: DonorChain());
+        h.Registry.When(r => r.NoteFoldAsync(Arg.Any<string>(), 1, Arg.Any<int?>(), Arg.Any<bool>()))
+            .Do(call => h.Log.Record(call[2] is null ? "note.Removed" : call[3] is true ? "note.Started" : "note.LastCopy"));
+
+        await (resumed ? h.Grain.EnsureDrivenAsync() : h.Grain.StartAsync(0));
+        if (cancelled)
+            await h.Grain.CancelAsync();
+        await TickUntilIdleAsync(h);
+
+        Assert.That(
+            h.Log.Entries.Where(entry => entry.StartsWith("note.", StringComparison.Ordinal)),
+            Is.EqualTo((resumed, cancelled) switch { (true, true) => new[] { "note.Removed" }, (_, true) => ["note.Started", "note.Removed"], _ => ["note.Started", "note.LastCopy"] }));
+        if (!(resumed && cancelled))
+            Assert.That(h.Log.IndexOf("note.Started"), Is.LessThan(h.Log.IndexOf("donor.BeginSplit")));
+    }
+
+    /// <summary>The note's write fails once, or its registry is on a build that does not know it, as v10.6.0. The fold lands all the same.</summary>
+    [Test]
+    public async Task A_fold_lands_although_its_note_cannot_be_written([Values] bool isUnknown)
+    {
+        var h = CreateGrain(leafEntries: DonorChain());
+        var failures = 0;
+        h.Registry.NoteFoldAsync(Arg.Any<string>(), Arg.Any<int>(), Arg.Any<int?>(), Arg.Any<bool>()).Returns(_ =>
+            isUnknown ? Task.FromException(ShardBulkLoadCompletionTests.MethodUnknown())
+            : failures++ == 0 ? Task.FromException(new TimeoutException("no answer")) : Task.CompletedTask);
+
+        if (isUnknown)
+            await h.Grain.StartAsync(0);
+        else
+            Assert.ThrowsAsync<TimeoutException>(() => h.Grain.StartAsync(0));
+        await TickUntilIdleAsync(h);
+
+        AssertFoldLanded(h);
+    }
+
     [Test]
     public async Task Swap_goes_on_when_the_registry_is_on_a_build_without_the_note()
     {

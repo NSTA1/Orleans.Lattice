@@ -456,6 +456,47 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A fold is bringing the slot back and has given this shard an open batch's change (2). The leaf opens before the map changes, and stores how far it has read. It has to know the change then: a caller replaces or deletes the value that came
+    /// with the slot before the batch is decided, and that took the change for one of a batch that was over. The note that the fold leaves on the map when it starts says that the slot is coming.
+    /// </summary>
+    [Test]
+    public Task A_change_that_a_fold_has_brought_counts_although_the_leaf_opened_before_the_slot_was_here(
+        [Values] bool isDelete, [Values] bool hadSlot, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var (home, away) = (CounterLeaf(LatticeMergeMode.GCounter, undeclared: true), CounterLeaf(LatticeMergeMode.GCounter, undeclared: true));
+        await home.OpenAsync();
+        await away.OpenAsync();
+        await away.WriteAsync(away.Key, 8);
+        var (slots, count) = SlotInMapOf(home);
+        if (hadSlot)
+            await home.Leaf.Grain.MarkSlotsMovedAwayAsync(slots, count);
+        var (batch, at) = (Guid.NewGuid(), await NextStampAsync(away));
+        await PrepareChangeAsync(away, batch, LatticeMergeMode.GCounter, 2, at, isPassedOn: false);
+        await PrepareChangeAsync(home, batch, LatticeMergeMode.GCounter, 2, at, isPassedOn: true);
+        home.Leaf.Crash();
+        var folding = RoutedToShard(home.Key, 1);
+        folding.FoldNotes = [new ShardFoldNote(DonorShardIndex: 1, SurvivorShardIndex: 0, BeforeLastCopy: true)];
+        home.Leaf.Map = folding;
+        await home.Leaf.ActivateAsync();
+        await StoreSnapshotAsync(home);
+        await home.Leaf.Grain.DriveStarvedCheckpointAsync();
+
+        await SendPageAsync(away, home);
+        if (hadSlot)
+            await home.Leaf.Grain.UnmarkSlotsMovedAwayAsync(slots, count);
+        home.Leaf.Crash();
+        home.Leaf.Map = RoutedToShard(home.Key, 0);
+        await home.Leaf.ActivateAsync();
+        if (isDelete)
+            await home.Leaf.Grain.DeleteAsync(home.Key);
+        else
+            await home.Leaf.Grain.SetAsync(home.Key, GCounterState(("t", 4)));
+        await home.CommitAsync(batch);
+
+        await HoldsAsync(home, isDelete ? 2 : 6, how);
+    });
+
+    /// <summary>
     /// The leaf also held a newer batch's value or delete, which replaces the older one's change when it ends. The page says both after the opening, just as before: of the change alone the new owner would add it for good.
     /// </summary>
     [Test]

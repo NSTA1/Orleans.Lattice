@@ -10092,9 +10092,14 @@ internal sealed partial class BPlusLeafGrain
                 // A fold can bring back slots that this leaf has given away. Its coordinator notes that in the map before the last copy, but one of v10.6.0 does not. An opening would then pass over the rows it was sent,
                 // and once its snapshot is past them they are lost if the other shard's leaf opens too (issue #7131). A leaf that is open has them, and does not read an old delete of its own before the copy it is still to
                 // get (IsMergedInto).
-                return isOpening && state.State.MovedAwaySlots is { Length: > 0 } away && state.State.MovedAwayVirtualShardCount == map.VirtualShardCount
-                    && context.ActivationServices?.GetService<IRoutedIncarnationGate>() is { MayRunOlderSilo: true }
-                    ? map.WithSlotsMaybeComingBack(away) : map;
+                if (!isOpening)
+                    return map;
+                if (state.State.MovedAwaySlots is { Length: > 0 } away && state.State.MovedAwayVirtualShardCount == map.VirtualShardCount
+                    && context.ActivationServices?.GetService<IRoutedIncarnationGate>() is { MayRunOlderSilo: true })
+                    return map.WithSlotsMaybeComingBack(away);
+                // Before its last copy a fold has passed on the changes of open batches. An opening that passes over them and stores how far it has read never gets to know those batches, and a write or delete
+                // of the key, once the slots are here, takes their changes for ended ones.
+                return map.SlotsOfStartedFoldsInto(leafShardIndex) is { } coming ? map.WithSlotsMaybeComingBack(coming) : map;
             }
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

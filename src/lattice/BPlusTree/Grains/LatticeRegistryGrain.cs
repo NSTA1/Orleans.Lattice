@@ -1053,7 +1053,7 @@ internal sealed partial class LatticeRegistryGrain(
         });
     }
 
-    public async Task NoteFoldAsync(string treeId, int donorShardIndex, int? survivorShardIndex)
+    public async Task NoteFoldAsync(string treeId, int donorShardIndex, int? survivorShardIndex, bool beforeLastCopy = false)
     {
         ArgumentNullException.ThrowIfNull(treeId);
 
@@ -1063,7 +1063,7 @@ internal sealed partial class LatticeRegistryGrain(
         var current = map.FoldNotes ?? [];
         var others = Array.FindAll(current, note => note.DonorShardIndex != donorShardIndex);
         ShardFoldNote[] notes = survivorShardIndex is { } survivor
-            ? [.. others, new ShardFoldNote(donorShardIndex, survivor)]
+            ? [.. others, new ShardFoldNote(donorShardIndex, survivor, beforeLastCopy)]
             : others;
         if (notes.AsSpan().SequenceEqual(current)) return;
 

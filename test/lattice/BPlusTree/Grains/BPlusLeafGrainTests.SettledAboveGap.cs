@@ -285,10 +285,10 @@ public partial class BPlusLeafGrainTests
 
     /// <summary>
     /// Beside a silo of an older build a leaf that opens takes the slots it has given away for ones that may be coming back (issue #7131). That is a guess and no merge: once open, it makes the read it owes, and passes over its
-    /// old delete of such a key, which would keep the copy out.
+    /// old delete of such a key, which would keep the copy out. So it does while a fold that has started has not begun its last copy: deletes and conditional writes go through meanwhile.
     /// </summary>
     [Test]
-    public async Task Call_is_not_refused_because_a_slot_that_was_given_away_may_be_coming_back()
+    public async Task Call_is_not_refused_because_a_slot_that_was_given_away_may_be_coming_back([Values] bool isNoted)
     {
         var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 0, 1) { Undeclared = true };
         it.Leaf.Map = RoutedToShard(it.Key, 0);
@@ -302,12 +302,20 @@ public partial class BPlusLeafGrainTests
         it.Leaf.Crash();
         it.Leaf.Map = RoutedToShard(it.Key, 1);
         await it.Leaf.ActivateAsync();
-        it.Leaf.BesideOlderSilo = true;
+        it.Leaf.BesideOlderSilo = !isNoted;
+        if (isNoted)
+        {
+            var started = RoutedToShard(it.Key, 1);
+            started.FoldNotes = [new ShardFoldNote(DonorShardIndex: 1, SurvivorShardIndex: 0, BeforeLastCopy: true)];
+            it.Leaf.Map = started;
+        }
+
         var there = new DeletedBatchLeaf(LatticeMergeMode.GCounter, range: false, 0, 1) { Undeclared = true };
         await there.OpenAsync();
         await there.WriteAsync(it.Key, 3);
 
         await it.Leaf.Grain.DeleteAsync(DeferredWorkKey(1, 30));
+        Assert.That((await it.Leaf.Grain.GetOrSetAsync(DeferredWorkKey(1, 31), DeferredWorkValue("first"))).ExistingValue, Is.Null);
         await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = there.Leaf.Grain.EntriesForTest[it.Key] }, isCrossShardMigration: true);
         await it.Leaf.Grain.UnmarkSlotsMovedAwayAsync(slots, count);
 

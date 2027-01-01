@@ -88,7 +88,7 @@ public sealed class MigrationTargetReactivationIntegrationTests
     /// key is reported twice, and the donor's next fold takes the note with it.
     /// </summary>
     [Test]
-    public async Task A_note_left_behind_reports_no_key_twice_and_goes_with_the_next_fold()
+    public async Task A_note_left_behind_reports_no_key_twice_and_goes_with_the_next_fold([Values] bool beforeLastCopy)
     {
         var id = $"stale-note-{Guid.NewGuid():N}";
         var registry = _cluster.Client.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId);
@@ -110,7 +110,7 @@ public sealed class MigrationTargetReactivationIntegrationTests
             copies[key] = LwwValue<byte[]>.Create(row.Value!, row.Version);
         }
 
-        await registry.NoteFoldAsync(id, 1, 0);
+        await registry.NoteFoldAsync(id, 1, 0, beforeLastCopy);
         await _cluster.Client.GetGrain<IShardRootGrain>($"{id}/0").MergeManyAsync(copies, isCrossShardMigration: true);
         await ReactivateLeavesAsync(id, 0);
 
