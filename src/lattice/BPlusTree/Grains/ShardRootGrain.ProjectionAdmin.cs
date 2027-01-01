@@ -533,7 +533,7 @@ internal sealed partial class ShardRootGrain
             StringComparer.Ordinal);
         if (frozen.Count > 0)
         {
-            var kinds = new SnapshotProjectionFolder(TreeId, context.ActivationServices?.GetService<CrdtShapeRegistry>() ?? new(), context.ActivationServices?.GetService<ILatticeEnvelopeCodec>(), MetricTreeId);
+            var kinds = new SnapshotProjectionFolder(TreeId, context.ActivationServices?.GetService<CrdtShapeRegistry>() ?? new(), context.ActivationServices?.GetService<ILatticeEnvelopeCodec>(), MetricTreeId) { DeclaredKind = DeclaredMergeMode() };
             var window = Math.Min(foldConcurrency, frozen.Count);
             var inFlight = new Task<IReadOnlyList<LeafSnapshotRow>>[window];
             for (var i = 0; i < window; i++)

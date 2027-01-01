@@ -123,6 +123,21 @@ public partial class BPlusLeafGrainTests
         }
     }
 
+    /// <summary>
+    /// The later leaf's counter had expired when the batch prepared its 2, and that leaf lacks the 2. As on a leaf: the counter starts from nothing, and in a tree that declares its kind it lives again.
+    /// </summary>
+    [TestCase(null, 2)]
+    [TestCase(LatticeMergeMode.GCounter, 10)]
+    public void A_change_to_an_expired_counter_counts_as_on_a_leaf_when_a_shards_leaves_are_joined(LatticeMergeMode? declared, int expected)
+    {
+        Dictionary<string, (LwwValue<byte[]> Value, LatticeMergeMode? Mode)> joined = [];
+        var expired = LwwValue<byte[]>.Create(GCounterState(("A", 8)), new() { WallClockTicks = 40 }) with { ExpiresAtTicks = 50 };
+        foreach (var value in new[] { LwwValue<byte[]>.Create(GCounterState(("b", 2)), new() { WallClockTicks = 100 }), expired })
+            ShardRootGrain.FoldRowsIntoUnion([new("k", value, LatticeMergeMode.GCounter)], joined, new(MaterialiserTreeId, new()) { DeclaredKind = declared });
+        var read = joined["k"].Value;
+        Assert.That((JsonLatticeSerializer<GCounter>.Default.Deserialize(read.Value!).Value, read.ExpiresAtTicks), Is.EqualTo(((long)expected, 0L)));
+    }
+
     /// <summary>The earlier leaf holds what two batches prepared, and the later one has the first of them already. Each counts once.</summary>
     [Test]
     public void A_change_that_both_leaves_have_counts_once_when_a_shards_leaves_are_joined()
