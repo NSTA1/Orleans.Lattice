@@ -105,7 +105,11 @@ internal sealed partial class BPlusLeafGrain
     /// (issue #7169). Of a copy the leaf does not know what it stands for.
     /// </summary>
     private bool HasReplacedWhatIsOlder(string key, in LwwValue<byte[]> row) =>
-        !row.IsTombstone && row.Timestamp != default && (Cache.HasReplacedCrdtRow(key) || (!row.IsMigrated && Cache.GetMergeMode(key) is null));
+        !row.IsTombstone && row.Timestamp != default && (Cache.HasReplacedCrdtRow(key) || (!row.IsMigrated && Cache.GetMergeMode(key) is null && !MayBePeersWholeState(row)));
+
+    /// <summary>A snapshot of v10.6.0 does not say of a row with another cluster's name whether it is that one's whole state (<see cref="IsPeersWholeState"/>). If it is, a change dropped for it is lost.</summary>
+    private bool MayBePeersWholeState(in LwwValue<byte[]> row) =>
+        row.Timestamp <= _deletesUnknownUpTo && row.OriginClusterId is { Length: > 0 } && IsCrdtTree;
 
     /// <summary>
     /// Whether the record is what the receiver of another cluster's whole state writes, in a tree that declares a CRDT kind: that state joined with the row (<c>ReplicationApplier</c>). It looks like
@@ -116,11 +120,15 @@ internal sealed partial class BPlusLeafGrain
         write is { Kind: MutationKind.Set, Mode: not LatticeMergeMode.LwwRegister, IsPrepared: false, IsBackstop: false, IsTombstone: false, Delta: null, JoinedAs: null }
         && RowOrigin(write.OriginClusterId) is not null;
 
-    /// <summary>Call before such a state is stored. It stands on the delete that the key held, if it did: what another cluster changed before that is gone.</summary>
+    /// <summary>Call before such a state is stored. It stands on the delete or the plain value, from before the tree was declared, that the key held: what another cluster changed before that is gone.</summary>
     private void NoteDeleteUnderWholeState(string key)
     {
-        if (Cache.TryPeekRow(key, out var row, out _) && row.IsTombstone)
+        if (!Cache.TryPeekRow(key, out var row, out _))
+            return;
+        if (row.IsTombstone)
             NoteDeleteUnder(key, row.Timestamp);
+        else
+            NotePlainValueUnder(key, row);
     }
 
     /// <summary>Call after such a state was stored. The row is of the declared kind, and no plain value.</summary>

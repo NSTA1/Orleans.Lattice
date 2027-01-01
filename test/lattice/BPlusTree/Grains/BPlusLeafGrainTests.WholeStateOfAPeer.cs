@@ -1,5 +1,6 @@
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
@@ -153,5 +154,108 @@ public partial class BPlusLeafGrainTests
             await it.DeleteAsync();
 
         await HoldsAsync(it, isDeletedAfterwards ? null : 15, how);
+    }
+
+    /// <summary>
+    /// A newer change (16) lands on the state first. It makes the row one of the kind in any case, and it must not note the state as something that had replaced what is older: the peer's older
+    /// change (2) comes after it. Also if the row has moved to another leaf since, or if a silo of v10.6.0 has stored the state in its snapshot, which does not say what it is.
+    /// </summary>
+    [Test]
+    public async Task A_peers_older_change_counts_after_a_newer_one_has_landed_on_the_state(
+        [ValueSource(nameof(DeclaredKinds))] LatticeMergeMode mode, [Values] bool isNewerOfPeer, [Values("", "opens", "stores and opens", "moves", "v10.6.0", "v10.6.0, then stores and opens")] string between,
+        [Values] bool landsBefore, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = CounterLeaf(mode, undeclared: false);
+        await it.OpenAsync();
+        await it.WriteAsync(it.Key, 8);
+        var madeAt = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        await Task.Delay(20);
+        await TakeWholeStateAsync(it, mode, 8, 1);
+        it.Leaf.Wal[1].Rewrite(record => record is { Kind: MutationKind.Set, IsPrepared: false, Delta: null } && record.Key == it.Key ? record with { Mode = mode } : record);
+        if (landsBefore)
+            await WriteNewerAsync(it);
+
+        if (between == "moves")
+        {
+            var next = CounterLeaf(mode, undeclared: false);
+            await next.OpenAsync();
+            await SendAsync(it, next);
+            it = next;
+        }
+        else if (between.StartsWith("v10.6.0"))
+        {
+            await it.Leaf.Grain.DriveStarvedCheckpointAsync();
+            await StoreSnapshotAsync(it);
+            AsOfOlderSilo(it, hasKind: landsBefore);
+            await OpenOnceMoreAsync(it);
+        }
+
+        if (between.EndsWith("stores and opens"))
+            await StoreSnapshotAsync(it);
+        if (between.EndsWith("opens"))
+            await OpenOnceMoreAsync(it);
+        if (!landsBefore)
+            await WriteNewerAsync(it);
+
+        using (LatticeOriginContext.With(Peer))
+        using (LatticeHlcOverrideContext.With(madeAt))
+            await it.WriteAsync(it.Key, 2);
+
+        await HoldsAsync(it, 27, how);
+
+        async Task WriteNewerAsync(DeletedBatchLeaf leaf)
+        {
+            if (!isNewerOfPeer)
+            {
+                await leaf.WriteAsync(leaf.Key, 16);
+                return;
+            }
+
+            var at = HybridLogicalClock.Tick(await leaf.Leaf.Grain.GetClockAsync());
+            using (LatticeOriginContext.With(Peer))
+            using (LatticeHlcOverrideContext.With(at))
+                await leaf.WriteAsync(leaf.Key, 16);
+        }
+    }
+
+    /// <summary>The stored snapshot as v10.6.0 writes it. The kind of a row is known there only if a change has made it.</summary>
+    private static void AsOfOlderSilo(DeletedBatchLeaf it, bool hasKind)
+    {
+        var stored = it.Leaf.Stored!;
+        List<LeafSnapshotRow> rows = [];
+        foreach (var row in stored.EnumerateRows())
+            rows.Add(row.Key == it.Key && !hasKind ? row with { MergeMode = null } : row);
+        it.Leaf.Stored = new()
+        {
+            SnapshotOffset = stored.SnapshotOffset, SnapshotOffsetsByPartition = stored.SnapshotOffsetsByPartition, CapturedAtTicks = stored.CapturedAtTicks, Rows = rows,
+        };
+    }
+
+    /// <summary>The tree was declared after it had been written, and the key held a plain value (1) that had replaced what was older. The state (8) is joined with it. A peer's change from before the plain value stays gone, one from after it counts.</summary>
+    [Test]
+    public async Task A_peers_change_from_before_a_plain_value_stays_gone_under_a_whole_state([Values] bool isFromBeforeTheValue, [Values("", "opens", "stores and opens")] string between, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        const LatticeMergeMode mode = LatticeMergeMode.GCounter;
+        var it = new DeletedBatchLeaf(mode, false, 1, 1) { CanBeEnabled = true };
+        await it.OpenAsync();
+        var before = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        await Task.Delay(20);
+        await it.Leaf.Grain.SetAsync(it.Key, await ValueOfAsync(mode, 1));
+        await Task.Delay(20);
+        var after = HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
+        await Task.Delay(20);
+        (it.Leaf.ClusterId, it.Leaf.MergeMode) = ("here", mode);
+        await TakeWholeStateAsync(it, mode, 1, 8);
+        it.Leaf.Wal[1].Rewrite(record => record is { Kind: MutationKind.Set, IsPrepared: false, Delta: null, OriginClusterId: Peer } && record.Key == it.Key ? record with { Mode = mode } : record);
+        if (between.StartsWith("stores"))
+            await StoreSnapshotAsync(it);
+        if (between.EndsWith("opens"))
+            await OpenOnceMoreAsync(it);
+
+        using (LatticeOriginContext.With(Peer))
+        using (LatticeHlcOverrideContext.With(isFromBeforeTheValue ? before : after))
+            await it.WriteAsync(it.Key, 2);
+
+        await HoldsAsync(it, isFromBeforeTheValue ? 9 : 11, how);
     }
 }

@@ -545,7 +545,7 @@ internal sealed partial class SnapshotProjectionFolder(
                     if (BPlusLeafGrain.IsPlainRowLeftByCommit(mutation) && !IsOtherShards(mutation) && DeclaredKind is null && _entries.TryGetValue(mutation.Key, out var tied) && !tied.IsTombstone && tied.Timestamp == mutation.Timestamp)
                         RemoveRow(mutation.Key);
                     var isPeersWholeState = IsPeersWholeState(mutation);
-                    if (isPeersWholeState && _entries.TryGetValue(mutation.Key, out var deleted) && deleted.IsTombstone)
+                    if (isPeersWholeState && _entries.TryGetValue(mutation.Key, out var deleted) && (deleted.IsTombstone || HasReplacedWhatIsOlder(mutation.Key, deleted)))
                         _deletesUnderRows[mutation.Key] = deleted.Timestamp;
                     StorePlainValue(mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone));
                     if (isPeersWholeState && _entries[mutation.Key] is { IsTombstone: false } sum && sum.Timestamp == mutation.Timestamp)
@@ -757,7 +757,8 @@ internal sealed partial class SnapshotProjectionFolder(
 
     /// <summary>As on the live leaf (issue #7169).</summary>
     private bool HasReplacedWhatIsOlder(string key, in LwwValue<byte[]> row) =>
-        !row.IsTombstone && !row.IsMigrated && !_copiedRows.Contains(key) && GetMode(key) is null;
+        !row.IsTombstone && !row.IsMigrated && !_copiedRows.Contains(key) && GetMode(key) is null
+        && !(row.Timestamp <= _deletesUnknownUpTo && row.OriginClusterId is { Length: > 0 } && DeclaredKind is not (null or LatticeMergeMode.LwwRegister));
 
     /// <summary>As on the live leaf: another cluster's whole state, joined with the row, has replaced nothing.</summary>
     private bool IsPeersWholeState(in LatticeMutation write) =>
