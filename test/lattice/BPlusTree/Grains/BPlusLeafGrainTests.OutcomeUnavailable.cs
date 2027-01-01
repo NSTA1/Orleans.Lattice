@@ -157,7 +157,7 @@ public partial class BPlusLeafGrainTests
         await SeedPreparedOverrideAsync(grain, txid);
         Func<Task>[] reads =
         [
-            () => grain.GetAsync("k"), () => grain.ExistsAsync("k"), () => grain.GetWithVersionAsync("k"), () => grain.GetManyAsync(["k"]), () => grain.GetVisibleRawEntriesAsync(["k"]),
+            () => grain.GetAsync("k"), () => grain.ExistsAsync("k"), () => grain.GetWithVersionAsync("k"), () => grain.GetManyAsync(["k"]),
             () => grain.GetOrSetAsync("k", [7]),
         ];
         foreach (var read in reads)
@@ -168,6 +168,7 @@ public partial class BPlusLeafGrainTests
 
         Assert.That(await grain.GetKeysAsync(), Is.Empty);
         Assert.That(await grain.CountAsync(), Is.Zero);
+        Assert.That(await grain.GetVisibleRawEntriesAsync(["k"]), Is.EqualTo(new LwwEntry?[] { null }), "what views and tree copies read");
 
         registry.GetStatusAsync(txid).Returns(TxStatus.Aborted);
         Assert.That(await grain.GetAsync("k"), Is.Not.Null, "the row, once the answer is known");

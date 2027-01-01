@@ -2131,7 +2131,8 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>
     /// Refuses a read by key while nobody can say whether the batch that decides the key has committed. "Not there"
     /// would be a wrong answer for a key that exists, and an increase that builds on it is lost. It lasts
-    /// only as long as the registry or the batch's coordinator cannot be asked. Scans and counts leave such a key out.
+    /// only as long as the registry or the batch's coordinator cannot be asked. Scans, counts
+    /// and <see cref="GetVisibleRawEntriesAsync"/> leave such a key out.
     /// </summary>
     private void ThrowIfOutcomeIsUnknown(string key, Guid txid, TxStatus status)
     {

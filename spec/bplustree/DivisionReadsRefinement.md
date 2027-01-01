@@ -179,7 +179,7 @@ is shared and replay looks at the key and never at who appended the record.
   told. Production answers there as it did while the commit was reported, which the model checks.
   Without a record a read by key refuses a prepared value (`BPlusLeafGrain.ThrowIfOutcomeIsUnknown`)
   and a marked one, and so does a conditional write. A scan leaves a prepared key out
-  (`AtomicVisibilityGate.ResolveKey`). The model ends all of these without an answer, so it does not
+  (`AtomicVisibilityGate.ResolveKey`), and so does the read that views and tree copies use. The model ends all of these without an answer, so it does not
   judge that a key left out looks absent. `ShardOwnershipRetention` checks how long a key stays hidden.
   Production symbols: `AtomicVisibilityGate.ResolveKey`, `BPlusLeafGrain.GetDecisionOnRecordAsync`, `BPlusLeafGrain.ThrowIfOutcomeIsUnknown`.
 - **A prepared write that waits for its log record.** The model logs and holds the value in one step.

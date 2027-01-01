@@ -3,6 +3,10 @@ namespace Orleans.Lattice.BPlusTree.Grains;
 internal sealed partial class BPlusLeafGrain
 {
     /// <inheritdoc />
+    /// <remarks>
+    /// While nobody can say how a key's batch ended, the key has no row here, where a read by key refuses. Views, tree copies
+    /// and replication exports ask for many keys at once, and one such batch must not stop them.
+    /// </remarks>
     public async Task<List<LwwEntry?>> GetVisibleRawEntriesAsync(List<string> keys)
     {
         await AwaitReplayBarrierAsync();
@@ -22,7 +26,6 @@ internal sealed partial class BPlusLeafGrain
             if (pendingKeys.TryGetValue(key, out var pending))
             {
                 var status = ResolveReadOutcome(outcomes, pending.txid, pendingKeys.Count);
-                ThrowIfOutcomeIsUnknown(key, pending.txid, status);
                 // Metadata readers need committed tombstones and expired rows too.
                 var visibility = AtomicVisibilityGate.ResolveKey(
                     status, IsRecentlyTerminal(pending.txid), preparedHiddenByTombstoneOrExpiry: false);
