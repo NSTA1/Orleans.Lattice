@@ -622,6 +622,9 @@ The reason: a silo of 10.6.0 that moves slots does not pass on all that the
 newer silos need to know about atomic batches that are still open, so a key that
 such a batch changes during the move can end up with a wrong value.
 
+Until the last silo of 10.6.0 has gone, range deletes can also slow the trimming
+of the write-ahead log, so it can grow for a while.
+
 ## Scope
 
 Shard splitting is an autonomic concern. The individual split coordinator is
