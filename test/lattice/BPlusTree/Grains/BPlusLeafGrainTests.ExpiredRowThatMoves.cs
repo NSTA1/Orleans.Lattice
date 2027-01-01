@@ -337,4 +337,89 @@ public partial class BPlusLeafGrainTests
 
         await ShowsWithoutExpiryAsync(it, 2);
     });
+
+    /// <summary>
+    /// A batch was prepared before the key expired, and has ended here: its change is in the expired row, and cannot be told apart. Where the slot is now the batch is still open, the key had expired and was written anew. The
+    /// slot comes back with a copy that names the batch. What is here stays with it, or the batch's confirmed change would be lost, but the expiry that has passed does not hide the copy. The amount that expired (4) comes back.
+    /// If the batch is not over here, the copy is all there is. Another batch that ends while the copy is being logged waits for it: on the expired row it would be lost at the next opening and in a backup.
+    /// </summary>
+    [Test]
+    public Task A_copy_that_names_a_batch_that_is_over_here_is_not_hidden_by_the_expiry_of_the_row_it_finds(
+        [Values] bool opensBetween, [Values] bool knowsDeletes, [Values] bool endsAnotherMeanwhile, [Values] bool isOverHere) => OneTurnAtATimeAsync(async () =>
+    {
+        var (home, written, at) = await ExpiringRowAsync();
+        var (batch, another) = (Guid.NewGuid(), Guid.NewGuid());
+        if (isOverHere)
+            await PrepareChangeAsync(home, batch, LatticeMergeMode.GCounter, 2, Later(at, 3), isPassedOn: false);
+        if (endsAnotherMeanwhile)
+            await PrepareChangeAsync(home, another, LatticeMergeMode.GCounter, 16, Later(at, 4), isPassedOn: false);
+        if (isOverHere)
+            await home.CommitAsync(batch);
+        await GiveSlotAwayAsync(home, opensBetween);
+
+        var landing = endsAnotherMeanwhile ? home.Leaf.Writer!.HoldAppends = new() : null;
+        var returning = SendBackAsync(home, written, Later(at, 20), knowsDeletes, [batch, another]);
+        if (landing is not null)
+        {
+            home.Leaf.Writer!.HoldAppends = null;
+            var ending = home.CommitAsync(another);
+            landing.SetResult();
+            await ending;
+        }
+
+        await returning;
+
+        await ShowsWithoutExpiryAsync(home, 8 + (isOverHere ? 6 : 0) + (endsAnotherMeanwhile ? 16 : 0));
+    });
+
+    /// <summary>The same, but the prepare was passed on to this shard, and the batch has ended after the slot had left again. The leaf knows such a change apart, and the expired amount does not come back.</summary>
+    [Test]
+    public Task A_passed_on_change_that_ended_after_the_slot_had_left_is_added_to_the_copy_without_the_expired_row([Values] bool knowsDeletes) => OneTurnAtATimeAsync(async () =>
+    {
+        var (home, written, at) = await ExpiringRowAsync();
+        var batch = Guid.NewGuid();
+        await PrepareChangeAsync(home, batch, LatticeMergeMode.GCounter, 2, Later(at, 3), isPassedOn: true);
+        await GiveSlotAwayAsync(home, opens: false);
+        await home.CommitAsync(batch);
+
+        await SendBackAsync(home, written, Later(at, 20), knowsDeletes, [batch]);
+
+        await ShowsWithoutExpiryAsync(home, 10);
+    });
+
+    /// <summary>A counter (4) that was written a second after <c>At</c> and expires nine seconds later, all of it in the past.</summary>
+    private static async Task<(DeletedBatchLeaf Home, HybridLogicalClock Written, HybridLogicalClock At)> ExpiringRowAsync()
+    {
+        var (home, at) = await NewOwnerAsync();
+        using (LatticeHlcOverrideContext.With(Later(at, 1)))
+            await home.WriteAsync(home.Key, 4, Later(at, 10).WallClockTicks);
+        return (home, Later(at, 1), at);
+    }
+
+    private static async Task GiveSlotAwayAsync(DeletedBatchLeaf home, bool opens)
+    {
+        await home.Leaf.Grain.DriveStarvedCheckpointAsync();
+        await StoreSnapshotAsync(home);
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        if (!opens)
+            return;
+        home.Leaf.Crash();
+        home.Leaf.Map = RoutedToShard(home.Key, 1);
+        await home.Leaf.ActivateAsync();
+    }
+
+    /// <summary>The slot comes back with 8, which was written anew where the key had expired.</summary>
+    private static async Task SendBackAsync(DeletedBatchLeaf home, HybridLogicalClock expired, HybridLogicalClock stamp, bool knowsDeletes, Guid[] open)
+    {
+        var copy = LwwValue<byte[]>.Create(GCounterState(("elsewhere", 8)), stamp);
+        var page = new CopyBatch(1);
+        page.Add(home.Key, copy, new()
+        {
+            Entries = [], Version = new(), DeletesUnknownUpTo = knowsDeletes ? HybridLogicalClock.Zero : stamp, DeletesUnderRows = new() { [home.Key] = expired },
+            Kinds = new() { [home.Key] = LatticeMergeMode.GCounter }, OpenChanges = new() { [home.Key] = open },
+        });
+        await page.SendAsync(rows => home.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+        await home.Leaf.Grain.UnmarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        home.Leaf.Map = RoutedToShard(home.Key, 0);
+    }
 }

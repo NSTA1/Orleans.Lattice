@@ -5892,7 +5892,8 @@ internal sealed partial class BPlusLeafGrain(
             else if (joinCrdt
                 && !isOutdated
                 && Cache.TryGetRow(key, out var existing)
-                && TryJoinMigratedCrdtRow(key, existing, incoming, told, isTold || notes.IsSilent(key), out var joined, out var joinedMode))
+                // The row had expired before the copy was written, but may hold a batch that is open there and over here. What it holds stays, since that cannot be told apart, and its expiry does not hide the copy.
+                && TryJoinMigratedCrdtRow(key, startsAnew ? existing with { ExpiresAtTicks = 0 } : existing, incoming, told, isTold || notes.IsSilent(key), out var joined, out var joinedMode))
             {
                 // Under a new stamp the row would outlive an open batch's delete that it is older than, and under its own an opening would drop it.
                 if (IsCrdtTree && notes.IsSilent(key) && incoming.Timestamp <= existing.Timestamp && joined.Value.AsSpan().SequenceEqual(existing.Value))
@@ -5960,10 +5961,10 @@ internal sealed partial class BPlusLeafGrain(
                 (joinedWith ??= new(entries.Count)).Add((Cache.TryPeekRow(key, out var found, out _) ? found.Timestamp : HybridLogicalClock.Zero, buildsOnDelete, anew is not null || startsAnew));
             }
 
-            // Beside a row that is made anew nothing may land: it would be taken for a part of the old one.
+            // Beside a row that is made anew nothing may land: it would be taken for a part of the old one. Nor beside a copy that replaces an expired row, which the log drops with all that is in it.
             // The record of a plain row says what it replaces, or that it has lost. One as new as the row here is that row again. A change that comes before such a row is stored waits, as beside a delete.
             var saysWhatItReplaces = !joinCrdt && toStore.Timestamp != under.Timestamp && (IsCrdtRow(key) || Cache.HasReplacedCrdtRow(key) || HasOpenChangeOf(key) || confirmedElsewhere?.ContainsKey(key) == true);
-            if ((saysWhatItReplaces && toStore.Timestamp > under.Timestamp) || (joinCrdt && (anew is not null || ((toStore.IsTombstone || buildsOnDelete == toStore.Timestamp || settled is not null) && HasOpenChangeOf(key)))))
+            if ((saysWhatItReplaces && toStore.Timestamp > under.Timestamp) || (joinCrdt && (anew is not null || startsAnew || ((toStore.IsTombstone || buildsOnDelete == toStore.Timestamp || settled is not null) && HasOpenChangeOf(key)))))
                 (overOpenChanges ??= []).Add(NoteDeleteBeingLogged(key, endExclusive: null));
             foreach (var batch in settled ?? [])
             {
