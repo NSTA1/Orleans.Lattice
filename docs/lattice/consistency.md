@@ -292,8 +292,9 @@ prepared txid to that coordinator until the decision lands. Before the
 decision, every tree reports the saga as still in flight (prepared keys are
 invisible, indistinguishable from pre-saga); after it, every tree
 returns the same global verdict. A tree that cannot reach the
-coordinator at all reports the outcome as indeterminate instead, which keeps the
-prepared keys invisible without asserting that the saga did not commit.
+coordinator at all reports the outcome as indeterminate instead: a read by key
+then fails with a retryable error, and a scan leaves the prepared keys out, so
+neither asserts that the saga did not commit.
 The coordinator's single decision write
 is the cross-tree linearization point.
 

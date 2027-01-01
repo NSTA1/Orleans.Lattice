@@ -122,7 +122,7 @@ is shared and replay looks at the key and never at who appended the record.
 | `PrepareLands` | The leaf that declares the key logs the batch's value and holds it aside | `BPlusLeafGrain.CommitSetAsync` for a prepared write, through `BPlusLeafGrain.AddPreparedMutation`. | Yes: `BPlusLeafGrainTests.GetAsync_with_in_flight_pending_uses_pre_saga_visibility`. |
 | `BatchCommits` | The commit is recorded, and from then on the value shows at the leaf that holds it | `TxRegistryGrain.MarkCommittedAsync`. | Yes: `BPlusLeafGrainTests.Reads_still_surface_a_lone_committed_prepare_newer_than_the_row`. |
 | `BatchAborts` | The abort is recorded | `TxRegistryGrain.MarkAbortedAsync`. | Yes: `ConditionalWriteBesideABatchIntegrationTests.Conditional_write_sees_the_stored_value_beside_a_batch_that_aborts_later`. |
-| `DecisionMasked` | The commit is no longer reported | `TxRegistryGrain.GetStatusAsync` answers `TxStatus.Indeterminate`. | Yes: `BPlusLeafGrainTests.Reads_still_hide_a_masked_prepare_whose_terminal_has_not_landed_here`. |
+| `DecisionMasked` | The commit is no longer reported | `TxRegistryGrain.GetStatusAsync` answers `TxStatus.Indeterminate`. | Yes: `BPlusLeafGrainTests.A_masked_prepare_whose_terminal_has_not_landed_here_refuses_a_read_by_key_and_stays_out_of_a_scan`. |
 | `AbortSettles(reached)` | An abort drops the prepared value, or goes to the leaf that does not hold it | `BPlusLeafGrain.ApplyTxAbort`. | Yes: `BPlusLeafGrainTests.Materialiser_terminal_abort_drops_pending_tx_without_visible_writes`. |
 | `SettleArrives` | A batch is settled, and its value goes to the leaf that declares the key. Its own end does that, or the new leaf asks for it after it has refused reads for a while (#7128) | `BPlusLeafGrain.ApplyTxTerminalAsync` and `BPlusLeafGrain.CarryOutCommittedBatchAsync`. | Yes: `BPlusLeafGrainTests.ApplyTxTerminalAsync_backstop_whose_key_moves_during_its_append_goes_to_the_owner` and `BatchBesideALeafDivisionIntegrationTests.Committed_value_comes_to_the_new_leaf_although_the_batchs_end_is_held_back`. |
 | `SettleLogs` | The value is logged there | The append in `BPlusLeafGrain.ApplyTxTerminalAsync`. | Yes: `BPlusLeafGrainTests.ApplyTxTerminalAsync_backstop_whose_key_moves_during_its_append_goes_to_the_owner`. |
@@ -173,13 +173,15 @@ is shared and replay looks at the key and never at who appended the record.
   can only be newer than the model's. The comparison itself is
   `BPlusLeafGrain.IsPrepareSupersededByRow`, which knows this leaf's rows only.
   Production symbols: `BPlusLeafGrain.IsPrepareSupersededByRow`.
-- **An outcome that cannot be told.** A read then hides a key with a prepared value
-  (`AtomicVisibilityGate.ResolveKey`), and refuses a marked one. The model ends both without an
-  answer, so it does not judge that a hidden key looks absent. A conditional write refuses in both
-  cases. An abort can always be told, because the leaf asks for the recorded one
-  (`BPlusLeafGrain.IsRecordedAsAbortedAsync`, #7114). `ShardOwnershipRetention` checks how long a
-  key stays hidden.
-  Production symbols: `AtomicVisibilityGate.ResolveKey`, `BPlusLeafGrain.IsRecordedAsAbortedAsync`.
+- **An outcome that cannot be told.** If the registry does not report a decision, the leaf asks for
+  the one on record (`BPlusLeafGrain.GetDecisionOnRecordAsync`), and that counts: an abort (#7114)
+  and a commit (#7131). The model takes a commit that is no longer reported for one that cannot be
+  told. Production answers there as it did while the commit was reported, which the model checks.
+  Without a record a read by key refuses a prepared value (`BPlusLeafGrain.ThrowIfOutcomeIsUnknown`)
+  and a marked one, and so does a conditional write. A scan leaves a prepared key out
+  (`AtomicVisibilityGate.ResolveKey`). The model ends all of these without an answer, so it does not
+  judge that a key left out looks absent. `ShardOwnershipRetention` checks how long a key stays hidden.
+  Production symbols: `AtomicVisibilityGate.ResolveKey`, `BPlusLeafGrain.GetDecisionOnRecordAsync`, `BPlusLeafGrain.ThrowIfOutcomeIsUnknown`.
 - **A prepared write that waits for its log record.** The model logs and holds the value in one step.
   That is enough: a division starts only after every write admitted before it has been applied
   (`BPlusLeafGrain.DrainMutationsAdmittedBeforeAsync`), and a later one waits for the division.

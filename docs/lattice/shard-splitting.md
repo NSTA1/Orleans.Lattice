@@ -559,7 +559,8 @@ Automatic over-split healing, which folds shards back together once a tree's loa
 
   A saga
   whose decision has aged out of
-  `TxDecisionRetention` reads as indeterminate and takes the same
+  `TxDecisionRetention` counts as the registry still has it on record. Without
+  a record it takes the same
   conservative arm as a committed one - serving the migrated pre-saga
   value there would be an affirmative claim that the saga did not commit,
   which is exactly what the registry has stopped vouching for. See

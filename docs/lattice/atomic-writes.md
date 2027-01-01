@@ -1940,7 +1940,8 @@ the set; the global verdict is `Committed` iff every arrived terminal
 voted commit. Before the coordinator decides, a delegated read on any
 participating tree's registry dials the receiver coordinator and resolves
 `InFlight` - so every tree stays invisible (an unreachable receiver
-coordinator resolves `Indeterminate`, which also keeps the keys hidden).
+coordinator resolves `Indeterminate`: a read by key then fails with a
+retryable error, and a scan leaves the keys out).
 After it decides, every tree
 resolves the same verdict and the receiver flips them **together**,
 mirroring the authoring cluster's single-write flip. The coordinator only
