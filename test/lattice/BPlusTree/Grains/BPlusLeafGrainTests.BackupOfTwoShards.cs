@@ -266,6 +266,30 @@ public partial class BPlusLeafGrainTests
         Assert.That(((GCounter)CrdtShape.ForGCounter().DeserializeState(shown!)).Value, Is.EqualTo(isDeletedHere ? 32 : 34));
     }
 
+    /// <summary>
+    /// Two batches came here open with a move: one deletes the key, the next writes a plain value. The second one ends, and the leaf logs its value with the stamp of its prepare. The first one is decided, and its end has not been
+    /// logged. Its delete is older than the value, which is this shard's own row and no copy any more.
+    /// </summary>
+    [Test]
+    public async Task A_batchs_value_stays_over_an_older_delete_whose_end_is_not_in_the_log([Values] bool isBackup, [Values(null, LatticeMergeMode.LwwRegister)] LatticeMergeMode? declared)
+    {
+        var story = new TwoShardLog();
+        foreach (var shard in new[] { 1, 0 })
+        {
+            story.Log(shard, BuildPreparedDelete(story.First, story.Key) with { PrepareStampOriginal = true, IsMigrated = shard == 0 }, at: 1);
+            story.Log(shard, BuildPreparedSet(story.Second, story.Key, Amounts(4)) with { PrepareStampOriginal = true, IsMigrated = shard == 0, ValueOrder = BatchValueOrder.ByPrepares }, at: 2);
+        }
+
+        story.Log(0, BuildCommittedSet(story.Key, Amounts(4)) with { TransactionId = story.Second, IsBackstop = true, BuildsOnDelete = story.At(2), DeleteScope = DeleteScope.NoneOpen with { OpenBatches = [] } }, at: 2);
+        foreach (var shard in new[] { 1, 0 })
+            Log(story.Leaf, 0, BuildTerminal(story.Second, committed: true) with { ShardIndex = shard });
+        story.Leaf.MergeMode = declared;
+
+        var shown = !isBackup ? await story.OpenAsync() : FoldedRow(story.Leaf.Wal, story.Key, declared: declared, committed: story.First) is { IsTombstone: false } row ? row.Value : null;
+
+        Assert.That(shown, Is.EqualTo(Amounts(4)));
+    }
+
     private static byte[] Amounts(params int[] amounts) => GCounterState([.. amounts.Select(static amount => ($"r{amount}", amount))]);
 
     private static void BackupIs(int expected, Action<TwoShardLog> tell)

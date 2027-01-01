@@ -511,7 +511,8 @@ public partial class BPlusLeafGrainTests
     private static byte[]? FoldOf(IReadOnlyList<GrowingWal> logs, string key, string? clusterId, IEnumerable<int>? order = null, LatticeMergeMode? declared = null, int summedFrom = 128, CrdtShapeRegistry? shapes = null) =>
         FoldedRow(logs, key, clusterId, order, declared, summedFrom, shapes) is { IsTombstone: false, Value: { } value } ? value : null;
 
-    private static LwwValue<byte[]>? FoldedRow(IReadOnlyList<GrowingWal> logs, string key, string? clusterId = null, IEnumerable<int>? order = null, LatticeMergeMode? declared = null, int summedFrom = 128, CrdtShapeRegistry? shapes = null)
+    /// <summary>The folded row. <paramref name="committed"/> is decided, and its end is not in the log.</summary>
+    private static LwwValue<byte[]>? FoldedRow(IReadOnlyList<GrowingWal> logs, string key, string? clusterId = null, IEnumerable<int>? order = null, LatticeMergeMode? declared = null, int summedFrom = 128, CrdtShapeRegistry? shapes = null, Guid? committed = null)
     {
         var folder = new SnapshotProjectionFolder(MaterialiserTreeId, shapes ?? new(), localOriginClusterId: clusterId) { Shard = 0, MaxChangesKeptSingly = summedFrom, DeclaredKind = declared ?? (string.IsNullOrEmpty(clusterId) ? null : LatticeMergeMode.GCounter) };
         List<LatticeMutation> deferred = [];
@@ -529,6 +530,8 @@ public partial class BPlusLeafGrainTests
         folder.CancelChangesBeforeDeletesOf(deferred);
         foreach (var record in folder.InApplyOrder(deferred))
             folder.Apply(record);
+        if (committed is { } batch)
+            folder.ResolvePendingAgainst(new Dictionary<Guid, TxStatus> { [batch] = TxStatus.Committed }, alreadyTerminal: null);
         return folder.Entries.TryGetValue(key, out var row) ? row : null;
     }
 }

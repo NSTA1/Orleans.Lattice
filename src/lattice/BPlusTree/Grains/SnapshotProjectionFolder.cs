@@ -691,7 +691,8 @@ internal sealed partial class SnapshotProjectionFolder(
             if (_pendingTx.GetValueOrDefault(batch)?.TryGetValue(key, out var value) == true && !value.IsTombstone && value.Timestamp == named
                 && _pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(key) != true)
             {
-                StorePlainValue(key, value);
+                // As when the batch ends: the row is no copy, also if the prepare was passed on.
+                StorePlainValue(key, value with { IsMigrated = false });
                 return;
             }
         }
