@@ -360,9 +360,9 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>Two leaves of a tree in which a batch is decided once <paramref name="decided"/> has it. The old one passes the ends on.</summary>
-    private static async Task<DividingPair> PairWithBatchesAsync(HashSet<Guid> decided)
+    private static async Task<DividingPair> PairWithBatchesAsync(HashSet<Guid> decided, DividingPair? pair = null)
     {
-        var pair = new DividingPair();
+        pair ??= new();
         TxStatus Status(Guid batch) => decided.Contains(batch) ? TxStatus.Committed : TxStatus.InFlight;
         foreach (var registry in new[] { pair.Donor.Registry, pair.Born.Registry })
         {
@@ -376,6 +376,16 @@ public partial class BPlusLeafGrainTests
         pair.Donor.EditRow(static row => row.ShardIndex = 0);
         await pair.WriteAsync();
         return pair;
+    }
+
+    /// <summary>The old leaf hands a decided batch on without its end, as when the new one asks for it.</summary>
+    private static async Task CarryOutAsync(DividingPair pair, Guid batch)
+    {
+        pair.Donor.Registry.GetStatusForTerminalAsync(batch).Returns(TxStatus.Committed);
+        pair.Donor.Sibling.ApplyPreparedReplayCommitAsync(Arg.Any<Guid>(), Arg.Any<List<PendingMutationSnapshot>>(), Arg.Any<HybridLogicalClock>(), Arg.Any<int>())
+            .Returns(call => pair.Born.Grain.ApplyPreparedReplayCommitAsync(call.ArgAt<Guid>(0), call.ArgAt<List<PendingMutationSnapshot>>(1), call.ArgAt<HybridLogicalClock>(2), call.ArgAt<int>(3)));
+        await pair.Donor.Grain.CarryOutCommittedBatchAsync(batch);
+        await pair.Donor.Sibling.Received(1).ApplyPreparedReplayCommitAsync(batch, Arg.Any<List<PendingMutationSnapshot>>(), Arg.Any<HybridLogicalClock>(), Arg.Any<int>());
     }
 
     private static async Task<int?> ReadCounterAsync(BPlusLeafGrain leaf, string key) =>

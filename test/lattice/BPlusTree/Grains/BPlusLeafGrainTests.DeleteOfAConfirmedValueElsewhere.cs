@@ -86,6 +86,111 @@ public partial class BPlusLeafGrainTests
         }
     }
 
+    /// <summary>
+    /// The confirmed batch has replaced the change of an older one, which is decided only after the delete. The change is gone with what replaced it, so the delete must not name it as open: it would come back, or a
+    /// read would wait for it (issue #7131).
+    /// </summary>
+    [Test]
+    public async Task A_delete_on_a_new_leaf_leaves_nothing_of_a_change_that_the_confirmed_batch_had_replaced(
+        [Values] bool isReplacedByDelete, [Values] bool range, [Values] bool hasSnapshotFromBefore, [Values("no", "before the change is decided", "after that")] string opensAgain, [Values] bool changeEndsFirst)
+    {
+        const string key = "m06x";
+        var decided = new HashSet<Guid>();
+        var pair = await PairWithBatchesAsync(decided);
+        var (change, replaces) = (Guid.NewGuid(), Guid.NewGuid());
+        // Without a row and without a value on its way there would be nothing to delete.
+        if (isReplacedByDelete)
+            await pair.Donor.Grain.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes("r8", 8));
+        await StageOnAsync(pair.Donor.Grain, change, 2, key);
+        if (isReplacedByDelete)
+            await StageOnAsync(pair.Donor.Grain, replaces, null, key);
+        else
+            await StageValueAsync(pair.Donor.Grain, replaces, key);
+        await pair.DivideAsync();
+        var born = pair.Born;
+        if (hasSnapshotFromBefore)
+        {
+            born.OnSave = null;
+            await born.Grain.DriveStarvedCheckpointAsync();
+            Assert.That(born.Stored, Is.Not.Null, "precondition: a snapshot is stored");
+            born.OnSave = static _ => LeafSnapshotSaveOutcome.Declined;
+        }
+
+        decided.Add(replaces);
+        if (range)
+            await DeleteRangeAsTheTreeAsync(born.Grain, "m06w", "m06y");
+        else
+            await born.Grain.DeleteAsync(key);
+        if (opensAgain == "before the change is decided")
+            await OpenAgainAsync();
+        decided.Add(change);
+        if (opensAgain == "after that")
+            await OpenAgainAsync();
+
+        Assert.That(await born.Grain.GetAsync(key), Is.Null, "both are decided");
+        foreach (var ends in changeEndsFirst ? new[] { change, replaces } : [replaces, change])
+            await pair.Donor.Grain.ApplyTxTerminalAsync(ends, committed: true);
+        Assert.That(await born.Grain.GetAsync(key), Is.Null, "both ends have come");
+        await OpenAgainAsync();
+        Assert.That(await born.Grain.GetAsync(key), Is.Null, "and the leaf has opened again");
+
+        async Task OpenAgainAsync()
+        {
+            born.Crash();
+            await born.ActivateAsync();
+        }
+    }
+
+    /// <summary>
+    /// The delete comes before either batch is decided, and names both as open. The old leaf then hands on the value or delete of the later one, which the delete is newer than. The new leaf passes it over, and with it goes the older change that
+    /// it had replaced (issue #7131).
+    /// </summary>
+    [Test]
+    public async Task What_a_new_leaf_passes_over_takes_the_older_change_with_it([Values] bool isDelete, [Values] bool range, [Values] bool hasSnapshotFromBefore, [Values] bool opensAgain, [Values] bool changeEndsFirst)
+    {
+        const string key = "m06x";
+        var decided = new HashSet<Guid>();
+        var pair = await PairWithBatchesAsync(decided);
+        await pair.Donor.Grain.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes("r8", 8));
+        var (change, value) = (Guid.NewGuid(), Guid.NewGuid());
+        await StageOnAsync(pair.Donor.Grain, change, 2, key);
+        if (isDelete)
+            await StageOnAsync(pair.Donor.Grain, value, null, key);
+        else
+            await StageValueAsync(pair.Donor.Grain, value, key);
+        await pair.DivideAsync();
+        var born = pair.Born;
+        if (range)
+            await DeleteRangeAsTheTreeAsync(born.Grain, "m06w", "m06y");
+        else
+            await born.Grain.DeleteAsync(key);
+        if (hasSnapshotFromBefore)
+        {
+            born.OnSave = null;
+            await born.Grain.DriveStarvedCheckpointAsync();
+            Assert.That(born.Stored, Is.Not.Null, "precondition: a snapshot is stored");
+            born.OnSave = static _ => LeafSnapshotSaveOutcome.Declined;
+        }
+
+        decided.Add(value);
+        await CarryOutAsync(pair, value);
+        if (opensAgain)
+            await OpenAgainAsync();
+        decided.Add(change);
+        Assert.That(await born.Grain.GetAsync(key), Is.Null, "both are decided");
+        foreach (var ends in changeEndsFirst ? new[] { change, value } : [value, change])
+            await pair.Donor.Grain.ApplyTxTerminalAsync(ends, committed: true);
+        Assert.That(await born.Grain.GetAsync(key), Is.Null, "both ends have come");
+        await OpenAgainAsync();
+        Assert.That(await born.Grain.GetAsync(key), Is.Null, "and the leaf has opened again");
+
+        async Task OpenAgainAsync()
+        {
+            born.Crash();
+            await born.ActivateAsync();
+        }
+    }
+
     /// <summary>A batch that is not decided when the delete comes adds its value after it, as on the leaf that has the prepare.</summary>
     [Test]
     public async Task A_delete_on_a_new_leaf_leaves_a_batch_alone_that_is_not_confirmed_yet([Values] bool range)

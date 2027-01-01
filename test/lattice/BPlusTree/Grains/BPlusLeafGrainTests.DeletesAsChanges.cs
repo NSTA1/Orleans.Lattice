@@ -90,6 +90,34 @@ public partial class BPlusLeafGrainTests
         Assert.That(await it.Leaf.Grain.GetAsync(it.Key), Is.Not.Null, "the key stays: the other clusters need to hear of what was taken away");
     }
 
+    /// <summary>The leaf opens after the batch is decided and before its end comes. What callers wrote meanwhile stays, whether or not the end brings the change along.</summary>
+    [Test]
+    public async Task A_batchs_delete_takes_nothing_written_since_when_the_leaf_opens_before_its_end(
+        [Values] bool hadValue, [Values] bool isWrittenBefore, [Values] bool bringsChange, [ValueSource(nameof(WaysToReadTheLog))] string how)
+    {
+        var it = ReplicatedSetLeaf();
+        await it.OpenAsync();
+        if (hadValue)
+            await it.WriteAsync(it.Key, 8);
+        var batch = Guid.NewGuid();
+        await StageDeleteInBatchAsync(it, batch);
+        var staged = await StagedAsync(it, batch);
+        it.Decide(batch);
+        if (isWrittenBefore)
+            await it.WriteAsync(it.Key, 32);
+
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        if (!isWrittenBefore)
+            await it.WriteAsync(it.Key, 32);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(32), "before the end");
+        it.LogCommit(batch);
+        using (LatticeTerminalChangeContext.With(bringsChange ? new() { [it.Key] = (staged.Delta!, staged.Mode) } : null))
+            await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true, bringsChange ? new Dictionary<string, byte[]> { [it.Key] = staged.Value! } : null);
+
+        await HoldsAsync(it, 32, how);
+    }
+
     /// <summary>A reader sees a decided batch's change before its end is here, so the delete has to take it away. One that is open still is not seen, and stays.</summary>
     [Test]
     public async Task A_batchs_delete_takes_away_a_decided_change_and_leaves_an_open_one([Values] bool isDecided, [Values] bool alone, [ValueSource(nameof(WaysToReadTheLog))] string how)

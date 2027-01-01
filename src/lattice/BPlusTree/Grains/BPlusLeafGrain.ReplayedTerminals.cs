@@ -274,6 +274,9 @@ internal sealed partial class BPlusLeafGrain
             {
                 // The row can stand here by what this leaf was told, and not be in the log. A key that is passed over logs nothing, and an earlier snapshot names the batch as open.
                 var isToldOpen = TryGetShadowedSagas(mutation.Key, out var open) && open.Contains(transactionId);
+                // The older changes that it has replaced go with it. A value says so itself: this leaf can have forgotten it, as its row is newer. A delete can stand for a change that was removed.
+                if ((mutation is { IsTombstone: false, ValueOrder: BatchValueOrder.ByPrepares } ? mutation.Timestamp : RemovalElsewhereAt(transactionId, mutation.Key)) is { } at)
+                    CancelOlderChanges(mutation.Key, Primitives.LwwValue<byte[]>.Tombstone(at), isOtherShards: false);
                 SettleElsewhere(transactionId, mutation.Key);
                 if (isToldOpen)
                     TellRowAgain(mutation.Key);
