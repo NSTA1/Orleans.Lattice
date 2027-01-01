@@ -1314,6 +1314,11 @@ internal sealed partial class BPlusLeafGrain
             state.State.SplitSiblingId = priorSiblingId;
             state.State.OldNextSibling = priorOldNext;
             state.State.SplitInFlight = priorInFlight;
+
+            // A cache that heard of the division has dropped the rows it was to move, and
+            // would take their absence for final. A new epoch makes it fetch them again.
+            _deliveryEpoch = 0;
+            BumpLocalRevision();
             _appendFence?.DisarmSplitWindow();
             await ObserveFaultAsync(open!);
             throw;
