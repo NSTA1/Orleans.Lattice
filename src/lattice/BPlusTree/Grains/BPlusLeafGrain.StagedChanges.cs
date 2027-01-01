@@ -12,15 +12,44 @@ internal sealed partial class BPlusLeafGrain
     /// The kind the ambient change of <paramref name="key"/> says it is for, if the tree does not declare one. A kind
     /// this silo cannot add is left out: the commit would fail, and the change is then the plain value it brings along.
     /// </summary>
-    private LatticeMergeMode? StagedAs(string key) =>
-        (LatticeStagedKindContext.Current?.TryGetValue(key, out var kind) == true || IsSaidInClock(out kind)) && kind != LatticeMergeMode.LwwRegister
-            && !IsCrdtTree && state.State.TreeId is { Length: > 0 } treeId
-            && ResolveCrdtShapeRegistry().TryGet(LogicalTreeId(treeId), kind) is not null
-            ? kind : null;
+    /// <remarks>
+    /// A batch that a silo of v10.6.0 has stored says no kind, and can be carried out long after it was staged, also when its caller was told that it failed. As a plain value it
+    /// would take away what has been confirmed since (issue #7131). So its change is added if the row is of a kind that reads it as what the batch's value already has in it.
+    /// </remarks>
+    private LatticeMergeMode? StagedAs(string key, byte[]? value)
+    {
+        if (IsCrdtTree || state.State.TreeId is not { Length: > 0 } treeId)
+            return null;
+        var shapes = ResolveCrdtShapeRegistry();
+        if (LatticeStagedKindContext.Current?.TryGetValue(key, out var said) == true || IsSaidInClock(out said))
+            return said != LatticeMergeMode.LwwRegister && shapes.TryGet(LogicalTreeId(treeId), said) is not null ? said : null;
+        return LatticeAtomicBatchContext.CurrentDeltaMap?.TryGetValue(key, out var change) == true
+            && Cache.GetMergeMode(key) is { } held and not LatticeMergeMode.LwwRegister
+            && shapes.TryGet(LogicalTreeId(treeId), held) is { } shape && IsChangeIn(shape, change, value) ? held : null;
+    }
 
-    /// <summary>The kind the commit of the ambient change adds it by.</summary>
-    private LatticeMergeMode KindOfStagedChange(string key) =>
-        IsCrdtTree ? ResolveMergeMode() : StagedAs(key) ?? LatticeMergeMode.LwwRegister;
+    /// <summary>Whether <paramref name="change"/> is one of this very kind, and <paramref name="value"/> has it in it.</summary>
+    private bool IsChangeIn(CrdtShape shape, byte[] change, byte[]? value)
+    {
+        if (shape.SerializeDelta is not { } write || !IsStateOf(shape, value))
+            return false;
+        try
+        {
+            var (bytes, held) = (StripDeltaForFold(change), StripStateForFold(value!));
+            var (delta, with) = (shape.DeserializeDelta(bytes), shape.DeserializeState(held));
+            var before = shape.SerializeState(with);
+            shape.MergeDelta(with, delta);
+            return write(delta).AsSpan().SequenceEqual(bytes) && shape.SerializeState(with).AsSpan().SequenceEqual(before);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The kind the commit of a change adds it by. <paramref name="stagedAs"/> is what its record says.</summary>
+    private LatticeMergeMode KindOfStagedChange(LatticeMergeMode? stagedAs) =>
+        IsCrdtTree ? ResolveMergeMode() : stagedAs ?? LatticeMergeMode.LwwRegister;
 
     /// <summary>
     /// Whether the row holds something the change cannot be added to. A tree that declares no kind takes a plain value,
