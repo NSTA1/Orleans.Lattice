@@ -5827,12 +5827,16 @@ internal sealed partial class BPlusLeafGrain(
             // written here after the move: it is the newer one, whatever its stamp says. In a resize it is not: this leaf's clock has passed every stamp that the source
             // had given before anybody could write here, so what is older came from there.
             var isOutdated = isTold && !under.IsTombstone && (under.IsMigrated || IsCrdtRow(key) || (joinCrdt && !isCrossShardMigration)) && !StandsOn(under.Timestamp, ownDelete, buildsOnDelete);
+            var startsAnew = joinedAs is not null && AddsNothingTo(incoming, under);
+            isOutdated |= startsAnew;
+            if (startsAnew && !(buildsOnDelete >= under.Timestamp))
+                buildsOnDelete = under.Timestamp;
             var settled = joinCrdt ? SettledWhereItComesFrom(key, incoming, notes) : null;
             // A plain value that was written here has replaced all that is older, in a tree that does not declare its kind. The copy says no more than what is over.
             // So has one that a move brought here, over what the tree before a resize still says of its row when a batch ends.
             // And one that this very move has brought, over its last page: a leaf there that has opened since the map changed can have added an old change to an old row, and says no more of it.
             var isPlainHere = joinCrdt && !IsCrdtTree && incoming.Timestamp < under.Timestamp && (HasReplacedWhatIsOlder(key, under) || ((!isCrossShardMigration || LatticeFinaliseDrainContext.IsActive) && IsOlderThanCopiedValue(key, incoming.Timestamp, under)));
-            var stays = joinCrdt && (isPlainHere || HasNothingToAdd(key, under, incoming, notes, withEnds));
+            var stays = joinCrdt && (isPlainHere || (joinedAs is not null && AddsNothingTo(under, incoming)) || HasNothingToAdd(key, under, incoming, notes, withEnds));
             // As a copied delete that is older than what was written here.
             stays |= settled is not null && incoming.IsTombstone && !under.IsTombstone && under.Timestamp != default
                 && (under.Timestamp > incoming.Timestamp || (isCrossShardMigration && !under.IsMigrated && !IsKeyMovedAway(key)))
@@ -5948,7 +5952,7 @@ internal sealed partial class BPlusLeafGrain(
             if (accepted is not null)
             {
                 accepted.Add(new KeyValuePair<string, LwwValue<byte[]>>(key, toStore));
-                (joinedWith ??= new(entries.Count)).Add((Cache.TryPeekRow(key, out var found, out _) ? found.Timestamp : HybridLogicalClock.Zero, buildsOnDelete, anew is not null));
+                (joinedWith ??= new(entries.Count)).Add((Cache.TryPeekRow(key, out var found, out _) ? found.Timestamp : HybridLogicalClock.Zero, buildsOnDelete, anew is not null || startsAnew));
             }
 
             // Beside a row that is made anew nothing may land: it would be taken for a part of the old one.

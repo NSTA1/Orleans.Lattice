@@ -1,0 +1,263 @@
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.Primitives;
+
+namespace Orleans.Lattice.Tests.BPlusTree.Grains;
+
+/// <summary>
+/// A key had expired, a batch changed it after that, and its slot moves to another shard while the batch is open. Once the batch has ended the key shows the change alone, and nothing of the expired row comes back with
+/// its expiry to hide that: not from the log, not from the former owner, and not in a backup.
+/// </summary>
+public partial class BPlusLeafGrainTests
+{
+    private static LwwValue<byte[]> ExpiredRow(HybridLogicalClock at, params (string Replica, long Amount)[] amounts) =>
+        LwwValue<byte[]>.Create(GCounterState(amounts), at) with { ExpiresAtTicks = PassedExpiry };
+
+    private static async Task<(DeletedBatchLeaf It, HybridLogicalClock At)> NewOwnerAsync()
+    {
+        var it = CounterLeaf(LatticeMergeMode.GCounter, undeclared: true);
+        await it.OpenAsync();
+        return (it, Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), -60));
+    }
+
+    /// <summary>The prepare of a batch of changes, as the sweep of a move brings it with its stamp.</summary>
+    private static async Task SweepChangeAsync(DeletedBatchLeaf it, Guid batch, int amount, HybridLogicalClock stamp)
+    {
+        using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
+        using var stamps = LatticeOriginalPrepareStampContext.With(new() { [it.Key] = stamp });
+        using var delta = LatticeDeltaContext.With(GCounterDeltaBytes($"r{amount}", amount));
+        using var kind = LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter);
+        await PrepareAsync(it.Leaf.Grain, batch, GCounterState(($"r{amount}", amount)), it.Key);
+    }
+
+    private static void LogOfFormerOwner(DeletedBatchLeaf it, LatticeMutation record) =>
+        it.Leaf.Wal[1].GrowTo(Math.Max(1, it.Leaf.Wal[1].NewestOffset + 1), _ => record with { TreeId = MaterialiserTreeId, Key = it.Key, ShardIndex = 1 });
+
+    private static async Task ShowsWithoutExpiryAsync(DeletedBatchLeaf it, int expected)
+    {
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), "the open leaf");
+        var stored = FoldedRow(it.Leaf.Wal, it.Key)!.Value;
+        Assert.That((it.Decode(stored.Value!), stored.ExpiresAtTicks), Is.EqualTo((expected, 0L)), "a backup");
+        for (var i = 1; i < 3; i++)
+        {
+            await OpenOnceMoreAsync(it);
+            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), $"opening {i}");
+        }
+    }
+
+    /// <summary>The plain value (4) had replaced a counter, so the copy of it names itself. The leaf stores a snapshot and then reads its own log again, with the copy in it.</summary>
+    [Test]
+    public Task An_expired_value_that_a_move_copied_does_not_hide_a_batchs_change_once_the_leaf_reads_on([Values] bool storesSnapshot) => OneTurnAtATimeAsync(async () =>
+    {
+        var (it, at) = await NewOwnerAsync();
+        var batch = Guid.NewGuid();
+        await SweepChangeAsync(it, batch, 2, Later(at, 2));
+        await SendAsync(new LwwEntry(it.Key, ExpiredRow(Later(at, 1), ("t", 4)), null) { DeletedUpTo = Later(at, 1), OpenChanges = [batch] }, it);
+        await it.CommitAsync(batch);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(2), "after the end");
+
+        if (storesSnapshot)
+            await it.Leaf.Grain.CaptureSnapshotAsync();
+        await it.Leaf.Grain.DriveStarvedCheckpointAsync();
+
+        await ShowsWithoutExpiryAsync(it, 2);
+    });
+
+    /// <summary>The batch with 8 was prepared before the key was written with an expiry, so it goes with the key, although it ends last. The former owner ends it on the expired row, and logs that.</summary>
+    [Test]
+    public Task A_change_from_before_the_expiry_does_not_come_back_with_a_later_batchs([Values] bool hasMoved, [Values] bool isFirstDecided) => OneTurnAtATimeAsync(async () =>
+    {
+        var (it, at) = await NewOwnerAsync();
+        var (before, after, written) = (Guid.NewGuid(), Guid.NewGuid(), Later(at, 2));
+        await SweepChangeAsync(it, before, 8, Later(at, 1));
+        if (hasMoved)
+            await SendAsync(new LwwEntry(it.Key, ExpiredRow(written, ("t", 4)), null) { DeletedUpTo = written, OpenChanges = [before] }, it);
+        else
+            await it.Leaf.Grain.SetAsync(it.Key, GCounterState(("t", 4)), PassedExpiry);
+        await SweepChangeAsync(it, after, 2, Later(HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync()), 1));
+        if (isFirstDecided)
+            it.Decide(before);
+
+        await it.CommitAsync(after);
+        Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(2), "after the first end");
+        if (hasMoved)
+        {
+            LogOfFormerOwner(it, new()
+            {
+                Kind = MutationKind.Set, Value = GCounterState(("t", 4), ("r8", 8)), Timestamp = written with { Counter = 1 }, ExpiresAtTicks = PassedExpiry, TransactionId = before,
+                JoinedAs = LatticeMergeMode.GCounter, BuildsOnDelete = written, KnowsDeletes = true, Category = MutationCategory.Maintenance,
+            });
+        }
+
+        await it.CommitAsync(before);
+
+        await ShowsWithoutExpiryAsync(it, 2);
+    });
+
+    /// <summary>The copy of the former owner has the batch's change and no expiry, and says that it stands on the row that had expired. That one is still here.</summary>
+    [Test]
+    public Task A_copy_that_was_made_on_an_expired_row_replaces_that_row() => OneTurnAtATimeAsync(async () =>
+    {
+        var (it, at) = await NewOwnerAsync();
+        var written = Later(at, 1);
+        using (LatticeHlcOverrideContext.With(written))
+            await it.Leaf.Grain.SetAsync(it.Key, GCounterState(("t", 4)), PassedExpiry);
+
+        await SendAsync(new LwwEntry(it.Key, LwwValue<byte[]>.Create(GCounterState(("r2", 2)), Later(at, 2)), LatticeMergeMode.GCounter) { DeletedUpTo = written, OpenChanges = [] }, it);
+
+        await ShowsWithoutExpiryAsync(it, 2);
+    });
+
+    /// <summary>A copy that does not say what was deleted is joined with the row under a new time. Both had expired when the batch changed the key, and the row may not seem to be newer than the change.</summary>
+    [Test]
+    public Task An_expired_row_that_is_joined_with_a_copy_stays_older_than_an_open_change() => OneTurnAtATimeAsync(async () =>
+    {
+        var (it, at) = await NewOwnerAsync();
+        var batch = Guid.NewGuid();
+        using (LatticeHlcOverrideContext.With(Later(at, 1)))
+            await it.WriteAsync(it.Key, 4, PassedExpiry);
+        await SweepChangeAsync(it, batch, 2, Later(at, 3));
+        var page = new CopyBatch(100);
+        page.Add(it.Key, ExpiredRow(Later(at, 2), ("r4", 4), ("i", 32)), new() { Entries = [], Version = new(), DeletesUnknownUpTo = Later(at, 2), Kinds = new() { [it.Key] = LatticeMergeMode.GCounter }, OpenChanges = [] });
+        await page.SendAsync(rows => it.Leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+
+        await it.CommitAsync(batch);
+
+        await ShowsWithoutExpiryAsync(it, 2);
+    });
+
+    /// <summary>The former owner ends the batch too, on its row, and its records stand before the ones of this shard: what it removed and what it kept. This shard's row was newer, since another batch had ended on it.</summary>
+    [Test]
+    public Task What_the_former_owner_left_of_an_expired_row_is_not_joined_with_the_one_here() => OneTurnAtATimeAsync(async () =>
+    {
+        var (it, at) = await NewOwnerAsync();
+        var (earlier, batch, written, changed) = (Guid.NewGuid(), Guid.NewGuid(), Later(at, 1), Later(at, 2));
+        await SweepChangeAsync(it, batch, 2, changed);
+        await SendAsync(new LwwEntry(it.Key, ExpiredRow(written with { Counter = 1 }, ("i", 32), ("r8", 8)), LatticeMergeMode.GCounter) { DeletedUpTo = HybridLogicalClock.Zero, OpenChanges = [batch] }, it);
+        await EndAsync(it, earlier, (GCounterState(("r8", 8)), it.Change(8)), stamp: at, kind: LatticeMergeMode.GCounter);
+        LogOfFormerOwner(it, new() { Kind = MutationKind.Delete, IsTombstone = true, Timestamp = written, TransactionId = batch, DeleteScope = new() { OpenBatches = [batch] }, Category = MutationCategory.Maintenance });
+        LogOfFormerOwner(it, new()
+        {
+            Kind = MutationKind.Set, Value = GCounterState(("r2", 2)), Timestamp = changed with { Counter = 1 }, TransactionId = batch,
+            JoinedAs = LatticeMergeMode.GCounter, BuildsOnDelete = written, KnowsDeletes = true, Category = MutationCategory.Maintenance,
+        });
+
+        await it.CommitAsync(batch);
+
+        await ShowsWithoutExpiryAsync(it, 2);
+    });
+
+    /// <summary>
+    /// The former owner's clock is ahead, so the expired row that was copied has a stamp that lies in the future. What is prepared here after that counts all the same: its stamp is above the row's, whatever the clock
+    /// here says, and it has not gone with the row when another batch brings the key back.
+    /// </summary>
+    [Test]
+    public Task A_change_prepared_after_the_copy_of_an_expired_row_counts_although_that_came_from_a_clock_ahead([Values] bool opensBetween, [Values] bool isSecondFirst) => OneTurnAtATimeAsync(async () =>
+    {
+        var (it, at) = await NewOwnerAsync();
+        var ahead = Later(at, 600);
+        await SendAsync(new LwwEntry(it.Key, ExpiredRow(ahead, ("t", 4)), null) { DeletedUpTo = ahead, OpenChanges = [] }, it);
+        Guid[] batches = [Guid.NewGuid(), Guid.NewGuid()];
+        using (LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter))
+        {
+            await it.PrepareAsync(batches[0], 2);
+            await it.PrepareAsync(batches[1], 8);
+        }
+
+        if (opensBetween)
+            await OpenOnceMoreAsync(it);
+        await it.CommitAsync(batches[isSecondFirst ? 1 : 0]);
+        await it.CommitAsync(batches[isSecondFirst ? 0 : 1]);
+
+        await ShowsWithoutExpiryAsync(it, 10);
+    });
+
+    /// <summary>
+    /// The slot had been here, with a counter that an expired value replaced and a batch that ended on that. It comes back with the change of a later batch. The copy names the expired value, which this
+    /// shard has noted already, and the row that the batch left here was newer.
+    /// </summary>
+    [Test]
+    public Task What_this_shard_held_of_an_expired_key_does_not_come_back_from_its_log_once_the_slot_is_back([Values] bool storesSnapshot) => OneTurnAtATimeAsync(async () =>
+    {
+        var (it, _) = await NewOwnerAsync();
+        var before = Guid.NewGuid();
+        await it.WriteAsync(it.Key, 16);
+        using (LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter))
+            await it.PrepareAsync(before, 8);
+        await it.Leaf.Grain.SetAsync(it.Key, GCounterState(("t", 4)), PassedExpiry);
+        var written = it.Leaf.Grain.EntriesForTest[it.Key].Timestamp;
+        await it.CommitAsync(before);
+        var held = it.Leaf.Grain.EntriesForTest[it.Key];
+        Assert.That((held.IsExpired(DateTime.UtcNow.Ticks), await it.ReadAsync(it.Key)), Is.EqualTo((true, (int?)null)), "precondition: it is hidden");
+
+        await SendAsync(new LwwEntry(it.Key, LwwValue<byte[]>.Create(GCounterState(("r2", 2)), Later(held.Timestamp, 1)), LatticeMergeMode.GCounter) { DeletedUpTo = written, OpenChanges = [] }, it);
+        if (storesSnapshot)
+            await it.Leaf.Grain.CaptureSnapshotAsync();
+        await it.Leaf.Grain.DriveStarvedCheckpointAsync();
+
+        await ShowsWithoutExpiryAsync(it, 2);
+    });
+
+    /// <summary>
+    /// The batch was prepared after the key had expired, so the key lives again with what is added now. The leaf divides while the batch is open: a caller's increase lands on the new leaf, and the prepare is on the old one.
+    /// </summary>
+    [Test]
+    public Task An_increase_counts_on_the_new_leaf_when_the_change_that_brings_the_key_back_is_on_the_old_one([Values] bool isDecidedBefore, [Values] bool opensBetween) => OneTurnAtATimeAsync(async () =>
+    {
+        const string key = "m5";
+        var shard = new StoryShard(maxLeafKeys: 6) { RowInterval = static () => TimeSpan.FromHours(1) };
+        await shard.OpenRootAsync();
+        await shard.Root.SetAsync("z2", [1]);
+        await shard.Root.SetAsync(key, GCounterState(("t", 4)), PassedExpiry);
+        var batch = new StoryBatch(1) { Values = { [key] = GCounterState(("r2", 2)) }, Changes = { [key] = (GCounterDeltaBytes("r2", 2), LatticeMergeMode.GCounter) } };
+        Assert.That(await shard.PrepareAsync(batch), Is.True);
+        await MoveAsync(shard, key, "a0");
+        if (isDecidedBefore)
+            await shard.DecideAsync(batch, committed: true);
+
+        await shard.Root.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes("i", 32));
+        if (opensBetween)
+            await OpenAllAsync(shard);
+        if (!isDecidedBefore)
+            await shard.DecideAsync(batch, committed: true);
+        await shard.EndAsync(batch, logs: true);
+
+        for (var openings = 0; openings < 3; openings++)
+        {
+            Assert.That(await AmountAsync(shard, key), Is.EqualTo(34), $"after {openings} openings");
+            await OpenAllAsync(shard);
+        }
+    });
+
+    /// <summary>
+    /// The newer of two changes came back with the slot, in a page that names the older one as open. Its prepare is done with then. That may not count as a value that would still replace the older
+    /// change, whose end another shard has told first.
+    /// </summary>
+    [Test]
+    public Task An_open_change_counts_beside_a_newer_one_that_came_with_a_copy() => OneTurnAtATimeAsync(async () =>
+    {
+        var (it, _) = await NewOwnerAsync();
+        var (older, newer) = (Guid.NewGuid(), Guid.NewGuid());
+        await it.WriteAsync(it.Key, 16);
+        await it.DeleteAsync();
+        var deleted = it.Leaf.Grain.EntriesForTest[it.Key].Timestamp;
+        using (LatticeStagedKindContext.With(it.Key, LatticeMergeMode.GCounter))
+        {
+            await it.PrepareAsync(older, 2);
+            await it.PrepareAsync(newer, 4);
+        }
+
+        var row = (await it.Leaf.Grain.GetClockAsync()) with { Counter = 1 };
+        await it.CommitAsync(newer);
+        await SendAsync(new LwwEntry(it.Key, LwwValue<byte[]>.Create(GCounterState(("r4", 4)), row), LatticeMergeMode.GCounter) { DeletedUpTo = deleted, OpenChanges = [older] }, it);
+        LogOfFormerOwner(it, new()
+        {
+            Kind = MutationKind.Set, Value = GCounterState(("r4", 4), ("r2", 2)), Timestamp = row with { Counter = 2 }, TransactionId = older, IsBackstop = true,
+            JoinedAs = LatticeMergeMode.GCounter, BuildsOnDelete = deleted, Category = MutationCategory.Maintenance,
+        });
+
+        await it.CommitAsync(older);
+
+        await ShowsWithoutExpiryAsync(it, 6);
+    });
+}

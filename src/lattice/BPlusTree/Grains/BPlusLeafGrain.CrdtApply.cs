@@ -139,8 +139,11 @@ internal sealed partial class BPlusLeafGrain
         else if (!TryJoinCrdtStateIntoRow(key, mode, incomingBytes, out both))
             return false;
 
+        // An open change that was made on an expired row goes by that row's stamp: under a new one it would seem to be written after the change (HadExpired).
+        var expiresAt = Math.Max(existing.ExpiresAtTicks, incoming.ExpiresAtTicks);
+        var hasExpired = !MayBeReplicated && expiresAt != 0 && expiresAt <= state.State.Clock.WallClockTicks;
         HybridLogicalClock stamp;
-        if (knowsDeletes || IsOlderThanOpenReplacement(key, existing.Timestamp > incoming.Timestamp ? existing.Timestamp : incoming.Timestamp))
+        if (knowsDeletes || hasExpired || IsOlderThanOpenReplacement(key, existing.Timestamp > incoming.Timestamp ? existing.Timestamp : incoming.Timestamp))
         {
             stamp = JoinedStamp(existing, incoming, both);
         }
@@ -155,7 +158,7 @@ internal sealed partial class BPlusLeafGrain
         joined = LwwValue<byte[]>.Create(both, stamp) with
         {
             IsMigrated = existing.IsMigrated,
-            ExpiresAtTicks = Math.Max(existing.ExpiresAtTicks, incoming.ExpiresAtTicks),
+            ExpiresAtTicks = expiresAt,
             OriginClusterId = existing.OriginClusterId,
             VectorClock = existing.VectorClock,
         };

@@ -498,6 +498,8 @@ internal sealed partial class SnapshotProjectionFolder(
                 {
                     if (BPlusLeafGrain.IsPlainWrite(mutation))
                         CancelChangesReplacedBy(mutation);
+                    if (_entries.TryGetValue(mutation.Key, out var older) && AddsNothingTo(BuildLww(mutation, isTombstone: false), older))
+                        DropExpired(mutation.Key, older);
                     // A leaf that has opened need not know that the plain value under the change replaced a counter. The batch's prepare names it.
                     DropWhatWasDeletedUnder(mutation is { IsBackstop: true, BuildsOnDelete: null } ? mutation with { BuildsOnDelete = NamedBy(mutation.TransactionId, mutation.Key) } : mutation);
                     if (IsRowWithoutWhatWasAdded(mutation, joinedAs))
@@ -719,6 +721,8 @@ internal sealed partial class SnapshotProjectionFolder(
     /// <summary>As on the live leaf.</summary>
     private bool CountsAsDeleted(in LwwValue<byte[]> row, HybridLogicalClock preparedAt) => DeclaredKind is null && BPlusLeafGrain.HadExpired(row, preparedAt);
 
+    private bool AddsNothingTo(in LwwValue<byte[]> newer, in LwwValue<byte[]> older) => DeclaredKind is null && BPlusLeafGrain.HadExpiredBefore(older, newer);
+
     private void DropExpired(string key, in LwwValue<byte[]> row)
     {
         RemoveRow(key);
@@ -743,6 +747,8 @@ internal sealed partial class SnapshotProjectionFolder(
             return _entries.TryGetValue(change.Key, out var copied) && !copied.IsTombstone && copied.Timestamp > change.Timestamp;
 
         if (_entries.TryGetValue(change.Key, out var plain) && plain.Timestamp > change.Timestamp && HasReplacedWhatIsOlder(change.Key, plain))
+            return true;
+        if (change is { ExpiresAtTicks: not 0, IsTombstone: false } && AddsNothingTo(plain, new() { Timestamp = change.Timestamp, ExpiresAtTicks = change.ExpiresAtTicks }))
             return true;
 
         if (_deletesUnderRows.TryGetValue(change.Key, out var delete))
@@ -934,7 +940,7 @@ internal sealed partial class SnapshotProjectionFolder(
 
     /// <summary>Whether a batch that is open here has prepared a delete or a plain value of the key after <paramref name="stamp"/>.</summary>
     private bool HasOpenReplacementSince(string key, HybridLogicalClock stamp) =>
-        _batchesByKey.Of(key)?.Exists(batch => _pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(key) != true
+        _batchesByKey.Of(key)?.Exists(batch => !_preparedChanges.Contains((batch, key)) && _pendingTxDeltas.GetValueOrDefault(batch)?.ContainsKey(key) != true
             && _pendingTx.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true && prepared.Timestamp > stamp) == true;
 
     private void NoteWhoseRecord(in LatticeMutation record)
@@ -1360,7 +1366,16 @@ internal sealed partial class SnapshotProjectionFolder(
         foreach (var key in deltaBucket.Keys)
         {
             if (_entries.TryGetValue(key, out var expired) && bucket.TryGetValue(key, out var made) && CountsAsDeleted(expired, made.Timestamp))
+            {
                 DropExpired(key, expired);
+                // As on the live leaf (CancelChangesGoneWithRow).
+                foreach (var batch in _batchesByKey.Of(key) ?? [])
+                {
+                    if (_pendingTx.GetValueOrDefault(batch)?.TryGetValue(key, out var change) == true && change.Timestamp < expired.Timestamp)
+                        _pendingTxDeltas.GetValueOrDefault(batch)?.Remove(key);
+                }
+            }
+
             if (NamedBy(txId, key) is not { } named)
                 continue;
             TakeBatchValueItWasMadeOn(key, named);

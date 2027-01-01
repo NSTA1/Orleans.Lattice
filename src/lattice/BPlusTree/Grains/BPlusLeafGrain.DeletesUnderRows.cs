@@ -208,6 +208,8 @@ internal sealed partial class BPlusLeafGrain
         // A plain value has replaced all that is older (issue #7146).
         if (Cache.TryPeekRow(change.Key, out var plain, out _) && plain.Timestamp > change.Timestamp && HasReplacedWhatIsOlder(change.Key, plain))
             return true;
+        if (change is { ExpiresAtTicks: not 0, IsTombstone: false } && AddsNothingTo(plain, new() { Timestamp = change.Timestamp, ExpiresAtTicks = change.ExpiresAtTicks }))
+            return true;
 
         if (_deletesUnderRows?.TryGetValue(change.Key, out var delete) == true)
             return IsRemovedBy(change, delete);

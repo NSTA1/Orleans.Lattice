@@ -131,12 +131,13 @@ internal sealed partial class BPlusLeafGrain
         return true;
     }
 
-    /// <summary>Whether a batch that is still open writes a plain value or a delete that is newer than <paramref name="stamp"/>. It would replace the value.</summary>
+    /// <summary>Whether a batch that is still open writes a plain value or a delete that is newer than <paramref name="stamp"/>. It would replace the value. A change that was taken out leaves its
+    /// whole value staged, and that replaces nothing.</summary>
     private bool MayBeReplacedByOpenBatch(string key, HybridLogicalClock stamp)
     {
         foreach (var batch in _batchesByKey.Of(key) ?? [])
         {
-            if (!IsCrdtChange(batch, key) && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true && prepared.Timestamp > stamp)
+            if (!IsCrdtChange(batch, key) && !WasChangeCancelled(batch, key) && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var prepared) == true && prepared.Timestamp > stamp)
                 return true;
         }
 

@@ -92,6 +92,7 @@ internal sealed partial class BPlusLeafGrain
         if (hasRow && CountsAsDeleted(before, preparedAt))
         {
             DropExpired(key, before);
+            CancelChangesGoneWithRow(key, before.Timestamp);
             NoteExpiredRowRemoved(batch, key, before.Timestamp);
         }
 
@@ -103,6 +104,16 @@ internal sealed partial class BPlusLeafGrain
         // It may name a row that had expired. A later write with a new expiry has brought that back, and then nothing was deleted.
         if (!hasRow || before.IsTombstone || before.ExpiresAtTicks <= preparedAt.WallClockTicks || before.Timestamp <= named)
             NoteDeleteUnder(key, named);
+    }
+
+    /// <summary>The open changes that were prepared before the expired row was written, at <paramref name="writtenAt"/>, have gone with it, whenever their batches end. The delete that is logged does not name them as open.</summary>
+    private void CancelChangesGoneWithRow(string key, HybridLogicalClock writtenAt)
+    {
+        foreach (var batch in _batchesByKey.Of(key)?.ToArray() ?? [])
+        {
+            if (IsCrdtChange(batch, key) && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var change) == true && change.Timestamp < writtenAt)
+                CancelChange(batch, key);
+        }
     }
 
     /// <summary>
@@ -126,6 +137,17 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     internal static bool HadExpired(in LwwValue<byte[]> row, HybridLogicalClock preparedAt) =>
         !row.IsTombstone && row.ExpiresAtTicks != 0 && row.ExpiresAtTicks <= preparedAt.WallClockTicks && row.Timestamp < preparedAt;
+
+    /// <summary>
+    /// The rule for two whole rows of a key that meet: a copy and the row here, or a row and a record of the log that tells one. If the <paramref name="older"/> had expired when the <paramref name="newer"/> was
+    /// written, and that has no expiry, the older is not in it, since a row keeps the expiry of all it holds. Joined with it all the same, its expiry would hide the newer. So it adds nothing. A single change is no whole row: one
+    /// that is made on an expired counter stays hidden with it.
+    /// </summary>
+    internal static bool HadExpiredBefore(in LwwValue<byte[]> older, in LwwValue<byte[]> newer) =>
+        older.ExpiresAtTicks != 0 && newer is { ExpiresAtTicks: 0, IsTombstone: false } && HadExpired(older, newer.Timestamp);
+
+    /// <summary><see cref="HadExpiredBefore"/>, in a tree that does not declare its kind (<see cref="CountsAsDeleted"/>).</summary>
+    private bool AddsNothingTo(in LwwValue<byte[]> newer, in LwwValue<byte[]> older) => HadExpiredBefore(older, newer) && !MayBeReplicated;
 
     /// <summary>
     /// Whether a change that was prepared then starts from nothing (<see cref="HadExpired"/>). Not in a tree that declares its kind: another cluster may get the batch before the write with the expiry, and could
@@ -157,6 +179,16 @@ internal sealed partial class BPlusLeafGrain
         {
             if (IsCrdtChange(batch, key) && _pendingTx!.GetValueOrDefault(batch)?.TryGetValue(key, out var change) == true
                 && CountsAsDeleted(row, change.Timestamp) && expiresAtTicks <= change.Timestamp.WallClockTicks)
+            {
+                DropExpired(key, row);
+                return true;
+            }
+        }
+
+        // After a division the prepare is on the leaf that the key came from, and that has told when it was made.
+        foreach (var ((_, of), (at, deletes)) in _preparesOpenElsewhere ?? [])
+        {
+            if (of == key && !deletes && CountsAsDeleted(row, at) && expiresAtTicks <= at.WallClockTicks)
             {
                 DropExpired(key, row);
                 return true;

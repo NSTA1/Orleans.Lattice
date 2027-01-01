@@ -1643,6 +1643,8 @@ internal sealed partial class BPlusLeafGrain
             VectorClock = mutation.VectorClock,
             IsMigrated = LeavesACopy(mutation),
         };
+        if (mutation is { JoinedAs: not null, Delta: null } && Cache.TryPeekRow(mutation.Key, out var older, out _) && AddsNothingTo(incoming, older))
+            DropExpired(mutation.Key, older);
         DropWhatWasDeletedUnder(mutation);
         if (IsRowWithoutWhatWasAdded(mutation))
             RemoveEntry(mutation.Key);
