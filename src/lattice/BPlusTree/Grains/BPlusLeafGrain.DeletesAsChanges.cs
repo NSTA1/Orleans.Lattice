@@ -35,8 +35,13 @@ internal sealed partial class BPlusLeafGrain
     {
         foreach (var key in keys)
         {
-            if (LatticeAtomicBatchContext.Deletes(key))
-                await ApplyDecidedBatchesAsync(key, endExclusive: null);
+            if (!LatticeAtomicBatchContext.Deletes(key))
+                continue;
+            await ApplyDecidedBatchesAsync(key, endExclusive: null);
+            // What the leaf before has still to hand on after a division is seen too, and cannot be taken away without it. One that is staged once more has its change (issue #7131).
+            if (_pendingTxDeltas?.GetValueOrDefault(LatticeTransactionContext.Current)?.ContainsKey(key) != true
+                && await ConfirmedElsewhereAsync(key, endExclusive: null) is { } missing && BringsValue(key, missing.GetValueOrDefault(key)))
+                throw MissingBeforeDeciding(missing);
         }
     }
 

@@ -118,6 +118,63 @@ public partial class BPlusLeafGrainTests
         await HoldsAsync(it, 32, how);
     }
 
+    /// <summary>
+    /// The leaf has divided, and the decided change of another batch is still on the old one. A reader is refused until it comes, and so is the delete: it would take away only what is here, and the change would stay for
+    /// good (issue #7131). One that was staged before is the same when it is staged again.
+    /// </summary>
+    [Test]
+    public async Task A_batchs_delete_waits_for_a_decided_change_that_is_still_on_its_way_from_the_leaf_before([Values] bool alone, [Values] bool isStagedBefore, [Values] bool isCarriedOutAhead, [Values] bool opensAgain)
+    {
+        const string key = "m06x";
+        var decided = new HashSet<Guid>();
+        var pair = await PairWithBatchesAsync(decided, new(mode: LatticeMergeMode.OrSet, clusterId: "here"));
+        await pair.Donor.Grain.ApplyCrdtDeltaAsync(key, LatticeMergeMode.OrSet, SingleAddOrSetDelta("8"));
+        var (change, deletes) = (Guid.NewGuid(), Guid.NewGuid());
+        using (LatticeDeltaContext.With(SingleAddOrSetDelta("2")))
+            await PrepareAsync(pair.Donor.Grain, change, "staged"u8.ToArray(), key);
+        await pair.DivideAsync();
+        var born = pair.Born;
+        if (isStagedBefore)
+            await StageAsync();
+        decided.Add(change);
+
+        if (isStagedBefore)
+        {
+            var staged = (await StagedAsync(born.Grain, key, deletes)).Delta;
+            await StageAsync();
+            Assert.That((await StagedAsync(born.Grain, key, deletes)).Delta, Is.EqualTo(staged));
+        }
+        else
+        {
+            var logged = born.Wal.Sum(static wal => wal.NewestOffset);
+            await Assert.ThatAsync(StageAsync, Throws.InstanceOf<StaleShardRoutingException>());
+            Assert.That(born.Wal.Sum(static wal => wal.NewestOffset), Is.EqualTo(logged), "nothing is staged");
+        }
+
+        if (isCarriedOutAhead)
+            await CarryOutAsync(pair, change);
+        else
+            await pair.Donor.Grain.ApplyTxTerminalAsync(change, committed: true);
+        if (!isStagedBefore)
+            await StageAsync();
+        decided.Add(deletes);
+        await born.Grain.ApplyTxTerminalAsync(deletes, committed: true);
+
+        string[] left = isStagedBefore ? ["2"] : [];
+        Assert.That(await ElementsAsync(), Is.EqualTo(left));
+        if (opensAgain)
+        {
+            born.Crash();
+            await born.ActivateAsync();
+            Assert.That(await ElementsAsync(), Is.EqualTo(left), "opened again");
+        }
+
+        Task StageAsync() => StageDeletesAsync([key], deletes, asks: true, entries => alone ? born.Grain.SetAsync(key, []) : born.Grain.SetManyAsync(entries));
+
+        async Task<string[]> ElementsAsync() =>
+            [.. ((OrSet)CrdtShape.ForOrSet().DeserializeState((await born.Grain.GetAsync(key))!)).Elements().Select(static element => System.Text.Encoding.UTF8.GetString(element))];
+    }
+
     /// <summary>A reader sees a decided batch's change before its end is here, so the delete has to take it away. One that is open still is not seen, and stays.</summary>
     [Test]
     public async Task A_batchs_delete_takes_away_a_decided_change_and_leaves_an_open_one([Values] bool isDecided, [Values] bool alone, [ValueSource(nameof(WaysToReadTheLog))] string how)

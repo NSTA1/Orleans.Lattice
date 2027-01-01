@@ -27,10 +27,10 @@ public partial class BPlusLeafGrainTests
 
         internal long[] BirthPins => Births[0].WalHeadsAtBirth!;
 
-        internal DividingPair(DeferredWorkLeaf? born = null, LatticeMergeMode? mode = null, int cap = LatticeOptions.DefaultMaxDurableUnresolvedReplayWork)
+        internal DividingPair(DeferredWorkLeaf? born = null, LatticeMergeMode? mode = null, int cap = LatticeOptions.DefaultMaxDurableUnresolvedReplayWork, string? clusterId = null)
         {
-            Donor = new() { WritesLog = true, MaxLeafBytes = 4096, MergeMode = mode, Cap = cap };
-            Born = born ?? new() { Unborn = true, WritesLog = true, DetectsTrim = true, MergeMode = mode, Cap = cap };
+            Donor = clusterId is null ? new() { WritesLog = true, MaxLeafBytes = 4096, MergeMode = mode, Cap = cap } : new() { WritesLog = true, MaxLeafBytes = 4096, MergeMode = mode, Cap = cap, ClusterId = clusterId };
+            Born = born ?? (clusterId is null ? new() { Unborn = true, WritesLog = true, DetectsTrim = true, MergeMode = mode, Cap = cap } : new() { Unborn = true, WritesLog = true, DetectsTrim = true, MergeMode = mode, Cap = cap, ClusterId = clusterId });
             for (var p = 0; p < DeferredWorkPartitions; p++)
             {
                 Born.Wal[p] = Donor.Wal[p];
