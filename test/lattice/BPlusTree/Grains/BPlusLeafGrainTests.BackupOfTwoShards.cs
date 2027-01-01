@@ -155,6 +155,28 @@ public partial class BPlusLeafGrainTests
         Assert.That((((GCounter)CrdtShape.ForGCounter().DeserializeState(row.Value!)).Value, row.ExpiresAtTicks), Is.EqualTo((132L, expiry)));
     });
 
+    /// <summary>
+    /// A batch's delete leaves the 32 that was added after its prepare. The end reaches the former owner and this shard, and the former owner's rows are one step above the ones here, since it had raised its row once more before. So the
+    /// row here has the very stamp of the former owner's delete, and stands on less. It is this shard's last word all the same.
+    /// </summary>
+    [Test]
+    public async Task What_a_batchs_delete_has_left_here_stays_when_the_former_owner_is_a_step_ahead([Values] bool isBackup, [Values] bool leavesRow)
+    {
+        var story = new TwoShardLog();
+        story.Change(1, story.First, 2, at: 1);
+        story.Log(1, BuildPreparedDelete(story.Second, story.Key) with { PrepareStampOriginal = true }, at: 2);
+        story.Log(1, BuildCommittedSet(story.Key, Amounts(32)) with { Value = null, Delta = GCounterDeltaBytes("r32", 32), Mode = LatticeMergeMode.GCounter }, at: 3);
+        story.Told(1, story.First, Amounts(32, 2), LatticeMergeMode.GCounter, at: 3);
+        story.Page(Amounts(32, 2), LatticeMergeMode.GCounter, at: 3, standsOn: null);
+        story.LeftByDelete(1, leavesRow: true, at: 3, step: 2);
+        story.LeftByDelete(0, leavesRow, at: 3, step: 1);
+        story.EndBoth();
+
+        var shown = isBackup ? FoldOf(story.Leaf.Wal, story.Key, clusterId: null) : await story.OpenAsync();
+
+        Assert.That(shown is null ? (long?)null : ((GCounter)CrdtShape.ForGCounter().DeserializeState(shown)).Value, Is.EqualTo(leavesRow ? 32 : (long?)null));
+    }
+
     private static byte[] Amounts(params int[] amounts) => GCounterState([.. amounts.Select(static amount => ($"r{amount}", amount))]);
 
     private static void BackupIs(int expected, Action<TwoShardLog> tell)
@@ -199,6 +221,31 @@ public partial class BPlusLeafGrainTests
             IsMerge = true, IsMigrated = true, JoinedAs = kind, KnowsDeletes = true, BuildsOnDelete = standsOn is { } on ? At(on) : null,
             DeleteScope = DeleteScope.NoneOpen with { OpenBatches = open ?? [], WhatStays = stays, CarriedPreparesUpTo = [-1, Leaf.Wal[1].NewestOffset] },
         }, at);
+
+        /// <summary>What the end of the second batch, a delete, logs of the row: what it took out, and the 32 if that is left.</summary>
+        internal void LeftByDelete(int shard, bool leavesRow, int at, int step)
+        {
+            var deleted = At(at) with { Counter = step };
+            BPlusLeafGrainTests.Log(Leaf, 1, BuildDelete(Key, treeId: MaterialiserTreeId) with { Timestamp = deleted, ShardIndex = shard, TransactionId = Second, DeleteScope = DeleteScope.NoneOpen });
+            if (leavesRow)
+            {
+                BPlusLeafGrainTests.Log(Leaf, 1, BuildCommittedSet(Key, Amounts(32)) with
+                {
+                    Timestamp = deleted with { Counter = step + 1 }, ShardIndex = shard, TransactionId = Second, Category = MutationCategory.Maintenance, JoinedAs = LatticeMergeMode.GCounter, BuildsOnDelete = deleted, KnowsDeletes = true,
+                });
+            }
+        }
+
+        /// <summary>This shard's leaf opens and reads all of it. Both batches are decided.</summary>
+        internal async Task<byte[]?> OpenAsync()
+        {
+            Leaf.Registry.GetStatusAsync(Arg.Any<Guid>()).Returns(TxStatus.Committed);
+            Leaf.Registry.GetStatusForSettlementAsync(Arg.Any<Guid>()).Returns(TxStatus.Committed);
+            Leaf.Map = ShardMap.CreateDefault(1, 1);
+            Leaf.EditRow(static row => row.ShardIndex = 0);
+            await Leaf.ActivateAsync();
+            return await Leaf.Grain.GetAsync(Key);
+        }
 
         internal void EndBoth()
         {

@@ -172,6 +172,9 @@ internal sealed partial class BPlusLeafGrain
         if (_rowsOfOtherShards?.Remove(key) != true || !Cache.TryPeekRow(key, out var row, out _) || !OtherShardsCopies.EndsBefore(stamp, isPlain, isTold, row))
             return;
         RemoveEntry(key);
+        // What was deleted under that row is said of it alone. It can have the very stamp of what this shard logs next, which stands on less.
+        if (isPlain)
+            _deletesUnderRows?.Remove(key);
         if (isIncrease && row.IsTombstone)
             NoteDeleteUnder(key, OtherShardsCopies.DeleteUnder(stamp, row.Timestamp));
     }

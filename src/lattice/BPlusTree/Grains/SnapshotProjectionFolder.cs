@@ -1033,6 +1033,9 @@ internal sealed partial class SnapshotProjectionFolder(
             return;
         _entries.Remove(key);
         _rowsBelowOpenDeletes.Remove(key);
+        // As on the live leaf.
+        if (isPlain)
+            _deletesUnderRows.Remove(key);
         if (isIncrease && row.IsTombstone && OtherShardsCopies.DeleteUnder(stamp, row.Timestamp) is var delete && !(_deletesUnderRows.TryGetValue(key, out var held) && held >= delete))
             _deletesUnderRows[key] = delete;
     }
