@@ -479,6 +479,24 @@ internal sealed partial class BPlusLeafGrain
             _endedSinceCopy?.Remove(key);
     }
 
+    /// <summary>
+    /// Whether the <paramref name="row"/> holds nothing but the <paramref name="copy"/> and the changes that it is <paramref name="lacking"/>. It goes by what the two hold. That the row before was marked as copied does
+    /// not say it: one that a division has handed over is too, with what callers had written into it.
+    /// </summary>
+    private bool IsNoMoreThanCopy(string key, in LwwValue<byte[]> row, in LwwValue<byte[]> copy, EndedChange[] lacking)
+    {
+        if (row.IsTombstone || copy.IsTombstone || row.Value is not { Length: > 0 } held || copy.Value is not { Length: > 0 } sent)
+            return row.IsTombstone == copy.IsTombstone;
+        if (held.AsSpan().SequenceEqual(sent))
+            return true;
+        if ((lacking.Length > 0 ? lacking[0].Kind : Cache.GetMergeMode(key)) is not { } kind || kind == LatticeMergeMode.LwwRegister)
+            return false;
+        var shape = RequireShape(key, kind);
+        foreach (var change in lacking)
+            sent = AddChange(shape, change.Delta, sent);
+        return IsStateOf(shape, sent) && IsStateOf(shape, held) && JoinedStates(shape, sent, held).AsSpan().SequenceEqual(JoinedStates(shape, sent, sent));
+    }
+
     private bool HasEndedSinceCopy(string key, in LwwValue<byte[]> row) =>
         _endedSinceCopy?.TryGetValue(key, out var known) == true && known.Row == row.Timestamp && known.Changes.Length > 0;
 

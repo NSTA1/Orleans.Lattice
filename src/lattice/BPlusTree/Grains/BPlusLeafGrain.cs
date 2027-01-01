@@ -6118,11 +6118,14 @@ internal sealed partial class BPlusLeafGrain(
                     var below = NoteThatOutlives(key, sent);
                     var meets = joinCrdt && MayMeetChanges(notes);
                     var (mine, stampBefore) = (ListsBeforeCopy(key, notes), RowNow(key)?.Stamp);
-                    var isTheCopy = meets && ((Cache.TryPeekRow(key, out var before, out _) ? IsCopyWithEndedChanges(key, before) : before.Timestamp == default)
-                        || value.Value.AsSpan().SequenceEqual(entries[key].Value));
                     StoreAdmittedEntry(key, value, ref stranded, isMerge: true);
-                    if (meets && Cache.TryPeekRow(key, out var now, out _))
-                        NoteCopyBesideOpenChanges(key, now.Timestamp, entries[key], isTheCopy, lacking?.GetValueOrDefault(key) ?? [], notes);
+                    if (meets && Cache.TryGetRow(key, out var now))
+                    {
+                        // By what the row holds now: an older copy has changed nothing in it.
+                        var lacks = lacking?.GetValueOrDefault(key) ?? [];
+                        NoteCopyBesideOpenChanges(key, now.Timestamp, entries[key], IsNoMoreThanCopy(key, now, entries[key], lacks), lacks, notes);
+                    }
+
                     if (joinCrdt)
                         MarkOpenWhereItComesFrom(key, entries[key].Timestamp, RemovedUpTo(key, entries[key], notes), notes);
                     AdoptOpenReplacements(key, entries[key], stampBefore, mine, notes);
