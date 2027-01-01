@@ -368,6 +368,36 @@ public partial class BPlusLeafGrainTests
     }
 
     /// <summary>
+    /// A leaf that knows an open batch by its name only, and has passed over its prepare, gets the key back as a counter that has the batch's change (1) and an increase of another shard (32). Such a row has replaced nothing.
+    /// If its record said that it came after the prepare, a fold of the log would take the change for deleted, and the batch's end would put the 1 in the place of the row.
+    /// </summary>
+    [Test]
+    public async Task A_counter_that_comes_back_to_a_new_leaf_does_not_say_that_it_came_after_the_prepare([Values] bool isDeleted)
+    {
+        var (key, batch, prepared) = (KeyIn('m', 1 - EndsPartition), Guid.NewGuid(), new HybridLogicalClock { WallClockTicks = 100 });
+        GrowingWal[] wal = [new(), new()];
+        wal[1 - EndsPartition].GrowTo(2, _ => BuildPreparedSet(batch, key, GCounterState(("r1", 1)), 100) with { ShardIndex = 1, PrepareStampOriginal = true, Delta = GCounterDeltaBytes("r1", 1), Mode = LatticeMergeMode.GCounter });
+        var leaf = new DeferredWorkLeaf { Wal = wal, WritesLog = true, Unborn = true };
+        await leaf.ActivateAsync();
+        await leaf.Grain.InitializeSiblingAsync(new SiblingInitialization
+        {
+            SplitBirth = true, TreeId = MaterialiserTreeId, ShardIndex = 0, LowKeyInclusive = "m", DonorClock = prepared,
+            BatchesOpenElsewhere = new() { [key] = [batch] }, BatchesOpenAtBirth = [new(key, batch, null, ChangedAt: prepared)], SettledAtBirth = [-1, -1],
+        });
+        await leaf.Grain.DriveStarvedCheckpointAsync();
+        Assert.That(leaf.Grain.PendingTransactionCount, Is.Zero, "precondition: the prepare is passed over");
+
+        var at = prepared with { Counter = 1 };
+        var row = isDeleted ? LwwValue<byte[]>.Tombstone(at) : LwwValue<byte[]>.Create(GCounterState(("r1", 1), ("r32", 32)), at);
+        await CopyBatch.SendAsync([new LwwEntry(key, row, isDeleted ? null : LatticeMergeMode.GCounter) { DeletedUpTo = isDeleted ? at : default(HybridLogicalClock), OpenChanges = [] }], int.MaxValue,
+            rows => leaf.Grain.MergeManyAsync(rows, isCrossShardMigration: true));
+
+        var copy = wal[1 - EndsPartition].Entries.Last(entry => !entry.Mutation.IsPrepared && entry.Mutation.Key == key).Mutation;
+        Assert.That(copy.DeleteScope, Is.Not.Null, "precondition: it says which batches are over");
+        Assert.That(copy.DeleteScope!.CarriedPreparesUpTo?[1 - EndsPartition] >= 2, Is.EqualTo(isDeleted), "only a delete came after the prepare");
+    }
+
+    /// <summary>
     /// A leaf that opens from a snapshot can hold a batch as open again whose change its row has: it reads the prepare and not the end, and the
     /// registry has forgotten how it ended. If it divides then, the new leaf has the change with the row, and the end that comes again adds nothing.
     /// </summary>

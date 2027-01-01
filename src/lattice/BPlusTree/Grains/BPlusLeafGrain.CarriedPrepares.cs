@@ -106,7 +106,7 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Call before a copied row is logged whose sender says which batches are open. An opening passes over the prepares that this shard has logged for a slot that is away, so the leaf knows nothing of them when the slot comes back. All that
-    /// lie below the copy and that it does not name are over, and a delete or plain write has to say that it came after them: a later opening reads them too, and would add a change that has been deleted.
+    /// lie below the copy and that it does not name are over, and a delete or plain write has to say that it came after them: a later opening reads them too, and would add a change that has been deleted. Not for a counter that the copy is joined into: that has replaced nothing.
     /// </summary>
     private void TakeInPreparesPassedOver(string key)
     {

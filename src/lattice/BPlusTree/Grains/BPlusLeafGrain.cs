@@ -5968,7 +5968,7 @@ internal sealed partial class BPlusLeafGrain(
                 (_settledByCopiesBeingLogged ??= []).Add((batch, key));
             }
 
-            if (joinCrdt && (toStore.IsTombstone || buildsOnDelete == toStore.Timestamp || joinedAs is not (null or LatticeMergeMode.LwwRegister)) && NamedOpen(key, notes) is not null)
+            if (joinCrdt && (toStore.IsTombstone || buildsOnDelete == toStore.Timestamp) && NamedOpen(key, notes) is not null)
                 TakeInPreparesPassedOver(key);
             if (walEntries is not null && !isRangeDelete)
             {
