@@ -298,7 +298,7 @@ internal sealed partial class ShardRootGrain
                         }
                         else if (!countedToTheEnd)
                         {
-                            var (owned, ownedLink) = await leaf.GetKeysAndNextSiblingAsync(countFrom, null);
+                            var (owned, ownedLink) = await leaf.GetKeysAndNextSiblingAsync(countFrom, await EndWithinLeafAsync(leaf, null));
                             liveKeys += CountOwnedKeys(owned);
                             NoteCounted(ownedLink);
                         }
@@ -306,7 +306,7 @@ internal sealed partial class ShardRootGrain
                 }
                 else if (filterMoved)
                 {
-                    var (keys, keysLink) = await leaf.GetKeysAndNextSiblingAsync(countFrom, null);
+                    var (keys, keysLink) = await leaf.GetKeysAndNextSiblingAsync(countFrom, await EndWithinLeafAsync(leaf, null));
                     if (!countedToTheEnd)
                         liveKeys += CountOwnedKeys(keys);
                     link = keysLink;
@@ -314,7 +314,7 @@ internal sealed partial class ShardRootGrain
                 }
                 else
                 {
-                    var page = await leaf.CountAndNextSiblingAsync(countFrom, null);
+                    var page = await leaf.CountAndNextSiblingAsync(countFrom, await EndWithinLeafAsync(leaf, null));
                     if (!countedToTheEnd)
                         liveKeys += page.Count;
                     link = page.Link;

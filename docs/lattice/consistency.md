@@ -138,8 +138,10 @@ a read says "not there", and a change of a counter or set is added to nothing. W
 silo of v10.6.0 may run, a shard root of this version therefore asks a leaf where it
 ends when the leaf did not vouch for the key, and goes on to the next leaf if the key
 lies past that end. This costs one more call for each such read, `GetOrSetAsync`,
-`SetIfVersionAsync` and change of a counter or set, and ends with the upgrade. A shard
-root that itself still runs on v10.6.0 does not do this.
+`SetIfVersionAsync` and change of a counter or set, and ends with the upgrade. A scan or
+count asks each leaf as well, and reads it only up to its end: what such a leaf holds
+past it is an old value, or a change that went astray. A shard root that itself still
+runs on v10.6.0 does not do this.
 
 ### Retry exhaustion
 

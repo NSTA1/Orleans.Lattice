@@ -97,6 +97,19 @@ internal sealed partial class ShardRootGrain
     }
 
     /// <summary>
+    /// Where a read of a range has to end in <paramref name="leaf"/>. A leaf of v10.6.0 can hold a row past its end, from
+    /// a change that came before its link was made. A scan that meets it shows an old value, and takes the keys before
+    /// it on the next leaf for read. Asked before the rows: the leaf can divide, and what it had before is still its own.
+    /// </summary>
+    private ValueTask<string?> EndWithinLeafAsync(IBPlusLeafGrain leaf, string? endExclusive)
+    {
+        return MayMeetOlderLeaf ? new(AskAsync()) : new(endExclusive);
+
+        async Task<string?> AskAsync() =>
+            OrdinalStrings.MinBound(endExclusive, (await leaf.GetKeyRangeAndNextSiblingAsync()).KeyRange.HighKeyExclusive);
+    }
+
+    /// <summary>
     /// The keys of <paramref name="keys"/> that <paramref name="leafId"/> has handed on, each with its leaf. Asks once if it is none.
     /// </summary>
     private async ValueTask<List<(string Key, GrainId Leaf)>> FindKeysBehindAsync(GrainId leafId, IEnumerable<string> keys)

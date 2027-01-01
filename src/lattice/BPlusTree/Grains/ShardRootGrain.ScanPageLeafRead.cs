@@ -138,11 +138,16 @@ internal sealed partial class ShardRootGrain
         string? afterExclusive,
         string? beforeExclusive,
         LatticePredicateNode? predicate)
-        => ReadLeafAsync(
+    {
+        return ReadLeafAsync(
             scan,
             new ScanPageLeafReadKey(leafId, Entries: true, startInclusive, endExclusive, afterExclusive, beforeExclusive, predicate),
-            () => leafGrain.GetEntriesAsync(startInclusive, endExclusive, afterExclusive, beforeExclusive, predicate),
+            () => MayMeetOlderLeaf ? WithinLeafAsync() : leafGrain.GetEntriesAsync(startInclusive, endExclusive, afterExclusive, beforeExclusive, predicate),
             static source => new List<KeyValuePair<string, byte[]>>(source));
+
+        async Task<List<KeyValuePair<string, byte[]>>> WithinLeafAsync() =>
+            await leafGrain.GetEntriesAsync(startInclusive, await EndWithinLeafAsync(leafGrain, endExclusive), afterExclusive, beforeExclusive, predicate);
+    }
 
     /// <summary>
     /// Issues a bounded leaf key read through the coalescing map, or attaches
@@ -157,11 +162,16 @@ internal sealed partial class ShardRootGrain
         string? afterExclusive,
         string? beforeExclusive,
         LatticePredicateNode? predicate)
-        => ReadLeafAsync(
+    {
+        return ReadLeafAsync(
             scan,
             new ScanPageLeafReadKey(leafId, Entries: false, startInclusive, endExclusive, afterExclusive, beforeExclusive, predicate),
-            () => leafGrain.GetKeysAsync(startInclusive, endExclusive, afterExclusive, beforeExclusive, predicate),
+            () => MayMeetOlderLeaf ? WithinLeafAsync() : leafGrain.GetKeysAsync(startInclusive, endExclusive, afterExclusive, beforeExclusive, predicate),
             static source => new List<string>(source));
+
+        async Task<List<string>> WithinLeafAsync() =>
+            await leafGrain.GetKeysAsync(startInclusive, await EndWithinLeafAsync(leafGrain, endExclusive), afterExclusive, beforeExclusive, predicate);
+    }
 
     /// <summary>
     /// The convergence half of issue 2585: makes a scan-page retry differ from

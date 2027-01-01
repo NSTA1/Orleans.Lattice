@@ -2853,7 +2853,7 @@ internal sealed partial class ShardRootGrain(
             string? watermark;
             if (hasMovedAway)
             {
-                var page = await leaf.GetKeysAndNextSiblingAsync(startInclusive, endExclusive);
+                var page = await leaf.GetKeysAndNextSiblingAsync(startInclusive, await EndWithinLeafAsync(leaf, endExclusive));
                 var keys = page.Keys;
                 chain.BeginLeaf();
                 watermark = chain.Watermark;
@@ -2869,7 +2869,7 @@ internal sealed partial class ShardRootGrain(
             }
             else
             {
-                var page = await leaf.CountAndNextSiblingAsync(startInclusive, endExclusive);
+                var page = await leaf.CountAndNextSiblingAsync(startInclusive, await EndWithinLeafAsync(leaf, endExclusive));
                 link = page.Link;
                 watermark = countChain.PreviousHigh;
                 trusted = countChain.Admit(link.KeyRange);
@@ -3026,7 +3026,7 @@ internal sealed partial class ShardRootGrain(
         {
             StandDownIfCeilingFired(scan, currentId);
             var leaf = LeafGrainForScan(currentId);
-            var page = await leaf.CountAndNextSiblingAsync(null, null);
+            var page = await leaf.CountAndNextSiblingAsync(null, await EndWithinLeafAsync(leaf, null));
             if (page.Count > 0)
                 return new ShardAnyPage { Found = true };
             scan.Budget.RecordLeafVisited();
@@ -3146,7 +3146,7 @@ internal sealed partial class ShardRootGrain(
             bool trusted;
             if (hasActiveSplit || hasMovedAway)
             {
-                var page = await leaf.GetKeysAndNextSiblingAsync(null, null);
+                var page = await leaf.GetKeysAndNextSiblingAsync(null, await EndWithinLeafAsync(leaf, null));
                 var keys = page.Keys;
                 chain.BeginLeaf();
                 var watermark = chain.Watermark;
@@ -3167,7 +3167,7 @@ internal sealed partial class ShardRootGrain(
             }
             else
             {
-                var page = await leaf.CountAndNextSiblingAsync(null, null);
+                var page = await leaf.CountAndNextSiblingAsync(null, await EndWithinLeafAsync(leaf, null));
                 link = page.Link;
                 var watermark = countChain.PreviousHigh;
                 trusted = countChain.Admit(link.KeyRange);
@@ -3287,7 +3287,7 @@ internal sealed partial class ShardRootGrain(
             // then applied to that already-bounded set. Both constraints must
             // hold for a key to count, keeping the post-split ranged count
             // exact against the authoritative ShardMap.
-            var page = await leaf.GetKeysAndNextSiblingAsync(startInclusive, endExclusive);
+            var page = await leaf.GetKeysAndNextSiblingAsync(startInclusive, await EndWithinLeafAsync(leaf, endExclusive));
             var keys = page.Keys;
             chain.BeginLeaf();
             var watermark = chain.Watermark;

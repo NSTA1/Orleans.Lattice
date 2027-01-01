@@ -33,6 +33,16 @@ public partial class BPlusLeafGrainTests
                 return WithoutEndAsync(leaf.Grain.GetCacheRefreshAsync((LeafDeliveryCursor)args[0]!));
             if (args.Length > 0 && args[0] is List<KeyValuePair<string, byte[]>> changes && method.Name.StartsWith(nameof(IBPlusLeafGrain.ApplyCrdtDeltaManyAsync)[..^5], StringComparison.Ordinal))
                 return ApplyManyAsync(changes, (LatticeMergeMode)args[1]!);
+            switch (method.Name)
+            {
+                case nameof(IBPlusLeafGrain.GetKeysAsync):
+                    return KeysAsync(leaf.Grain.GetKeysAsync((string?)args[0], (string?)args[1], (string?)args[2], (string?)args[3]));
+                case nameof(IBPlusLeafGrain.GetEntriesAsync):
+                    return EntriesAsync(leaf.Grain.GetEntriesAsync((string?)args[0], (string?)args[1], (string?)args[2], (string?)args[3]));
+                case nameof(IBPlusLeafGrain.CountAndNextSiblingAsync):
+                    return CountedAsync(leaf.Grain.CountAndNextSiblingAsync((string?)args[0], (string?)args[1]));
+            }
+
             if (args.Length == 0 || (args[0] as string ?? (args[0] as List<string>)?.Max(StringComparer.Ordinal)) is not { } last || !IsPast(last))
                 return null;
             Asked.Add(method.Name);
@@ -49,6 +59,14 @@ public partial class BPlusLeafGrainTests
                 nameof(IBPlusLeafGrain.SetIfVersionAsync) or nameof(IBPlusLeafGrain.SetIfVersionStampedAsync) => Task.FromResult(new CasResult { Success = false }),
                 _ => throw new InvalidOperationException($"{method.Name} decides on a leaf that has handed the key on"),
             };
+
+            // A range read of v10.6.0 shows every row the leaf holds, its end or not.
+            IEnumerable<string> Strays() => Rows.Keys.Order(StringComparer.Ordinal).Where(key => IsPast(key)
+                && (args[0] is not string start || string.CompareOrdinal(key, start) >= 0) && (args[1] is not string end || string.CompareOrdinal(key, end) < 0)
+                && (args.Length < 3 || ((args[2] is not string after || string.CompareOrdinal(key, after) > 0) && (args[3] is not string before || string.CompareOrdinal(key, before) < 0))));
+            async Task<List<string>> KeysAsync(Task<List<string>> own) => [.. await own, .. Strays()];
+            async Task<List<KeyValuePair<string, byte[]>>> EntriesAsync(Task<List<KeyValuePair<string, byte[]>>> own) => [.. await own, .. Strays().Select(key => KeyValuePair.Create(key, Own(key)!))];
+            async Task<LeafCountPage> CountedAsync(Task<LeafCountPage> own) => await own is var page ? page with { Count = page.Count + Strays().Count() } : page;
 
             CrdtApplyResult Apply(string key, byte[] delta)
             {
@@ -171,6 +189,71 @@ public partial class BPlusLeafGrainTests
         old.Rows.Clear();
         Assert.That(await ReadAsync(shard, "get", key), Is.EqualTo(int.Parse(key[1..]) + 1 + 30));
         Assert.That(await ReadAsync(shard, "get", LostLinkKey(0)), Is.EqualTo(many ? 2 : 1));
+    }
+
+    /// <summary>
+    /// The increase that finds the link missing leaves a row on the old leaf, past its end. So does one that a shard root of
+    /// v10.6.0 sent there before, and then the link is still missing.
+    /// </summary>
+    [Test]
+    public async Task Scans_and_counts_leave_out_what_an_old_leaf_holds_past_its_end(
+        [Values] bool rootIsLeaf, [Values] bool linkIsMissing, [Values] bool reverse, [Values] bool entries, [Values(1, 100)] int pageSize, [Values] bool fromPastTheEnd)
+    {
+        var (shard, old, leaf) = await WithLostLinkAsync(rootIsLeaf);
+        var last = LostLinkKey(rootIsLeaf ? 7 : 11);
+        var end = leaf.State.State.HighKeyExclusive!;
+        var owner = shard.Leaves.Values.OrderByDescending(static known => known.State.State.LowKeyInclusive, StringComparer.Ordinal).First();
+        List<string> expected = [];
+        for (var i = 0; i < 30; i++)
+        {
+            if (string.CompareOrdinal(LostLinkKey(i), end) < 0 || await owner.Grain.ExistsAsync(LostLinkKey(i)))
+                expected.Add(LostLinkKey(i));
+        }
+
+        var count = expected.Count;
+        if (linkIsMissing)
+            (old.Rows[last] = new()).MergeDelta(JsonLatticeSerializer<GCounterDelta>.Default.Deserialize(Increase("b", 30)));
+        else
+            await shard.Root.ApplyCrdtDeltaAsync(last, LatticeMergeMode.GCounter, Increase("b", 30));
+        Assert.That(old.Rows, Does.ContainKey(last), "precondition: the old leaf holds a row past its end");
+        expected.RemoveAll(key => fromPastTheEnd && string.CompareOrdinal(key, end) < 0);
+        if (reverse)
+            expected.Reverse();
+        var start = fromPastTheEnd ? end : null;
+
+        for (var turn = 0; turn < 2; turn++)
+        {
+            var seen = new List<string>();
+            long? shown = null;
+            for (string? token = null, resume = null; ;)
+            {
+                bool more;
+                List<string> keys;
+                if (entries)
+                {
+                    var page = reverse ? await shard.Root.GetSortedEntriesBatchReverseAsync(start, null, pageSize, token, null, resume) : await shard.Root.GetSortedEntriesBatchAsync(start, null, pageSize, token, null, resume);
+                    shown = page.Entries.Where(row => row.Key == last).Select(static row => Total(row.Value)).FirstOrDefault() ?? shown;
+                    (keys, more, resume) = ([.. page.Entries.Select(static row => row.Key)], page.HasMore, page.ResumeFromKey);
+                }
+                else
+                {
+                    var page = reverse ? await shard.Root.GetSortedKeysBatchReverseAsync(start, null, pageSize, token, null, resume) : await shard.Root.GetSortedKeysBatchAsync(start, null, pageSize, token, null, resume);
+                    (keys, more, resume) = (page.Keys, page.HasMore, page.ResumeFromKey);
+                }
+
+                seen.AddRange(keys);
+                if (!more)
+                    break;
+                token = keys.Count > 0 ? keys[^1] : token;
+            }
+
+            Assert.That(seen, Is.EqualTo(expected));
+            if (entries)
+                Assert.That(shown, Is.EqualTo(int.Parse(last[1..]) + 1 + (linkIsMissing ? 0 : 30)));
+        }
+
+        Assert.That(await shard.Root.CountAsync(start, null), Is.EqualTo(expected.Count));
+        Assert.That(await shard.Root.CountAsync(), Is.EqualTo(count));
     }
 
     [Test]
