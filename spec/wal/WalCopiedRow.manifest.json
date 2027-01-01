@@ -1,0 +1,23 @@
+{
+  "mutations": "copied-row-mutations",
+  "refinement": "CopiedRowRefinement.md",
+  "nonBehaviouralActions": [
+    "Stutter"
+  ],
+  "counts": {
+    "invariants": 4,
+    "properties": 0,
+    "actions": 11,
+    "mutations": 15,
+    "behaviourRows": 13,
+    "distinctStates": 860350
+  },
+  "variants": {
+    "Resize": {
+      "distinctStates": 774040
+    },
+    "TwoDirectCalls": {
+      "distinctStates": 50827
+    }
+  }
+}

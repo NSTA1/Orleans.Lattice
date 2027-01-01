@@ -1,0 +1,20 @@
+# Pairs with CopyIsRight.
+MODULE: CopiedRowNamesADecidedBatch
+TARGET: CopyIsRight
+CLASS: Invariant
+PERTURBS: ReadPage
+SUMMARY: the row is read while a decided batch is not applied yet, and no name says that its change is missing
+
+--- FIND
+    /\ phase = "swept"
+    /\ LET ready == Ahead(call, source, clock)
+--- REPLACE
+    /\ phase = "swept"
+    /\ LET ready == [leaf |-> source, clock |-> clock]
+--- END
+
+--- FIND
+ready == IF applied THEN Ahead(call, source, clock) ELSE
+--- REPLACE
+ready == IF FALSE THEN Ahead(call, source, clock) ELSE
+--- END

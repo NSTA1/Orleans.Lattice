@@ -1,0 +1,12 @@
+# Pairs with CopyIsRight.
+MODULE: CopiedRowBeginsWithoutASweep
+TARGET: CopyIsRight
+CLASS: Invariant
+PERTURBS: Mirror
+SUMMARY: the batches that were open when the copy began are not passed on
+
+--- FIND
+    /\ phase' = "passing"
+--- REPLACE
+    /\ phase' = "swept"
+--- END

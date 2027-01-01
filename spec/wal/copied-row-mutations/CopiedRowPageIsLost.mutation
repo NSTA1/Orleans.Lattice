@@ -1,0 +1,12 @@
+# Pairs with CopyIsRight.
+MODULE: CopiedRowPageIsLost
+TARGET: CopyIsRight
+CLASS: Invariant
+PERTURBS: SendPage
+SUMMARY: the page does not reach the copy
+
+--- FIND
+CopyIs(IF Resize /\ IsDeleted(call, page.row) THEN Side ELSE
+--- REPLACE
+CopyIs(IF TRUE THEN Side ELSE
+--- END
