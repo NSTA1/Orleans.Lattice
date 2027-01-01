@@ -5539,6 +5539,8 @@ internal sealed partial class BPlusLeafGrain(
         await AwaitReplayBarrierAsync();
 
         EnsureInternalOrigin(LatticeOperation.Write);
+        // The rows of another tree replace what is confirmed here and older, as a plain write does (issue #7131). A page that is joined says itself what it has.
+        var confirmedElsewhere = isCrossShardMigration || LatticeCrdtJoinMergeContext.Current ? null : await ConfirmBeforeMergeAsync(entries);
         using var _mutationScope = EnterMutationScope();
         // Recovery: if a previous split was interrupted, complete it first.
         // The batch is then routed by the declared span below, not by
@@ -5603,7 +5605,7 @@ internal sealed partial class BPlusLeafGrain(
             }
         }
 
-        var (stranded, mergeAppended) = await MergeIntoStateAsync(entries, isCrossShardMigration, routing, notes);
+        var (stranded, mergeAppended) = await MergeIntoStateAsync(entries, isCrossShardMigration, routing, notes, confirmedElsewhere);
 
         SplitResult? splitResult = null;
         var mergeOptions = await GetOptionsAsync();
@@ -5669,7 +5671,7 @@ internal sealed partial class BPlusLeafGrain(
     /// (<see cref="ReleaseLiveAppendApplied"/>).
     /// </summary>
     private async Task<(Dictionary<string, LwwValue<byte[]>>? Stranded, bool Appended)> MergeIntoStateAsync(
-        Dictionary<string, LwwValue<byte[]>> entries, bool isCrossShardMigration, WalRoutingStamp routing, SplitTransferScope.Notes notes)
+        Dictionary<string, LwwValue<byte[]>> entries, bool isCrossShardMigration, WalRoutingStamp routing, SplitTransferScope.Notes notes, Dictionary<string, List<Guid>>? confirmedElsewhere = null)
     {
         // Track the high-water timestamp of the incoming batch so we can
         // (a) advance state.State.Clock past it (audit bug #3), and (b)
@@ -5987,9 +5989,10 @@ internal sealed partial class BPlusLeafGrain(
                         || (joinCrdt && _carriedPreparesUpTo is not null && toStore.IsTombstone && under is { IsTombstone: true } && under.Timestamp == toStore.Timestamp && NamedOpen(key, notes) is not null)
                         // An opening has to know such a batch, as this leaf does: the change that its end brings counts, although it is older than the copy.
                         || (joinCrdt && joinedAs is null or LatticeMergeMode.LwwRegister && NamedOpen(key, notes) is { Length: > 0 })
-                        || ((joinCrdt ? toStore.IsTombstone : !string.IsNullOrEmpty(toStore.OriginClusterId))
+                        || (!joinCrdt && (HasOpenChangeOf(key) || confirmedElsewhere?.ContainsKey(key) == true))
+                        || ((!joinCrdt || toStore.IsTombstone)
                             && under is { IsTombstone: false } && under.Timestamp != default && (IsCrdtRow(key) || Cache.HasReplacedCrdtRow(key)))
-                        ? WithNamedOpen(!toStore.IsTombstone && joinedAs is not (null or LatticeMergeMode.LwwRegister) ? ScopeOfOpenBatches(key, settled) : ScopeOfDelete(key, toStore.Timestamp, settled), key, notes) : null,
+                        ? WithNamedOpen(!toStore.IsTombstone && joinedAs is not (null or LatticeMergeMode.LwwRegister) ? ScopeOfOpenBatches(key, settled) : ScopeOfDelete(key, toStore.Timestamp, settled ?? confirmedElsewhere?.GetValueOrDefault(key)), key, notes) : null,
                 };
                 walEntries[walCount - 1] = WithToldReplacements(walEntries[walCount - 1], entries[key], notes);
             }
@@ -6144,6 +6147,8 @@ internal sealed partial class BPlusLeafGrain(
             foreach (var (key, incoming) in entries)
             {
                 StoreAdmittedEntry(key, incoming, ref stranded, isMerge: true);
+                if (confirmedElsewhere?.GetValueOrDefault(key) is { } confirmed)
+                    SettleWithDelete(key, confirmed);
                 appliedAny = true;
             }
         }

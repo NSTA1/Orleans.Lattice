@@ -40,6 +40,25 @@ internal sealed partial class BPlusLeafGrain
         return marked.Count == 0 ? default : ConfirmedElsewhereAsync(marked.First(), marked.Contains);
     }
 
+    /// <summary>
+    /// The same before the rows of another tree are merged in, which bring their stamps. The batches that are decided as committed and change one of the keys are applied first, and then the
+    /// stamps decide: a newer row replaces the change, and an older one loses to it. What was prepared after the row is not named.
+    /// </summary>
+    private async ValueTask<Dictionary<string, List<Guid>>?> ConfirmBeforeMergeAsync(Dictionary<string, LwwValue<byte[]>> entries)
+    {
+        if (_pendingTxDeltas is { Count: > 0 } && entries.Keys.Aggregate((Dictionary<Guid, string>?)null, ChangingBatches) is { } open)
+            await ApplyDecidedChangesAsync(open);
+        if (!HasMarkers || entries.Keys.FirstOrDefault(key => TryGetShadowedSagas(key, out _)) is not { } marked || await ConfirmedElsewhereAsync(marked, entries.ContainsKey) is not { } confirmed)
+            return null;
+        foreach (var (key, batches) in confirmed)
+        {
+            if (batches.RemoveAll(batch => !(PreparedElsewhereAt(batch, key) < entries[key].Timestamp)) > 0 && batches.Count == 0)
+                confirmed.Remove(key);
+        }
+
+        return confirmed;
+    }
+
     private async ValueTask<Dictionary<string, List<Guid>>?> ConfirmedElsewhereAsync(string named, Func<string, bool> reaches)
     {
         // The tree gives all leaves of a range delete the same stamp, but has just made it.
