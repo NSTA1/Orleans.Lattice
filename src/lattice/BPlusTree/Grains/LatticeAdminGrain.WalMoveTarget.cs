@@ -77,7 +77,7 @@ internal sealed partial class LatticeAdminGrain
     private readonly Dictionary<MoveTargetId, long> _checkedMoveTargets = [];
 
     /// <summary>One attempt's copy of a log, and how far it has come.</summary>
-    private sealed class MoveCopy
+    private sealed class LogCopyAttempt
     {
         public required MoveTargetId Id { get; init; }
         public required IWalStorageProvider Source { get; init; }
@@ -100,7 +100,7 @@ internal sealed partial class LatticeAdminGrain
     /// target holds, and copies what the target lacks. <see langword="null"/> when the
     /// partition is already at the target.
     /// </summary>
-    private async Task<MoveCopy?> CopyMoveAheadAsync(
+    private async Task<LogCopyAttempt?> CopyMoveAheadAsync(
         ILatticeRegistry registry,
         string physicalTreeId,
         int partition,
@@ -120,7 +120,7 @@ internal sealed partial class LatticeAdminGrain
         var (source, _) = resolver.ResolveWalProvider(physicalTreeId, pin, partition);
         var (target, _) = resolver.ResolveWalProvider(
             physicalTreeId, pin.WithPartition(partition, targetProviderKey, pin.Version), partition);
-        var copy = new MoveCopy { Id = id, Source = source, Target = target, Encoder = encoder, PageSize = opts.EffectiveCopyPageSize };
+        var copy = new LogCopyAttempt { Id = id, Source = source, Target = target, Encoder = encoder, PageSize = opts.EffectiveCopyPageSize };
         try
         {
             if (await target.GetLowestOffsetAsync(physicalTreeId, partition, cancellationToken) < 0
@@ -141,7 +141,7 @@ internal sealed partial class LatticeAdminGrain
 
     /// <summary>Compares the two logs by reading only and remembers how far they agree.</summary>
     /// <returns>Whether all the target holds is the source's.</returns>
-    private async Task<bool> CompareMoveAheadAsync(MoveCopy copy, CancellationToken cancellationToken)
+    private async Task<bool> CompareMoveAheadAsync(LogCopyAttempt copy, CancellationToken cancellationToken)
     {
         var id = copy.Id;
         var lowest = await copy.Source.GetLowestOffsetAsync(id.PhysicalTreeId, id.Partition, cancellationToken);
@@ -179,7 +179,7 @@ internal sealed partial class LatticeAdminGrain
     /// Copies what the target lacks while the source serves, as far as no append is open
     /// below. Each round has only what was written during the one before it.
     /// </summary>
-    private async Task CopyMoveRoundsAsync(ILatticeRegistry registry, MoveCopy copy, CancellationToken cancellationToken)
+    private async Task CopyMoveRoundsAsync(ILatticeRegistry registry, LogCopyAttempt copy, CancellationToken cancellationToken)
     {
         var (treeId, partition) = (copy.Id.PhysicalTreeId, copy.Id.Partition);
         var wal = grainFactory.GetGrain<IWalShardGrain>($"{treeId}/{partition}");
@@ -238,7 +238,7 @@ internal sealed partial class LatticeAdminGrain
     /// others, and reserves its trim floor. Returns the offset after which the copy starts.
     /// </summary>
     /// <exception cref="InvalidOperationException">The target holds something else.</exception>
-    private async Task<long> SettleMoveTargetAsync(MoveCopy copy, long sourceHighest, CancellationToken cancellationToken)
+    private async Task<long> SettleMoveTargetAsync(LogCopyAttempt copy, long sourceHighest, CancellationToken cancellationToken)
     {
         var (treeId, partition) = (copy.Id.PhysicalTreeId, copy.Id.Partition);
 
@@ -322,7 +322,7 @@ internal sealed partial class LatticeAdminGrain
     /// (the Azure Table provider caps a call at its 100-action transaction),
     /// so each page is written as dense runs of at most that many entries.
     /// </summary>
-    private async Task<long> CopyMoveRangeAsync(MoveCopy copy, long fromExclusive, long throughInclusive, CancellationToken cancellationToken)
+    private async Task<long> CopyMoveRangeAsync(LogCopyAttempt copy, long fromExclusive, long throughInclusive, CancellationToken cancellationToken)
     {
         var (treeId, partition) = (copy.Id.PhysicalTreeId, copy.Id.Partition);
         var maxAppend = copy.Target.MaxAppendBatchEntries;
@@ -392,7 +392,7 @@ internal sealed partial class LatticeAdminGrain
     /// A returned append counts only once it is readable: a provider can lose one it
     /// returned before its commit. Never throws.
     /// </summary>
-    private async Task RememberCopiedAsync(MoveCopy copy, CancellationToken cancellationToken)
+    private async Task RememberCopiedAsync(LogCopyAttempt copy, CancellationToken cancellationToken)
     {
         var id = copy.Id;
         if (copy.Through < 0 || cancellationToken.IsCancellationRequested)
@@ -423,7 +423,7 @@ internal sealed partial class LatticeAdminGrain
     /// difference, and neither is one the source has trimmed since the comparison began.
     /// </summary>
     private static async Task<MoveTargetCheck> CompareMoveTargetAsync(
-        MoveCopy copy, long fromInclusive, long throughInclusive, Func<long, ValueTask>? onPage, CancellationToken cancellationToken)
+        LogCopyAttempt copy, long fromInclusive, long throughInclusive, Func<long, ValueTask>? onPage, CancellationToken cancellationToken)
     {
         var (source, target, encoder, pageSize) = (copy.Source, copy.Target, copy.Encoder, copy.PageSize);
         var (physicalTreeId, partition) = (copy.Id.PhysicalTreeId, copy.Id.Partition);

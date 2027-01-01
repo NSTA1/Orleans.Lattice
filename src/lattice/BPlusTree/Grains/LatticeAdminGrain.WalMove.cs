@@ -420,7 +420,7 @@ internal sealed partial class LatticeAdminGrain
         IWalRecordEncoder encoder,
         WalMoveOptions opts,
         string moveId,
-        MoveCopy? ahead,
+        LogCopyAttempt? ahead,
         CancellationToken cancellationToken)
     {
         var (srcProvider, _) = resolver.ResolveWalProvider(physicalTreeId, basePin, partition);
@@ -429,7 +429,7 @@ internal sealed partial class LatticeAdminGrain
         var wal = grainFactory.GetGrain<IWalShardGrain>($"{physicalTreeId}/{partition}");
         var registry = grainFactory.GetLatticeRegistry();
 
-        var copy = new MoveCopy
+        var copy = new LogCopyAttempt
         {
             Id = new MoveTargetId(physicalTreeId, partition, basePin.ResolveKey(partition), targetProviderKey),
             Source = srcProvider,
