@@ -1559,7 +1559,8 @@ internal sealed partial class BPlusLeafGrain
             NoteDeleteNamed(mutation.Key, mutation.BuildsOnDelete);
             // Capture the prior row's expiry before the merge so the expiry
             // can be re-forced to the running max afterwards (see below).
-            var priorExpiry = Cache.TryGetRow(mutation.Key, out var priorRow)
+            // Not from a delete: an older build can have stored one with the expiry of what it deleted.
+            var priorExpiry = Cache.TryGetRow(mutation.Key, out var priorRow) && !priorRow.IsTombstone
                 ? priorRow.ExpiresAtTicks
                 : 0L;
             var priorKind = Cache.GetMergeMode(mutation.Key);

@@ -217,11 +217,12 @@ internal sealed partial class BPlusLeafGrain
     /// row whose expiry differs from the resolved join. A no-op when the key is
     /// absent or the stored expiry already matches. The stored value bytes,
     /// timestamp, origin, and vector clock are preserved verbatim - only the
-    /// expiry field changes.
+    /// expiry field changes. A delete gets none: it has won over the change, and
+    /// what is added to the key later would expire with it.
     /// </summary>
     private void ForceEntryExpiry(string key, long expiresAtTicks)
     {
-        if (!Cache.TryGetRow(key, out var current) || current.ExpiresAtTicks == expiresAtTicks)
+        if (!Cache.TryGetRow(key, out var current) || current.IsTombstone || current.ExpiresAtTicks == expiresAtTicks)
         {
             return;
         }

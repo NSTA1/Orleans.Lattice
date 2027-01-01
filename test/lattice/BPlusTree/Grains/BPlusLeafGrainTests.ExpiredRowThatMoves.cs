@@ -43,7 +43,7 @@ public partial class BPlusLeafGrainTests
         for (var i = 1; i < 3; i++)
         {
             await OpenOnceMoreAsync(it);
-            Assert.That(await it.ReadAsync(it.Key), Is.EqualTo(expected), $"opening {i}");
+            Assert.That((await it.ReadAsync(it.Key), it.Leaf.Grain.EntriesForTest[it.Key].ExpiresAtTicks), Is.EqualTo((expected, 0L)), $"opening {i}");
         }
     }
 
@@ -422,4 +422,35 @@ public partial class BPlusLeafGrainTests
         await home.Leaf.Grain.UnmarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
         home.Leaf.Map = RoutedToShard(home.Key, 0);
     }
+
+    /// <summary>
+    /// A counter with an expiry was deleted, and the slot has moved with the delete. The leaf reads on and finds the counter's record once more behind the delete. What is added to the key after that does not expire, also not
+    /// after an opening. A leaf of an older build stores and sends such a delete with the counter's expiry.
+    /// </summary>
+    [Test]
+    public Task What_is_added_after_a_delete_has_not_the_expiry_of_the_counter_that_was_deleted([Values] bool hasPassed, [Values] bool isSentByOlderBuild) => OneTurnAtATimeAsync(async () =>
+    {
+        var (it, at) = await NewOwnerAsync();
+        var (expiry, deleted) = (hasPassed ? PassedExpiry : DateTime.UtcNow.AddHours(1).Ticks, Later(at, 2));
+
+        await SendAsync(new LwwEntry(it.Key, LwwValue<byte[]>.Tombstone(deleted) with { ExpiresAtTicks = isSentByOlderBuild ? expiry : 0 }, null), it, saysDeletes: false);
+        if (!isSentByOlderBuild)
+        {
+            // As the leaf applies it when it reads on.
+            ((ILeafProjection)it.Leaf.Grain).Apply(new()
+            {
+                TreeId = MaterialiserTreeId, Key = it.Key, ShardIndex = 1, Kind = MutationKind.Set, Delta = GCounterDeltaBytes("i", 128), Mode = LatticeMergeMode.GCounter,
+                Timestamp = Later(at, 1), ExpiresAtTicks = expiry, KnowsDeletes = true,
+            });
+            Assert.That(it.Leaf.Grain.EntriesForTest[it.Key].IsTombstone, Is.True, "precondition: the delete is newer");
+        }
+
+        await it.Leaf.Grain.DriveStarvedCheckpointAsync();
+        await it.Leaf.Grain.CaptureSnapshotAsync();
+        await it.Leaf.Grain.DriveStarvedCheckpointAsync();
+
+        await it.WriteAsync(it.Key, 32);
+
+        await ShowsWithoutExpiryAsync(it, 32);
+    });
 }
