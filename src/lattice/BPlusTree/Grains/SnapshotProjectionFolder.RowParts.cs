@@ -304,6 +304,13 @@ internal sealed partial class SnapshotProjectionFolder
     {
         var key = record.Key;
         var isKept = _ownPartsOfRows.Remove(key, out var own);
+        if (isKept && record.IsTombstone && BPlusLeafGrain.IsLeftByAnEnd(record))
+        {
+            // As on the live leaf.
+            _ownPartsOfRows[key] = own.Row.Timestamp > record.Timestamp ? own : (default, default, record.Timestamp);
+            return;
+        }
+
         if ((!isKept && !_rowsOfOtherShards.Contains(key)) || DeclaredKind is not null || record.IsTombstone || !_entries.TryGetValue(key, out var row) || row.IsTombstone)
             return;
         if ((OtherShardsCopies.IsCopy(record) || record.IsRowLeftByCommit) && !record.IsBackstop)

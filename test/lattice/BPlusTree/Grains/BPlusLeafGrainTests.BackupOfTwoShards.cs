@@ -177,6 +177,31 @@ public partial class BPlusLeafGrainTests
         Assert.That(shown is null ? (long?)null : ((GCounter)CrdtShape.ForGCounter().DeserializeState(shown)).Value, Is.EqualTo(leavesRow ? 32 : (long?)null));
     }
 
+    /// <summary>
+    /// The key had expired here when a batch changed it (2), and the slot had gone. The other shard added 32. The end of the batch takes the expired row out here and leaves the 2, and the page that brings the slot back holds both. The
+    /// expiry is of what is gone, and comes back with neither.
+    /// </summary>
+    [Test]
+    public async Task An_expired_row_that_a_batchs_end_took_out_here_does_not_hide_what_comes_back_with_the_slot([Values] bool isBackup)
+    {
+        var story = new TwoShardLog();
+        story.Log(0, BuildCommittedSet(story.Key, Amounts(4)) with { ExpiresAtTicks = PassedExpiry }, at: 1);
+        story.Log(0, BuildPreparedSet(story.Second, story.Key, Amounts(2)) with { PrepareStampOriginal = true, Delta = GCounterDeltaBytes("r2", 2), Mode = LatticeMergeMode.GCounter, BuildsOnDelete = story.At(1) }, at: 2);
+        // An older batch (8) ends on the expired row first. That lifts the row by a step.
+        var expired = story.At(1) with { Counter = 1 };
+        var left = BuildCommittedSet(story.Key, Amounts(4, 8)) with { ShardIndex = 0, Category = MutationCategory.Maintenance, JoinedAs = LatticeMergeMode.GCounter, KnowsDeletes = true };
+        Log(story.Leaf, 1, left with { Timestamp = expired, TransactionId = story.First, BuildsOnDelete = story.At(1), ExpiresAtTicks = PassedExpiry });
+        story.Log(1, BuildCommittedSet(story.Key, Amounts(32)) with { Value = null, Delta = GCounterDeltaBytes("r32", 32), Mode = LatticeMergeMode.GCounter, BuildsOnDelete = story.At(1) }, at: 3);
+        Log(story.Leaf, 1, BuildDelete(story.Key, treeId: MaterialiserTreeId) with { Timestamp = expired, ShardIndex = 0, TransactionId = story.Second, DeleteScope = DeleteScope.NoneOpen with { OpenBatches = [story.Second] } });
+        Log(story.Leaf, 1, left with { Value = Amounts(2), Timestamp = story.At(2) with { Counter = 1 }, TransactionId = story.Second, BuildsOnDelete = expired });
+        Log(story.Leaf, 1, left with { Value = Amounts(32, 2), Timestamp = story.At(3), TransactionId = default, Category = default, IsMerge = true, IsMigrated = true, BuildsOnDelete = expired, DeleteScope = DeleteScope.NoneOpen with { OpenBatches = [] } });
+        story.EndBoth();
+
+        var shown = !isBackup ? await story.OpenAsync() : FoldedRow(story.Leaf.Wal, story.Key) is { IsTombstone: false } row && !row.IsExpired(DateTime.UtcNow.Ticks) ? row.Value : null;
+
+        Assert.That(shown is null ? (long?)null : ((GCounter)CrdtShape.ForGCounter().DeserializeState(shown)).Value, Is.EqualTo(34));
+    }
+
     private static byte[] Amounts(params int[] amounts) => GCounterState([.. amounts.Select(static amount => ($"r{amount}", amount))]);
 
     private static void BackupIs(int expected, Action<TwoShardLog> tell)

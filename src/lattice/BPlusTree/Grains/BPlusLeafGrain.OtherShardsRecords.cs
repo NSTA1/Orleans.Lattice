@@ -112,6 +112,13 @@ internal sealed partial class BPlusLeafGrain
         var key = record.Key;
         (LwwValue<byte[]> Row, LatticeMergeMode Kind, HybridLogicalClock? Under) own = default;
         var isKept = _ownPartsOfRows?.Remove(key, out own) == true;
+        if (isKept && record.IsTombstone && IsLeftByAnEnd(record))
+        {
+            // The end of a batch logs what it deleted before the row that it leaves. That row goes by this shard's part, without what was deleted.
+            _ownPartsOfRows![key] = own.Row.Timestamp > record.Timestamp ? own : (default, default, record.Timestamp);
+            return;
+        }
+
         var isOthers = _rowsOfOtherShards?.Contains(key) == true;
         if ((!isKept && !isOthers) || MayBeReplicated || record.IsTombstone || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone)
             return;
@@ -210,7 +217,7 @@ internal sealed partial class BPlusLeafGrain
         ? record.IsMigrated || (IsLeftByAnEnd(record) && !IsOtherShards(record) && Cache.TryPeekRow(record.Key, out var left, out _) && left.IsMigrated)
         : OtherShardsCopies.LeavesACopy(record, IsOtherShards(record), Cache.TryPeekRow(record.Key, out var row, out _), IsStillACopy(row), row.Timestamp));
 
-    private static bool IsLeftByAnEnd(in LatticeMutation record) => record.IsRowLeftByCommit
+    internal static bool IsLeftByAnEnd(in LatticeMutation record) => record.IsRowLeftByCommit
         || (record is { IsTombstone: true, IsPrepared: false, IsBackstop: false, IsMerge: false, DeleteScope: not null } && record.TransactionId != default);
 
     /// <summary>
