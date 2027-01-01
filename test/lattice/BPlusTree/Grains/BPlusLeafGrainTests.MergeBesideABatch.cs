@@ -115,7 +115,6 @@ public partial class BPlusLeafGrainTests
             at = HybridLogicalClock.Tick(await pair.Born.Grain.GetClockAsync());
 
         await pair.Born.Grain.MergeManyAsync(new() { [WrittenOverKey] = LwwValue<byte[]>.Create(GCounterState(("m", 4)), at) with { OriginClusterId = origin } });
-        Console.WriteLine($"SAYS {local} {isNewer} {origin} " + string.Join(" ; ", pair.Born.Wal.SelectMany(static one => one.Entries).Where(static e => e.Mutation.IsMerge && e.Mutation.Key == WrittenOverKey).Select(static e => e.Mutation.DeleteScope is { } sc ? $"spared {string.Join("/", sc.SparedKeys ?? [])} open {sc.OpenBatches?.Length}" : "nothing")));
         if (opensAgain)
             await OpenBornAgainAsync(pair);
         Log(pair.Donor, 0, BuildTerminal(batch, committed: true));
@@ -152,5 +151,48 @@ public partial class BPlusLeafGrainTests
         await OpenBornAgainAsync(pair);
         Assert.That(await ReadCounterAsync(pair.Born.Grain, WrittenOverKey), Is.EqualTo(expected), "opened again");
         Assert.That(await pair.Born.Grain.GetAsync("m06z"), Is.Null, "the other key");
+    }
+
+    /// <summary>
+    /// The key is increased while the merged row is being logged. Its record says already that it replaced the confirmed change, so the increase waits, as beside a delete, and is added to the merged row. Otherwise
+    /// the live leaf and its log would say different things.
+    /// </summary>
+    [Test]
+    public async Task An_increase_waits_for_a_merged_row_that_is_being_logged([Values] bool hasDivided, [Values] bool isInTheLogAlready, [Values] bool endsBeforeTheIncrease)
+    {
+        var (pair, batch, decided) = await DividedWithBatchAsync("change", hasRow: true);
+        var (leaf, ends, key) = (pair.Born, pair.Donor, WrittenOverKey);
+        decided.Add(batch);
+        if (!hasDivided)
+        {
+            var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = true };
+            await it.OpenAsync();
+            (leaf, ends, key) = (it.Leaf, it.Leaf, it.Key);
+            await leaf.Grain.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes("r8", 8));
+            await StageOnAsync(leaf.Grain, batch, 2, key);
+            it.Decide(batch);
+        }
+
+        var logged = new TaskCompletionSource();
+        var writer = leaf.Writer!;
+        (writer.HoldReplies, writer.HoldAppends) = isInTheLogAlready ? (logged, null) : ((TaskCompletionSource?)null, logged);
+        var merge = leaf.Grain.MergeManyAsync(new() { [key] = LwwValue<byte[]>.Create(GCounterState(("m", 4)), HybridLogicalClock.Tick(await leaf.Grain.GetClockAsync())) });
+        Assert.That(merge.IsCompleted, Is.False, "precondition: it is being logged");
+        (writer.HoldReplies, writer.HoldAppends) = (null, null);
+        Log(ends, 0, BuildTerminal(batch, committed: true));
+        if (endsBeforeTheIncrease)
+            await ends.Grain.ApplyTxTerminalAsync(batch, committed: true);
+        var increase = leaf.Grain.ApplyCrdtDeltaAsync(key, LatticeMergeMode.GCounter, GCounterDeltaBytes("r16", 16));
+        logged.SetResult();
+        await merge;
+        await increase;
+        if (!endsBeforeTheIncrease)
+            await ends.Grain.ApplyTxTerminalAsync(batch, committed: true);
+
+        Assert.That(await ReadCounterAsync(leaf.Grain, key), Is.EqualTo(20), "the leaf");
+        Assert.That(FoldOf(leaf.Wal, key, null) is { } folded ? ((GCounter)CrdtShape.ForGCounter().DeserializeState(folded)).Value : 0, Is.EqualTo(20), "a backup");
+        leaf.Crash();
+        await leaf.ActivateAsync();
+        Assert.That(await ReadCounterAsync(leaf.Grain, key), Is.EqualTo(20), "opened again");
     }
 }

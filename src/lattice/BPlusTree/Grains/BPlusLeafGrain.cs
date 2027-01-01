@@ -5748,7 +5748,8 @@ internal sealed partial class BPlusLeafGrain(
         // Row by row all the same if batches are open or have just ended, or a row here is newer: then a key can keep a change.
         // A row that loses to the one here replaces nothing. What a confirmed batch still brings is added to that one.
         var hasLost = false;
-        foreach (var key in confirmedElsewhere?.Keys.Where(key => Cache.TryPeekRow(key, out var row, out _) && row.Timestamp > entries[key].Timestamp).ToArray() ?? [])
+        foreach (var key in confirmedElsewhere?.Keys.Where(key => IsNewerChangeBeingLogged(key, entries[key].Timestamp)
+            || (Cache.TryPeekRow(key, out var row, out _) && row.Timestamp >= entries[key].Timestamp)).ToArray() ?? [])
             hasLost |= confirmedElsewhere!.Remove(key);
         var isRangeDelete = !hasLost && !isCrossShardMigration && transactionId == Guid.Empty && AreOneRangeDelete(entries)
             && !(joinCrdt && (MayMeetChanges(notes) || entries.Any(entry => IsOutlivedByCrdtRow(entry.Key, entry.Value.Timestamp))));
@@ -5951,7 +5952,9 @@ internal sealed partial class BPlusLeafGrain(
             }
 
             // Beside a row that is made anew nothing may land: it would be taken for a part of the old one.
-            if (joinCrdt && (anew is not null || ((toStore.IsTombstone || buildsOnDelete == toStore.Timestamp || settled is not null) && HasOpenChangeOf(key))))
+            // The record of a plain row says what it replaces, or that it has lost. One as new as the row here is that row again. A change that comes before such a row is stored waits, as beside a delete.
+            var saysWhatItReplaces = !joinCrdt && toStore.Timestamp != under.Timestamp && (IsCrdtRow(key) || Cache.HasReplacedCrdtRow(key) || HasOpenChangeOf(key) || confirmedElsewhere?.ContainsKey(key) == true);
+            if ((saysWhatItReplaces && toStore.Timestamp > under.Timestamp) || (joinCrdt && (anew is not null || ((toStore.IsTombstone || buildsOnDelete == toStore.Timestamp || settled is not null) && HasOpenChangeOf(key)))))
                 (overOpenChanges ??= []).Add(NoteDeleteBeingLogged(key, endExclusive: null));
             foreach (var batch in settled ?? [])
             {
@@ -5993,8 +5996,8 @@ internal sealed partial class BPlusLeafGrain(
                         || (joinCrdt && _carriedPreparesUpTo is not null && toStore.IsTombstone && under is { IsTombstone: true } && under.Timestamp == toStore.Timestamp && NamedOpen(key, notes) is not null)
                         // An opening has to know such a batch, as this leaf does: the change that its end brings counts, although it is older than the copy.
                         || (joinCrdt && joinedAs is null or LatticeMergeMode.LwwRegister && NamedOpen(key, notes) is { Length: > 0 })
-                        || (!joinCrdt && (HasOpenChangeOf(key) || confirmedElsewhere?.ContainsKey(key) == true))
-                        || ((!joinCrdt || toStore.IsTombstone)
+                        || saysWhatItReplaces
+                        || ((joinCrdt ? toStore.IsTombstone : !string.IsNullOrEmpty(toStore.OriginClusterId))
                             && under is { IsTombstone: false } && under.Timestamp != default && (IsCrdtRow(key) || Cache.HasReplacedCrdtRow(key)))
                         ? WithNamedOpen(!toStore.IsTombstone && joinedAs is not (null or LatticeMergeMode.LwwRegister) ? ScopeOfOpenBatches(key, settled) : ScopeOfDelete(key, toStore.Timestamp, settled ?? confirmedElsewhere?.GetValueOrDefault(key)), key, notes) : null,
                 };
