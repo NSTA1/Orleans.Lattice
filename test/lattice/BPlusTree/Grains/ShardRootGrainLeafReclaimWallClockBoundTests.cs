@@ -390,6 +390,8 @@ public sealed partial class ShardRootGrainLeafReclaimWallClockBoundTests
     [Test]
     public async Task A_pass_bounded_mid_walk_completes_its_fold_and_then_stops()
     {
+        // The first fold in a process also compiles what it calls, and on a busy machine that alone can take the whole budget below.
+        await CreateHarness(TimeSpan.Zero).Grain.ReclaimEmptyLeavesAsync(1);
         var h = CreateHarness(RoomForAFoldButNotTheChain);
 
         var reclaimed = await h.Grain.ReclaimEmptyLeavesAsync(8);
