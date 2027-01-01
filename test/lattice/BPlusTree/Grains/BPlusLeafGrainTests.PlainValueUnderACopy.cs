@@ -239,6 +239,74 @@ public partial class BPlusLeafGrainTests
         Assert.That(((GCounter)CrdtShape.ForGCounter().DeserializeState(folder.Entries["k"].Value!)).Value, Is.EqualTo(72));
     }
 
+    /// <summary>
+    /// A copy arrives with the very stamp of the row here, and does not hold all that the row has: each shard raises a row just above its own stamp. The leaf logs the row as it is after the copy, and not what
+    /// was sent, and a backup has all of it.
+    /// </summary>
+    [Test]
+    public async Task A_backup_keeps_what_a_copy_with_the_same_stamp_does_not_have([Values] bool isDeclared, [Values] bool bringsSomething, [Values] bool isAMove)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = !isDeclared };
+        await it.OpenAsync();
+        await it.Leaf.Grain.ApplyCrdtDeltaAsync(it.Key, LatticeMergeMode.GCounter, GCounterDeltaBytes("r1", 8));
+        await it.Leaf.Grain.ApplyCrdtDeltaAsync(it.Key, LatticeMergeMode.GCounter, GCounterDeltaBytes("r2", 2));
+        var at = (await it.Leaf.Grain.GetWithVersionAsync(it.Key)).Version;
+        var copy = LwwValue<byte[]>.Create(bringsSomething ? GCounterState(("r1", 8), ("r3", 1)) : GCounterState(("r1", 8)), at);
+        using (isAMove ? null : LatticeCrdtJoinMergeContext.BeginScope())
+            await it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = copy }, isCrossShardMigration: isAMove);
+        var expected = bringsSomething ? 11 : 10;
+
+        Assert.That(await ReadCounterAsync(it.Leaf.Grain, it.Key), Is.EqualTo(expected), "the leaf");
+        Assert.That(FoldOf(it.Leaf.Wal, it.Key, null, declared: isDeclared ? LatticeMergeMode.GCounter : null) is { } folded ? ((GCounter)CrdtShape.ForGCounter().DeserializeState(folded)).Value : 0, Is.EqualTo(expected), "a backup");
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        Assert.That(await ReadCounterAsync(it.Leaf.Grain, it.Key), Is.EqualTo(expected), "the leaf after an opening");
+    }
+
+    /// <summary>
+    /// The same while the page is being logged: a change is added here, or a batch ends, and its row is raised from the same stamp as the page's. Both rows then stand in the log with one stamp, and neither has the
+    /// other's part.
+    /// </summary>
+    [Test]
+    public async Task A_backup_keeps_what_was_added_while_a_copy_was_being_logged([Values] bool isDeclared, [Values("a batch", "a caller")] string adds, [Values] bool isMove, [Values] bool isInTheLogAlready)
+    {
+        var it = new DeletedBatchLeaf(LatticeMergeMode.GCounter, false, 1, 0) { Undeclared = !isDeclared };
+        await it.OpenAsync();
+        await it.Leaf.Grain.ApplyCrdtDeltaAsync(it.Key, LatticeMergeMode.GCounter, GCounterDeltaBytes("r1", 8));
+        var at = (await it.Leaf.Grain.GetWithVersionAsync(it.Key)).Version;
+        var batch = Guid.NewGuid();
+        if (adds == "a batch")
+            await StageOnAsync(it.Leaf.Grain, batch, 64, it.Key);
+
+        var logged = new TaskCompletionSource();
+        var writer = it.Leaf.Writer!;
+        (writer.HoldReplies, writer.HoldAppends) = isInTheLogAlready ? (logged, null) : ((TaskCompletionSource?)null, logged);
+        Task page;
+        using (isMove ? null : LatticeCrdtJoinMergeContext.BeginScope())
+            page = it.Leaf.Grain.MergeManyAsync(new() { [it.Key] = LwwValue<byte[]>.Create(GCounterState(("r1", 8), ("r2", 2)), at) }, isCrossShardMigration: isMove);
+        Assert.That(page.IsCompleted, Is.False, "precondition: it is being logged");
+        (writer.HoldReplies, writer.HoldAppends) = (null, null);
+        if (adds == "a batch")
+        {
+            it.Decide(batch);
+            Log(it.Leaf, 0, BuildTerminal(batch, committed: true));
+            await it.Leaf.Grain.ApplyTxTerminalAsync(batch, committed: true);
+        }
+        else
+        {
+            await it.Leaf.Grain.ApplyCrdtDeltaAsync(it.Key, LatticeMergeMode.GCounter, GCounterDeltaBytes("r64", 64));
+        }
+
+        logged.SetResult();
+        await page;
+
+        Assert.That(await ReadCounterAsync(it.Leaf.Grain, it.Key), Is.EqualTo(74), "the leaf");
+        Assert.That(FoldOf(it.Leaf.Wal, it.Key, null, declared: isDeclared ? LatticeMergeMode.GCounter : null) is { } folded ? ((GCounter)CrdtShape.ForGCounter().DeserializeState(folded)).Value : 0, Is.EqualTo(74), "a backup");
+        it.Leaf.Crash();
+        await it.Leaf.ActivateAsync();
+        Assert.That(await ReadCounterAsync(it.Leaf.Grain, it.Key), Is.EqualTo(74), "the leaf after an opening");
+    }
+
     private static async Task PrepareDeleteAsync(DeletedBatchLeaf it, Guid batch)
     {
         LatticeTransactionContext.Set(batch);

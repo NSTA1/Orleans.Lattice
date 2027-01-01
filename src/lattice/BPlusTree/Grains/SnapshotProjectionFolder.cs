@@ -535,7 +535,7 @@ internal sealed partial class SnapshotProjectionFolder(
 
                 // The row has the change of this batch. Its end can stand behind another batch's value that replaces it, or behind a delete that does not know when the change came here. A leaf that has divided or
                 // opened during a move can log it without a word on deletes, but what this shard has added is in its row all the same.
-                if (mutation is { IsBackstop: true, JoinedAs: { } and not LatticeMergeMode.LwwRegister } && (mutation.KnowsDeletes || !IsOtherShards(mutation)) && !isToldByAnother
+                if (mutation.JoinedAs is { } and not LatticeMergeMode.LwwRegister && (mutation.IsBackstop || (mutation.IsRowLeftByCommit && !IsOtherShards(mutation))) && (mutation.KnowsDeletes || !IsOtherShards(mutation)) && !isToldByAnother
                     && _pendingTxDeltas.GetValueOrDefault(mutation.TransactionId)?.Remove(mutation.Key) == true)
                 {
                     _pendingTx.GetValueOrDefault(mutation.TransactionId)?.Remove(mutation.Key);
@@ -1335,9 +1335,7 @@ internal sealed partial class SnapshotProjectionFolder(
                     RecordMode(key, declared);
                 }
             }
-            else if (!_preparedChanges.Contains((txId, key)) && (_stampedHere.Contains((txId, key)) ? ReplacesPartOfRow(txId, key, value)
-                // One that was passed on goes by its stamp, unless the row's own record has said what it leaves.
-                : DeclaredKind is null && _entries.TryGetValue(key, out var told) && !told.IsTombstone && ReplacesAsTold(txId, key, value, told)))
+            else if (!_preparedChanges.Contains((txId, key)) && ReplacesPartOfRow(txId, key, value))
             {
                 if (RemovesOlderChanges(txId, key, value))
                     CancelChangesBeforeBatchDelete(key, prepared, isOtherShards && !isUnderOwnRow);
@@ -1628,7 +1626,8 @@ internal sealed partial class SnapshotProjectionFolder(
     /// </summary>
     private bool IsSupersededByRow(string key, Guid txId, LwwValue<byte[]> value)
     {
-        if (!_entries.TryGetValue(key, out var row) || row.IsMigrated)
+        // As on the live leaf: what was prepared here has its place by its stamp, also beside a row that a division has logged again.
+        if (!_entries.TryGetValue(key, out var row) || (row.IsMigrated && !_stampedHere.Contains((txId, key))))
             return false;
         if (_pendingTxDeltas.TryGetValue(txId, out var deltas) && deltas.TryGetValue(key, out var change) && !IsOverAnotherValue(key, change.Mode))
             return false;
