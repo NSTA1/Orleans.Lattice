@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using Orleans.Lattice.BPlusTree.Grains;
+using Orleans.Lattice.Testing;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -212,6 +213,33 @@ public partial class ShardRootGrainScanPageLeafReadCoalescingTests
                 "vacuity control: a page with no rows would satisfy the count assertion above "
                 + "while demonstrating nothing about what was served");
         });
+    }
+
+    /// <summary>
+    /// An activation that Orleans gives up while it is stuck leaves its cookie behind, standing still, while
+    /// the leaf can be written to elsewhere. So a settled read is not served for ever.
+    /// </summary>
+    [Test]
+    public async Task A_settled_read_is_not_served_for_ever_although_the_cookie_stands_still()
+    {
+        var chain = CreateParkableLeaf(TimeSpan.FromMilliseconds(200), leafKey: "reuse-too-old");
+        var clock = new ManualTimeProvider();
+        chain.Grain.SettledLeafReadClock = clock;
+        PublishRevision(chain.LeafId, 4242);
+        Assert.That(await AttemptAsync(chain.Grain), Is.Null, "precondition: the first attempt stalls on the parked read");
+        chain.ReleasePark();
+        await Task.Yield();
+        chain.Park = false;
+
+        clock.Advance(ShardRootGrain.SettledLeafReadKeptFor - TimeSpan.FromMilliseconds(1));
+        await ReadAsync();
+        Assert.That(chain.Reads, Has.Count.EqualTo(1), "a walk that comes back after a pause finds the read it waited for");
+
+        clock.Advance(TimeSpan.FromMilliseconds(1));
+        await ReadAsync();
+        Assert.That(chain.Reads, Has.Count.EqualTo(2), "the leaf is asked again");
+
+        Task ReadAsync() => chain.Grain.GetSortedEntriesBatchAsync(startInclusive: null, endExclusive: null, pageSize: 64, continuationToken: null);
     }
 
     /// <summary>

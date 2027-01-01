@@ -406,7 +406,7 @@ This option can be changed freely at any time.
 
 Minimum time between consecutive delta refreshes from the primary leaf in a leaf's read-through cache, when that primary leaf is activated on another silo. When set to `TimeSpan.Zero` (the default), every such read triggers a delta refresh - the version-vector comparison on the primary is cheap but the RPC overhead remains. Setting a non-zero value allows the cache to serve reads from its local dictionary without contacting the primary, trading freshness for lower read latency.
 
-The TTL does not govern a cache whose primary leaf is activated on the same silo. After its first refresh such a cache compares a revision cookie the primary advances on every state change: while the revision is unchanged it serves from its local dictionary with no refresh at all, and when the revision has moved it refreshes immediately, whatever the TTL. The TTL is therefore a bound on cross-silo refresh traffic.
+The TTL does not govern a cache whose primary leaf is activated on the same silo. After its first refresh such a cache compares a revision cookie the primary advances on every state change: while the revision is unchanged it serves from its local dictionary and refreshes once a second only, and when the revision has moved it refreshes immediately, whatever the TTL. The TTL is therefore a bound on cross-silo refresh traffic.
 
 ```csharp verify
 // Allow up to 100 ms of staleness for lower read latency

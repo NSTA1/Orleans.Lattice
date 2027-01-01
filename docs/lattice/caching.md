@@ -36,8 +36,8 @@ flowchart LR
   batch, so reads of those keys can be delegated to the leaf. Two gates can
   skip the refresh. When the primary leaf is activated on the same silo, the
   cache compares an in-process revision counter the leaf bumps on every state
-  change and skips the refresh only while it is unchanged - a changed counter
-  forces a refresh even inside `CacheTtl`. When the primary leaf is on another
+  change and skips the refresh only while it is unchanged, and for one second at
+  most - a changed counter forces a refresh even inside `CacheTtl`. When the primary leaf is on another
   silo and [`CacheTtl`](configuration.md#cachettl) is non-zero, the cache
   skips the refresh if less than that duration has elapsed since the last
   successful refresh.

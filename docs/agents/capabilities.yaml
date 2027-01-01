@@ -1475,7 +1475,7 @@ capabilities:
         source: "docs/lattice/caching.md"
       - statement: "Applying the same delta twice is a no-op under LWW and version-vector merge."
         source: "docs/lattice/state-primitives.md"
-      - statement: "Same-silo caches skip refresh only while the primary leaf revision counter is unchanged."
+      - statement: "Same-silo caches skip refresh only while the primary leaf revision counter is unchanged, and for one second at most."
         source: "docs/lattice/caching.md"
     sources:
       - "FEATURES.md"

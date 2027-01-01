@@ -126,6 +126,17 @@ internal sealed class LeafCacheGrain(
 #endif
     private VersionVector _version = new();
     private long _lastRefreshTicks;
+
+    /// <summary>
+    /// For how long an unchanged revision of a leaf on this silo is taken for proof that
+    /// nothing has changed. The revision goes with its activation, but an activation that
+    /// Orleans gives up while it is stuck in a call leaves it behind, and the leaf can live
+    /// on another silo by then. Asking again costs one call inside the silo, with an empty answer.
+    /// </summary>
+    internal static readonly TimeSpan RevisionTrustedFor = TimeSpan.FromSeconds(1);
+
+    /// <summary>The clock that dates a refresh. Tests replace it.</summary>
+    internal TimeProvider Clock { get; set; } = TimeProvider.System;
     private string? _treeId;
     private string? _metricTreeId;
 
@@ -586,14 +597,15 @@ internal sealed class LeafCacheGrain(
         if (_lastSeenPrimaryRevision > 0
             && BPlusLeafGrain.TryGetLeafRevision(primaryId, out var sameSiloRev))
         {
-            if (sameSiloRev == _lastSeenPrimaryRevision)
+            if (sameSiloRev == _lastSeenPrimaryRevision
+                && Clock.GetElapsedTime(_lastRefreshTicks) < RevisionTrustedFor)
             {
 #if LATTICE_DIAG
                 DiagSink.Write($"[DIAG refresh-skip-revision] silo={DiagSiloTag} cache-gid={context.GrainId} primary={primaryId} rev={sameSiloRev}");
 #endif
                 return; // provably fresh; nothing has changed on the primary.
             }
-            // Revision changed: skip the TTL gate. The revision is the
+            // Revision changed, or unchanged for too long: skip the TTL gate. The revision is the
             // source of truth on same-silo; the TTL exists only as a
             // bandwidth bound for cross-silo where we cannot make a
             // direct equality check.
@@ -609,11 +621,11 @@ internal sealed class LeafCacheGrain(
             var ttl = await GetCacheTtlAsync();
             if (ttl > TimeSpan.Zero && _lastRefreshTicks > 0)
             {
-                var elapsed = Environment.TickCount64 - _lastRefreshTicks;
-                if (elapsed < (long)ttl.TotalMilliseconds)
+                var elapsed = Clock.GetElapsedTime(_lastRefreshTicks);
+                if (elapsed < ttl)
                 {
 #if LATTICE_DIAG
-                    DiagSink.Write($"[DIAG refresh-skip-ttl] silo={DiagSiloTag} cache-gid={context.GrainId} primary={primaryId} elapsedMs={elapsed} ttlMs={(long)ttl.TotalMilliseconds} lastSeenRev={_lastSeenPrimaryRevision}");
+                    DiagSink.Write($"[DIAG refresh-skip-ttl] silo={DiagSiloTag} cache-gid={context.GrainId} primary={primaryId} elapsedMs={(long)elapsed.TotalMilliseconds} ttlMs={(long)ttl.TotalMilliseconds} lastSeenRev={_lastSeenPrimaryRevision}");
 #endif
                     return;
                 }
@@ -832,7 +844,7 @@ internal sealed class LeafCacheGrain(
             // observe the up-to-date epoch / sequence and the TTL
             // gate has a meaningful starting point.
             _deliveryCursor = delta.DeliveryCursor;
-            _lastRefreshTicks = Environment.TickCount64;
+            _lastRefreshTicks = Clock.GetTimestamp();
             StampRevisionCookie(preFetchRevision);
             return;
         }
@@ -867,7 +879,7 @@ internal sealed class LeafCacheGrain(
         // Adopt the leaf's current delivery cursor so the next
         // refresh ships only the strictly-newer per-key sequences.
         _deliveryCursor = delta.DeliveryCursor;
-        _lastRefreshTicks = Environment.TickCount64;
+        _lastRefreshTicks = Clock.GetTimestamp();
         StampRevisionCookie(preFetchRevision);
     }
 

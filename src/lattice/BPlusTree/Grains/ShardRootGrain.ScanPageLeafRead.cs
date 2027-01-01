@@ -72,7 +72,22 @@ internal sealed partial class ShardRootGrain
         /// </para>
         /// </summary>
         internal long? RevisionAtIssue { get; init; }
+
+        /// <summary>When the read was seen to have completed, or 0 while it runs and for the moment until that is noted.</summary>
+        internal long SettledAt;
     }
+
+    /// <summary>
+    /// For how long a settled read is served again while the leaf's revision stands still. An
+    /// activation that Orleans gives up while it is stuck in a call leaves its revision behind, and
+    /// the leaf can live on another silo by then (see <see cref="LeafCacheGrain.RevisionTrustedFor"/>).
+    /// Counted from the end of the read, and longer than there: a walk that stalled on a slow leaf
+    /// comes back after a pause of some seconds, and has to find the read it waited for.
+    /// </summary>
+    internal static readonly TimeSpan SettledLeafReadKeptFor = TimeSpan.FromSeconds(30);
+
+    /// <summary>The clock of <see cref="SettledLeafReadKeptFor"/>. Tests replace it.</summary>
+    internal TimeProvider SettledLeafReadClock { get; set; } = TimeProvider.System;
 
     /// <summary>
     /// The leaf reads this activation currently owns, keyed by identity.
@@ -470,11 +485,12 @@ internal sealed partial class ShardRootGrain
     /// is what makes equality here safe from an ABA.
     /// </para>
     /// </summary>
-    private static bool CanReuseSettledScanPageLeafRead(
+    private bool CanReuseSettledScanPageLeafRead(
         ScanPageLeafReadKey key,
         ScanPageLeafReadEntry entry)
         => entry.Read.IsCompletedSuccessfully
            && entry.RevisionAtIssue is { } issued
+           && (Volatile.Read(ref entry.SettledAt) is var settledAt && (settledAt == 0 || SettledLeafReadClock.GetElapsedTime(settledAt) < SettledLeafReadKeptFor))
            && BPlusLeafGrain.TryGetLeafRevision(key.LeafId, out var current)
            && current == issued
            && BPlusLeafGrain.TryGetLeafExpiryHorizon(key.LeafId, out var horizon)
@@ -531,6 +547,7 @@ internal sealed partial class ShardRootGrain
             // question.
             if (entry.Read.IsCompletedSuccessfully)
             {
+                Volatile.Write(ref entry.SettledAt, SettledLeafReadClock.GetTimestamp());
                 return;
             }
 

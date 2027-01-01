@@ -5,6 +5,7 @@ using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
+using Orleans.Lattice.Testing;
 using Orleans.Lattice.Tests.Fakes;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
@@ -90,7 +91,7 @@ public partial class LeafCacheGrainTests
         optionsMonitor.Get(Arg.Any<string>()).Returns(options ?? new LatticeOptions { CacheTtl = TimeSpan.Zero });
 
         var resolver = CreateResolver(grainFactory, optionsMonitor);
-        var cache = new LeafCacheGrain(cacheContext, grainFactory, optionsMonitor, resolver, TestOriginClusterIdResolver.Default());
+        var cache = new LeafCacheGrain(cacheContext, grainFactory, optionsMonitor, resolver, TestOriginClusterIdResolver.Default()) { Clock = new ManualTimeProvider() };
         return (cache, registryPopulator, mockPrimary, leafId);
     }
 
@@ -154,7 +155,7 @@ public partial class LeafCacheGrainTests
         optionsMonitor.Get(Arg.Any<string>()).Returns(new LatticeOptions { CacheTtl = TimeSpan.Zero });
 
         var resolver = CreateResolver(grainFactory, optionsMonitor);
-        var cache = new LeafCacheGrain(cacheContext, grainFactory, optionsMonitor, resolver, TestOriginClusterIdResolver.Default());
+        var cache = new LeafCacheGrain(cacheContext, grainFactory, optionsMonitor, resolver, TestOriginClusterIdResolver.Default()) { Clock = new ManualTimeProvider() };
 
         // Pre-condition: registry has no entry for this leaf id.
         Assert.That(BPlusLeafGrain.TryGetLeafRevision(leafId, out _), Is.False,
@@ -202,7 +203,7 @@ public partial class LeafCacheGrainTests
         optionsMonitor.Get(Arg.Any<string>()).Returns(new LatticeOptions { CacheTtl = TimeSpan.Zero });
 
         var resolver = CreateResolver(grainFactory, optionsMonitor);
-        var cache = new LeafCacheGrain(cacheContext, grainFactory, optionsMonitor, resolver, TestOriginClusterIdResolver.Default());
+        var cache = new LeafCacheGrain(cacheContext, grainFactory, optionsMonitor, resolver, TestOriginClusterIdResolver.Default()) { Clock = new ManualTimeProvider() };
 
         // First activation: many writes -> cookie advances; cache
         // observes it via one RPC.
@@ -271,7 +272,7 @@ public partial class LeafCacheGrainTests
         optionsMonitor.Get(Arg.Any<string>()).Returns(new LatticeOptions { CacheTtl = TimeSpan.Zero });
 
         var resolver = CreateResolver(grainFactory, optionsMonitor);
-        var cache = new LeafCacheGrain(cacheContext, grainFactory, optionsMonitor, resolver, TestOriginClusterIdResolver.Default());
+        var cache = new LeafCacheGrain(cacheContext, grainFactory, optionsMonitor, resolver, TestOriginClusterIdResolver.Default()) { Clock = new ManualTimeProvider() };
 
         // Activation A: exactly one state advance.
         var first = BPlusLeafGrainTests.CreateLeafGrainForCrossFixtureUse(replicaId: unique);
@@ -339,7 +340,7 @@ public partial class LeafCacheGrainTests
             .Returns(new LatticeOptions { CacheTtl = TimeSpan.FromMinutes(5) });
 
         var resolver = CreateResolver(grainFactory, optionsMonitor);
-        var cache = new LeafCacheGrain(cacheContext, grainFactory, optionsMonitor, resolver, TestOriginClusterIdResolver.Default());
+        var cache = new LeafCacheGrain(cacheContext, grainFactory, optionsMonitor, resolver, TestOriginClusterIdResolver.Default()) { Clock = new ManualTimeProvider() };
 
         var first = BPlusLeafGrainTests.CreateLeafGrainForCrossFixtureUse(replicaId: unique);
         await first.SetAsync("k", Encoding.UTF8.GetBytes("v1"));
