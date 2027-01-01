@@ -79,6 +79,34 @@ public partial class BPlusLeafGrainTests
         Assert.That(await ReadCounterAsync(pair.Born.Grain, WrittenOverKey), Is.EqualTo(6), "opened again");
     }
 
+    /// <summary>
+    /// Such a change is missing in the row until the batch's end brings it, and the read asks again until then. It showed the write alone, and the change only after the leaf had opened again.
+    /// </summary>
+    [Test]
+    public async Task A_read_on_a_new_leaf_waits_for_a_change_that_was_confirmed_after_a_plain_write([Values("one", "many", "version", "scan")] string read)
+    {
+        var (pair, a, decided) = await DividedWithBatchAsync("change", hasRow: true);
+        await WriteOverAsync(pair.Born.Grain, "one");
+        Assert.That(await ReadAsync(), Is.EqualTo(4), "the batch is not confirmed yet");
+        decided.Add(a);
+        await Assert.ThatAsync(ReadAsync, Throws.InstanceOf<StaleShardRoutingException>());
+        await pair.Donor.Grain.ApplyTxTerminalAsync(a, committed: true);
+        Assert.That(await ReadAsync(), Is.EqualTo(6));
+
+        async Task<long?> ReadAsync()
+        {
+            using var asksAgain = LatticeMissingValueContext.BeginScope();
+            var value = read switch
+            {
+                "one" => await pair.Born.Grain.GetAsync(WrittenOverKey),
+                "many" => (await pair.Born.Grain.GetManyAsync([WrittenOverKey])).GetValueOrDefault(WrittenOverKey),
+                "version" => (await pair.Born.Grain.GetWithVersionAsync(WrittenOverKey)).Value,
+                _ => (await pair.Born.Grain.GetEntriesAsync(WrittenOverKey, "m06y")).FirstOrDefault(static row => row.Key == WrittenOverKey).Value,
+            };
+            return value is null ? null : ((GCounter)CrdtShape.ForGCounter().DeserializeState(value)).Value;
+        }
+    }
+
     /// <summary>The batch's end comes while the write is being logged. The batch was confirmed before the write was called.</summary>
     [Test]
     public async Task A_plain_write_on_a_new_leaf_replaces_a_confirmed_change_that_comes_at_the_same_time(

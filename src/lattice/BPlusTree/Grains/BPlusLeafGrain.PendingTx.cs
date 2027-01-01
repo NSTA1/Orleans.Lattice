@@ -3842,7 +3842,7 @@ internal sealed partial class BPlusLeafGrain
     /// deletes a row that only looks newer.
     /// </summary>
     private bool IsBelowOrUnderChangeElsewhere(string key, in LwwValue<byte[]> row, HashSet<Guid> batches) =>
-        row.IsTombstone ? IsChangedElsewhere(key, batches) : _rowsBelowOpenDeletes?.ContainsKey(key) == true;
+        IsChangedElsewhere(key, batches) || (!row.IsTombstone && _rowsBelowOpenDeletes?.ContainsKey(key) == true);
 
     /// <summary>
     /// Whether one of the batches adds to a counter, set or map as far as the leaf the key came from has told. It does so
