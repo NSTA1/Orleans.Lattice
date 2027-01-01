@@ -158,7 +158,7 @@ public partial class BPlusLeafGrainTests
     /// the live leaf and its log would say different things.
     /// </summary>
     [Test]
-    public async Task An_increase_waits_for_a_merged_row_that_is_being_logged([Values] bool hasDivided, [Values] bool isInTheLogAlready, [Values] bool endsBeforeTheIncrease)
+    public Task An_increase_waits_for_a_merged_row_that_is_being_logged([Values] bool hasDivided, [Values] bool isInTheLogAlready, [Values] bool endsBeforeTheIncrease) => OneTurnAtATimeAsync(async () =>
     {
         var (pair, batch, decided) = await DividedWithBatchAsync("change", hasRow: true);
         var (leaf, ends, key) = (pair.Born, pair.Donor, WrittenOverKey);
@@ -194,5 +194,5 @@ public partial class BPlusLeafGrainTests
         leaf.Crash();
         await leaf.ActivateAsync();
         Assert.That(await ReadCounterAsync(leaf.Grain, key), Is.EqualTo(20), "opened again");
-    }
+    });
 }
