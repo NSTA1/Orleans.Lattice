@@ -57,6 +57,22 @@ public partial class WalShardGrainTests
             Throws.InstanceOf<InvalidOperationException>().With.Message.EqualTo("manifest commit failed"));
     }
 
+    /// <summary>The copy of a log move reads the store itself up to this head while the log is written.</summary>
+    [Test]
+    public async Task GetPublishedHeadAsync_returns_the_head_once_all_below_it_is_readable()
+    {
+        var provider = new DeferredPublicationWalStorageProvider();
+        var grain = await CreateGrainAsync(provider);
+        await grain.AppendAsync(MakeEntry("a"), CancellationToken.None);
+        await grain.AppendAsync(MakeEntry("b"), CancellationToken.None);
+
+        var head = await grain.GetPublishedHeadAsync(CancellationToken.None);
+
+        var readable = await provider.ReadEncodedAsync(TreeId, 0, -1, 100, CreateDefaultEncoder(), CancellationToken.None);
+        Assert.That(head, Is.EqualTo(2L));
+        Assert.That(readable.Offsets.ToArray(), Is.EqualTo(new long[] { 0, 1 }));
+    }
+
     /// <summary>
     /// An in-memory WAL provider that, like the Azure Table provider under
     /// pipelined phase-2 commits, counts a returned append in its highest offset

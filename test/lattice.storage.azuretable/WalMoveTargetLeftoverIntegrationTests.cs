@@ -5,6 +5,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Orleans.Hosting;
 using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.BPlusTree.State;
 using Orleans.Lattice.Primitives;
 using Orleans.Lattice.Storage.AzureTable.Tests.Fakes;
@@ -65,6 +66,7 @@ public sealed class WalMoveTargetLeftoverIntegrationTests
     public async Task TearDown()
     {
         s_table.BeforeTransaction = null;
+        s_table.HoldTransaction = null;
         await _cluster.StopAllSilosAsync();
         await _cluster.DisposeAsync();
     }
@@ -141,6 +143,43 @@ public sealed class WalMoveTargetLeftoverIntegrationTests
 
         await AssertMovesAsync();
         Assert.That(await Target().GetLowestOffsetAsync(_physical, 0, CancellationToken.None), Is.EqualTo(51));
+    }
+
+    /// <summary>
+    /// The first pieces are copied while the source serves. Its log shard is closed in the middle
+    /// of that, and written before and after.
+    /// </summary>
+    [Test]
+    public async Task A_source_that_restarts_while_it_serves_the_copy_loses_nothing()
+    {
+        var (copied, written) = (0, 0);
+        // The second piece waits for this, so the move cannot fence the source meanwhile.
+        s_table.HoldTransaction = actions =>
+            actions.Any(a => a.Entity.RowKey.StartsWith('E')) && Interlocked.Increment(ref copied) == 2
+                ? WriteAroundARestartAsync()
+                : null;
+
+        await AssertMovesAsync();
+
+        Assert.That(written, Is.EqualTo(40), "precondition: the source served while it was copied");
+        Assert.That(
+            (await ReadAsync(Target())).Count(entry => entry.Contains(":during-", StringComparison.Ordinal)), Is.EqualTo(40), "each confirmed write is at the target");
+
+        async Task WriteAroundARestartAsync()
+        {
+            await WriteAsync();
+            await _cluster.Client.GetGrain<IWalShardGrain>($"{_physical}/0").DeactivateForMoveAsync(CancellationToken.None);
+            await WriteAsync();
+        }
+
+        async Task WriteAsync()
+        {
+            for (var i = 0; i < 20; i++)
+            {
+                await _tree.SetAsync($"during-{written:D2}", Encoding.UTF8.GetBytes("x"));
+                written++;
+            }
+        }
     }
 
     private async Task AssertMovesAsync()

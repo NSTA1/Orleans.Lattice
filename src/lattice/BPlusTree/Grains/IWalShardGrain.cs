@@ -472,6 +472,19 @@ internal interface IWalShardGrain : IGrainWithStringKey
     ValueTask<long> GetReadableHeadAsync(CancellationToken cancellationToken);
 
     /// <summary>
+    /// <see cref="GetReadableHeadAsync"/>, returned once every record below it can be read
+    /// from the log's store by any silo. A provider can return an append before it makes
+    /// it readable (<see cref="IWalStorageProvider.WaitForAppendVisibilityAsync"/>), and
+    /// only this silo's provider knows of it. So a reader that goes to the store itself,
+    /// as the copy of a log move does, meets no gap below this head that is filled later.
+    /// A silo running an earlier build does not have it; the move then copies with the
+    /// source fenced, as before.
+    /// </summary>
+    /// <param name="cancellationToken">Cancels the wait.</param>
+    [AlwaysInterleave]
+    ValueTask<long> GetPublishedHeadAsync(CancellationToken cancellationToken);
+
+    /// <summary>
     /// Returns the partition's durable incarnation (issue #5896, condition I3):
     /// the in-memory copy of <see cref="WalShardFloorState.Incarnation"/>, so the
     /// call touches no storage. A replay page cached at one incarnation is never

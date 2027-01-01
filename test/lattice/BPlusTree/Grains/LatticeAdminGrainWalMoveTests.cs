@@ -102,6 +102,9 @@ public sealed partial class LatticeAdminGrainWalMoveTests
 
         public IReadOnlyCollection<long> Offsets => _offsets;
 
+        /// <summary>Takes one record out again: its append is still open.</summary>
+        public void TrimOut(long offset) => _offsets.Remove(offset);
+
         /// <summary>The visibility-barrier and highest-offset calls on this provider, in order.</summary>
         public List<string> Calls { get; } = new();
 

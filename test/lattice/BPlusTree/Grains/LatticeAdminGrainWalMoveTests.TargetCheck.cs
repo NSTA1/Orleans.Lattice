@@ -1,9 +1,13 @@
+using NSubstitute;
+using Orleans.Lattice.BPlusTree;
+using Orleans.Lattice.BPlusTree.Grains;
+
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
 /// <summary>
 /// A move that resumes compares what the target holds with the source. With the source
 /// fenced that took longer than the lease once the log was long, so every attempt gave up
-/// and the move never ended. It is compared while the source serves.
+/// and the move never ended. It is compared, and what the target lacks is copied, while the source serves.
 /// </summary>
 public sealed partial class LatticeAdminGrainWalMoveTests
 {
@@ -137,6 +141,123 @@ public sealed partial class LatticeAdminGrainWalMoveTests
             () => MoveAsync(harness),
             Throws.InvalidOperationException.With.Message.Contains("does not hold the source's record at offset 2,"));
         Assert.That(PinWasFlipped(harness), Is.False);
+    }
+
+    [Test]
+    public async Task A_move_copies_while_the_source_serves_and_only_the_rest_with_it_fenced()
+    {
+        var harness = ServingHarness(log: 1_000, heads: [1_000, 1_300, 1_310], out var atFence);
+
+        var receipt = await Admin(harness).ExecuteWalMoveAsync(TreeId, 0, SecondaryKey);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(atFence(), Is.EqualTo(1_300), "two rounds; what is left then is less than a page");
+            Assert.That(harness.Target.AppendedOffsets, Is.EqualTo(Enumerable.Range(0, 1_310)), "each record once, in order");
+            Assert.That((receipt.CopiedFromOffset, receipt.CopiedThroughOffset), Is.EqualTo((0L, 1_309L)), "the receipt covers both parts");
+        });
+    }
+
+    [Test]
+    public async Task What_was_copied_while_the_source_served_is_not_compared_with_it_fenced()
+    {
+        var harness = ServingHarness(log: 1_000, heads: [1_000], out _);
+        var (_, fenced) = RecordReads(harness);
+
+        await MoveAsync(harness);
+
+        Assert.That(fenced.Min(), Is.EqualTo(998));
+    }
+
+    /// <summary>A record above an append that is still open is stored already; the copy waits for both.</summary>
+    [Test]
+    public async Task Nothing_is_copied_above_an_append_the_source_still_has_open()
+    {
+        var harness = ServingHarness(log: 1_000, heads: [500], out var atFence);
+        harness.Source.TrimOut(500);
+        harness.QuiesceScript.Insert(0, () =>
+        {
+            harness.Source.Seed(500);
+            return Quiesced(highest: 999);
+        });
+
+        await MoveAsync(harness);
+
+        Assert.That(atFence(), Is.EqualTo(500));
+        Assert.That(harness.Target.AppendedOffsets, Is.EqualTo(Enumerable.Range(0, 1_000)));
+    }
+
+    [TestCase(599)]
+    [TestCase(999)]
+    public async Task A_trim_of_the_serving_source_during_the_copy_leaves_the_target_as_the_source(int through)
+    {
+        var harness = ServingHarness(log: 1_000, heads: [1_000], out var atFence);
+        harness.Source.OnRead = from =>
+        {
+            if (from == 255)
+            {
+                harness.Source.TrimAsync(TreeId, 0, through, CancellationToken.None);
+            }
+        };
+        harness.QuiesceScript.Insert(0, () =>
+        {
+            harness.Source.Seed(1_000);
+            return Quiesced(highest: 1_000);
+        });
+
+        await MoveAsync(harness);
+
+        Assert.That(atFence(), Is.GreaterThan(0), "precondition: it copied while the source served");
+        Assert.That(harness.Target.Offsets, Is.EqualTo(harness.Source.Offsets));
+        Assert.That(harness.Target.Offsets.Min(), Is.EqualTo(through + 1));
+    }
+
+    [Test]
+    public async Task A_log_shard_of_an_earlier_build_is_copied_with_its_source_fenced()
+    {
+        var harness = ServingHarness(log: 1_000, heads: [1_000], out var atFence);
+        harness.Wal.GetPublishedHeadAsync(Arg.Any<CancellationToken>()).Returns(_ => ValueTask.FromException<long>(ShardBulkLoadCompletionTests.MethodUnknown()));
+
+        await MoveAsync(harness);
+
+        Assert.That(atFence(), Is.Zero);
+        Assert.That(harness.Target.Offsets, Is.EqualTo(Enumerable.Range(0, 1_000)));
+    }
+
+    [Test]
+    public async Task Writers_that_are_faster_than_the_copy_do_not_hold_up_the_fence()
+    {
+        var harness = ServingHarness(log: 1_000, heads: [1_000, 2_000, 3_000, 4_000], out var atFence);
+
+        await MoveAsync(harness);
+
+        Assert.That(atFence(), Is.EqualTo(1_000));
+        Assert.That(harness.Target.Offsets, Is.EqualTo(Enumerable.Range(0, 2_000)));
+    }
+
+    /// <summary>A log that grows to the next of <paramref name="heads"/> each time the move asks how far it is readable.</summary>
+    private static Harness ServingHarness(int log, long[] heads, out Func<int> copiedAtFence)
+    {
+        var harness = CreateHarness(targetMaxAppendBatchEntries: 100);
+        harness.Source.Seed(Range(0, log));
+        var (asked, copied, highest) = (0, -1, log - 1L);
+        harness.Wal.GetPublishedHeadAsync(Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            var head = heads[Math.Min(asked++, heads.Length - 1)];
+            if (head > highest + 1)
+            {
+                harness.Source.Seed(Range(highest + 1, (int)(head - highest - 1)));
+                highest = head - 1;
+            }
+
+            return new ValueTask<long>(head);
+        });
+        harness.QuiesceScript.Add(() => Quiesced(highest));
+        harness.Registry.When(registry => registry.RaiseWalMoveFencesAsync(
+                TreeId, Arg.Any<long>(), Arg.Any<IReadOnlyCollection<int>>(), Arg.Any<string>(), Arg.Any<TimeSpan>(), false))
+            .Do(_ => copied = harness.Target.AppendedOffsets.Count);
+        copiedAtFence = () => copied;
+        return harness;
     }
 
     private static Harness CheckedHarness(int targetHolds)

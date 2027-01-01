@@ -2173,6 +2173,19 @@ internal sealed partial class WalShardGrain(
         return ValueTask.FromResult(DurableContiguousTailOffset());
     }
 
+    /// <inheritdoc />
+    public async ValueTask<long> GetPublishedHeadAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        EnsureInternalOrigin(LatticeOperation.Read);
+        EnsureInitialized();
+
+        // The head first: the wait covers the appends that had returned when it began.
+        var head = DurableContiguousTailOffset();
+        await _provider.WaitForAppendVisibilityAsync(_treeId, _shardIndex, cancellationToken).ConfigureAwait(true);
+        return head;
+    }
+
     /// <summary>
     /// The trim-aware number of live entries this shard persists: the entries
     /// between the lowest still-stored offset and the highest assigned offset,

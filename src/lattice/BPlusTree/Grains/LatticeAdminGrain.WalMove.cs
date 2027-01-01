@@ -298,10 +298,10 @@ internal sealed partial class LatticeAdminGrain
             throw new LatticeWalProviderMissingException(physicalTreeId, partition, targetProviderKey);
         }
 
-        // Before the placement is read for the move: the check can take long, and
-        // the placement may change meanwhile.
+        // Before the placement is read for the move: this can take long, and the
+        // placement may change meanwhile.
         var registry = grainFactory.GetLatticeRegistry();
-        await CheckMoveTargetAheadAsync(
+        var ahead = await CopyMoveAheadAsync(
             registry, physicalTreeId, partition, targetProviderKey, resolver, encoder, opts, cancellationToken);
 
         var pin = await registry.GetWalPlacementAsync(physicalTreeId);
@@ -343,7 +343,7 @@ internal sealed partial class LatticeAdminGrain
             physicalTreeId, pin.Version, [partition], moveId, opts.EffectiveQuiesceLease, renew: false);
 
         var copy = await RunMoveCopyPhasesAsync(
-            physicalTreeId, pin, partition, targetProviderKey, resolver, encoder, opts, moveId, cancellationToken);
+            physicalTreeId, pin, partition, targetProviderKey, resolver, encoder, opts, moveId, ahead, cancellationToken);
 
         // 5. Atomically flip the placement pin: a compare-and-swap on the version
         //    that also requires the partition to still carry this move's fence,
@@ -407,7 +407,8 @@ internal sealed partial class LatticeAdminGrain
     /// the partial target copy retained for a resumable retry.
     /// <para>
     /// The caller must already have validated that the target key resolves and
-    /// that the partition is not already at the target.
+    /// that the partition is not already at the target. What <paramref name="ahead"/>
+    /// copied while the source served counts as part of this copy.
     /// </para>
     /// </summary>
     private async Task<MoveCopyResult> RunMoveCopyPhasesAsync(
@@ -419,6 +420,7 @@ internal sealed partial class LatticeAdminGrain
         IWalRecordEncoder encoder,
         WalMoveOptions opts,
         string moveId,
+        MoveCopy? ahead,
         CancellationToken cancellationToken)
     {
         var (srcProvider, _) = resolver.ResolveWalProvider(physicalTreeId, basePin, partition);
@@ -427,73 +429,20 @@ internal sealed partial class LatticeAdminGrain
         var wal = grainFactory.GetGrain<IWalShardGrain>($"{physicalTreeId}/{partition}");
         var registry = grainFactory.GetLatticeRegistry();
 
-        var targetId = new MoveTargetId(physicalTreeId, partition, basePin.ResolveKey(partition), targetProviderKey);
-
-        long srcHighest = -1, srcLowest = -1;
-        long copiedFrom = -1, copiedThrough = -1;
-
-        // Copies source entries with offset in (fromExclusive, throughInclusive]
-        // to the target, preserving offsets. Returns the new exclusive cursor.
-        // A page can hold more entries than the target accepts in one append
-        // (the Azure Table provider caps a call at its 100-action transaction),
-        // so each page is written as dense runs of at most that many entries.
-        var maxAppend = dstProvider.MaxAppendBatchEntries;
-        async Task<long> CopyRangeAsync(long fromExclusive, long throughInclusive)
+        var copy = new MoveCopy
         {
-            var cursor = fromExclusive;
-            while (cursor < throughInclusive)
-            {
-                var page = await srcProvider.ReadEncodedAsync(
-                    physicalTreeId, partition, cursor, opts.EffectiveCopyPageSize, encoder, cancellationToken);
-                if (page.Offsets.Length == 0)
-                {
-                    // The source is quiesced at throughInclusive, so it must
-                    // yield entries up to there. An empty page short of it
-                    // means the copy cannot reach the tail it is cutting over
-                    // (a suffix not yet readable from the source, or trimmed
-                    // under the copy). Fail closed here rather than lean on
-                    // the optional verification: with VerifyAfterCopy off, a
-                    // short copy would flip the pin and the target would
-                    // re-issue offsets the source already holds (#5466).
-                    throw new InvalidOperationException(
-                        $"WAL move of {physicalTreeId}/{partition} aborted: the copy reached offset {cursor} but the "
-                        + $"source returned no entries past it, short of the quiesced highest offset {throughInclusive}. "
-                        + "The pin was not flipped; the source remains live; retry.");
-                }
-
-                for (var start = 0; start < page.Offsets.Length;)
-                {
-                    var length = WalMoveResumeCore.CopyChunkLength(page.Offsets.Span, start, maxAppend);
-                    await dstProvider.AppendEncodedBatchAsync(
-                        physicalTreeId,
-                        partition,
-                        page.EncodedEntries.Slice(start, length),
-                        page.Offsets.Slice(start, length),
-                        encoder,
-                        cancellationToken);
-
-                    var offsets = page.Offsets.Span;
-                    if (copiedFrom < 0)
-                    {
-                        copiedFrom = offsets[start];
-                    }
-                    copiedThrough = offsets[start + length - 1];
-                    start += length;
-                }
-                cursor = copiedThrough;
-
-                // Units are offsets of the live tail: a resumed copy counts the
-                // prefix an earlier attempt already landed as done.
-                var floor = srcLowest >= 0 && srcLowest <= copiedFrom ? srcLowest : copiedFrom;
-                await ReportMoveProgressAsync(
-                    LatticeMaintenanceProgress.Copying,
-                    copiedThrough - floor + 1,
-                    Math.Max(throughInclusive, copiedThrough) - floor + 1,
-                    LatticeMaintenanceProgress.Entries);
-            }
-            return cursor;
+            Id = new MoveTargetId(physicalTreeId, partition, basePin.ResolveKey(partition), targetProviderKey),
+            Source = srcProvider,
+            Target = dstProvider,
+            Encoder = encoder,
+            PageSize = opts.EffectiveCopyPageSize,
+        };
+        if (ahead?.Id == copy.Id)
+        {
+            (copy.From, copy.Through) = (ahead.From, ahead.Through);
         }
 
+        long srcHighest = -1, srcLowest = -1;
         long dstHighest;
         var hasLiveRange = false;
         try
@@ -521,69 +470,9 @@ internal sealed partial class LatticeAdminGrain
             if (hasLiveRange)
             {
                 await ReportMoveProgressAsync(
-                    LatticeMaintenanceProgress.Copying, 0, srcHighest - srcLowest + 1, LatticeMaintenanceProgress.Entries);
-                // No WAL grain opens the target, so nothing else settles what an
-                // earlier attempt left half-written there; its rows would refuse
-                // every append at their offsets (issue #7017).
-                await dstProvider.ReconcileAsync(physicalTreeId, partition, cancellationToken);
-                var dstHighestBefore = await dstProvider.GetHighestOffsetAsync(physicalTreeId, partition, cancellationToken);
-                if (!WalMoveResumeCore.IsTargetCleanPrefix(dstHighestBefore, srcHighest))
-                {
-                    throw new InvalidOperationException(
-                        $"WAL move of {physicalTreeId}/{partition} aborted: the target already holds offset "
-                        + $"{dstHighestBefore}, beyond the source highest {srcHighest}. The target is not a clean "
-                        + "prefix of the source; resolve the divergence before retrying.");
-                }
-                var dstLowestBefore = dstHighestBefore < 0
-                    ? -1
-                    : await dstProvider.GetLowestOffsetAsync(physicalTreeId, partition, cancellationToken);
-                if (dstHighestBefore >= srcLowest)
-                {
-                    if (!WalMoveResumeCore.TargetHoldsResumedPrefix(dstHighestBefore, dstLowestBefore, srcLowest))
-                    {
-                        throw new InvalidOperationException(
-                            $"WAL move of {physicalTreeId}/{partition} aborted: the target's high-water mark "
-                            + $"{dstHighestBefore} covers source offsets from {srcLowest} that the target no longer "
-                            + $"holds (its lowest live offset is {dstLowestBefore}), typically because it was reclaimed "
-                            + "after an earlier placement. Resuming past that mark would skip live entries. Move to a "
-                            + $"different provider key, or retry once the source's retained range starts above {dstHighestBefore}.");
-                    }
-
-                    // The copy resumes past everything the target holds, so all of it
-                    // must be the source's. The target may hold a write left over from
-                    // an earlier placement, at an offset the source has since given to
-                    // another record, or miss a record below one it holds. Checked on
-                    // every attempt: the reconcile above commits a leftover once, and
-                    // only the first attempt would see it as new. What was compared
-                    // while the source served is not compared again with it fenced,
-                    // or a long log would outlast the lease at every attempt.
-                    var check = await CompareMoveTargetAsync(
-                        srcProvider, dstProvider, physicalTreeId, partition,
-                        MoveTargetCheckStart(targetId, srcLowest, dstHighestBefore), dstHighestBefore,
-                        opts.EffectiveCopyPageSize, encoder, onPage: null, cancellationToken);
-                    if (check.DivergentAt is { } divergent)
-                    {
-                        throw new InvalidOperationException(
-                            $"WAL move of {physicalTreeId}/{partition} aborted: the target does not hold the source's record at "
-                            + $"offset {divergent}, although it holds records up to {dstHighestBefore}. They were left by an "
-                            + "earlier placement or an interrupted move. The pin was not flipped; the source remains live. Move to "
-                            + $"a different provider key, or reclaim this partition on provider key '{targetProviderKey}' "
-                            + $"({nameof(ReclaimMovedWalSourceAsync)}) and retry once the source's retained range starts above "
-                            + $"{dstHighestBefore}.");
-                    }
-                    srcLowest = Math.Max(srcLowest, check.TrimmedTo);
-                }
-                if (WalMoveResumeCore.NeedsFloorReserve(dstHighestBefore, srcLowest)
-                    || (dstLowestBefore >= 0 && dstLowestBefore < srcLowest))
-                {
-                    // Reserve the destination trim floor so the first append's
-                    // offset (srcLowest) is contiguous with the reserved point, and
-                    // so the target keeps nothing below the source's floor, which
-                    // the check above has nothing to compare with.
-                    await dstProvider.TrimAsync(physicalTreeId, partition, srcLowest - 1, cancellationToken);
-                }
-
-                await CopyRangeAsync(WalMoveResumeCore.ResumeCursor(srcLowest, dstHighestBefore), srcHighest);
+                    LatticeMaintenanceProgress.Copying, Math.Max(0, copy.Through - srcLowest + 1), srcHighest - srcLowest + 1, LatticeMaintenanceProgress.Entries);
+                copy.SourceLowest = srcLowest;
+                await CopyMoveRangeAsync(copy, await SettleMoveTargetAsync(copy, srcHighest, cancellationToken), srcHighest, cancellationToken);
             }
             else if (srcHighest >= 0)
             {
@@ -621,7 +510,7 @@ internal sealed partial class LatticeAdminGrain
                     break;
                 }
                 // New appends landed on the source while copying: copy the delta.
-                await CopyRangeAsync(srcHighest, recheck.HighestOffsetInclusive);
+                await CopyMoveRangeAsync(copy, srcHighest, recheck.HighestOffsetInclusive, cancellationToken);
                 srcHighest = recheck.HighestOffsetInclusive;
                 hasLiveRange = true;
             }
@@ -687,11 +576,11 @@ internal sealed partial class LatticeAdminGrain
             // waiting out the quiesce lease. In that order: an activation that
             // came up before the release would stay fenced for the whole lease.
             await ReleaseFenceAndDeactivateSourceAsync(physicalTreeId, partition, moveId);
-            await RememberCopiedAsync(dstProvider, targetId, copiedThrough, cancellationToken);
+            await RememberCopiedAsync(copy, cancellationToken);
             throw;
         }
 
-        return new MoveCopyResult(copiedFrom, copiedThrough, srcHighest, dstHighest);
+        return new MoveCopyResult(copy.From, copy.Through, srcHighest, dstHighest);
     }
 
     /// <summary>
@@ -859,8 +748,8 @@ internal sealed partial class LatticeAdminGrain
         // Before the placement is read for the move, and before any source of the
         // batch is fenced.
         var registry = grainFactory.GetLatticeRegistry();
-        await BoundedFanOut.RunAsync(requested.Count, opts.EffectiveMaxConcurrentPartitionMoves, i =>
-            CheckMoveTargetAheadAsync(
+        var ahead = await BoundedFanOut.RunAsync(requested.Count, opts.EffectiveMaxConcurrentPartitionMoves, i =>
+            CopyMoveAheadAsync(
                 registry, physicalTreeId, requested[i].Partition, requested[i].TargetProviderKey,
                 resolver, encoder, opts, cancellationToken));
 
@@ -907,7 +796,7 @@ internal sealed partial class LatticeAdminGrain
                     var i = realMoveIndexes[slot];
                     copyResults[i] = await RunMoveCopyPhasesAsync(
                         physicalTreeId, pin, requested[i].Partition, requested[i].TargetProviderKey,
-                        resolver, encoder, opts, moveId, cancellationToken);
+                        resolver, encoder, opts, moveId, ahead[i], cancellationToken);
                 });
             }
             catch
