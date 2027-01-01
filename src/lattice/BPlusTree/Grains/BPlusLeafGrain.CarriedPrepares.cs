@@ -104,6 +104,18 @@ internal sealed partial class BPlusLeafGrain
         }
     }
 
+    /// <summary>
+    /// Call before a copied row is logged whose sender says which batches are open. An opening passes over the prepares that this shard has logged for a slot that is away, so the leaf knows nothing of them when the slot comes back. All that
+    /// lie below the copy and that it does not name are over, and a delete or plain write has to say that it came after them: a later opening reads them too, and would add a change that has been deleted.
+    /// </summary>
+    private void TakeInPreparesPassedOver(string key)
+    {
+        var partition = PartitionOfKey(key, _options?.WalPartitions ?? 1);
+        var read = GetCurrentCheckpointForPartition(partition);
+        if (read >= 0 && !(_carriedPreparesUpTo is { } upTo && partition < upTo.Length && upTo[partition] >= read))
+            RaiseCarriedPreparesUpTo(partition, read);
+    }
+
     private long[]? CaptureCarriedPreparesUpTo() => _carriedPreparesUpTo?.AsSpan().ToArray();
 
     /// <summary>

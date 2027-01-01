@@ -290,6 +290,20 @@ public partial class BPlusLeafGrainTests
         Assert.That(shown, Is.EqualTo(Amounts(4)));
     }
 
+    /// <summary>A batch's change (2) is deleted before the batch has ended everywhere. A leaf that opens then hands the batch on once more, and the log has its prepare behind the delete too. The change stays deleted.</summary>
+    [Test]
+    public void A_backup_does_not_bring_a_deleted_change_back_when_its_prepare_is_logged_once_more([Values(0, 1)] int loggedAgainBy)
+    {
+        var story = new TwoShardLog();
+        story.Change(0, story.First, 2, at: 1);
+        story.Change(1, story.First, 2, at: 1);
+        story.Log(0, BuildDelete(story.Key, treeId: MaterialiserTreeId) with { DeleteScope = DeleteScope.NoneOpen with { CarriedPreparesUpTo = [-1, story.Leaf.Wal[1].NewestOffset] } }, at: 2);
+        story.Log(loggedAgainBy, BuildPreparedSet(story.First, story.Key, Amounts(2)) with { PrepareStampOriginal = true, IsMigrated = true, Delta = GCounterDeltaBytes("r2", 2), Mode = LatticeMergeMode.GCounter }, at: 1);
+        story.EndBoth();
+
+        Assert.That(FoldOf(story.Leaf.Wal, story.Key, clusterId: null), Is.Null);
+    }
+
     private static byte[] Amounts(params int[] amounts) => GCounterState([.. amounts.Select(static amount => ($"r{amount}", amount))]);
 
     private static void BackupIs(int expected, Action<TwoShardLog> tell)

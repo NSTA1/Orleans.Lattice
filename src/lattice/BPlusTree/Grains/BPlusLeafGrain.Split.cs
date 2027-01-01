@@ -1675,6 +1675,7 @@ internal sealed partial class BPlusLeafGrain
             BatchesOpenElsewhere = BatchesOpenElsewhereFrom(splitKey),
             BatchesOpenAtBirth = openAtBirth,
             SettledAtBirth = settledAtBirth,
+            CarriedPreparesUpTo = CaptureCarriedPreparesUpTo(),
             SettledChangesInRows = SettledChangesInRowsFrom(splitKey, settledAtBirth, waiting),
             SettledChangesOfDeletedKeys = SettledChangesFrom(splitKey),
             DividesOnAfterMerge = state.State.DividesOnAfterMerge,

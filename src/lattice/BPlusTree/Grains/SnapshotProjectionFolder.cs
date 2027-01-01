@@ -485,7 +485,10 @@ internal sealed partial class SnapshotProjectionFolder(
         {
             case MutationKind.Set:
                 var isToldByAnother = IsOwnChangeToldByAnotherShard(mutation);
-                if (mutation.IsPrepared)
+                if (IsRemovedChangeReadAgain(mutation))
+                {
+                }
+                else if (mutation.IsPrepared)
                 {
                     AddPreparedMutation(mutation.TransactionId, mutation.Key, BuildLww(mutation, isTombstone: mutation.IsTombstone) with { IsMigrated = mutation.IsMigrated }, mutation.Delta, mutation.ChangeKind,
                         !mutation.IsMigrated && (mutation.PrepareStampOriginal || (mutation is { Delta: not null, ChangeKind: not LatticeMergeMode.LwwRegister } && LatticeRowOrigin.FromRecord(mutation.OriginClusterId, _localOrigin) is null)), mutation.ValueOrder);
@@ -889,6 +892,15 @@ internal sealed partial class SnapshotProjectionFolder(
             _preparedChanges.Add((txId, key));
         }
     }
+
+    /// <summary>
+    /// A leaf that opens hands on the batches it has carried out with their prepares, and the log has the same prepare once more then. If a delete or a write has removed the change since the first time, it stays removed. A batch that
+    /// prepares it anew has a newer stamp.
+    /// </summary>
+    private bool IsRemovedChangeReadAgain(in LatticeMutation prepare) =>
+        prepare is { IsPrepared: true, Delta: not null } && _preparedChanges.Contains((prepare.TransactionId, prepare.Key))
+        && _pendingTxDeltas.GetValueOrDefault(prepare.TransactionId)?.ContainsKey(prepare.Key) != true
+        && _pendingTx.GetValueOrDefault(prepare.TransactionId)?.TryGetValue(prepare.Key, out var known) == true && known.Timestamp == prepare.Timestamp;
 
     /// <summary>
     /// A change that a later delete has removed is passed on as a delete. Read after the change itself, it says that nothing is left of that: with both, the batch's end would delete

@@ -237,4 +237,10 @@ internal readonly record struct SiblingInitialization
     /// ones, up to a limit. <see langword="null"/> for none. An older silo skips the member.
     /// </summary>
     [Id(23)] public State.SettledChangeInRow[]? SettledChangesInRows { get; init; }
+
+    /// <summary>
+    /// Per WAL partition, the highest offset of a prepare with a stamp from elsewhere that the donor has taken in (<see cref="DeleteScope.CarriedPreparesUpTo"/>). Those that are still open are in
+    /// <see cref="BatchesOpenAtBirth"/>, so a delete or plain write of the new leaf comes after all of them. An older silo skips the member.
+    /// </summary>
+    [Id(24)] public long[]? CarriedPreparesUpTo { get; init; }
 }

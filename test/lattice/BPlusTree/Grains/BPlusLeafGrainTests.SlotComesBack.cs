@@ -169,6 +169,38 @@ public partial class BPlusLeafGrainTests
 
     private static async Task<HybridLogicalClock> NextStampAsync(DeletedBatchLeaf it) => HybridLogicalClock.Tick(await it.Leaf.Grain.GetClockAsync());
 
+    /// <summary>
+    /// A batch's change (2) was passed on to this shard, and the slot has left again. The leaf opens meanwhile and passes the prepare over. The slot comes back with the key deleted or written anew (4), and nothing open; or it comes back as
+    /// it was, and is deleted or written here. A later opening reads the prepare, and it stays over.
+    /// </summary>
+    [Test]
+    public Task A_change_that_an_opening_has_passed_over_stays_deleted_when_the_slot_is_back([Values] bool isWrittenAnew, [Values] bool isChangedHere, [ValueSource(nameof(WaysToReadTheLog))] string how) => OneTurnAtATimeAsync(async () =>
+    {
+        var (home, at) = await NewOwnerAsync();
+        var batch = Guid.NewGuid();
+        await SweepChangeAsync(home, batch, 2, at);
+        await home.PadAsync();
+        await home.Leaf.Grain.MarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        home.Leaf.Crash();
+        home.Leaf.Map = RoutedToShard(home.Key, 1);
+        await home.Leaf.ActivateAsync();
+        home.Decide(batch);
+
+        var sent = isChangedHere ? LwwValue<byte[]>.Create(GCounterState(("r2", 2)), Later(at, 1))
+            : isWrittenAnew ? LwwValue<byte[]>.Create(GCounterState(("r4", 4)), Later(at, 2)) : LwwValue<byte[]>.Tombstone(Later(at, 2));
+        // A move copies its rows more than once.
+        for (var i = 0; i < 2; i++)
+            await SendAsync(new LwwEntry(home.Key, sent, isChangedHere ? LatticeMergeMode.GCounter : null) { DeletedUpTo = isChangedHere ? default(HybridLogicalClock) : sent.Timestamp, OpenChanges = [] }, home);
+        await home.Leaf.Grain.UnmarkSlotsMovedAwayAsync(SlotOf(home), ConsolidationVirtualShardCount);
+        home.Leaf.Map = RoutedToShard(home.Key, 0);
+        if (isChangedHere && isWrittenAnew)
+            await home.Leaf.Grain.SetAsync(home.Key, GCounterState(("r4", 4)));
+        else if (isChangedHere)
+            await home.Leaf.Grain.DeleteAsync(home.Key);
+
+        await HoldsAsync(home, isWrittenAnew ? 4 : null, how);
+    });
+
     private static async Task HoldsAsync(DeletedBatchLeaf home, int? expected, string how)
     {
         Assert.That(await home.ReadAsync(home.Key), Is.EqualTo(expected), "the open leaf");

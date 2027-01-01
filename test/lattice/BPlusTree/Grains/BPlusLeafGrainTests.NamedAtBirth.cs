@@ -344,6 +344,29 @@ public partial class BPlusLeafGrainTests
         Assert.That(leaf.Grain.PendingTransactionCount, Is.EqualTo(1));
     }
 
+    /// <summary>A donor divides beside an open batch whose prepare was passed on to it. A write of the new leaf comes after that prepare, and its record says so: an opening and a backup read the prepare too.</summary>
+    [Test]
+    public async Task A_write_of_a_new_leaf_says_that_it_came_after_what_was_passed_on_to_the_donor()
+    {
+        var (key, batch, prepared) = (KeyIn('m', 1 - EndsPartition), Guid.NewGuid(), new HybridLogicalClock { WallClockTicks = 100 });
+        GrowingWal[] wal = [new(), new()];
+        wal[1 - EndsPartition].GrowTo(2, _ => BuildPreparedSet(batch, key, GCounterState(("r1", 1)), 100) with { PrepareStampOriginal = true, IsMigrated = true, Delta = GCounterDeltaBytes("r1", 1), Mode = LatticeMergeMode.GCounter });
+        var leaf = new DeferredWorkLeaf { Wal = wal, WritesLog = true, Unborn = true };
+        await leaf.ActivateAsync();
+        var upTo = new long[2];
+        (upTo[EndsPartition], upTo[1 - EndsPartition]) = (-1, 2);
+        await leaf.Grain.InitializeSiblingAsync(new SiblingInitialization
+        {
+            SplitBirth = true, TreeId = MaterialiserTreeId, ShardIndex = 0, LowKeyInclusive = "m", DonorClock = prepared,
+            BatchesOpenElsewhere = new() { [key] = [batch] }, BatchesOpenAtBirth = [new(key, batch, null, ChangedAt: prepared)], SettledAtBirth = [-1, -1], CarriedPreparesUpTo = upTo,
+        });
+
+        await leaf.Grain.SetAsync(key, GCounterState(("r4", 4)));
+
+        var write = wal.SelectMany(static log => log.Entries).Last(record => record.Mutation is { Kind: MutationKind.Set, IsPrepared: false } && record.Mutation.Key == key).Mutation;
+        Assert.That(write.DeleteScope!.CarriedPreparesUpTo![1 - EndsPartition], Is.EqualTo(2));
+    }
+
     /// <summary>
     /// A leaf that opens from a snapshot can hold a batch as open again whose change its row has: it reads the prepare and not the end, and the
     /// registry has forgotten how it ended. If it divides then, the new leaf has the change with the row, and the end that comes again adds nothing.
