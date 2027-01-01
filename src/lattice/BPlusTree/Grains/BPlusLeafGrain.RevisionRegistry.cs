@@ -188,12 +188,17 @@ internal sealed partial class BPlusLeafGrain
     /// deactivation path must pay the advance or the guarantee has a hole.
     /// </para>
     /// </summary>
-    private static void RemoveLeafRevision(GrainId leafId)
+    /// <remarks>
+    /// Takes out this activation's own box only: another activation of the leaf may have opened on this silo since.
+    /// The activation keeps its box, so that what it still does counts there and publishes nothing again.
+    /// </remarks>
+    private void RemoveLeafRevision()
     {
-        if (LeafRevisionRegistry.TryRemove(leafId, out var box))
-        {
-            AdvanceRevisionSeedFloor(Interlocked.Read(ref box.Value));
-        }
+        var leafId = context.GrainId;
+        if (_localRevisionBox is not { } box || !LeafRevisionRegistry.TryRemove(new KeyValuePair<GrainId, StrongBox<long>>(leafId, box)))
+            return;
+
+        AdvanceRevisionSeedFloor(Interlocked.Read(ref box.Value));
 
         LeafExpiryHorizonRegistry.TryRemove(leafId, out _);
         LeafTransactionalReadRegistry.TryRemove(leafId, out _);
@@ -425,8 +430,7 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Per-activation cached reference to this leaf's revision box.
-    /// Lazily resolved on first <see cref="BumpLocalRevision"/> via
-    /// <see cref="ConcurrentDictionary{TKey, TValue}.GetOrAdd(TKey, System.Func{TKey, TValue})"/>;
+    /// Lazily published on first <see cref="BumpLocalRevision"/> by <see cref="PublishRevisionBox"/>;
     /// thereafter every bump is a single
     /// <see cref="Interlocked.Increment(ref long)"/> on the box's
     /// mutable <c>Value</c> field with no dictionary touch.
@@ -471,8 +475,7 @@ internal sealed partial class BPlusLeafGrain
     /// counter. Called from every state-advancing site on this leaf
     /// (each <c>state.State.Version.Tick</c>). The first call lazily
     /// publishes the activation's <see cref="StrongBox{T}"/> into the
-    /// process-wide registry via
-    /// <see cref="ConcurrentDictionary{TKey, TValue}.GetOrAdd(TKey, System.Func{TKey, TValue})"/>;
+    /// process-wide registry (<see cref="PublishRevisionBox"/>);
     /// every subsequent call reads-and-writes <c>box.Value</c> directly
     /// (Orleans guarantees only one foreground turn touches a given
     /// activation at a time, so the local read+write is race-free
@@ -491,21 +494,27 @@ internal sealed partial class BPlusLeafGrain
     /// ticket (<see cref="_revisionSeed"/>, shifted by
     /// <see cref="RevisionSeedShift"/>) rather than from <c>0</c>, so no two
     /// activations of the same leaf can publish the same cookie value.
-    /// A concurrent <see cref="ConcurrentDictionary{TKey, TValue}.GetOrAdd(TKey, System.Func{TKey, TValue})"/>
-    /// may invoke the factory more than once and discard the loser; that
-    /// only burns a ticket, and the surviving seed is still unique and
-    /// still higher than every previously issued one.
     /// </para>
     /// </summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private void BumpLocalRevision()
     {
-        var box = _localRevisionBox ??=
-            LeafRevisionRegistry.GetOrAdd(
-                context.GrainId,
-                static _ => new StrongBox<long>(
-                    Interlocked.Increment(ref _revisionSeed) << RevisionSeedShift));
+        var box = _localRevisionBox ??= PublishRevisionBox();
         Volatile.Write(ref box.Value, box.Value + 1);
+    }
+
+    /// <summary>
+    /// Publishes this activation's own box. A box that is there already belongs to an activation that
+    /// Orleans has given up, or that is still shutting down, and that can go on counting. Two activations
+    /// must not count in one box: two changes could move the revision by one only.
+    /// </summary>
+    private StrongBox<long> PublishRevisionBox()
+    {
+        if (LeafRevisionRegistry.TryGetValue(context.GrainId, out var older))
+            AdvanceRevisionSeedFloor(Interlocked.Read(ref older.Value));
+        var own = new StrongBox<long>(Interlocked.Increment(ref _revisionSeed) << RevisionSeedShift);
+        LeafRevisionRegistry[context.GrainId] = own;
+        return own;
     }
 
     /// <summary>

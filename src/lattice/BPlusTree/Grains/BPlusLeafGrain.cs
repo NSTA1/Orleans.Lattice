@@ -74,6 +74,15 @@ internal sealed partial class BPlusLeafGrain(
     /// </summary>
     async Task IGrainBase.OnDeactivateAsync(DeactivationReason reason, CancellationToken cancellationToken)
     {
+        // First, before anything is awaited: Orleans stops waiting for this hook when its time
+        // is up, and the leaf can then open on another silo while the work below goes on here. A
+        // cache on this silo that still found a revision would take its old picture for the
+        // newest. The entry goes with the activation, so the registry stays bounded by the live
+        // leaves, and its last value goes into the ticket source, so the next activation here
+        // seeds strictly above it. While there is no entry, a cache falls back to its TTL gate;
+        // the next activation publishes again in OnActivateAsync (issue #2151).
+        RemoveLeafRevision();
+
         // Sampled BEFORE any flush below so the pair brackets exactly the work
         // this hook performs (issue #2280). Read from the per-partition state
         // array rather than resolved options so the observation adds no await
@@ -319,21 +328,6 @@ internal sealed partial class BPlusLeafGrain(
             RecordDeactivationCheckpointDelta(reason, checkpointAtEntry);
 
             DisposeProjectionHasher();
-
-            // Remove this activation's same-silo revision cookie so the
-            // registry stays bounded by the live-leaf set rather than
-            // the lifetime-leaf set, and carry its final counter value
-            // into the ticket source so the next activation seeds
-            // strictly above it. While the entry is absent, a same-silo
-            // LeafCacheGrain still holding _lastSeenPrimaryRevision from
-            // this activation falls back to its TTL gate - NOT, as an
-            // earlier version of this comment claimed, to the
-            // cross-grain refresh path, which the cache reaches only
-            // when an entry is present. The next activation republishes
-            // a cookie from a strictly higher range during
-            // OnActivateAsync (issue #2151), so the cache is forced onto
-            // the refresh path as soon as the leaf is back.
-            RemoveLeafRevision(context.GrainId);
 
             // Return this activation's bytes to the per-silo resident working
             // set (issue #2767). In the finally, beside the other teardown

@@ -4473,6 +4473,12 @@ internal sealed partial class BPlusLeafGrain
         // published.
         BumpLocalRevision();
 
+        // Orleans stops waiting for this hook when its time is up, and calls no OnDeactivateAsync
+        // for an activation that never became valid. Nobody would take its revision out again, and
+        // a cache here would never ask the leaf that has opened elsewhere since. Orleans disposes
+        // the token's source once the activation is valid.
+        cancellationToken.UnsafeRegister(static leaf => ((BPlusLeafGrain)leaf!).RemoveLeafRevision(), this);
+
         // Always empty in a silo; a directly constructed grain may have been filled already.
         _cacheAnchored = Cache.Count > 0;
 
