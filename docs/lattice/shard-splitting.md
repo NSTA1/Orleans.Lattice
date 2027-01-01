@@ -621,7 +621,15 @@ by itself, so it is not enough to start nothing by hand:
    tree, also to one that is declared for replication.
 6. Set both options back.
 
-The reason: a silo of 10.6.0 that moves slots does not pass on all that the
+Expect many errors in the logs of the 10.6.0 silos meanwhile, up to some
+thousands a minute under load. They are harmless. A newer silo asks for calls
+that 10.6.0 does not have, gets that answer, and goes on without them. Each time
+the 10.6.0 silo logs an `Error` of the category
+`Orleans.Runtime.Messaging.Connection` that begins with
+`Exception reading message` and contains `Unable to resolve type alias`. They end
+when its last silo has gone. The newer silos do not log them.
+
+The reason for these steps: a silo of 10.6.0 that moves slots does not pass on all that the
 newer silos need to know about atomic batches that are still open, so a key that
 such a batch changes during the move can end up with a wrong value.
 
