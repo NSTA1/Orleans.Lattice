@@ -91,4 +91,66 @@ public partial class BPlusLeafGrainTests
 
         int Asked() => pair.Born.Registry.ReceivedCalls().Count(static call => call.GetMethodInfo().Name.StartsWith("GetStatus", StringComparison.Ordinal));
     }
+
+    /// <summary>
+    /// The new leaf knows the batch by its name, and the key has been written there since. The merged row lies above the batch's prepare. If it replaces the row here, the change goes with that. If it loses to the
+    /// row, nothing has replaced the change, and it still comes with the batch's end. The same for the row of another cluster, or the clusters would differ.
+    /// </summary>
+    [Test]
+    public async Task A_merged_row_that_loses_to_the_row_here_leaves_a_confirmed_change_that_is_still_on_its_way(
+        [Values("an increase", "a write before the decision", "a write after it")] string local, [Values] bool isNewer, [Values(null, "west")] string? origin, [Values] bool opensAgain)
+    {
+        var (pair, batch, decided) = await DividedWithBatchAsync("change", hasRow: false);
+        var at = HybridLogicalClock.Tick(HybridLogicalClock.Merge(await pair.Donor.Grain.GetClockAsync(), await pair.Born.Grain.GetClockAsync()));
+        await Task.Delay(5);
+        if (local != "a write before the decision")
+            decided.Add(batch);
+        if (local == "an increase")
+            await pair.Born.Grain.ApplyCrdtDeltaAsync(WrittenOverKey, LatticeMergeMode.GCounter, GCounterDeltaBytes("r16", 16));
+        else
+            await pair.Born.Grain.SetAsync(WrittenOverKey, GCounterState(("r16", 16)));
+        decided.Add(batch);
+        Assert.That(at, Is.LessThan(await pair.Born.Grain.GetClockAsync()), "precondition: the row here is newer");
+        if (isNewer)
+            at = HybridLogicalClock.Tick(await pair.Born.Grain.GetClockAsync());
+
+        await pair.Born.Grain.MergeManyAsync(new() { [WrittenOverKey] = LwwValue<byte[]>.Create(GCounterState(("m", 4)), at) with { OriginClusterId = origin } });
+        Console.WriteLine($"SAYS {local} {isNewer} {origin} " + string.Join(" ; ", pair.Born.Wal.SelectMany(static one => one.Entries).Where(static e => e.Mutation.IsMerge && e.Mutation.Key == WrittenOverKey).Select(static e => e.Mutation.DeleteScope is { } sc ? $"spared {string.Join("/", sc.SparedKeys ?? [])} open {sc.OpenBatches?.Length}" : "nothing")));
+        if (opensAgain)
+            await OpenBornAgainAsync(pair);
+        Log(pair.Donor, 0, BuildTerminal(batch, committed: true));
+        await pair.Donor.Grain.ApplyTxTerminalAsync(batch, committed: true);
+
+        var expected = isNewer ? 4 : local == "a write after it" ? 16 : 18;
+        Assert.That(await ReadCounterAsync(pair.Born.Grain, WrittenOverKey), Is.EqualTo(expected), "the batch's end has come");
+        Assert.That(FoldOf(pair.Born.Wal, WrittenOverKey, null) is { } folded ? ((GCounter)CrdtShape.ForGCounter().DeserializeState(folded)).Value : 0, Is.EqualTo(expected), "a backup");
+        await OpenBornAgainAsync(pair);
+        Assert.That(await ReadCounterAsync(pair.Born.Grain, WrittenOverKey), Is.EqualTo(expected), "opened again");
+    }
+
+    /// <summary>Several merged deletes with one stamp are logged as a range delete. That says too what it replaced, and does not stand for a key whose delete has lost.</summary>
+    [Test]
+    public async Task Merged_deletes_with_one_stamp_take_a_confirmed_change_with_them_only_where_they_win([Values] bool isNewer, [Values] bool opensAgain)
+    {
+        var (pair, batch, decided) = await DividedWithBatchAsync("change", hasRow: false);
+        decided.Add(batch);
+        await pair.Born.Grain.SetAsync("m06z", DeferredWorkValue("beside"));
+        var at = HybridLogicalClock.Tick(HybridLogicalClock.Merge(await pair.Donor.Grain.GetClockAsync(), await pair.Born.Grain.GetClockAsync()));
+        await Task.Delay(5);
+        await pair.Born.Grain.ApplyCrdtDeltaAsync(WrittenOverKey, LatticeMergeMode.GCounter, GCounterDeltaBytes("r16", 16));
+        if (isNewer)
+            at = HybridLogicalClock.Tick(await pair.Born.Grain.GetClockAsync());
+
+        await pair.Born.Grain.MergeManyAsync(new() { [WrittenOverKey] = LwwValue<byte[]>.Tombstone(at), ["m06z"] = LwwValue<byte[]>.Tombstone(at) });
+        if (opensAgain)
+            await OpenBornAgainAsync(pair);
+        Log(pair.Donor, 0, BuildTerminal(batch, committed: true));
+        await pair.Donor.Grain.ApplyTxTerminalAsync(batch, committed: true);
+
+        int? expected = isNewer ? null : 18;
+        Assert.That(await ReadCounterAsync(pair.Born.Grain, WrittenOverKey), Is.EqualTo(expected), "the batch's end has come");
+        await OpenBornAgainAsync(pair);
+        Assert.That(await ReadCounterAsync(pair.Born.Grain, WrittenOverKey), Is.EqualTo(expected), "opened again");
+        Assert.That(await pair.Born.Grain.GetAsync("m06z"), Is.Null, "the other key");
+    }
 }

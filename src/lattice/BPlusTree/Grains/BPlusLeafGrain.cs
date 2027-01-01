@@ -5746,7 +5746,11 @@ internal sealed partial class BPlusLeafGrain(
         // What a peer's range delete, or one that a view follows, brings here: logged as one record
         // that lists the keys, like the range delete it comes from (issue #7055).
         // Row by row all the same if batches are open or have just ended, or a row here is newer: then a key can keep a change.
-        var isRangeDelete = !isCrossShardMigration && transactionId == Guid.Empty && AreOneRangeDelete(entries)
+        // A row that loses to the one here replaces nothing. What a confirmed batch still brings is added to that one.
+        var hasLost = false;
+        foreach (var key in confirmedElsewhere?.Keys.Where(key => Cache.TryPeekRow(key, out var row, out _) && row.Timestamp > entries[key].Timestamp).ToArray() ?? [])
+            hasLost |= confirmedElsewhere!.Remove(key);
+        var isRangeDelete = !hasLost && !isCrossShardMigration && transactionId == Guid.Empty && AreOneRangeDelete(entries)
             && !(joinCrdt && (MayMeetChanges(notes) || entries.Any(entry => IsOutlivedByCrdtRow(entry.Key, entry.Value.Timestamp))));
         if (writer is not null && entries.Count > 0)
         {
@@ -6001,7 +6005,7 @@ internal sealed partial class BPlusLeafGrain(
         if (walEntries is not null && isRangeDelete)
         {
             List<string> keys = [.. entries.Keys.Order(StringComparer.Ordinal)];
-            var scope = ScopeOfRangeDelete(keys);
+            var scope = ScopeOfRangeDelete(keys, confirmedElsewhere?.Values.SelectMany(static batches => batches));
             foreach (var listed in WalRecordBuilder.ListsForDeleteRange(keys))
             {
                 walEntries[walCount++] = WalRecordBuilder.ForDeleteRange(
@@ -6147,7 +6151,7 @@ internal sealed partial class BPlusLeafGrain(
             foreach (var (key, incoming) in entries)
             {
                 StoreAdmittedEntry(key, incoming, ref stranded, isMerge: true);
-                if (confirmedElsewhere?.GetValueOrDefault(key) is { } confirmed)
+                if (confirmedElsewhere?.GetValueOrDefault(key) is { } confirmed && Cache.TryPeekRow(key, out var stored, out _) && stored.Timestamp == incoming.Timestamp)
                     SettleWithDelete(key, confirmed);
                 appliedAny = true;
             }
