@@ -1631,7 +1631,8 @@ internal sealed partial class BPlusLeafGrain
             && (IsOlderThanCopyUnder(mutation) || WasDeletedSince(mutation) || WasLoggedForRemovedChange(mutation)))
         {
             AdvanceProjectionClock(mutation.Timestamp);
-            NoteBackstopRead(mutation);
+            if (!IsOwnChangeMissing(mutation))
+                NoteBackstopRead(mutation);
             return;
         }
 

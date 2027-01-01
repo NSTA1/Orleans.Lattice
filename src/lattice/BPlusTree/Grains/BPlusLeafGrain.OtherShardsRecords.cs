@@ -481,5 +481,14 @@ internal sealed partial class BPlusLeafGrain
         && _pendingTxDeltas?.GetValueOrDefault(record.TransactionId)?.ContainsKey(record.Key) == true && !IsPrepareOfOtherShards(record.TransactionId, record.Key)
         && MayBeReplacedByOpenBatch(record.Key, record.BuildsOnDelete.GetValueOrDefault());
 
+    /// <summary>
+    /// Whether the record is what the end of a batch brought to another shard, and is passed over under this shard's newer row, while the change was prepared here too. The row need not have it: this shard was given the slot back
+    /// before the end, and somebody wrote here. So the change is not settled, and this shard's own end adds it.
+    /// </summary>
+    private bool IsOwnChangeMissing(in LatticeMutation record) =>
+        record is { IsBackstop: true, IsTombstone: false, JoinedAs: { } kind } && kind != LatticeMergeMode.LwwRegister && IsOtherShards(record)
+        && _pendingTxDeltas?.GetValueOrDefault(record.TransactionId)?.ContainsKey(record.Key) == true && !IsPrepareOfOtherShards(record.TransactionId, record.Key)
+        && Cache.TryPeekRow(record.Key, out var row, out _) && !row.IsTombstone && row.Timestamp > record.Timestamp;
+
     private bool IsPrepareOfOtherShards(Guid batch, string key) => _preparesOfOtherShards?.Contains((batch, key)) == true;
 }

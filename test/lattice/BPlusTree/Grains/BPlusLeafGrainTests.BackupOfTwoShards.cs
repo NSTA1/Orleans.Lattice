@@ -243,6 +243,29 @@ public partial class BPlusLeafGrainTests
         Assert.That(((GCounter)CrdtShape.ForGCounter().DeserializeState(folder.Entries[story.Key].Value!)).Value, Is.EqualTo(4));
     }
 
+    /// <summary>
+    /// A batch's change (2) was open when the slot went away and came back, and 32 was added here since. The batch ends on both shards. What its end has left in the other shard's row is older than the row here, and is passed over: it does
+    /// not settle the change, which this shard's own end adds. A delete here in between still removes it.
+    /// </summary>
+    [Test]
+    public async Task What_an_end_left_in_another_shards_older_row_does_not_settle_the_change_that_was_prepared_here([Values] bool isBackup, [Values] bool isDeletedHere)
+    {
+        var story = new TwoShardLog();
+        story.Log(0, BuildPreparedSet(story.First, story.Key, Amounts(2)) with { PrepareStampOriginal = true, Delta = GCounterDeltaBytes("r2", 2), Mode = LatticeMergeMode.GCounter, BuildsOnDelete = HybridLogicalClock.Zero }, at: 1);
+        if (isDeletedHere)
+            story.Log(0, BuildDelete(story.Key, treeId: MaterialiserTreeId) with { DeleteScope = DeleteScope.NoneOpen }, at: 2);
+        story.Log(0, BuildCommittedSet(story.Key, Amounts(32)) with { Value = null, Delta = GCounterDeltaBytes("r32", 32), Mode = LatticeMergeMode.GCounter, BuildsOnDelete = isDeletedHere ? story.At(2) : null, KnowsDeletes = true }, at: 3);
+        Log(story.Leaf, 1, BuildCommittedSet(story.Key, Amounts(2)) with
+        {
+            Timestamp = TreeShardConsolidationGrain.JustAbove(story.At(1)), ShardIndex = 1, TransactionId = story.First, IsBackstop = true, KnowsDeletes = true, JoinedAs = LatticeMergeMode.GCounter, Category = MutationCategory.Maintenance,
+        });
+        story.EndBoth();
+
+        var shown = isBackup ? FoldOf(story.Leaf.Wal, story.Key, clusterId: null) : await story.OpenAsync();
+
+        Assert.That(((GCounter)CrdtShape.ForGCounter().DeserializeState(shown!)).Value, Is.EqualTo(isDeletedHere ? 32 : 34));
+    }
+
     private static byte[] Amounts(params int[] amounts) => GCounterState([.. amounts.Select(static amount => ($"r{amount}", amount))]);
 
     private static void BackupIs(int expected, Action<TwoShardLog> tell)
