@@ -193,11 +193,11 @@ internal sealed partial class BPlusLeafGrain
             foreach (var named in unknown.GroupBy(open => PartitionOfKey(open.Key, heads.Length)))
             {
                 var missing = named.ToHashSet();
-                var reader = new ReplaySliceReader(grainFactory.GetGrain<ILeafReplayCoordinatorGrain>($"{treeId}/{named.Key}"), treeId, named.Key, options.WalReplaySliceBudget, ownership.Filter);
+                var sliceReader = new ReplaySliceReader(grainFactory.GetGrain<ILeafReplayCoordinatorGrain>($"{treeId}/{named.Key}"), treeId, named.Key, options.WalReplaySliceBudget, ownership.Filter);
                 long width = FirstReadForNamedPrepares;
                 for (var to = heads[named.Key] - 1; to >= 0 && missing.Count > 0; to -= width, width *= 4)
                 {
-                    foreach (var (prepare, entry) in await ReadPreparesAsync(reader, named.Key, Math.Max(-1, to - width), to, missing, cancellationToken))
+                    foreach (var (prepare, entry) in await ReadPreparesAsync(sliceReader, named.Key, Math.Max(-1, to - width), to, missing, cancellationToken))
                     {
                         found[prepare] = entry;
                         missing.Remove(prepare);
@@ -214,13 +214,13 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>The newest prepares of <paramref name="wanted"/> in the part of the log above <paramref name="from"/> up to <paramref name="to"/>. One that this shard has logged itself goes before another shard's.</summary>
     private async Task<Dictionary<(Guid Batch, string Key), LeafBaselinePendingEntry>> ReadPreparesAsync(
-        ReplaySliceReader reader, int partition, long from, long to, HashSet<(Guid Batch, string Key)> wanted, CancellationToken cancellationToken)
+        ReplaySliceReader sliceReader, int partition, long from, long to, HashSet<(Guid Batch, string Key)> wanted, CancellationToken cancellationToken)
     {
         Dictionary<(Guid Batch, string Key), LeafBaselinePendingEntry> found = [];
         HashSet<(Guid Batch, string Key)> own = [];
         while (from < to)
         {
-            var slice = await reader.ReadSliceAsync(from, to, null, cancellationToken);
+            var slice = await sliceReader.ReadSliceAsync(from, to, null, cancellationToken);
             if (slice.Count == 0 || slice[^1].Offset <= from)
                 break;
             foreach (var (offset, mutation) in slice.Select(static entry => (entry.Offset, entry.Mutation)))
