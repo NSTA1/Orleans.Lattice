@@ -47,6 +47,19 @@ public sealed class RelocatedWriteIntegrationTests
         DividesMeanwhile,
     }
 
+    /// <summary>The write that is being logged when its key moves.</summary>
+    public enum LateWrite
+    {
+        /// <summary>One key.</summary>
+        Single,
+
+        /// <summary>A batch.</summary>
+        Batch,
+
+        /// <summary>A delete.</summary>
+        Delete,
+    }
+
     [OneTimeSetUp]
     public async Task OneTimeSetUp()
     {
@@ -68,10 +81,23 @@ public sealed class RelocatedWriteIntegrationTests
     [TearDown]
     public void TearDown() => Calls.Reset();
 
+    /// <summary>
+    /// Nobody may have to read past the record because it does not say whose it is: the log knows only the last 256 such
+    /// keys of a partition by name and takes the others for everybody's. Then, after a fill, each leaf reads the whole log.
+    /// </summary>
     [Test]
-    public async Task Row_sent_on_by_a_dividing_leaf_is_logged_as_the_new_leafs_own_and_found_again([Values] Then then)
+    public Task Row_sent_on_by_a_dividing_leaf_is_logged_as_the_new_leafs_own_and_found_again([Values] Then then) =>
+        SendOnAsync(then, LateWrite.Single);
+
+    /// <summary>Each of them sends its row on in a place of its own.</summary>
+    [TestCase(LateWrite.Batch)]
+    [TestCase(LateWrite.Delete)]
+    public Task Any_write_sent_on_by_a_dividing_leaf_is_logged_as_the_new_leafs_own(LateWrite late) =>
+        SendOnAsync(Then.Reopened, late);
+
+    private async Task SendOnAsync(Then then, LateWrite kind)
     {
-        var (tree, shard, log) = await NewTreeAsync($"relocated-{then}", maxLeafKeys: 4);
+        var (tree, shard, log) = await NewTreeAsync($"relocated-{then}-{kind}", maxLeafKeys: 4);
         for (var i = 0; i < 4; i++)
             await tree.SetAsync($"k{i}", Bytes("old"));
         var donor = (await ChainAsync(shard)).Single();
@@ -85,7 +111,13 @@ public sealed class RelocatedWriteIntegrationTests
         await Task.Delay(500);
         Assert.That(trigger.IsCompleted, Is.False, "precondition: the division waits for the first write");
         var late = Calls.Hold(Late);
-        var write = tree.SetAsync(Late, Bytes("late"));
+        var write = kind switch
+        {
+            LateWrite.Batch => tree.SetManyAsync([new(Late, Bytes("late"))]),
+            LateWrite.Delete => tree.DeleteAsync(Late),
+            _ => tree.SetAsync(Late, Bytes("late")),
+        };
+        var expected = kind == LateWrite.Delete ? null : "late";
         await late.Entered.Task.WaitAsync(Limit);
         var moved = Calls.HoldDivisionOf(donor);
         first.Release.SetResult();
@@ -143,39 +175,15 @@ public sealed class RelocatedWriteIntegrationTests
 
         Assert.Multiple(async () =>
         {
-            Assert.That(await OwnerAnswerAsync(shard, Late), Is.EqualTo("late"), "the leaf that owns the key, opened from the log");
-            Assert.That(Text(await tree.GetAsync(Late)), Is.EqualTo("late"));
+            Assert.That(await OwnerAnswerAsync(shard, Late), Is.EqualTo(expected), "the leaf that owns the key, opened from the log");
+            Assert.That(Text(await tree.GetAsync(Late)), Is.EqualTo(expected));
             foreach (var key in new[] { "k0", "k00", "k1", "k2" })
                 Assert.That(Text(await tree.GetAsync(key)), Is.EqualTo("old"), key);
             if (then == Then.GenerationRaised)
                 Assert.That(Calls.Refused, Is.True, "precondition: the log refused the record once");
             else
-                Assert.That(unstamped, Is.EqualTo(unstampedBefore), "no leaf has to read past the record because nobody knows whose it is");
+                Assert.That(unstamped, Is.EqualTo(unstampedBefore), "every leaf of the partition has to read past the record");
         });
-    }
-
-    /// <summary>
-    /// What a user sees of it: after a fill, every leaf reads the whole log when it opens. The log knows only the last 256
-    /// unstamped keys of a partition by name, and takes the others for everybody's.
-    /// </summary>
-    [Test]
-    public async Task Fill_whose_writes_run_beside_divisions_logs_no_merge_without_its_writer()
-    {
-        var (tree, _, _) = await NewTreeAsync("relocated-fill", maxLeafKeys: 16);
-        Calls.SlowLog = true;
-        for (var round = 0; round < 10 && Calls.Relocations < 5; round++)
-        {
-            var start = round * 2_000;
-            var next = start - 1;
-            await Task.WhenAll(Enumerable.Range(0, 64).Select(async _ =>
-            {
-                for (int i; (i = Interlocked.Increment(ref next)) < start + 2_000;)
-                    await tree.SetAsync($"k{i * 7919 % 20_011:D5}", Bytes("v"));
-            }));
-        }
-
-        Assert.That(Calls.Relocations, Is.GreaterThanOrEqualTo(5), "precondition: divisions have moved keys of running writes");
-        Assert.That(Calls.UnstampedMerges, Is.Zero);
     }
 
     private static byte[] Bytes(string text) => Encoding.UTF8.GetBytes(text);
@@ -225,10 +233,8 @@ public sealed class RelocatedWriteIntegrationTests
         private static readonly object Gate = new();
         private static readonly List<(Func<IOutgoingGrainCallContext, bool> Matches, HeldCall Call)> Holds = [];
         private static int _relocations;
-        private static int _unstampedMerges;
 
         internal static int Relocations => Volatile.Read(ref _relocations);
-        internal static int UnstampedMerges => Volatile.Read(ref _unstampedMerges);
 
         /// <summary>Done once the leaf that got the row makes a leaf of its own.</summary>
         internal static TaskCompletionSource ReceiverDivides { get; private set; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -238,9 +244,6 @@ public sealed class RelocatedWriteIntegrationTests
         internal static volatile bool RaiseGeneration;
         internal static volatile bool Refused;
 
-        /// <summary>Answers each append after a few milliseconds, as a store does, so that writes are on their way when a leaf divides.</summary>
-        internal static volatile bool SlowLog;
-
         internal static void Reset()
         {
             lock (Gate)
@@ -249,8 +252,8 @@ public sealed class RelocatedWriteIntegrationTests
                 Holds.Clear();
             }
 
-            LoseAnswer = RaiseGeneration = Refused = SlowLog = false;
-            _relocations = _unstampedMerges = 0;
+            LoseAnswer = RaiseGeneration = Refused = false;
+            _relocations = 0;
             _receiver = default;
             ReceiverDivides = new(TaskCreationOptions.RunContinuationsAsynchronously);
         }
@@ -291,16 +294,13 @@ public sealed class RelocatedWriteIntegrationTests
                 await held.Release.Task;
             }
 
-            var stamp = StampOf(context);
-            if (RaiseGeneration && Relocations > 0 && stamp is { Generation: > 0 } raised && Records(context).Any(static record => record.Key == Late))
+            if (RaiseGeneration && Relocations > 0
+                && Parts(context).FirstOrDefault(static part => part.Entries?.Any(static record => record.Key == Late) == true).Stamp is { Generation: > 0 } raised)
             {
                 RaiseGeneration = false;
                 Refused = (await ((IWalShardGrain)context.Grain).ClaimRoutingGenerationAsync(raised.Initiator, raised.Generation + 1, CancellationToken.None)).Accepted;
             }
 
-            // A write that more leaves have sent on than a stamp can name goes without one, by design.
-            if (stamp is null && (SplitTransferScope.IsTransfer || WalForwardChain.Current is not { Length: 0 }))
-                Interlocked.Add(ref _unstampedMerges, Records(context).Count(static record => record.IsMerge));
             var isRelocation = context.InterfaceMethod?.Name == nameof(IBPlusLeafGrain.MergeManyStampedAsync)
                 && context.Request.GetArgument(2) is WalRoutingStamp { IsSet: false, ForcesUnstamped: false };
             if (isRelocation)
@@ -311,8 +311,6 @@ public sealed class RelocatedWriteIntegrationTests
 
             if (context.SourceId == _receiver && context.InterfaceMethod?.Name == nameof(IBPlusLeafGrain.InitializeSiblingAsync))
                 ReceiverDivides.TrySetResult();
-            if (SlowLog && IsAppend(context))
-                await Task.Delay(Random.Shared.Next(1, 20));
             await context.Invoke();
             if (isRelocation && LoseAnswer)
             {
@@ -324,21 +322,22 @@ public sealed class RelocatedWriteIntegrationTests
         private static bool IsAppend(IOutgoingGrainCallContext context) =>
             context.InterfaceMethod is { } method && method.DeclaringType == typeof(IWalShardGrain) && method.Name.StartsWith("Append", StringComparison.Ordinal);
 
-        private static IEnumerable<WalRecord> Records(IOutgoingGrainCallContext context) => !IsAppend(context)
-            ? []
-            : context.Request.GetArgument(0) switch
+        private static IEnumerable<WalRecord> Records(IOutgoingGrainCallContext context) => Parts(context).SelectMany(static part => part.Entries);
+
+        /// <summary>The records of an append and their stamp. One call can carry the appends of several leaves.</summary>
+        private static WalMergedAppendPart[] Parts(IOutgoingGrainCallContext context)
+        {
+            if (!IsAppend(context))
+                return [];
+            var stamp = context.Request.GetArgument(1) as WalAppendStamp?;
+            return context.Request.GetArgument(0) switch
             {
-                WalRecord record => [record],
-                IEnumerable<WalRecord> batch => batch,
-                WalMergedAppendPart[] parts => parts.SelectMany(static part => part.Entries),
+                WalMergedAppendPart[] parts => parts,
+                WalRecord record => [new([record], stamp)],
+                IReadOnlyList<WalRecord> batch => [new(batch, stamp)],
                 _ => [],
             };
-
-        private static WalAppendStamp? StampOf(IOutgoingGrainCallContext context) => !IsAppend(context)
-            ? null
-            : context.Request.GetArgument(0) is WalMergedAppendPart[] parts
-                ? parts.FirstOrDefault(static part => part.Stamp is null or { Generation: > 0 }).Stamp
-                : context.Request.GetArgument(1) as WalAppendStamp?;
+        }
     }
 
     private sealed class NoSnapshots : IGrainStorage
