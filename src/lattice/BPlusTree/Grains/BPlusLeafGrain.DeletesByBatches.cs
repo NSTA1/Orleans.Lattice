@@ -518,7 +518,11 @@ internal sealed partial class BPlusLeafGrain
         if ((beside is null && !HoldsOnlyWhatIsBelow(key, delete.Timestamp)) || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || row.Timestamp < delete.Timestamp)
             return;
         if (OnlyChangedSince(key, row, delete.Timestamp, beside))
+        {
             NoteDeleteUnder(key, delete.Timestamp);
+            // A batch that was prepared before the delete and is still open has nothing left here either, as after one that is raised.
+            BeginAnewForEarlierBatches(key, delete.Timestamp, delete, beside);
+        }
         else
             RaiseDelete(batch, key, delete, delete.Timestamp, row, beside);
     }

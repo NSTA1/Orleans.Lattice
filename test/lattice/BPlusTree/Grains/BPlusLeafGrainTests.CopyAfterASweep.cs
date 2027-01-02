@@ -153,6 +153,19 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A delete ends over a row that later changes alone have made, and nothing of the row goes. A batch that was prepared before the delete ends after it. The value it writes has nothing to do there any more, now and after an opening.
+    /// </summary>
+    [TestCase("cvip|galmuqfe>", true, 3)]
+    [TestCase("cvip|galmuqfe>", false, 3)]
+    [TestCase("cvip|galmuqfe>g>", true, 3)]
+    [TestCase("cvip|galm!uqfe>", true, 3)]
+    public Task A_batch_from_before_a_delete_that_removed_nothing_does_not_count_after_it(string order, bool startsEmpty, int expected) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false, startsEmpty: startsEmpty);
+        await StaysAsync(from, to, "m11k", expected, opens: true);
+    });
+
+    /// <summary>
     /// What is known to be wrong, and is healed by the next page (issue #7131). A split reads its rows, both batches end, that of the value first, and then the rows come: the new shard adds the old row to the value, 14 for 6.
     /// A split sends its rows three times, so it stays only if both end while the last page is on its way. A resize is right. If the first assertion fails because the copy is right, drop it and keep the 6.
     /// </summary>
@@ -1099,10 +1112,14 @@ public partial class BPlusLeafGrainTests
                 case 'j':
                     await PrepareAsync("KL", 32, isChange: true);
                     break;
-                case 'q' or 'u' or 'K':
+                // A batch that deletes the key, beside one that writes or deletes it: l decides it, m ends it.
+                case 'i':
+                    await PrepareAsync("lm", 4, isChange: false, isDelete: true);
+                    break;
+                case 'q' or 'u' or 'K' or 'l':
                     await from.DecideAsync(batches[step], committed: true);
                     break;
-                case 'e' or 'f' or 'L':
+                case 'e' or 'f' or 'L' or 'm':
                     await EndAsync(batches[step]);
                     break;
                 // The end of q is on its way to the copy when that of u reaches the source.
