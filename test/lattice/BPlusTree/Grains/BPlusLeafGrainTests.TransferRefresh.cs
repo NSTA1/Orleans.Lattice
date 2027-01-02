@@ -179,4 +179,93 @@ public partial class BPlusLeafGrainTests
             Assert.That(later.IsSet, Is.False, $"the span's routing survived a failed refresh ({reason})");
         });
     }
+
+    /// <summary>Sends <paramref name="key"/> as the old leaf of a division does with a write its key has left meanwhile (issue #7131).</summary>
+    private static Task RelocateAsync(IBPlusLeafGrain grain, string key) =>
+        grain.MergeManyStampedAsync(TransferRows(key), isCrossShardMigration: false, WalRoutingStamp.None);
+
+    private static WalRoutingStamp WithoutMark(WalRoutingStamp routing) => routing with { AdmissionMark = 0 };
+
+    [Test]
+    public async Task Relocated_row_is_appended_under_the_span_generation_and_keeps_its_admission_mark()
+    {
+        var rig = PreArmRig();
+        var grain = await SpanBornSiblingAsync(rig);
+
+        await RelocateAsync(grain, "n");
+        var relocated = rig.Writer.LastRouting;
+        await grain.MergeManyAsync(TransferRows("o"), isCrossShardMigration: false);
+        var unstamped = rig.Writer.LastRouting;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(WithoutMark(relocated), Is.EqualTo(WalRoutingStamp.ForShardRoot(0, 3)));
+            Assert.That(relocated.AdmissionMark, Is.Positive, "a hand-off this leaf closes before the record is sent must refuse it");
+            Assert.That(unstamped.ForcesUnstamped, Is.True, "a merge through the existing method stays as it was");
+        });
+    }
+
+    [Test]
+    public async Task Relocated_row_outside_the_range_is_not_appended_under_the_span_generation()
+    {
+        // No leaf to send it on to, so this one keeps it. Its owner would never learn of a record under this leaf's name.
+        var rig = PreArmRig();
+        var state = new FakePersistentState<LeafNodeState>();
+        var grain = CreateGrain(state, liveAdvance: rig);
+        await grain.InitializeSiblingAsync(new SiblingInitialization
+        {
+            TreeId = "live-advance-tree",
+            ShardIndex = 0,
+            LowKeyInclusive = "m",
+            HighKeyExclusive = null,
+            PrevSibling = TransferRefreshDonor,
+            SplitBirth = true,
+            SpanShard = 0,
+            SpanGeneration = 3,
+        });
+        state.State.HighKeyExclusive = "p";
+
+        await RelocateAsync(grain, "z");
+
+        Assert.That(rig.Writer.LastRouting.IsSet, Is.False);
+    }
+
+    [TestCase("refreshed")]
+    [TestCase("unreachable")]
+    [TestCase("narrowed")]
+    public async Task Relocated_row_refused_as_stale_is_appended_under_a_fresh_generation_or_under_none(string shard)
+    {
+        var rig = PreArmRig();
+        var state = new FakePersistentState<LeafNodeState>();
+        var grain = CreateGrain(state, liveAdvance: rig);
+        await grain.InitializeSiblingAsync(new SiblingInitialization
+        {
+            TreeId = "live-advance-tree",
+            ShardIndex = 0,
+            LowKeyInclusive = "m",
+            HighKeyExclusive = null,
+            PrevSibling = TransferRefreshDonor,
+            SplitBirth = true,
+            SpanShard = 0,
+            SpanGeneration = 3,
+        });
+        rig.ShardMarker = new ShardHandOffState { Initialised = true, RoutingGeneration = 5 };
+        rig.Reachable = shard != "unreachable";
+        if (shard == "narrowed")
+        {
+            rig.ShardRoot
+                .When(r => r.GetLiveAdvanceViewAsync(Arg.Any<GrainId>(), Arg.Any<string?>(), Arg.Any<string?>()))
+                .Do(_ => state.State.HighKeyExclusive = "n");
+        }
+
+        rig.Writer.ThrowNext = StaleSpan(generation: 3, refusal: 5);
+
+        await RelocateAsync(grain, "n");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(WithoutMark(rig.Writer.LastRouting), Is.EqualTo(shard == "refreshed" ? WalRoutingStamp.ForShardRoot(0, 5) : WalRoutingStamp.None));
+            Assert.That(rig.Writer.LastRouting.AdmissionMark, Is.Positive);
+        });
+    }
 }

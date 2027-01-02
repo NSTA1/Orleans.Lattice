@@ -153,11 +153,17 @@ internal sealed partial class BPlusLeafGrain
     /// now - checked in the synchronous step that dispatches the append. Otherwise unset,
     /// and the append goes as it always has.
     /// </summary>
-    private WalRoutingStamp SplitTransferRoutingFor(WalRecord[] records, int count)
+    private WalRoutingStamp SplitTransferRoutingFor(WalRecord[] records, int count) =>
+        SplitTransferScope.IsTransfer ? SpanRoutingFor(records, count) : default;
+
+    /// <summary>
+    /// The span's generation, when the gate is in pre-arm and every key is in this leaf's span
+    /// now. Otherwise unset.
+    /// </summary>
+    private WalRoutingStamp SpanRoutingFor(WalRecord[] records, int count)
     {
         if (!_spanRouting.IsSet
             || BulkSeedScope.Value is not null
-            || !SplitTransferScope.IsTransfer
             || !IsPreArmGateOpen())
         {
             return default;
@@ -180,20 +186,21 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// Appends a split transfer whose routed append was refused stale (#5851, a5e2e2ef's
-    /// ruling 1): refreshes the span's generation (<see cref="TryRefreshSpanRoutingAsync"/>)
-    /// and retries routed once, re-deciding the transfer class after the refresh. Only a
-    /// refresh that fails, or a retry refused again, appends the transfer unstamped and
-    /// clears the span's routing for the activation.
+    /// Appends a split transfer, or rows another leaf relocated here, whose routed append was
+    /// refused stale (#5851, a5e2e2ef's ruling 1): refreshes the span's generation
+    /// (<see cref="TryRefreshSpanRoutingAsync"/>) and retries routed once, re-deciding the
+    /// class after the refresh. Only a refresh that fails, or a retry refused again, appends
+    /// under <paramref name="otherwise"/>, in pre-arm unstamped, and clears the span's routing
+    /// for the activation.
     /// </summary>
     private async Task<IReadOnlyList<long>> AppendTransferAfterStaleAsync(
-        ICommitLogWriter writer, ArraySegment<WalRecord> segment, WalRecord[] records, int count, WalRoutingGenerationStaleException stale)
+        ICommitLogWriter writer, ArraySegment<WalRecord> segment, WalRecord[] records, int count, WalRoutingGenerationStaleException stale, WalRoutingStamp otherwise = default)
     {
-        if (await TryRefreshSpanRoutingAsync(stale, records, count) && SplitTransferRoutingFor(records, count) is { IsSet: true } refreshed)
+        if (await TryRefreshSpanRoutingAsync(stale, records, count) && SpanRoutingFor(records, count) is { IsSet: true } refreshed)
         {
             try
             {
-                return await AppendManyRoutedAsync(writer, segment, refreshed);
+                return await AppendManyRoutedAsync(writer, segment, refreshed with { AdmissionMark = otherwise.AdmissionMark });
             }
             catch (WalRoutingGenerationStaleException)
             {
@@ -201,7 +208,36 @@ internal sealed partial class BPlusLeafGrain
         }
 
         _spanRouting = default;
-        return await writer.AppendManyAsync(segment);
+        return await AppendManyRoutedAsync(writer, segment, otherwise);
+    }
+
+    /// <summary>
+    /// Appends a merge under <paramref name="routing"/>. Rows that the leaf which logged them first
+    /// has sent on, because a division moved their keys here meanwhile, come without a generation
+    /// (<see cref="WalRoutingStamp.None"/>). In pre-arm they would be logged unstamped, and a fill
+    /// whose writes run beside divisions sends so many that the log bounds every key by them: then
+    /// no leaf of the partition can move its stored position, and each reads the whole log when it
+    /// opens (issue #7131). So they get the generation of this leaf's span, under the same check as
+    /// a division's own transfer (<see cref="SpanRoutingFor"/>). The sender still counts as their
+    /// forwarder (<see cref="WalForwardChain"/>).
+    /// </summary>
+    private Task<IReadOnlyList<long>> AppendMergedAsync(ICommitLogWriter writer, WalRecord[] records, int count, WalRoutingStamp routing) =>
+        !routing.IsSet && !routing.ForcesUnstamped && SpanRoutingFor(records, count) is { IsSet: true } own
+            ? AppendRelocatedAsync(writer, records, count, own, routing)
+            : AppendManyRoutedAsync(writer, new ArraySegment<WalRecord>(records, 0, count), routing);
+
+    private async Task<IReadOnlyList<long>> AppendRelocatedAsync(
+        ICommitLogWriter writer, WalRecord[] records, int count, WalRoutingStamp own, WalRoutingStamp routing)
+    {
+        var segment = new ArraySegment<WalRecord>(records, 0, count);
+        try
+        {
+            return await AppendManyRoutedAsync(writer, segment, own with { AdmissionMark = routing.AdmissionMark });
+        }
+        catch (WalRoutingGenerationStaleException stale)
+        {
+            return await AppendTransferAfterStaleAsync(writer, segment, records, count, stale, routing);
+        }
     }
 
     /// <summary>

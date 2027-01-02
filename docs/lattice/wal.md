@@ -1871,6 +1871,10 @@ claimless view, and the leaf advances there by replay instead.
   over the span, and with descent routing both its lowest and its highest key to
   the sibling or, before its link, both to its donor. It then retries routed once,
   and only a failed refresh appends it unstamped.
+  A write still being logged when the division moves its key goes the same way: the
+  donor sends the row on, and the sibling logs it under its span's generation, with
+  the donor as its forwarder. A transfer itself names no forwarder, whatever way the
+  write took that led to the division.
 - **Reachability.** A sibling born by a split is proven reachable at its birth.
   While its donor's bound is pending, a sibling that descent does not yet reach is
   neither proven nor latched unstamped; its decision is deferred until the link.

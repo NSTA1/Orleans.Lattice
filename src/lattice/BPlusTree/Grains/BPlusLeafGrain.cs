@@ -6043,7 +6043,7 @@ internal sealed partial class BPlusLeafGrain(
             var walStartTicks = Stopwatch.GetTimestamp();
             try
             {
-                var mergeOffsets = await AppendManyRoutedAsync(writer!, new ArraySegment<WalRecord>(walEntries!, 0, walCount), routing);
+                var mergeOffsets = await AppendMergedAsync(writer!, walEntries!, walCount, routing);
                 NoteLiveAppendOffsets(walEntries!, walCount, mergeOffsets);
                 appended = true;
                 for (var i = 0; joinCrdt && i < walCount; i++)

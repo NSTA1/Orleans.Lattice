@@ -136,11 +136,18 @@ internal static class SplitTransferScope
     /// <summary>Whether the call in flight is a split donor's transfer.</summary>
     internal static bool IsTransfer => RequestContext.Get(ContextKey) is true;
 
-    /// <summary>Runs <paramref name="call"/>, a transfer into a split sibling, marked as one.</summary>
+    /// <summary>
+    /// Runs <paramref name="call"/>, a transfer into a split sibling, marked as one. A division runs in the context of
+    /// the write that led to it, but its rows are not that write: they do not carry the leaves it was forwarded
+    /// through (<see cref="WalForwardChain"/>). A chain past its bound would have them logged unstamped, and through the
+    /// new leaf's own division those of every leaf after it (issue #7131).
+    /// </summary>
     internal static async Task RunAsync(Func<Task> call, Notes notes = default)
     {
         var previous = RequestContext.Get(ContextKey);
+        var forwards = RequestContext.Get(WalForwardChain.ContextKey);
         RequestContext.Set(ContextKey, true);
+        if (forwards is not null) RequestContext.Remove(WalForwardChain.ContextKey);
         if (notes.DeletesUnderRows is { } deletes) RequestContext.Set(DeletesKey, deletes);
         if (notes.DeletesUnknownUpTo is { } unknownUpTo) RequestContext.Set(DeletesUnknownUpToKey, unknownUpTo);
         if (notes.Kinds is { } kinds) RequestContext.Set(KindsKey, kinds);
@@ -155,6 +162,7 @@ internal static class SplitTransferScope
         finally
         {
             RemoveNotes();
+            if (forwards is not null) RequestContext.Set(WalForwardChain.ContextKey, forwards);
             if (previous is null)
             {
                 RequestContext.Remove(ContextKey);

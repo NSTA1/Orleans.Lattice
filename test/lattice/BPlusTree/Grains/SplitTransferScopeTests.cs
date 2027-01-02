@@ -40,4 +40,34 @@ public sealed class SplitTransferScopeTests
         Assert.That(set, Is.EquivalentTo(SplitTransferScope.Keys));
         Assert.That(RequestContext.Keys, Is.Empty);
     }
+
+    /// <summary>Four are more than a stamp can name: rows that carried them would be logged unstamped (issue #7131).</summary>
+    [Test]
+    public async Task RunAsync_leaves_out_the_leaves_that_the_write_behind_the_division_came_through([Values(1, 4)] int forwards)
+    {
+        Guid[]? during = null;
+        Guid[]? before = null;
+        Guid[]? after = null;
+
+        Task ForwardAsync(int left) => left > 0
+            ? WalForwardChain.ForwardAsync(Guid.NewGuid(), Guid.NewGuid(), () => ForwardAsync(left - 1))
+            : TransferAsync();
+
+        async Task TransferAsync()
+        {
+            before = WalForwardChain.Current;
+            await SplitTransferScope.RunAsync(() =>
+            {
+                during = WalForwardChain.Current;
+                return Task.CompletedTask;
+            });
+            after = WalForwardChain.Current;
+        }
+
+        await ForwardAsync(forwards);
+
+        Assert.That(before, Is.Not.Null, "precondition");
+        Assert.That(during, Is.Null);
+        Assert.That(after, Is.EqualTo(before), "the write goes on as it was");
+    }
 }
