@@ -5714,6 +5714,7 @@ internal sealed partial class BPlusLeafGrain(
         Dictionary<string, EndedChange[]>? lacking = null;
         // What each accepted row was joined with, or found: the stamp the row had then.
         List<(HybridLogicalClock Found, HybridLogicalClock? Delete, bool IsAnew)>? joinedWith = null;
+        Dictionary<string, RaisedUnder>? raisedUnder = null;
 
         // step 0 (filter + build) - first pass classifies each incoming
         // entry under the asymmetric migration-vs-foreground rule
@@ -5771,6 +5772,8 @@ internal sealed partial class BPlusLeafGrain(
 
         try
         {
+        try
+        {
         foreach (var (key, incoming) in entries)
         {
             // Asymmetric migration-vs-foreground rule. Only fires on the
@@ -5810,8 +5813,8 @@ internal sealed partial class BPlusLeafGrain(
             // A copy that names the deletes under it needs none of the rules that guess at them.
             NoteOlderMayBeUnderValues(key);
             var isTold = joinedAs is not null && notes.KnowsDeletesUnder(key, incoming.Timestamp);
-            if (isTold)
-                CompareWithPreparedValue(key, under);
+            if (isTold && CompareByTrueStamp(key, under, notes) is { } raised)
+                (raisedUnder ??= new(StringComparer.Ordinal))[key] = raised;
             var told = isTold ? notes.KindOf(key) : null;
             if (joinedAs is not null && !isTold && IsOlderThanCopyUnder(key, incoming.Timestamp))
                 continue;
@@ -5954,6 +5957,9 @@ internal sealed partial class BPlusLeafGrain(
 
             if (isThatRow)
                 (toStore, buildsOnDelete, replacedAt) = (under, ownDelete, null);
+            // The row goes on standing on what a batch's end has raised, and the record says so, with the true stamp. Nothing else in the log may say it yet: an opening can have carried the batch out.
+            if (raisedUnder?.TryGetValue(key, out var standsOn) == true && !toStore.IsTombstone && toStore.Timestamp > standsOn.Raised && !(buildsOnDelete >= standsOn.Raised))
+                (buildsOnDelete, replacedAt) = (standsOn.Raised, standsOn.True);
             if (toStore.Timestamp > maxIncoming)
                 maxIncoming = toStore.Timestamp;
             // What is written while the copy is logged comes after it.
@@ -6018,6 +6024,19 @@ internal sealed partial class BPlusLeafGrain(
                         ? WithNamedOpen(!toStore.IsTombstone && joinedAs is not (null or LatticeMergeMode.LwwRegister) ? ScopeOfOpenBatches(key, settled) : ScopeOfDelete(key, toStore.Timestamp, settled ?? confirmedElsewhere?.GetValueOrDefault(key)), key, notes) : null,
                 };
                 walEntries[walCount - 1] = WithToldReplacements(walEntries[walCount - 1], entries[key], notes);
+            }
+        }
+
+        }
+        finally
+        {
+            // The true stamps are only for the comparison. Until the copy is stored, and if it is passed over or cannot be logged, the rows stand on what they stood on.
+            foreach (var (key, raised) in raisedUnder?.ToArray() ?? [])
+            {
+                if (CountByRaisedStamp(key, raised) is { } counted && accepted?.Exists(row => row.Key == key) == true)
+                    raisedUnder![key] = counted;
+                else
+                    raisedUnder!.Remove(key);
             }
         }
 
@@ -6093,6 +6112,15 @@ internal sealed partial class BPlusLeafGrain(
         // on the non-migration path every entry survives unchanged and
         // we iterate `entries` directly to avoid the per-batch work
         // list allocation.
+        foreach (var (key, raised) in raisedUnder?.ToArray() ?? [])
+        {
+            // Not if the row has come to stand on something else while the copy was logged.
+            if (NotedDeleteUnder(key) == raised.Raised)
+                CountByTrueStamp(key, raised);
+            else
+                raisedUnder!.Remove(key);
+        }
+
         foreach (var (batch, key) in settledElsewhere ?? [])
         {
             if (IsCrdtChange(batch, key))
@@ -6114,6 +6142,7 @@ internal sealed partial class BPlusLeafGrain(
                     var (key, value) = accepted[i];
                     var sent = entries[key].Timestamp;
                     var isTold = !value.IsTombstone && notes.KnowsDeletesUnder(key, sent);
+                    var standsOnRaised = raisedUnder?.TryGetValue(key, out var raised) == true ? raised : (RaisedUnder?)null;
                     var (known, named) = (NotedDeleteUnder(key), joinedWith![i].Delete);
                     if (Cache.TryPeekRow(key, out var row, out _) && row.Timestamp != joinedWith![i].Found
                         && !(value.Timestamp == sent && !isTold && IsOlderThanCopyUnder(key, sent))
@@ -6165,6 +6194,8 @@ internal sealed partial class BPlusLeafGrain(
                     NoteWhatTheCopySaid(key, isTold);
                     if (isTold)
                         NoteWhatACopyStandsOn(key, notes.DeleteUnder(key) ?? default);
+                    if (standsOnRaised is { } before && row.Timestamp > before.Raised)
+                        NoteDeleteUnder(key, before.Raised);
                 }
             }
         }

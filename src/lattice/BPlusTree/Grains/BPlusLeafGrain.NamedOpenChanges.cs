@@ -122,7 +122,8 @@ internal sealed partial class BPlusLeafGrain
         var named = scope.OpenBatches ?? NoOpenChanges;
         // A row of v10.6.0 stands for all that is older where no kind is declared.
         var isWhole = copy is { IsTombstone: true } or { JoinedAs: null or LatticeMergeMode.LwwRegister } || (!copy.KnowsDeletes && !IsCrdtTree);
-        var removed = isWhole ? copy.Timestamp : copy.BuildsOnDelete;
+        // By the true stamp, as for the page (<see cref="SettledWhereItComesFrom"/>).
+        var removed = isWhole ? copy.Timestamp : copy.ReplacedAt ?? copy.BuildsOnDelete;
         foreach (var batch in NamesOver(copy.Key, removed, copy.Timestamp, named, saysWhatIsOpen: copy.KnowsDeletes))
             SettleElsewhere(batch, copy.Key);
         // The record lists all that was open here as well. So a change that is older than what it stands on, and is not listed, had ended by then and was removed: its end is read later.

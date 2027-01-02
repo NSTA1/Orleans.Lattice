@@ -292,6 +292,7 @@ internal sealed partial class BPlusLeafGrain
         Mode = IsCrdtTree ? kind : LatticeMergeMode.LwwRegister,
         JoinedAs = kind == LatticeMergeMode.LwwRegister ? null : kind,
         BuildsOnDelete = delete,
+        ReplacedAt = (row.IsTombstone ? row.Timestamp : delete) is { } noted && ReplacedAt(key, noted) is var at && at < noted ? at : null,
         KnowsDeletes = true,
         IsCarriedStamp = true, // Such a stamp is not measured against how far the log partition's clock has gone.
     };

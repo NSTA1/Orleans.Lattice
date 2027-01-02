@@ -259,6 +259,105 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The new shard has carried out a later batch and an earlier one, and then the delete between them, and no row has come from the source yet. The delete had to go above the earlier change. The row that comes is older than that, but
+    /// newer than the delete as it was prepared: it holds what a caller has added at the source, and is not refused.
+    /// </summary>
+    [TestCase("piqacljK!|emLg>")]
+    [TestCase("piqacljK!|emLg>g>")]
+    [TestCase("piqacljK!|emLg>!g>")]
+    [TestCase("piqacljK|emLg>")]
+    [TestCase("piqacljK!|gemL>")]
+    public Task A_batchs_delete_above_an_earlier_change_does_not_refuse_the_row_that_is_still_to_come(string order) => EachWayAsync(async isResize =>
+    {
+        foreach (var startsEmpty in new[] { false, true })
+        {
+            var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false, startsEmpty: startsEmpty);
+            await StaysAsync(from, to, "m11k", 33, opens: true);
+        }
+    });
+
+    /// <summary>
+    /// The leaf opens between the batch's end and the page, or another change ends in between. What the end has raised above is in the log and in the snapshot with the stamp of its prepare, so the row that comes is not taken for older then either.
+    /// </summary>
+    [TestCase("piqacljK!|em!Lg>", 33)]
+    [TestCase("piqacljK!|emL!g>", 33)]
+    [TestCase("piqacljK!|emLT!g>", 33)]
+    [TestCase("piqacljK!|emLT!g>T!", 33)]
+    [TestCase("vpquacjK!|feLg>", 39)]
+    [TestCase("vpquacjK!|feL!g>", 39)]
+    [TestCase("vpquacjK!|feLT!g>", 39)]
+    public Task What_a_batchs_end_has_raised_does_not_refuse_the_row_after_an_opening_or_another_change(string order, int expected) => EachWayAsync(async isResize =>
+    {
+        foreach (var startsEmpty in new[] { false, true })
+        {
+            var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false, startsEmpty: startsEmpty);
+            await StaysAsync(from, to, "m11k", expected, opens: true, isTrimmed: order.Contains('T'));
+        }
+    });
+
+    /// <summary>
+    /// The same delete, above an earlier change that it removes and a later one that stays. The row that comes says no more than the one that is here. After an opening from a snapshot the earlier change is still gone, although the log has it once more.
+    /// </summary>
+    [Test]
+    public Task What_a_batchs_delete_has_removed_before_the_row_came_does_not_come_back_from_the_log(
+        [Values("parjKcLqu|feg>T!", "parjKcLqu|feg>g>T!", "parjKcLqu|fegT>!", "parjKcLqu|feg>!")] string order, [Values] bool storesRowsLate) => EachWayAsync(async isResize =>
+    {
+        foreach (var startsEmpty in new[] { false, true })
+        {
+            var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false, storesRowsLate: storesRowsLate, startsEmpty: startsEmpty);
+            await StaysAsync(from, to, "m11k", 32, opens: true, isTrimmed: order.Contains('T'));
+        }
+    });
+
+    /// <summary>
+    /// The page with the row arrives at a new shard that cannot log it, and is sent once more (%). Or the log takes its time, and the key is increased or a batch ends meanwhile (between the brackets). What a batch's end has raised above still stands below
+    /// the row then, as if the page had been logged at once.
+    /// </summary>
+    [TestCase("piqacljK!|emLg%>", 33)]
+    [TestCase("piqacljK!|emLg%>!g>", 33)]
+    [TestCase("piqacljK!|emLg%%g>", 33)]
+    [TestCase("piqacljK!|emLg%!g>", 33)]
+    [TestCase("vpquacjK!|feLg%>", 39)]
+    [TestCase("vpquacjK!|feLg%>!g>", 39)]
+    [TestCase("parjKcLqu|feg%>T!", 32)]
+    [TestCase("parjKcLqu|feg%T!g>T!", 32)]
+    [TestCase("piqacljK!|emLg(+)", 37)]
+    [TestCase("piqacljK!|emLg(+)!g>", 37)]
+    [TestCase("piqacljK!|eLg(m)", 33)]
+    [TestCase("vpquacjK!|feLg(+)", 43)]
+    [TestCase("vpquacjK!|fLg(e)", 39)]
+    public Task What_a_batchs_end_has_raised_is_still_there_if_the_page_is_not_logged_or_not_yet(string order, int expected) => EachWayAsync(async isResize =>
+    {
+        foreach (var startsEmpty in new[] { false, true })
+        {
+            var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false, startsEmpty: startsEmpty);
+            await StaysAsync(from, to, "m11k", expected, opens: true, isTrimmed: order.Contains('T'));
+        }
+    });
+
+    /// <summary>
+    /// The row that comes is a deleted one, or is passed over, or what has come to stand below the row meanwhile is newer than what a batch's end had raised. Then that is what counts: what is done to the key afterwards arrives, and an opening from a snapshot reads the same.
+    /// </summary>
+    [TestCase("piqacljK!|emLdg>+", 4)]
+    [TestCase("piqacljK!|emLdg>!+", 4)]
+    [TestCase("piqacljK!|emLgd>+", 4)]
+    [TestCase("piqacljK!|emLgd>+g>", 4)]
+    [TestCase("vpquacjK!|feLdg>+", 4)]
+    [TestCase("vpquacjK!|feLdg>T!+", 4)]
+    [TestCase("pqcv|!iauflg>T!me!", 1)]
+    [TestCase("cp|qgvaufe>T!", 5)]
+    [TestCase("vcpqi|aluf!g>T!me!", 1)]
+    [TestCase("vuicpa|gTqflm!>!e!", 3)]
+    public Task What_stands_below_the_row_now_counts_and_not_what_a_batchs_end_had_raised(string order, int expected) => EachWayAsync(async isResize =>
+    {
+        foreach (var storesRowsLate in new[] { false, true })
+        {
+            var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false, storesRowsLate: storesRowsLate);
+            await StaysAsync(from, to, "m11k", expected, opens: true, isTrimmed: order.Contains('T'));
+        }
+    });
+
+    /// <summary>
     /// What is known to be wrong, and is healed by the next page (issue #7131). A split reads its rows, both batches end, that of the value first, and then the rows come: the new shard adds the old row to the value, 14 for 6.
     /// A split sends its rows three times, so it stays only if both end while the last page is on its way. A resize is right. If the first assertion fails because the copy is right, drop it and keep the 6.
     /// </summary>
@@ -1117,6 +1216,7 @@ public partial class BPlusLeafGrainTests
         if (!startsEmpty)
             await AddAsync("r8", 8);
         var (passesOn, page) = (false, (Func<Task>?)null);
+        var (held, arriving) = ((TaskCompletionSource?)null, (Task?)null);
         var batches = new Dictionary<char, StoryBatch>();
         List<StoryBatch> toldOnlyHere = [];
         foreach (var step in isResize || !tellsAll ? order : order + "g>")
@@ -1241,6 +1341,9 @@ public partial class BPlusLeafGrainTests
                 case 'a':
                     await AddAsync("r1", 1);
                     break;
+                case '+':
+                    await AddAsync("s4", 4);
+                    break;
                 // The copy's leaf stores a snapshot, and its log is trimmed.
                 case 'T':
                     foreach (var stored in to.Leaves.Values.Where(static stored => stored.Row.TreeId is { Length: > 0 }).ToArray())
@@ -1343,6 +1446,34 @@ public partial class BPlusLeafGrainTests
                     from.OnRegistryAsked = null;
                     if (asked == 1)
                         await from.DecideAsync(batches['u'], committed: true);
+                    break;
+                // The page arrives, and its rows cannot be logged. The coordinator sends it again with the next step that lets it arrive.
+                case '%':
+                    page ??= await ReadAsync();
+                    var failed = new TaskCompletionSource();
+                    failed.SetException(new TimeoutException("not logged"));
+                    foreach (var full in to.Leaves.Values)
+                        full.Writer!.HoldAppends = failed;
+                    await Assert.ThatAsync(page, Throws.InstanceOf<TimeoutException>());
+                    foreach (var full in to.Leaves.Values)
+                        full.Writer!.HoldAppends = null;
+                    break;
+                // The page arrives, and the log takes its time. What comes next is done meanwhile, until ')'.
+                case '(':
+                    (held, page) = (new(), page ?? await ReadAsync());
+                    foreach (var slow in to.Leaves.Values)
+                        slow.Writer!.HoldAppends = held;
+                    arriving = page();
+                    for (var i = 0; i < 50; i++)
+                        await Task.Yield();
+                    Assert.That(arriving.IsCompleted, Is.False, "the page waits for the log");
+                    foreach (var slow in to.Leaves.Values)
+                        slow.Writer!.HoldAppends = null;
+                    break;
+                case ')':
+                    held!.SetResult();
+                    await arriving!;
+                    page = null;
                     break;
                 case '>':
                     // What the coordinator of this build says of the rows arrives, also that the old source has said nothing.

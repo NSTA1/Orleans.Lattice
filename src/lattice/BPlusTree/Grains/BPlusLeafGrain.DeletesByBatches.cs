@@ -190,46 +190,68 @@ internal sealed partial class BPlusLeafGrain
     /// although the row has a newer stamp: a change that was prepared before it has ended first. The value goes above it. Its
     /// prepare has the older stamp, so the row is logged once more, for this cluster's leaves only.
     /// </summary>
-    private void StoreAboveWhatCameBefore(Guid batch, string key, in LwwValue<byte[]> value, ChangesBeside? beside, bool isBroughtByEnd = false)
+    private void StoreAboveWhatCameBefore(Guid batch, string key, in LwwValue<byte[]> value, ChangesBeside? beside)
     {
         if ((beside is null && !GoesAboveRow(key, value)) || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone)
             return;
 
-        // If the prepare was passed on, the leaf has known the batch since then, and the copy is told from the row by what it says of it.
-        if (isBroughtByEnd && beside is { HasChanges: true } && OnlyChangedSince(key, row, value.Timestamp, beside))
-            RaiseValueBeforeCopy(batch, key, value, row, beside);
-        else
-            RaiseValue(batch, key, value, value.Timestamp, row, beside);
-    }
-
-    /// <summary>
-    /// The same for a <paramref name="row"/> that is only what later batches have changed (<see cref="OnlyChangedSince"/>). The value stands above it here and in the log too, or an opening and a backup would add the two up. But
-    /// the copy that is still to come says that it stands on the value as it was prepared, and would be taken for older. What a caller has added at the source would be lost (issue #7131). So that is kept in mind until it comes.
-    /// </summary>
-    private void RaiseValueBeforeCopy(Guid batch, string key, in LwwValue<byte[]> value, in LwwValue<byte[]> row, ChangesBeside beside)
-    {
         RaiseValue(batch, key, value, value.Timestamp, row, beside);
-        if (Cache.TryPeekRow(key, out var now, out _) && NotedDeleteUnder(key) is { } raised)
-            (_valuesRaisedBeforeCopy ??= new(StringComparer.Ordinal))[key] = (batch, now.Timestamp, raised, value.Timestamp);
     }
 
-    /// <summary>The plain values that have been raised above what came before the copy of their key: the batch, the stamp of the row then, that of the value in it, and the one it was prepared with.</summary>
-    private Dictionary<string, (Guid Batch, HybridLogicalClock Row, HybridLogicalClock Raised, HybridLogicalClock PreparedAt)>? _valuesRaisedBeforeCopy;
+    /// <summary>
+    /// A batch's value or delete goes above what had ended before it, and is stored under a newer stamp, here and in the log: an opening and a backup would add the two up otherwise. But a copy that is still to come
+    /// says that it stands on the value or delete as it was prepared, and would be taken for older. What a caller has added at the source would be lost (issue #7131). So the true stamp is noted with it: when it was prepared, or when what the row
+    /// stood on before was written, if that is later. Call before the row is stored, and <see cref="NoteTrueStamp"/> after.
+    /// </summary>
+    private HybridLogicalClock TrueStampOf(string key, HybridLogicalClock prepared)
+    {
+        var at = ReplacedAt(key, prepared);
+        return NotedDeleteUnder(key) is { } under && ReplacedAt(key, under) is var before && before > at ? before : at;
+    }
+
+    private void NoteTrueStamp(Guid batch, string key, HybridLogicalClock raised, HybridLogicalClock at)
+    {
+        if (batch != default && !MayBeReplicated)
+            NoteReplacedAt(key, raised, at);
+    }
+
+    /// <summary>What a row stands on that a batch's end has raised, and its true stamp. The same of the copy under the row, if that was raised with it.</summary>
+    private readonly record struct RaisedUnder(HybridLogicalClock Raised, HybridLogicalClock True, HybridLogicalClock? Copy, HybridLogicalClock TrueCopy);
 
     /// <summary>
-    /// Call when a copy comes that says what it stands on, before it is compared with the row. That of an older build says nothing, and is compared with the raised stamp. So is any copy as long as the batch's end has not been
-    /// here: an opening carries out what is decided before that, and the copy names the batch as open.
+    /// Call when a copy comes that says what it stands on, before it is compared with the row: what the row stands on counts with its true stamp then (<see cref="NoteTrueStamp"/>). That of an older build says nothing, and is compared with
+    /// the newer stamp. So is one that names a batch as open that is over here: it was read before the end. If this returns something, <see cref="CountByRaisedStamp"/> has to be called in the same turn: another call would take the row for older
+    /// than it is, and if the copy cannot be logged it comes again and has to find the stamp.
     /// </summary>
-    private void CompareWithPreparedValue(string key, in LwwValue<byte[]> row)
+    private RaisedUnder? CompareByTrueStamp(string key, in LwwValue<byte[]> row, in SplitTransferScope.Notes notes)
     {
-        if (_valuesRaisedBeforeCopy?.TryGetValue(key, out var value) != true || value.Row != row.Timestamp
-            || !(_recentlyTerminal?.Contains(value.Batch) == true || IsTerminalWitnessed(value.Batch, key)))
-            return;
-        _valuesRaisedBeforeCopy.Remove(key);
-        if (NotedDeleteUnder(key) == value.Raised)
-            _deletesUnderRows![key] = value.PreparedAt;
-        if (_copiesUnderRows?.GetValueOrDefault(key) >= value.Raised)
-            _copiesUnderRows[key] = value.PreparedAt;
+        if (MayBeReplicated || row.IsTombstone || NotedDeleteUnder(key) is not { } raised || ReplacedAt(key, raised) is var at && at >= raised
+            || (notes.OpenReplacements?.GetValueOrDefault(key) is { } open && Array.Exists(open, one => !IsOpenHere(one) || IsTerminalWitnessed(one.Batch, one.Key))))
+            return null;
+        RaisedUnder under = new(raised, at, _copiesUnderRows?.TryGetValue(key, out var copy) == true && copy >= raised ? copy : null, at);
+        CountByTrueStamp(key, under);
+        return under;
+    }
+
+    private void CountByTrueStamp(string key, in RaisedUnder under)
+    {
+        _deletesUnderRows![key] = under.True;
+        if (under.Copy is not null)
+            _copiesUnderRows![key] = under.TrueCopy;
+    }
+
+    /// <summary>
+    /// Takes <see cref="CountByTrueStamp"/> back, and returns what stood there then, to be counted by once the copy is logged. Nothing if the row has come to stand on something newer, or is deleted and stands on nothing: that stays.
+    /// </summary>
+    private RaisedUnder? CountByRaisedStamp(string key, in RaisedUnder under)
+    {
+        if (_deletesUnderRows?.TryGetValue(key, out var held) != true || held >= under.Raised)
+            return null;
+        _deletesUnderRows[key] = under.Raised;
+        if (under.Copy is not { } copy || _copiesUnderRows?.TryGetValue(key, out var heldCopy) != true || heldCopy >= copy)
+            return under with { True = held, Copy = null };
+        _copiesUnderRows[key] = copy;
+        return under with { True = held, TrueCopy = heldCopy };
     }
 
     /// <summary>
@@ -255,8 +277,10 @@ internal sealed partial class BPlusLeafGrain
         var later = ListsOfLaterBatches(key, preparedAt);
         var kind = Cache.GetMergeMode(key);
         var raised = value with { Timestamp = TreeShardConsolidationGrain.JustAbove(row.Timestamp) };
+        var trueStamp = TrueStampOf(key, value.Timestamp);
         StoreEntry(key, raised);
         NoteRaisedByEnd(writtenBy, key, raised.Timestamp);
+        NoteTrueStamp(writtenBy, key, raised.Timestamp, trueStamp);
         AdvanceProjectionClock(raised.Timestamp);
         PublishVersionAdvance(raised.Timestamp);
         if (_replayBarrierSatisfied)
@@ -552,8 +576,10 @@ internal sealed partial class BPlusLeafGrain
         var later = ListsOfLaterBatches(key, preparedAt);
         var kind = Cache.GetMergeMode(key);
         var raised = delete with { Timestamp = TreeShardConsolidationGrain.JustAbove(row.Timestamp) };
+        var trueStamp = TrueStampOf(key, delete.Timestamp);
         StoreEntry(key, raised);
         NoteRaisedByEnd(batch, key, raised.Timestamp);
+        NoteTrueStamp(batch, key, raised.Timestamp, trueStamp);
         AdvanceProjectionClock(raised.Timestamp);
         PublishVersionAdvance(raised.Timestamp);
         // The prepare has the older stamp. An opening that reads a later change, which names this one, has to find it.
