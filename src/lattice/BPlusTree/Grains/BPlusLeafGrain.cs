@@ -5846,9 +5846,12 @@ internal sealed partial class BPlusLeafGrain(
             if (stays && (settled is null || !Cache.TryGetRow(key, out under)))
                 continue;
             // The very row once more. Stored again it would lose what this leaf knows of its parts, and a batch's delete that ends later could not take the older ones out.
-            if (joinCrdt && isTold && settled is null && !under.IsTombstone && under.Timestamp >= incoming.Timestamp && NamedOpen(key, notes) is { Length: 0 } && !(notes.DeleteUnder(key) > ownDelete.GetValueOrDefault())
-                && HasEndedSinceCopy(key, under) && under.Value.AsSpan().SequenceEqual(incoming.Value) && _deletesFromPassedOnChanges?.Remove(key) != true)
+            var isThatRow = joinCrdt && isTold && settled is null && !under.IsTombstone && under.Timestamp >= incoming.Timestamp && NamedOpen(key, notes) is { Length: 0 } && !(notes.DeleteUnder(key) > ownDelete.GetValueOrDefault())
+                && HasEndedSinceCopy(key, under) && under.Value.AsSpan().SequenceEqual(incoming.Value);
+            if (isThatRow && _deletesFromPassedOnChanges?.Remove(key) != true)
                 continue;
+            // The log needs what the copy says of it all the same. But it keeps its stamp: what is written at the source stands on the one it has there, and would be refused here as older.
+            isThatRow &= incoming.Timestamp == under.Timestamp && notes.DeleteUnder(key) == ownDelete;
             EndedChange[] kept = [];
             var kindOfAnew = LatticeMergeMode.LwwRegister;
             HybridLogicalClock replaces = default;
@@ -5947,6 +5950,8 @@ internal sealed partial class BPlusLeafGrain(
                 }
             }
 
+            if (isThatRow)
+                (toStore, buildsOnDelete, replacedAt) = (under, ownDelete, null);
             if (toStore.Timestamp > maxIncoming)
                 maxIncoming = toStore.Timestamp;
             // What is written while the copy is logged comes after it.
