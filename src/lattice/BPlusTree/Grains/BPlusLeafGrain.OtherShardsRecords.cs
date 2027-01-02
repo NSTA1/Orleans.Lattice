@@ -217,8 +217,22 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private bool LeavesACopy(in LatticeMutation record) => _wasACopy || (!OtherShardsCopies.IsCopy(record)
         ? record.IsMigrated || (IsLeftByAnEnd(record) && !IsOtherShards(record)
-            && (Cache.TryPeekRow(record.Key, out var left, out _) ? left.IsMigrated : _pendingTx?.GetValueOrDefault(record.TransactionId)?.TryGetValue(record.Key, out var prepared) == true && prepared.IsMigrated))
+            && (Cache.TryPeekRow(record.Key, out var left, out _) ? left.IsMigrated : IsPreparedByCopy(record)))
         : OtherShardsCopies.LeavesACopy(record, IsOtherShards(record), Cache.TryPeekRow(record.Key, out var row, out _), IsStillACopy(row), row.Timestamp));
+
+    /// <summary>Whether the prepare of what the <paramref name="record"/> holds was passed on. A row that is logged once more names no batch (<see cref="TellRowAgain"/>), and has the stamp of its prepare.</summary>
+    private bool IsPreparedByCopy(in LatticeMutation record)
+    {
+        if (record.TransactionId != default)
+            return _pendingTx?.GetValueOrDefault(record.TransactionId)?.TryGetValue(record.Key, out var own) == true && own.IsMigrated;
+        foreach (var batch in _batchesByKey.Of(record.Key) ?? [])
+        {
+            if (_pendingTx?.GetValueOrDefault(batch)?.TryGetValue(record.Key, out var prepared) == true && prepared.IsMigrated && prepared.Timestamp == record.Timestamp && prepared.IsTombstone == record.IsTombstone)
+                return true;
+        }
+
+        return false;
+    }
 
     internal static bool IsLeftByAnEnd(in LatticeMutation record) => record.IsRowLeftByCommit
         || (record is { IsTombstone: true, IsPrepared: false, IsBackstop: false, IsMerge: false, DeleteScope: not null } && record.TransactionId != default);

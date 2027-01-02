@@ -166,6 +166,41 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// Two batches delete the key. The first to end removes a change that is still open, so the new shard logs its deleted row once more, and that record names no batch. After an opening the row has still come from the other shard,
+    /// and what a caller adds there arrives.
+    /// </summary>
+    [TestCase("prcilu|!qemgaf>")]
+    [TestCase("prcilu|!qemgaf>g>")]
+    [TestCase("prcilu|!qemaf!g>")]
+    public Task A_deleted_row_that_names_no_batch_is_still_a_copy_after_an_opening(string order) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false);
+        await StaysAsync(from, to, "m11k", 1, opens: true);
+    });
+
+    /// <summary>
+    /// A caller deletes the key in the new shard, and the delete has the very stamp of a batch's delete that was passed on. It was made here all the same: an old row of the other shard does not bring the key back, before and after an opening.
+    /// </summary>
+    [Test]
+    public Task A_callers_delete_is_no_copy_although_a_batchs_delete_that_was_passed_on_has_its_stamp([Values] bool opens) => OneTurnAtATimeAsync(async () =>
+    {
+        var (_, to) = await CopyBesideBatchesAsync("cr", "m11k", isResize: false, tellsAll: false);
+        var prepared = to.Wal.SelectMany(static wal => wal.Entries).Select(static entry => entry.Mutation).Single(static record => record is { Key: "m11k", IsPrepared: true }).Timestamp;
+        using (LatticeOriginContext.With(null))
+        {
+            using (LatticeHlcOverrideContext.With(prepared with { WallClockTicks = prepared.WallClockTicks - 1 }))
+                await to.Root.SetAsync("m11k", GCounterState(("here", 64)));
+            using (LatticeHlcOverrideContext.With(prepared))
+                await to.Root.DeleteAsync("m11k");
+        }
+
+        Assert.That(to.Wal.SelectMany(static wal => wal.Entries).Select(static entry => entry.Mutation).Count(record => record is { Key: "m11k", IsPrepared: false, IsTombstone: true } && record.Timestamp == prepared), Is.EqualTo(1), "a delete of its own at that stamp");
+        if (opens)
+            Crash(to);
+        await to.Root.MergeManyAsync(new() { ["m11k"] = new() { Value = GCounterState(("old", 32)), Timestamp = prepared with { Counter = prepared.Counter + 1 } } }, isCrossShardMigration: true);
+        Assert.That(await AmountAsync(to, "m11k"), Is.Null);
+    });
+    /// <summary>
     /// What is known to be wrong, and is healed by the next page (issue #7131). A split reads its rows, both batches end, that of the value first, and then the rows come: the new shard adds the old row to the value, 14 for 6.
     /// A split sends its rows three times, so it stays only if both end while the last page is on its way. A resize is right. If the first assertion fails because the copy is right, drop it and keep the 6.
     /// </summary>
