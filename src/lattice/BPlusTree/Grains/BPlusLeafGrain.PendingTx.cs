@@ -1160,11 +1160,11 @@ internal sealed partial class BPlusLeafGrain
         // In a tree that declares its kind an end does not say that a value is a plain one.
         // Only the witness tells there that this one has been settled, when its end comes again.
         // A value that a newer change kept out gets none if nothing older is there, so that a second end still adds it.
-        // One that another shard has passed on gets it too, as from an end that comes here: a copied row in the log can name the batch without the stamp, and a later opening that no longer reads the prepare would refuse the key for ever (issue #7131).
+        // Where no kind is declared, one that another shard has passed on gets it too, as from an end that comes here: a copied row in the log can name the batch without the stamp, and a later opening that no longer reads the prepare would refuse the key for ever (issue #7131).
         RecordTerminalWitness(
             transactionId,
             bucket.Keys,
-            key => preserveTimestamps || bucket[key].IsMigrated || !IsMarkedLwwPrepare(transactionId, key, deltaBucket)
+            key => preserveTimestamps || (bucket[key].IsMigrated && !IsCrdtTree) || !IsMarkedLwwPrepare(transactionId, key, deltaBucket)
                 || (IsCrdtTree && !KeepOutWithoutNote(transactionId, key, bucket[key])));
         foreach (var key in bucket.Keys)
         {
