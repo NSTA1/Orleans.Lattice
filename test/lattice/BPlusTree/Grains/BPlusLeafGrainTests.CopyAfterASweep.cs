@@ -200,6 +200,7 @@ public partial class BPlusLeafGrainTests
         await to.Root.MergeManyAsync(new() { ["m11k"] = new() { Value = GCounterState(("old", 32)), Timestamp = prepared with { Counter = prepared.Counter + 1 } } }, isCrossShardMigration: true);
         Assert.That(await AmountAsync(to, "m11k"), Is.Null);
     });
+
     /// <summary>
     /// A batch that deletes or replaces the key ends after the rows were read, and its end has removed the older copy here already. The rows that come then must not remove what stands on it: a caller's increase, and the batch's value.
     /// </summary>
@@ -232,10 +233,29 @@ public partial class BPlusLeafGrainTests
     [TestCase("vpiducq|lfeamg>")]
     [TestCase("vpiducq|lfeam!g>")]
     [TestCase("vpiducq|lfeamg>g>")]
+    [TestCase("vpiducq|fleamg>")]
+    [TestCase("vpiducq|felamg>")]
+    [TestCase("vpiducq|fleamg>T!")]
     public Task A_deleted_row_that_comes_once_more_changes_nothing(string order) => EachWayAsync(async isResize =>
     {
         var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false);
-        await StaysAsync(from, to, "m11k", 1, opens: true);
+        await StaysAsync(from, to, "m11k", 1, opens: true, isTrimmed: order.Contains('T'));
+    });
+
+    /// <summary>
+    /// The key is deleted while two batches are open: one has changed it, and a later one deletes it. Both are decided when a third one ends, and the source sends its deleted row once more. By then its leaf has carried out the delete, so the
+    /// row does not name the change any more, and the new shard, which has it already, drops it.
+    /// </summary>
+    [TestCase("vpiducq|lfmeag>")]
+    [TestCase("vpiducq|lfmeag>T!")]
+    [TestCase("vpiducq|lfmea!g>")]
+    [TestCase("vpiudcq|lfmeag>")]
+    [TestCase("rpiducq|lfmeag>!")]
+    [TestCase("rpiudcq|lfmeag>g>")]
+    public Task A_deleted_row_that_is_sent_once_more_does_not_name_what_a_decided_batch_has_removed(string order) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false);
+        await StaysAsync(from, to, "m11k", 1, opens: true, isTrimmed: order.Contains('T'));
     });
 
     /// <summary>
@@ -251,6 +271,7 @@ public partial class BPlusLeafGrainTests
         else
             Assert.That((await AmountAsync(from, "m11k"), await AmountAsync(to, "m11k")), Is.EqualTo((6, 14)), "the source and the copy");
     });
+
     /// <summary>
     /// The copy's leaf has logged its row anew when a batch ended, and opens. The row has still come from the other shard: what a caller does there after that, a delete (d) or an increase (a), arrives here.
     /// </summary>

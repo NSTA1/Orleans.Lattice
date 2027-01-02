@@ -200,6 +200,15 @@ internal sealed partial class ShardRootGrain
         if (state.State.SplitInProgress is null)
             return;
         LwwEntry[] moving = [.. newer.Where(row => row.IsTombstone && TryResolveSplitShadowTarget(row.Key) is not null)];
+        // Another batch that is decided can have removed a change that the row still names as open, and nobody tells that again. So its leaf carries that out first, as for a resize. Not for a key that is not deleted: a page that is
+        // read after that would no longer name the batch.
+        if (moving.Length > 0)
+        {
+            Dictionary<string, LwwEntry> settled = new(StringComparer.Ordinal);
+            await ReadAppliedRowsAsync([.. moving.Select(static row => row.Key)], settled, carriesOutDecided: true);
+            moving = Array.ConvertAll(moving, row => settled.TryGetValue(row.Key, out var now) && now.IsTombstone ? now : row);
+        }
+
         if (moving.Length > 0 && TryResolveSplitShadowTarget(moving[0].Key) is { } target)
             await ForwardWithDeadlineAsync(() => CopyBatch.SendAsync(moving, moving.Length, copied => target.MergeManyAsync(copied, isCrossShardMigration: true)));
     }
@@ -368,7 +377,7 @@ internal sealed partial class ShardRootGrain
     /// and returns the keys that had none, or <see langword="null"/>.
     /// </summary>
     private async Task<List<string>?> ReadAppliedRowsAsync(
-        IReadOnlyCollection<string> keys, Dictionary<string, LwwEntry> rows)
+        IReadOnlyCollection<string> keys, Dictionary<string, LwwEntry> rows, bool carriesOutDecided = false)
     {
         var reads = new List<(string Key, Task<LwwEntry?> Read)>(keys.Count);
         foreach (var key in keys)
@@ -376,8 +385,8 @@ internal sealed partial class ShardRootGrain
             var leafId = RootIsLeafTyped
                 ? state.State.RootNodeId!.Value
                 : await TraverseToLeafAsync(key);
-            // Only a resize has its leaf carry out what is decided first. In a split the pages tell what is open, and the ends reach the new shard themselves.
-            using (HasShadowTarget() ? LatticeMirroredRowContext.BeginScope() : null)
+            // A resize has its leaf carry out what is decided first. In a split the pages tell what is open, and the ends reach the new shard themselves.
+            using (carriesOutDecided || HasShadowTarget() ? LatticeMirroredRowContext.BeginScope() : null)
                 reads.Add((key, grainFactory.GetGrain<IBPlusLeafGrain>(leafId).GetRawEntryAsync(key)));
         }
 
