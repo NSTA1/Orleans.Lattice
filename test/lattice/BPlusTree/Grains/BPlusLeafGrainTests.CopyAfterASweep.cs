@@ -394,6 +394,29 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The first page brings the very row that is here. Then the source carries out a batch's delete or value above that row, and passes on a caller's increase with it, before a page comes that was read earlier. What the source has raised is newer than that
+    /// page, also after an opening: the change that it has removed stays away. What an end has raised here is not: the last two keep what the caller has added.
+    /// </summary>
+    [TestCase("prcdq|gua>!fe", 1)]
+    [TestCase("prcdq|g>gua>!fe", 1)]
+    [TestCase("prcdq|g>gua>T!fe", 1)]
+    [TestCase("prcdq|gua!>fe", 1)]
+    [TestCase("prcdq|gu!a>fe", 1)]
+    [TestCase("prcdq|gua>fe", 1)]
+    [TestCase("pvcdq|g>gua>!fe", 1)]
+    [TestCase("pvcdq|g>gua!>fe", 1)]
+    [TestCase("piqacljK!|emL!g>", 33)]
+    [TestCase("vpquacjK!|feL!g>", 39)]
+    public Task What_the_source_has_raised_is_newer_than_a_page_read_before(string order, int expected) => EachWayAsync(async isResize =>
+    {
+        foreach (var storesRowsLate in new[] { false, true })
+        {
+            var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false, storesRowsLate: storesRowsLate);
+            await StaysAsync(from, to, "m11k", expected, opens: true, isTrimmed: order.Contains('T'));
+        }
+    });
+
+    /// <summary>
     /// The new shard knows a batch's delete only from what a copied row says of it. The batch is decided, and a caller's increase is passed on, so the delete is carried out first. The row it leaves has still come from the other shard:
     /// the increase arrives, and is not passed over as older than something that was written here.
     /// </summary>

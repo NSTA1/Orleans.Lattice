@@ -5891,7 +5891,8 @@ internal sealed partial class BPlusLeafGrain(
                 // what it had logged before.
                 if (!toStore.IsTombstone)
                     buildsOnDelete = kindOfAnew is LatticeMergeMode.LwwRegister ? toStore.Timestamp : replaces;
-                if (RemovedUpTo(key, incoming, notes) is { } removed && NoteReplacedAt(key, toStore.IsTombstone ? toStore.Timestamp : buildsOnDelete!.Value, removed))
+                // Not if the row that is here stays: a delete that is passed on later can have the very stamp, and is no older than that.
+                if (!isThatRow && RemovedUpTo(key, incoming, notes) is { } removed && NoteReplacedAt(key, toStore.IsTombstone ? toStore.Timestamp : buildsOnDelete!.Value, removed))
                     replacedAt = removed;
             }
             else if (joinCrdt
