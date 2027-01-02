@@ -153,6 +153,17 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The copy's leaf has logged its row anew when a batch ended, and opens. The row has still come from the other shard: what a caller does there after that, a delete (d) or an increase (a), arrives here.
+    /// </summary>
+    [Test]
+    public Task A_row_that_was_logged_anew_by_a_batchs_end_is_still_a_copy_after_an_opening(
+        [Values("cvp|gquef!>", "cvp|gquef>!", "vcp|gquef!>", "cvp|gque!f>", "cvp|gquefT!>")] string order, [Values("d", "a", "w")] string then) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order + then, "m11k", isResize, tellsAll: false);
+        await StaysAsync(from, to, "m11k", then switch { "d" => null, "a" => 7, _ => 16 }, opens: true);
+    });
+
+    /// <summary>
     /// The same in a tree that declares a counter. The source passes the change on without its stamp, and the copy gives it one of its own. It ends before the
     /// key is deleted, and its end is read after the delete.
     /// </summary>

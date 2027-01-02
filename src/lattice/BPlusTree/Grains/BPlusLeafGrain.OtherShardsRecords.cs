@@ -213,10 +213,11 @@ internal sealed partial class BPlusLeafGrain
 
     /// <summary>
     /// Whether the row is a copy once <paramref name="record"/> has been applied to it. Nearly every record is no copy, and then the row is not looked up. The row that the end of a batch left is one if it was before, but
-    /// the record does not say so: taken for a write of this shard, it would refuse the newer delete that the shard it came from still passes on.
+    /// the record does not say so: taken for a write of this shard, it would refuse the newer delete that the shard it came from still passes on. If there was no row yet, the batch's prepare says it: it was passed on.
     /// </summary>
     private bool LeavesACopy(in LatticeMutation record) => _wasACopy || (!OtherShardsCopies.IsCopy(record)
-        ? record.IsMigrated || (IsLeftByAnEnd(record) && !IsOtherShards(record) && Cache.TryPeekRow(record.Key, out var left, out _) && left.IsMigrated)
+        ? record.IsMigrated || (IsLeftByAnEnd(record) && !IsOtherShards(record)
+            && (Cache.TryPeekRow(record.Key, out var left, out _) ? left.IsMigrated : _pendingTx?.GetValueOrDefault(record.TransactionId)?.TryGetValue(record.Key, out var prepared) == true && prepared.IsMigrated))
         : OtherShardsCopies.LeavesACopy(record, IsOtherShards(record), Cache.TryPeekRow(record.Key, out var row, out _), IsStillACopy(row), row.Timestamp));
 
     internal static bool IsLeftByAnEnd(in LatticeMutation record) => record.IsRowLeftByCommit
