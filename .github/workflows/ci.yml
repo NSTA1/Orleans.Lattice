@@ -2105,7 +2105,7 @@ jobs:
       # On a fan-out the whole point is to learn everything that broke in one
       # cycle rather than one failure at a time.
       fail-fast: false
-      max-parallel: 12
+      max-parallel: 16
       matrix:
         leg: ${{ fromJson(needs.plan.outputs.legs) }}
 

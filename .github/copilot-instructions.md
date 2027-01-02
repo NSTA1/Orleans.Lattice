@@ -499,7 +499,7 @@ The safe technique for editing long markdown files (`docs/**/*.md`) - determinis
     list touches no TLC verdict input. `.github/workflows/tlc-inputs.json` sorts every file that can affect a TLC run into three classes: verdict inputs (`.tla`, `.cfg`, manifest and mutation files under `spec/`, the Formal harness that discovers modules, builds cases and cfgs, and launches and judges TLC, the TLA+ toolchain (`tools/tlc/`, whose `toolchain.json` holds every pin, and the `tla-toolchain` action), and build inputs); routing (which leg runs which existing case: `test-shards.json`, the planner, `tier-scope.py`, `TlcCiShard.cs`, and the workflows that provision the toolchain through that action and launch legs), where a routing-only change runs the smoke shard and a toolchain-free partition check proves every TLC case is still selected by exactly one TLC shard; and neutral (files no TLC run reads). An absent or empty changed-file list fails
     toward running exhaustive TLC. A `main` pull request keeps all other tiers; a member pull
     request into an integration branch also skips Coyote and chaos, while retaining every guard step and
-    `content-gates`. Both are planned onto at most twelve legs. Release-line pull requests and pushes, nightly
+    `content-gates`. Both are planned onto at most sixteen legs. Release-line pull requests and pushes, nightly
     coverage, and any relevant or unknown diff run exhaustive TLC. Where
     exhaustive TLC runs, a module with a trusted verdict receipt (#5164, `tlc-receipts.py`) is
     not rerun, except on release lines and in the nightly run, which ignore receipts.

@@ -85,7 +85,7 @@ empty changed-file list runs TLC (fail towards "run more").
 LEG CAP
 -------
 A full run is planned onto at most `FULL_MAX_LEGS` legs and a member run onto
-at most `MEMBER_MAX_LEGS`. Both are 12, the `max-parallel` of the test legs in
+at most `MEMBER_MAX_LEGS`. Both are 16, the `max-parallel` of the test legs in
 ci.yml: a leg above that would only wait. Every leg pays a fixed overhead
 (checkout, SDK, restore, a whole-solution build, the TLA+ toolchain) of a few
 minutes, and a concurrent-job cap is spent per job. So lower the member cap
@@ -145,8 +145,8 @@ def load_tlc_inputs(path: Path = TLC_INPUTS_FILE) -> tuple[list[str], list[str]]
 
 TLC_INPUTS, TLC_EXCLUSIONS = load_tlc_inputs()
 
-FULL_MAX_LEGS = 12
-MEMBER_MAX_LEGS = 12
+FULL_MAX_LEGS = 16
+MEMBER_MAX_LEGS = 16
 
 
 def is_integration_branch(ref: str) -> bool:
