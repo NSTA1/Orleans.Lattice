@@ -317,7 +317,10 @@ public partial class BPlusLeafGrainTests
                     isGone() ? Failed(method.ReturnType) : method.Invoke(called, BindingFlags.DoNotWrapExceptions, null, args, null));
         }
 
-        /// <summary>What reads go through. It outlives its leaf, as on another silo.</summary>
+        /// <summary>
+        /// What reads go through. It outlives its leaf, as on another silo. Every read asks the leaf: for a moment after an answer a
+        /// cache gives its own, and a leaf that was stopped in that moment would not open at all, however often it is read.
+        /// </summary>
         private ILeafCacheGrain CacheReference(string leaf)
         {
             if (_caches.TryGetValue(leaf, out var known))
@@ -334,12 +337,16 @@ public partial class BPlusLeafGrainTests
             {
                 if (opening.IsFaulted)
                     (cache, opening) = Open();
-                return Call(method, args, () => cache, opening);
+                var stopped = Leaves.Values.FirstOrDefault(known => known.IsGone && known.Id.ToString() == leaf);
+                var answer = Call(method, args, () => cache, opening);
+                return stopped is null || answer is not Task || method.ReturnType == typeof(Task) ? answer
+                    : typeof(StoryShard).GetMethod(nameof(AnswerOfAnOpenLeafAsync), BindingFlags.NonPublic | BindingFlags.Static)!
+                        .MakeGenericMethod(method.ReturnType.GetGenericArguments()).Invoke(null, [answer, stopped, method.Name]);
             });
 
             (LeafCacheGrain Cache, Task Opening) Open()
             {
-                var grain = new LeafCacheGrain(context, factory, monitor, options, TestOriginClusterIdResolver.Default());
+                var grain = new LeafCacheGrain(context, factory, monitor, options, TestOriginClusterIdResolver.Default()) { Clock = new ClockThatRunsOn() };
                 return (grain, ((IGrainBase)grain).OnActivateAsync(CancellationToken.None));
             }
         }
@@ -398,6 +405,21 @@ public partial class BPlusLeafGrainTests
         {
             await opening;
             return await (Task<T>)call()!;
+        }
+
+        private static async Task<T> AnswerOfAnOpenLeafAsync<T>(Task<T> read, DeferredWorkLeaf stopped, string name)
+        {
+            var answer = await read;
+            Assert.That(stopped.IsGone, Is.False, $"{name} was answered for a leaf that was stopped, and the leaf did not open");
+            return answer;
+        }
+
+        /// <summary>A minute passes whenever somebody looks.</summary>
+        private sealed class ClockThatRunsOn : TimeProvider
+        {
+            private long _looks;
+
+            public override long GetTimestamp() => Interlocked.Increment(ref _looks) * 60 * TimestampFrequency;
         }
 
         private static object Failed(Type answer)
