@@ -358,6 +358,28 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The new shard knows a batch's delete only from what a copied row says of it. The batch is decided, and a caller's increase is passed on, so the delete is carried out first. The row it leaves has still come from the other shard:
+    /// the increase arrives, and is not passed over as older than something that was written here.
+    /// </summary>
+    [TestCase("rpuifcdl|agqm>e")]
+    [TestCase("rpuifcdl|gaqm>eg>")]
+    [TestCase("rpuifcdl|!agqm>e")]
+    [TestCase("rpuifcdl|a!gqm>e")]
+    [TestCase("rdpuicfl|agqm>e")]
+    [TestCase("rdpuiclf|agqm>e")]
+    [TestCase("rpduicfl|agqm>e")]
+    [TestCase("rpduiclf|agqm>e")]
+    [TestCase("vdpuicfl|agqm>e")]
+    [TestCase("vpduiclf|agqm>e")]
+    [TestCase("rpuifcdCl|agqm>e")]
+    [TestCase("rpuifcdCl|a!gqm>e")]
+    public Task A_delete_known_from_a_copied_row_alone_leaves_a_copy(string order) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false);
+        await StaysAsync(from, to, "m11k", 1, opens: true);
+    });
+
+    /// <summary>
     /// What is known to be wrong, and is healed by the next page (issue #7131). A split reads its rows, both batches end, that of the value first, and then the rows come: the new shard adds the old row to the value, 14 for 6.
     /// A split sends its rows three times, so it stays only if both end while the last page is on its way. A resize is right. If the first assertion fails because the copy is right, drop it and keep the 6.
     /// </summary>
@@ -1343,6 +1365,12 @@ public partial class BPlusLeafGrainTests
                     break;
                 case '+':
                     await AddAsync("s4", 4);
+                    break;
+                // A clean-up removes the deleted rows of the copy.
+                case 'C':
+                    foreach (var cleaned in to.Leaves.Values.Where(static cleaned => cleaned.Row.TreeId is { Length: > 0 }).ToArray())
+                        await cleaned.Grain.CompactTombstonesAsync(TimeSpan.Zero);
+                    Assert.That(await to.LeafOf((await to.Root.GetLeafIdForKeyAsync(key))!.Value).Grain.GetRawEntryAsync(key), Is.Null, "no row");
                     break;
                 // The copy's leaf stores a snapshot, and its log is trimmed.
                 case 'T':

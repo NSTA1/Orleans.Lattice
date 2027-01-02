@@ -370,10 +370,13 @@ internal sealed partial class BPlusLeafGrain
     {
         var elsewhere = OpenDeletesOf(key).Where(open => _pendingTx?.GetValueOrDefault(open.Batch)?.ContainsKey(key) != true).ToArray();
         var statuses = await StatusesBeforeWriteAsync([.. elsewhere.Select(static open => open.Batch)], key);
-        foreach (var (batch, delete, _) in elsewhere)
+        foreach (var (batch, told, _) in elsewhere)
         {
             if (statuses.GetValueOrDefault(batch) != TxStatus.Committed || !DeclaresKey(key))
                 continue;
+            // The batch deletes the key where the row came from, and nobody has written it here. Without that mark a move takes it for written here, and passes over all that a caller still does at the source (issue #7131).
+            // A clean-up can have removed the copied row since, if that was a delete.
+            var delete = told with { IsMigrated = Cache.TryPeekRow(key, out var row, out _) ? row.IsMigrated : _replacementsOpenElsewhere?.ContainsKey((batch, key)) == true };
             var beside = ChangesMadeBeside(batch, key, delete);
             if (beside is { LaterUnder: not null })
             {
