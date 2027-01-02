@@ -2586,7 +2586,7 @@ internal sealed partial class BPlusLeafGrain
         var forSweep = RequestContext.Get(LatticeEventConstants.SweepTakesChangesRequestContextKey) is true;
         var replacedElsewhere = await SettlePreparesOfMovedKeysAsync(key => Array.BinarySearch(sortedMovedSlots, ShardMap.GetVirtualSlot(key, virtualShardCount)) >= 0);
         var result = new List<PendingMutationSnapshot>();
-        foreach (var (txid, bucket) in _pendingTx)
+        foreach (var (txid, bucket) in _pendingTx ?? [])
         {
             // Per-saga WAL offset (if any) for the snapshot's
             // WalOffset field. Foreground commits leave this map

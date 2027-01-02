@@ -54,7 +54,8 @@ internal sealed partial class BPlusLeafGrain
 
             for (var i = 0; i < keys.Count; i++)
             {
-                if (!removed[i])
+                // The batch can have ended here meanwhile.
+                if (!removed[i] || _pendingTx?.TryGetValue(batches[i], out var open) != true || !open!.ContainsKey(keys[i]))
                     continue;
                 if (valuesPreparedAt[i] is null)
                     CancelChange(batches[i], keys[i], byABatch: true);
