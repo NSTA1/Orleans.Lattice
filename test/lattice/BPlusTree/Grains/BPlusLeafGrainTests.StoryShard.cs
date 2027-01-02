@@ -66,6 +66,7 @@ public partial class BPlusLeafGrainTests
         private readonly Dictionary<GrainId, Task> _openings = [];
         private readonly Dictionary<string, ILeafCacheGrain> _caches = [];
         private readonly int _maxLeafKeys;
+        private readonly int _index;
         private LatticeMergeMode? _declared;
         internal LatticeMergeMode? Declared => _declared;
         private ShardRootState _rootRow = new();
@@ -139,11 +140,13 @@ public partial class BPlusLeafGrainTests
 
         /// <param name="maxLeafKeys">How many keys a leaf holds before it divides.</param>
         /// <param name="declared">The kind of value the tree is declared to hold, if it is. Only a cluster that replicates declares one, so it has a name then.</param>
-        internal StoryShard(int maxLeafKeys, LatticeMergeMode? declared = null)
+        /// <param name="index">The number of the shard. The one that a move copies to has another than the source, and a leaf tells another shard's records by it. A resized copy has the same.</param>
+        internal StoryShard(int maxLeafKeys, LatticeMergeMode? declared = null, int index = 0)
         {
+            _index = index;
             _maxLeafKeys = maxLeafKeys;
             _declared = declared;
-            _rootReference = StoryReference.To<IShardRootGrain>(GrainId.Create("shard", $"{MaterialiserTreeId}/0"), (method, args) =>
+            _rootReference = StoryReference.To<IShardRootGrain>(GrainId.Create("shard", $"{MaterialiserTreeId}/{_index}"), (method, args) =>
                 IsRootSilent ? Failed(method.ReturnType) : method.Invoke(Root, BindingFlags.DoNotWrapExceptions, null, args, null));
             Terminals = new(Wal, reportsOffsets: true, declared ?? LatticeMergeMode.LwwRegister);
             (Registry, _otherRegistry) = (NewRegistry(), NewRegistry());
@@ -258,7 +261,7 @@ public partial class BPlusLeafGrainTests
                 _rootRow = Copy(row);
             };
             var context = Substitute.For<IGrainContext>();
-            context.GrainId.Returns(GrainId.Create("shard", $"{MaterialiserTreeId}/0"));
+            context.GrainId.Returns(GrainId.Create("shard", $"{MaterialiserTreeId}/{_index}"));
             var services = new ServiceCollection()
                 .AddSingleton<ICommitLogWriter>(Terminals)
                 .AddSingleton(Serialization.GetRequiredService<DeepCopier>());
@@ -484,7 +487,7 @@ public partial class BPlusLeafGrainTests
         internal async Task<bool> PrepareAsync(StoryBatch batch)
         {
             using var route = LatticeOriginalPrepareStampContext.WithoutPreparedRoute();
-            LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/0");
+            LatticeOriginalPrepareStampContext.StampPreparedRoute($"{MaterialiserTreeId}/{_index}");
             LatticeTransactionContext.Set(batch.Id);
             Dictionary<string, HybridLogicalClock?>? stamps;
             try

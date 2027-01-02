@@ -810,7 +810,7 @@ public partial class BPlusLeafGrainTests
     {
         const int slotCount = 64;
         int[] slots = [.. Enumerable.Range(0, slotCount)];
-        var (from, to) = (new StoryShard(maxLeafKeys, declared) { RowInterval = () => storesRowsLate ? TimeSpan.FromHours(1) : TimeSpan.Zero }, new StoryShard(maxLeafKeys, declared) { RowInterval = () => storesRowsLate ? TimeSpan.FromHours(1) : TimeSpan.Zero, NotesLeftOut = isSourceOld ? NotesOfACopy : leftOut ?? [], GetsSilentRows = isSourceOld });
+        var (from, to) = (new StoryShard(maxLeafKeys, declared) { RowInterval = () => storesRowsLate ? TimeSpan.FromHours(1) : TimeSpan.Zero }, new StoryShard(maxLeafKeys, declared, index: isResize ? 0 : 1) { RowInterval = () => storesRowsLate ? TimeSpan.FromHours(1) : TimeSpan.Zero, NotesLeftOut = isSourceOld ? NotesOfACopy : leftOut ?? [], GetsSilentRows = isSourceOld });
         from.CopiesTo(to);
         from.EndsBringValues = to.EndsBringValues = endsBringValues;
         await to.OpenRootAsync();

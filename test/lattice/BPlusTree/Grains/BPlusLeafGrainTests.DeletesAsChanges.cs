@@ -48,7 +48,7 @@ public partial class BPlusLeafGrainTests
     {
         const string key = "m11";
         int[] slots = [.. Enumerable.Range(0, ConsolidationVirtualShardCount)];
-        var (from, to) = (new StoryShard(maxLeafKeys: 64, LatticeMergeMode.OrSet) { ClusterId = "here" }, new StoryShard(maxLeafKeys: 64, LatticeMergeMode.OrSet) { ClusterId = "here" });
+        var (from, to) = (new StoryShard(maxLeafKeys: 64, LatticeMergeMode.OrSet) { ClusterId = "here" }, new StoryShard(maxLeafKeys: 64, LatticeMergeMode.OrSet, index: during == "a resize" ? 0 : 1) { ClusterId = "here" });
         from.CopiesTo(to);
         await to.OpenRootAsync();
         await from.OpenRootAsync();
