@@ -3295,7 +3295,7 @@ internal sealed partial class BPlusLeafGrain
                     {
                         // All that the row holds may have come before the value all the same.
                         if (!isDelete)
-                            StoreAboveWhatCameBefore(transactionId, kvp.Key, new() { Value = installed, Timestamp = originalStamp, OriginClusterId = origin, VectorClock = vc }, beside);
+                            StoreAboveWhatCameBefore(transactionId, kvp.Key, new() { Value = installed, Timestamp = originalStamp, OriginClusterId = origin, VectorClock = vc }, beside, isBroughtByEnd: true);
                         if (removes)
                             TellRowAgain(kvp.Key);
                         continue;

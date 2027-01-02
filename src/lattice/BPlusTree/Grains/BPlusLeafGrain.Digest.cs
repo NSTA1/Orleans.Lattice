@@ -186,6 +186,7 @@ internal sealed partial class BPlusLeafGrain
         _rowsOfOtherShards?.Remove(key);
         _copiesUnderRows?.Remove(key);
         _raisedByEnds?.Remove(key);
+        _valuesRaisedBeforeCopy?.Remove(key);
         _deletesFromPassedOnChanges?.Remove(key);
         ForgetLateChange(key, isDeleted: true);
         _rowsBelowOpenDeletes?.Remove(key);

@@ -86,6 +86,7 @@ internal sealed partial class BPlusLeafGrain
         _namedAt = null;
         _preparesNamedAtBirth = null;
         _raisedByEnds = null;
+        _valuesRaisedBeforeCopy = null;
         _deletesFromPassedOnChanges = null;
         ForgetValuesOfOldPrepares();
         _unmarkedPrepares = null;

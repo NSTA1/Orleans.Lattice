@@ -5810,6 +5810,8 @@ internal sealed partial class BPlusLeafGrain(
             // A copy that names the deletes under it needs none of the rules that guess at them.
             NoteOlderMayBeUnderValues(key);
             var isTold = joinedAs is not null && notes.KnowsDeletesUnder(key, incoming.Timestamp);
+            if (isTold)
+                CompareWithPreparedValue(key, under);
             var told = isTold ? notes.KindOf(key) : null;
             if (joinedAs is not null && !isTold && IsOlderThanCopyUnder(key, incoming.Timestamp))
                 continue;

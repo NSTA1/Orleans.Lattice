@@ -107,6 +107,33 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A batch writes 4, a caller writes 16 or adds 1 after that, and a later batch adds 2. The sweep settles the later batch in the copy, and the older one ends
+    /// before the row comes. The copy holds only the 2 then, under the very stamp that the row has, and the older value must not go above it: what the caller did would count as replaced.
+    /// T: the copy has stored a snapshot, and all that it knows after an opening is what that says.
+    /// </summary>
+    [Test]
+    public Task An_older_batchs_value_that_ends_before_the_row_comes_does_not_hide_what_came_after_it(
+        [Values("vwcpq|gufe>", "vuacpq|gfe>", "vuacpqef|g>", "wvuacpq|gfe>",
+            "vuacpq|Tgfe>", "vuacpq|gTfe>")] string order,
+        [Values] bool isResize, [Values("m", "m11k")] string key) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, key, isResize, tellsAll: false);
+        await StaysAsync(from, to, key, order switch { "vuacpq|gfe>" or "vuacpqef|g>" or "wvuacpq|gfe>" or "vuacpq|Tgfe>" or "vuacpq|gTfe>" => 7, _ => 18 }, opens: true);
+    });
+
+    /// <summary>
+    /// The same with two later batches, which add 2 (p) and 32 (j). They end in the order in which they were prepared or the other way round, settled by the sweep or by their own ends, and the older one ends after both.
+    /// </summary>
+    [Test]
+    public Task An_older_batchs_value_goes_under_the_changes_of_two_later_ones(
+        [Values("vuacpqjK|gfeL>", "vuacjKpq|gfLe>", "vuacpj|gqKLef>", "vuacpj|gqKeLf>")] string order,
+        [Values] bool isResize, [Values("m", "m11k")] string key) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, key, isResize, tellsAll: false);
+        await StaysAsync(from, to, key, 39, opens: true);
+    });
+
+    /// <summary>
     /// A batch ends beside a split while another one is decided and its end is still to come. To see whether the key is deleted now, the source's row is read as it is: if its leaf carried the decided batch out for that, the
     /// page would no longer name it as open, and the copy would add its own row to it.
     /// </summary>
@@ -115,6 +142,14 @@ public partial class BPlusLeafGrainTests
     {
         var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false);
         await StaysAsync(from, to, "m11k", 7, opens: true);
+    });
+
+    /// <summary>The prepare of the value was passed on, so the copy's leaf has known it since then. After an opening the row that comes still says what of it is older than the value.</summary>
+    [Test]
+    public Task A_value_that_was_passed_on_replaces_what_an_older_page_brings([Values("c|v!pqguef>", "c|vpqguef>")] string order) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false);
+        await StaysAsync(from, to, "m11k", 6, opens: true);
     });
 
     /// <summary>

@@ -190,12 +190,46 @@ internal sealed partial class BPlusLeafGrain
     /// although the row has a newer stamp: a change that was prepared before it has ended first. The value goes above it. Its
     /// prepare has the older stamp, so the row is logged once more, for this cluster's leaves only.
     /// </summary>
-    private void StoreAboveWhatCameBefore(Guid batch, string key, in LwwValue<byte[]> value, ChangesBeside? beside)
+    private void StoreAboveWhatCameBefore(Guid batch, string key, in LwwValue<byte[]> value, ChangesBeside? beside, bool isBroughtByEnd = false)
     {
         if ((beside is null && !GoesAboveRow(key, value)) || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone)
             return;
 
+        // If the prepare was passed on, the leaf has known the batch since then, and the copy is told from the row by what it says of it.
+        if (isBroughtByEnd && beside is { HasChanges: true } && OnlyChangedSince(key, row, value.Timestamp, beside))
+            RaiseValueBeforeCopy(batch, key, value, row, beside);
+        else
+            RaiseValue(batch, key, value, value.Timestamp, row, beside);
+    }
+
+    /// <summary>
+    /// The same for a <paramref name="row"/> that is only what later batches have changed (<see cref="OnlyChangedSince"/>). The value stands above it here and in the log too, or an opening and a backup would add the two up. But
+    /// the copy that is still to come says that it stands on the value as it was prepared, and would be taken for older. What a caller has added at the source would be lost (issue #7131). So that is kept in mind until it comes.
+    /// </summary>
+    private void RaiseValueBeforeCopy(Guid batch, string key, in LwwValue<byte[]> value, in LwwValue<byte[]> row, ChangesBeside beside)
+    {
         RaiseValue(batch, key, value, value.Timestamp, row, beside);
+        if (Cache.TryPeekRow(key, out var now, out _) && NotedDeleteUnder(key) is { } raised)
+            (_valuesRaisedBeforeCopy ??= new(StringComparer.Ordinal))[key] = (batch, now.Timestamp, raised, value.Timestamp);
+    }
+
+    /// <summary>The plain values that have been raised above what came before the copy of their key: the batch, the stamp of the row then, that of the value in it, and the one it was prepared with.</summary>
+    private Dictionary<string, (Guid Batch, HybridLogicalClock Row, HybridLogicalClock Raised, HybridLogicalClock PreparedAt)>? _valuesRaisedBeforeCopy;
+
+    /// <summary>
+    /// Call when a copy comes that says what it stands on, before it is compared with the row. That of an older build says nothing, and is compared with the raised stamp. So is any copy as long as the batch's end has not been
+    /// here: an opening carries out what is decided before that, and the copy names the batch as open.
+    /// </summary>
+    private void CompareWithPreparedValue(string key, in LwwValue<byte[]> row)
+    {
+        if (_valuesRaisedBeforeCopy?.TryGetValue(key, out var value) != true || value.Row != row.Timestamp
+            || !(_recentlyTerminal?.Contains(value.Batch) == true || IsTerminalWitnessed(value.Batch, key)))
+            return;
+        _valuesRaisedBeforeCopy.Remove(key);
+        if (NotedDeleteUnder(key) == value.Raised)
+            _deletesUnderRows![key] = value.PreparedAt;
+        if (_copiesUnderRows?.GetValueOrDefault(key) >= value.Raised)
+            _copiesUnderRows[key] = value.PreparedAt;
     }
 
     /// <summary>
@@ -490,7 +524,7 @@ internal sealed partial class BPlusLeafGrain
     }
 
     /// <summary>
-    /// Whether the <paramref name="row"/> is nothing but what batches that were prepared after <paramref name="at"/> have changed, and has not been written here: the copy of the key may be still to come. The delete of a
+    /// Whether the <paramref name="row"/> is nothing but what batches that were prepared after <paramref name="at"/> have changed, and has not been written here: the copy of the key may be still to come. The delete or value of a
     /// batch prepared <paramref name="at"/> then has nothing to remove, and must not get a stamp above the row: the copy has the row's own stamp, and holds what a caller wrote after the prepare. It would be taken for
     /// older, and that write would be lost (issue #7131). A leaf that has opened since does not know any more what has ended here, but its snapshot says what came <paramref name="beside"/> the batch.
     /// </summary>
