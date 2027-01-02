@@ -479,8 +479,31 @@ internal sealed partial class BPlusLeafGrain
     private void DeleteWhatCameBefore(string key, LwwValue<byte[]> delete, bool isOtherShards, ChangesBeside? beside = null, Guid batch = default, Guid[]? spared = null)
     {
         CancelOlderChanges(key, delete, isOtherShards, spared);
-        if ((beside is not null || HoldsOnlyWhatIsBelow(key, delete.Timestamp)) && Cache.TryPeekRow(key, out var row, out _) && !row.IsTombstone && row.Timestamp >= delete.Timestamp)
+        if ((beside is null && !HoldsOnlyWhatIsBelow(key, delete.Timestamp)) || !Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || row.Timestamp < delete.Timestamp)
+            return;
+        if (OnlyChangedSince(key, row, delete.Timestamp, beside))
+            NoteDeleteUnder(key, delete.Timestamp);
+        else
             RaiseDelete(batch, key, delete, delete.Timestamp, row, beside);
+    }
+
+    /// <summary>
+    /// Whether the <paramref name="row"/> is nothing but what batches that were prepared after <paramref name="at"/> have changed, and has not been written here: the copy of the key may be still to come. The delete of a
+    /// batch prepared <paramref name="at"/> then has nothing to remove, and must not get a stamp above the row: the copy has the row's own stamp, and holds what a caller wrote after the prepare. It would be taken for
+    /// older, and that write would be lost (issue #7131). A leaf that has opened since does not know any more what has ended here, but its snapshot says what came <paramref name="beside"/> the batch.
+    /// </summary>
+    private bool OnlyChangedSince(string key, in LwwValue<byte[]> row, HybridLogicalClock at, ChangesBeside? beside)
+    {
+        if (_endedSinceCopy?.TryGetValue(key, out var since) == true && since.Row == row.Timestamp && since.Copy.Stamp == default && since.Changes.Length > 0
+            && Array.TrueForAll(since.Changes, change => change.PreparedAt > at))
+            return true;
+
+        if (beside is not { HasChanges: true, HoldsOlder: false, LaterUnder: null } || !row.IsMigrated || row.Value is not { Length: > 0 } held
+            || LeftBy(beside, key, null, row.Timestamp) is not { Added.Value: { } added, AddedAs: { } kind and not LatticeMergeMode.LwwRegister })
+            return false;
+        // It may hold what was there before. The list does not say so.
+        var shape = RequireShape(key, kind);
+        return IsStateOf(shape, held) && JoinedStates(shape, added, held).AsSpan().SequenceEqual(JoinedStates(shape, added, added));
     }
 
     /// <summary>As <see cref="RaiseValue"/>, for a delete.</summary>

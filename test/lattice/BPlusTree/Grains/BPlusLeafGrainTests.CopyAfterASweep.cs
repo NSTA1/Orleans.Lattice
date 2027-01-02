@@ -45,6 +45,33 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A batch deletes the key, a caller writes 16 or adds 1 after that, and a later batch adds 2. The sweep settles the later batch in the copy, and the older one ends
+    /// before the row comes. The copy holds only the 2 then, under the very stamp that the row has, and the older delete must not go above it: what the caller did would count as replaced.
+    /// An older delete still takes out what was changed before it. T: the copy has stored a snapshot, and all that it knows after an opening is what that says.
+    /// </summary>
+    [Test]
+    public Task An_older_batch_s_delete_that_ends_before_the_row_comes_takes_out_only_what_is_older(
+        [Values("rwcpq|gufe>", "rwcpq|guf>e", "rwcpq|ufge>", "wrcpq|gufe>", "pcrq|gufe>", "pcrwq|gufe>", "rcpq|gufe>", "ruacpq|fge>",
+            "rwcpq|Tgufe>", "rwcpq|gTufe>")] string order,
+        [Values] bool isResize, [Values("m", "m11k")] string key) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, key, isResize, tellsAll: false);
+        await StaysAsync(from, to, key, order switch { "pcrq|gufe>" => null, "wrcpq|gufe>" or "rcpq|gufe>" => 2, "pcrwq|gufe>" => 16, "ruacpq|fge>" => 3, _ => 18 }, opens: true);
+    });
+
+    /// <summary>
+    /// The same with two later batches, which add 2 (p) and 32 (j). They end in the order in which they were prepared or the other way round, settled by the sweep or by their own ends, and the older one ends after both.
+    /// </summary>
+    [Test]
+    public Task An_older_batchs_delete_goes_under_the_changes_of_two_later_ones(
+        [Values("ruacpqjK|gfLe>", "rwcpj|gqKLeuf>", "rwcjp|gqKeLuf>")] string order,
+        [Values] bool isResize, [Values("m", "m11k")] string key) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, key, isResize, tellsAll: false);
+        await StaysAsync(from, to, key, order[..2] switch { "ru" => 35, _ => 50 }, opens: true);
+    });
+
+    /// <summary>
     /// The same in a tree that declares a counter. The source passes the change on without its stamp, and the copy gives it one of its own. It ends before the
     /// key is deleted, and its end is read after the delete.
     /// </summary>
