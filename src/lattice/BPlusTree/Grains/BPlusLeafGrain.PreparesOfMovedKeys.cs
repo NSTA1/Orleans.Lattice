@@ -70,11 +70,11 @@ internal sealed partial class BPlusLeafGrain
     /// <inheritdoc />
     public async Task<List<bool>> AreRemovedByDeletesAsync(List<Guid> batches, List<string> keys, List<HybridLogicalClock?> valuesPreparedAt)
     {
+        await AwaitReplayBarrierAsync();
+        EnsureInternalOrigin(LatticeOperation.Read);
         ArgumentNullException.ThrowIfNull(batches);
         ArgumentNullException.ThrowIfNull(keys);
         ArgumentNullException.ThrowIfNull(valuesPreparedAt);
-        await AwaitReplayBarrierAsync();
-        EnsureInternalOrigin(LatticeOperation.Read);
         await EnsureTerminalWitnessHydratedAsync();
 
         var removed = new List<bool>(keys.Count);
