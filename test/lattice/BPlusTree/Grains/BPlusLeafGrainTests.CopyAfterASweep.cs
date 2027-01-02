@@ -83,6 +83,41 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A batch adds 2, a later one writes a plain value, and the key is deleted while both are open. At the source the value's end takes the change out, and the row stays as it is: no page tells that, also not
+    /// one that is read after all.
+    /// </summary>
+    [Test]
+    public Task What_a_later_value_has_taken_out_under_a_delete_does_not_come_back_in_the_copy(
+        [Values("pvdc|gufqe>", "pvdc|gufqe>g>", "pvcd|gufqe>", "pvdc|guf>qe", "prdc|gufqe>", "pvdc|gufqe>!")] string order) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false);
+        await StaysAsync(from, to, "m11k", null, opens: true);
+    });
+
+    /// <summary>
+    /// The page brings the very row that the copy has. Stored once more with a stamp of its own, it would make the delete that the value's end leaves newer there than at the source, and the increase that follows
+    /// would be refused.
+    /// </summary>
+    [Test]
+    public Task An_increase_after_a_delete_is_not_lost_in_a_copy_that_has_the_row_already(
+        [Values("pvcdq|gu>fae", "pvcdq|gu>!fae", "pvcdq|gu>T!fae", "pvcdq|gu>faeg>", "pvcdq|gu>g>fae", "prcdq|gu>fae")] string order) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false);
+        await StaysAsync(from, to, "m11k", 1, opens: true);
+    });
+
+    /// <summary>
+    /// A batch ends beside a split while another one is decided and its end is still to come. To see whether the key is deleted now, the source's row is read as it is: if its leaf carried the decided batch out for that, the
+    /// page would no longer name it as open, and the copy would add its own row to it.
+    /// </summary>
+    [Test]
+    public Task The_end_of_a_batch_does_not_carry_out_another_one_at_the_source_of_a_split([Values("vcpqa|ueT!g>f", "vcpqa|ue!g>f", "vcpqa|ueg>f")] string order) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false);
+        await StaysAsync(from, to, "m11k", 7, opens: true);
+    });
+
+    /// <summary>
     /// The same in a tree that declares a counter. The source passes the change on without its stamp, and the copy gives it one of its own. It ends before the
     /// key is deleted, and its end is read after the delete.
     /// </summary>

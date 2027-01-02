@@ -137,16 +137,19 @@ internal sealed partial class ShardRootGrain
 
     /// <summary>
     /// The keys that a committed batch writes, with the stamps of its prepares if it deletes them or writes a plain value, and none if it changes them. <see langword="null"/> if there are none,
-    /// or if no resize mirror is active.
+    /// or if no resize mirror is active and no split or move takes slots away.
     /// </summary>
     private Dictionary<string, HybridLogicalClock?>? WrittenByMirroredBatch(IReadOnlyDictionary<string, byte[]>? committedValues)
     {
-        if (!HasShadowTarget())
+        var isMirrored = HasShadowTarget();
+        if (!isMirrored && state.State.SplitInProgress is null)
             return null;
         var changes = LatticeTerminalChangeContext.Current;
         Dictionary<string, HybridLogicalClock?>? written = null;
         foreach (var key in (committedValues?.Keys ?? Enumerable.Empty<string>()).Concat(LatticeTerminalDeleteContext.Current?.Keys ?? Enumerable.Empty<string>()))
         {
+            if (!isMirrored && TryResolveSplitShadowTarget(key) is null)
+                continue;
             if (changes?.ContainsKey(key) == true)
                 (written ??= new(StringComparer.Ordinal))[key] = null;
             else if (LatticeOriginalPrepareStampContext.TryGetStamp(key, out var preparedAt))
@@ -185,11 +188,20 @@ internal sealed partial class ShardRootGrain
     /// A key that is deleted here stays deleted there, also if the batch has changed it: the delete can have come before the copy began, and a page has no deleted keys. By now another batch can have
     /// changed it since, so a row that stands on a delete or value goes too.
     /// </para>
+    /// <para>
+    /// A split or move reads the rows once more, so it needs that only for a key that is deleted here: the row is the same in every page, and no page tells that what was open on it is gone.
+    /// </para>
     /// </summary>
     private async Task MirrorRowsNewerThanTheirBatchAsync(Dictionary<string, HybridLogicalClock?> preparedAt)
     {
         var rows = await AppliedRowsAsync(preparedAt.Keys, MissingRow.Omit);
-        await CopyBatch.SendAsync([.. rows.Values.Where(row => preparedAt[row.Key] is { } at ? row.Timestamp > at : row.IsTombstone || row.DeletedUpTo > default(HybridLogicalClock))], int.MaxValue, copied => MirrorRowsAsync(copied));
+        LwwEntry[] newer = [.. rows.Values.Where(row => preparedAt[row.Key] is { } at ? row.Timestamp > at : row.IsTombstone || row.DeletedUpTo > default(HybridLogicalClock))];
+        await CopyBatch.SendAsync(newer, int.MaxValue, copied => MirrorRowsAsync(copied));
+        if (state.State.SplitInProgress is null)
+            return;
+        LwwEntry[] moving = [.. newer.Where(row => row.IsTombstone && TryResolveSplitShadowTarget(row.Key) is not null)];
+        if (moving.Length > 0 && TryResolveSplitShadowTarget(moving[0].Key) is { } target)
+            await ForwardWithDeadlineAsync(() => CopyBatch.SendAsync(moving, moving.Length, copied => target.MergeManyAsync(copied, isCrossShardMigration: true)));
     }
 
     /// <summary>
@@ -364,7 +376,8 @@ internal sealed partial class ShardRootGrain
             var leafId = RootIsLeafTyped
                 ? state.State.RootNodeId!.Value
                 : await TraverseToLeafAsync(key);
-            using (LatticeMirroredRowContext.BeginScope())
+            // Only a resize has its leaf carry out what is decided first. In a split the pages tell what is open, and the ends reach the new shard themselves.
+            using (HasShadowTarget() ? LatticeMirroredRowContext.BeginScope() : null)
                 reads.Add((key, grainFactory.GetGrain<IBPlusLeafGrain>(leafId).GetRawEntryAsync(key)));
         }
 
