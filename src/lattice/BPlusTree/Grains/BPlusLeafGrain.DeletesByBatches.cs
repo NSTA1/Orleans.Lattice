@@ -204,8 +204,10 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private void TakeOlderChangesOut(string key, HybridLogicalClock at, ChangesBeside beside)
     {
-        if (!Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || beside.LaterUnder is not { } under)
+        if (!Cache.TryPeekRow(key, out var row, out _) || row.IsTombstone || beside.LaterUnder is not { } laterUnder)
             return;
+        // What is known of it does not say that it came here in a copy. Without that mark a move takes it for written here, and passes over all that a caller still does at the source (issue #7131).
+        var under = laterUnder with { IsMigrated = row.IsMigrated };
         if (under.IsTombstone)
             // Nor is a delete, and it spared what was open then. What the batch itself removes is cancelled when it ends.
             RaiseDelete(beside.Batch, key, under, at, row, beside);

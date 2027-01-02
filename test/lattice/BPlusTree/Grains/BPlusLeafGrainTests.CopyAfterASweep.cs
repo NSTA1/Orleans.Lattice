@@ -860,6 +860,25 @@ public partial class BPlusLeafGrainTests
         Assert.That((row.MergeMode, row.DeletedUpTo is not null), Is.EqualTo((LatticeMergeMode.GCounter, isSaid)));
     });
 
+    /// <summary>
+    /// A batch adds 2 and a newer one writes 4, both open, and then a caller deletes the key (d) or writes it (w). Both are decided, and the copy's leaf opens (!) before it hears their ends: it takes the 2 out again itself.
+    /// The row is still a copy then, and gets what the caller does at the source after that: the increase of 1 (a), or the delete. A move took it for written there and passed over both, for good (issue #7131).
+    /// </summary>
+    [Test]
+    [TestCase("cpv|dqgu>!af", 1)]
+    [TestCase("cpv|dqgu>!eaf", 1)]
+    [TestCase("cpv|dqgu>!!af", 1)]
+    [TestCase("cpv|wqgu>!d", null)]
+    [TestCase("cpv|wqgu>!!fd", null)]
+    public Task A_copied_row_stays_a_copy_when_an_opening_takes_an_older_change_out(string order, int? expected) => OneTurnAtATimeAsync(async () =>
+    {
+        foreach (var isResize in new[] { false, true })
+        {
+            var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false);
+            await StaysAsync(from, to, "m11k", expected, opens: true);
+        }
+    });
+
     private static async Task StaysAsync(StoryShard from, StoryShard to, string key, long? expected, bool opens, bool isTrimmed = false)
     {
         Assert.That((await AmountAsync(from, key), await AmountAsync(to, key)), Is.EqualTo((expected, expected)), "at once: the source and the copy");
