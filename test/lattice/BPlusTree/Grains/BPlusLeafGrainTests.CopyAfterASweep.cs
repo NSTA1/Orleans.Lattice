@@ -380,17 +380,48 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
-    /// What is known to be wrong, and is healed by the next page (issue #7131). A split reads its rows, both batches end, that of the value first, and then the rows come: the new shard adds the old row to the value, 14 for 6.
-    /// A split sends its rows three times, so it stays only if both end while the last page is on its way. A resize is right. If the first assertion fails because the copy is right, drop it and keep the 6.
+    /// A passed-on increase makes the new shard log its row, and the record names the batches that are open. The leaf opens, finds one of them decided and carries it out. The next opening starts behind that batch's prepare and reads the
+    /// name: the batch is over for the key, and no read waits for it.
     /// </summary>
     [Test]
-    public Task A_page_read_before_two_batches_ended_is_added_to_the_value_until_the_next_page_comes([Values] bool hasNextPage) => EachWayAsync(async isResize =>
+    public Task An_opening_that_carries_out_a_batch_ahead_of_its_end_leaves_no_read_waiting_for_it(
+        [Values("cv|piualg>g!mq>ef", "cv|pig>galum!>qef", "cr|pig>galum!>qef", "cr|puig>galfm!>qe", "ci|plrau>g!>fqem")] string order, [Values] bool storesRowsLate) => EachWayAsync(async isResize =>
     {
-        var (from, to) = await CopyBesideBatchesAsync(hasNextPage && !isResize ? "c|v!pqgufe>g>" : "c|v!pqgufe>", "m11k", isResize, tellsAll: false);
-        if (isResize || hasNextPage)
-            await StaysAsync(from, to, "m11k", 6, opens: true);
-        else
-            Assert.That((await AmountAsync(from, "m11k"), await AmountAsync(to, "m11k")), Is.EqualTo((6, 14)), "the source and the copy");
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false, storesRowsLate: storesRowsLate);
+        await StaysAsync(from, to, "m11k", 1, opens: true);
+    });
+
+    /// <summary>The counter-case: of a decided batch whose change has not come, the new shard knows only that a copied row names it. A read waits for it until the end brings the change.</summary>
+    [Test]
+    public Task A_read_waits_for_the_change_of_a_decided_batch_that_only_a_copied_row_names() => OneTurnAtATimeAsync(async () =>
+    {
+        var (_, to) = await CopyBesideBatchesAsync("pcaq", "m11k", isResize: false, tellsAll: false);
+        await Assert.ThatAsync(() => to.Root.GetAsync("m11k"), Throws.InstanceOf<StaleShardRoutingException>());
+        (_, to) = await CopyBesideBatchesAsync("pcaqe", "m11k", isResize: false, tellsAll: false);
+        Assert.That(await AmountAsync(to, "m11k"), Is.EqualTo(11));
+    });
+
+    /// <summary>Nor is a batch over that is not decided when the leaf opens: its change, value or delete still counts when it ends. The last is a change that was prepared after the page was read, beside a delete whose end has been carried out.</summary>
+    [TestCase("cp|a!qe", 11)]
+    [TestCase("cp|a!!qe", 11)]
+    [TestCase("cv|a!ufg>", 5)]
+    [TestCase("cr|a!ufg>", 1)]
+    [TestCase("cr|gpauTq>!ef", 3)]
+    public Task A_batch_that_is_not_over_still_counts_after_an_opening(string order, int expected) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false);
+        await StaysAsync(from, to, "m11k", expected, opens: true, isTrimmed: order.Contains('T'));
+    });
+
+    /// <summary>
+    /// A split reads its rows, both batches end, that of the value first, and then the rows come. They name the batches as open, and the new shard knows that they are over: the old row is not added to the value.
+    /// </summary>
+    [TestCase("c|v!pqgufe>")]
+    [TestCase("c|v!pqgufe>g>")]
+    public Task A_page_read_before_two_batches_ended_is_not_added_to_the_value(string order) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false);
+        await StaysAsync(from, to, "m11k", 6, opens: true);
     });
 
     /// <summary>

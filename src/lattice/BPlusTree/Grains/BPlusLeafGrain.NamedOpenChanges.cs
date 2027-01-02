@@ -380,6 +380,9 @@ internal sealed partial class BPlusLeafGrain
         if ((isWhole ? NoOpenChanges : NamedOpen(key, notes)) is not { } named || (_batchesByKey.Of(key) is null && _openElsewhere?.ContainsKey(key) != true && _changesPassedOver is not { Count: > 0 } && _preparesOpenElsewhere is not { Count: > 0 }))
             return null;
         var removed = isWhole ? copy.Timestamp : RemovedUpTo(key, copy, notes);
+        // A delete or value that a batch's end has raised here removes only what was prepared before it. What came after that, and after the copy was read, the copy cannot name.
+        if (removed is { } noted)
+            removed = ReplacedAt(key, noted);
         // A silent row that this leaf has already, by the ends it has heard of itself, tells nothing of the others.
         if (isWhole && !copy.IsTombstone && Cache.TryGetRow(key, out var held) && !held.IsTombstone && held.Timestamp >= copy.Timestamp && held.Value.AsSpan().SequenceEqual(copy.Value))
             return null;

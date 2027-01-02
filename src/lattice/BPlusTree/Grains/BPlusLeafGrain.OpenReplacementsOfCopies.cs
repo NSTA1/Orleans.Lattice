@@ -357,12 +357,15 @@ internal sealed partial class BPlusLeafGrain
                     continue;
                 }
 
+                NoteReplacedAt(key, raised, ended.ReplacesAt!.Value);
                 changed[key] = StandingOn(sent, value, raised);
                 (deletes ??= new(notes.DeletesUnderRows ?? [], StringComparer.Ordinal))[key] = raised;
                 continue;
             }
 
             var removed = ended.Under?.Timestamp ?? StandsHereOn(ended.Batch, key) ?? ended.ReplacesAt!.Value;
+            if (ended.Under is null)
+                NoteReplacedAt(key, removed, ended.ReplacesAt!.Value);
             changed[key] = value is null ? LwwValue<byte[]>.Tombstone(removed) with { IsMigrated = sent.IsMigrated } : StandingOn(sent, value, removed);
             if (value is not null)
                 (deletes ??= new(notes.DeletesUnderRows ?? [], StringComparer.Ordinal))[key] = removed;
