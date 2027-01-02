@@ -1,0 +1,12 @@
+# Pairs with CopyIsRight.
+MODULE: CopiedRowShowsAnOpenChange
+TARGET: CopyIsRight
+CLASS: Invariant
+PERTURBS: Prepare
+SUMMARY: the copy shows a batch's change as soon as it is prepared
+
+--- FIND
+THEN CopyIs([leaf |-> [copy EXCEPT !.held = @ \cup {Next1}],
+--- REPLACE
+THEN CopyIs([leaf |-> [copy EXCEPT !.held = @ \cup {Next1}, !.adds = IF kind = "change" THEN @ \cup {Next1} ELSE @],
+--- END

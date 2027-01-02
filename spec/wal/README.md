@@ -80,7 +80,7 @@ and its mutations as the record each module took its own from.
 | `WalBatchAtBirth` | 5 | 0 | 17 | 26 | 20 | 19,509 |
 | `WalWaitingValue` | 3 | 0 | 9 | 14 | 10 | 106,383 |
 | `WalBatchDeletes` | 3 | 0 | 12 | 23 | 13 | 56,511 |
-| `WalCopiedRow` | 4 | 0 | 11 | 15 | 13 | 860,350 |
+| `WalCopiedRow` | 4 | 0 | 11 | 15 | 13 | 745,194 |
 | `WalPositionBeyondEnd` | 5 | 0 | 16 | 20 | 19 | 350,122 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 9 | 1 | 23 | 34 | 31 | 6,925,482 |
@@ -118,7 +118,7 @@ find 4,680,662 (`Free`), 2,386,428 (`FreeKeyMove`), 3,562,343 (`FreeSplitHint`),
 (`OnTheWay`) and 1,695,141 (`RouterStamp`) distinct states.
 `WalCarriedPrepares`'s `Two` variant finds 1,756,108. `WalBatchDeletes`'s variants find 367,155 (`EarlyEnd`), 25,806
 (`EarlyEndMovedRow`), 120,884 (`FourCalls`), 1,193,507 (`FourCallsSnapshot`), 424,462 (`LaggingSnapshot`) and 394,161 (`MovedRow`).
-`WalCopiedRow`'s variants find 774,040 (`Resize`) and 50,827 (`TwoDirectCalls`).
+`WalCopiedRow`'s variants find 665,840 (`Resize`) and 45,809 (`TwoDirectCalls`).
 `WalBulkSwitch` searches to depth 31, and its `Skip` variant finds 650,328 distinct
 states to depth 32.
 `WalLiveAdvanceComposite`'s actions are non-behavioural interface steps, which the five
@@ -1037,13 +1037,13 @@ the row for the page. And when an end leaves the row newer than the batch's prep
 | Issue | Defect | Mutations |
 |-------|--------|-----------|
 | #7131 | A copied row did not say which changes were open, and the copy went by the stamps: a confirmed change was missing in the new shard, or one that had been removed came back. **Fixed**: the row names them. | `CopiedRowKeepsWhatIsSettled`, `CopiedRowNameOutlivesAValue`, `CopiedRowKeepsAnOldName` |
-| #7131 | A row was read while a decided batch was not applied yet. **Fixed**: the source applies it first. | `CopiedRowNamesADecidedBatch` |
 | #7131 | The copy worked out by itself what an end left of a row that was newer than the prepare. **Fixed**: the source sends the row after the end. | `CopiedRowSendsNoRowAfterAnEnd` |
 
 ### What it covers, and what it does not
 
 It covers one key with two batches and one call without a batch, in a shard move and in a resize, or one batch and two such calls, with one opening of the copy. An end and the row
-that follows it are one step, and that row puts right what a missing name would leave out. So the model checks what the copy does with names, and not that it needs them. It has no abort, no
+that follows it are one step, and that row puts right what a missing name would leave out. So the model checks what the copy does with names, and not that it needs them. The sweep, the prepares that are passed on and the decided batches that are applied before the
+page is read are second safeties in it: without any one of them it still holds, because every end brings what the batch did to the key. It has no abort, no
 division, no snapshot, and no call that reaches the new owner first. It goes by the prepares alone, which is the rule of trees that declare no kind.
 See the refinement note.
 

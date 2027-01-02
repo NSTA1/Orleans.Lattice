@@ -10,14 +10,14 @@
     "actions": 11,
     "mutations": 15,
     "behaviourRows": 13,
-    "distinctStates": 860350
+    "distinctStates": 745194
   },
   "variants": {
     "Resize": {
-      "distinctStates": 774040
+      "distinctStates": 665840
     },
     "TwoDirectCalls": {
-      "distinctStates": 50827
+      "distinctStates": 45809
     }
   }
 }

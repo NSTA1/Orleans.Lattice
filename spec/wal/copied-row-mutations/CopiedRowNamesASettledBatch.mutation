@@ -1,0 +1,12 @@
+# Pairs with WaitsForNothing.
+MODULE: CopiedRowNamesASettledBatch
+TARGET: WaitsForNothing
+CLASS: Invariant
+PERTURBS: ReadPage
+SUMMARY: the row names a batch as open whose change is in it already, and the copy waits for its end for good
+
+--- FIND
+names |-> OpenChanges(call, ready.leaf)]
+--- REPLACE
+names |-> OpenChanges(call, ready.leaf) \cup {b \in ready.leaf.adds : call[b].kind = "change"}]
+--- END

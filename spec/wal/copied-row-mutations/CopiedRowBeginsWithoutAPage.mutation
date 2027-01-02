@@ -1,0 +1,12 @@
+# Pairs with CopyIsRight.
+MODULE: CopiedRowBeginsWithoutAPage
+TARGET: CopyIsRight
+CLASS: Invariant
+PERTURBS: Mirror
+SUMMARY: the copy passes on what comes, and what was there before is neither swept nor read
+
+--- FIND
+    /\ phase' = "passing"
+--- REPLACE
+    /\ phase' = "read"
+--- END

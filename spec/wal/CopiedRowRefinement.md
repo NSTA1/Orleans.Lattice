@@ -12,13 +12,18 @@ batch still open at the source? Three rules answer that.
 1. **A row goes with the names of the changes that are open at the source** (`BPlusLeafGrain.OpenChangesToName`). What is older than the row and not
    named is settled, and the copy drops it (`CopiedRowKeepsWhatIsSettled`), also a name that an earlier row brought (`CopiedRowKeepsAnOldName`). What is named counts once
    its batch ends, although the row is newer. A value or delete that was prepared after it still removes it (`CopiedRowNameOutlivesAValue`).
-2. **The source applies the decided batches before it reads a row for the page** (`BPlusLeafGrain.ApplyDecidedBatchesAsync`). Otherwise the row
-   lacks a change whose end the copy may have had already, and no name says so (`CopiedRowNamesADecidedBatch`).
+2. **The source applies the decided batches before it reads a row for the page** (`BPlusLeafGrain.ApplyDecidedBatchesAsync`). Otherwise the row names
+   a batch whose end the copy may have had already. The copy remembers that end, so this is a second safety, and the model does not prove it necessary. A name of a batch
+   that is settled would be waited for without end (`CopiedRowNamesASettledBatch`).
 3. **If an end leaves the row newer than the batch's prepare, the source sends the row after it** (`ShardRootGrain.MirrorRowsNewerThanTheirBatchAsync`). The copy does not
    know what in its row is older than that batch, so what the source leaves has to win (`CopiedRowSendsNoRowAfterAnEnd`).
 
 A batch that was open when the copy began is passed on by the sweep, and only if it still counts: an older change that the copy's row has settled
-must not come back as an open one (`CopiedRowSweepBringsASettledChange`).
+must not come back as an open one (`CopiedRowSweepBringsASettledChange`). One that the copy knows by name counts.
+
+**Every end brings what the batch did to the key.** That holds in a tree that declares no kind, which is what this model is about: such a tree takes no batch from another
+cluster (`ReplicationApplier.ClassifyInboundTree`), and the end of another cluster's batch is the one that says only that the batch is over. So passing a prepare on while the copy
+is made, and the sweep of the older ones, are second safeties here: the model holds without either. The code still needs them where an own end comes without values, see the gaps below.
 
 ## Variable mapping
 
@@ -68,6 +73,11 @@ must not come back as an open one (`CopiedRowSweepBringsASettledChange`).
 - **The end and the row after it.** In the model they reach the copy in one step, and that row puts right what a missing name would leave out. So the
   model holds also if the source names nothing. In production the row is a message of its own, and until it comes, or if the source stops before it sends it, the copy has the names alone.
   Production symbols: `ShardRootGrain.MirrorRowsNewerThanTheirBatchAsync`, `BPlusLeafGrain.OpenChangesToName`.
+- **Ends without values.** Two own ends do not bring what the batch did: one that is told again because the copy it was sent to has been purged, and one that goes on, after a
+  resize has swapped the trees, to the shards that a split of the new tree has moved keys to. The copy then has only the prepares that were passed on and swept. The sweep passes no
+  value or delete on that is under a newer row, so such an end can leave the copy without it. v10.6.0 has both ends too. In a replicated tree the end of another cluster's batch
+  comes without values as well. None of that is in the model.
+  Production symbols: `AtomicWriteGrain.RedeliverTerminalFromPurgedCopyAsync`, `ShardRootGrain.AppendTxTerminalAsync`, `ReplicationApplier.ClassifyInboundTree`.
 - **Trees that declare a counter, set or map.** There a change that is confirmed after a batch's value counts on top of it, whichever was prepared
   first. The model goes by the prepares alone.
   Production symbols: `BPlusLeafGrain.IsCrdtTree`, `BPlusLeafGrain.GoesByPrepares`.

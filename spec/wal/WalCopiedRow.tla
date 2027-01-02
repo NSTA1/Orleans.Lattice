@@ -15,7 +15,8 @@ EXTENDS Integers, FiniteSets, Sequences
 \* 2. Before the source reads a row for the page it applies the batches that are decided, so that no name is of a batch whose end the copy has had.
 \* 3. When the end of a batch leaves the row newer than its prepare, the source sends the row after it. The copy cannot raise the row itself.
 \*
-\* One key, one source leaf and one leaf of the copy. An end reaches the source first and then the copy, as a leaf passes it on. See CopiedRowRefinement.md.
+\* One key, one source leaf and one leaf of the copy. An end reaches the source first and then the copy, as a leaf passes it on. It brings what the batch did
+\* to the key, as in every tree that declares no kind. See CopiedRowRefinement.md.
 CONSTANTS
     MaxBatches,
     MaxDirect,  \* changes, writes and deletes without a batch
@@ -266,12 +267,15 @@ RECURSIVE PassEnds(_, _, _)
 PassEnds(c, side, bs) == IF bs = {} THEN side ELSE PassEnds(c, PassEnd(c, side, Least(bs)), bs \ {Least(bs)})
 RECURSIVE PassPrepares(_, _)
 PassPrepares(l, bs) == IF bs = {} THEN l ELSE PassPrepares(Append(l, Record("prepare", Least(bs), NewLeaf, {})), bs \ {Least(bs)})
-Counts(c, s, b) == Removes(c, b) \/ At(c, b) > s.under
+\* A value or delete under a newer row is not passed on. A change is, unless the copy's row has settled it.
+IsReplaced(c, s, b) == Removes(c, b) /\ (At(c, b) < s.under \/ \E a \in s.adds : At(c, a) > At(c, b))
+Counts(c, s, b) == Removes(c, b) \/ b \in s.named \/ At(c, b) > s.under
 Sweep(applied) ==
     /\ phase = "passing"
     /\ LET ready == IF applied THEN Ahead(call, source, clock) ELSE [leaf |-> source, clock |-> clock]
-           ended == PassEnds(call, Side, {b \in ready.leaf.held : Decided(call, b)})
-           more == {b \in ready.leaf.held \ (ended.leaf.held \cup ended.leaf.over) : Counts(call, ended.leaf, b)}
+           swept == {b \in ready.leaf.held : ~IsReplaced(call, ready.leaf, b)}
+           ended == PassEnds(call, Side, {b \in swept : Decided(call, b)})
+           more == {b \in swept \ (ended.leaf.held \cup ended.leaf.over) : Counts(call, ended.leaf, b)}
        IN  /\ source' = ready.leaf
            /\ clock' = ready.clock
            /\ CopyIs([leaf |-> [ended.leaf EXCEPT !.held = @ \cup more, !.named = @ \ more], log |-> PassPrepares(ended.log, more)])
