@@ -2584,6 +2584,7 @@ internal sealed partial class BPlusLeafGrain
             return new List<PendingMutationSnapshot>();
 
         var forSweep = RequestContext.Get(LatticeEventConstants.SweepTakesChangesRequestContextKey) is true;
+        var replacedElsewhere = await SettlePreparesOfMovedKeysAsync(key => Array.BinarySearch(sortedMovedSlots, ShardMap.GetVirtualSlot(key, virtualShardCount)) >= 0);
         var result = new List<PendingMutationSnapshot>();
         foreach (var (txid, bucket) in _pendingTx)
         {
@@ -2622,7 +2623,7 @@ internal sealed partial class BPlusLeafGrain
                 {
                     WalOffset = walOffset,
                     // The older delete still takes away the change of a batch that is open beside it. A sweep copies no newer delete, and a newer live row can be deleted before that batch ends.
-                    SupersededByRow = IsPrepareSupersededByRow(key, txid, value) && !(forSweep && value.IsTombstone && IsAwaitedByBatch(key)),
+                    SupersededByRow = replacedElsewhere?.Contains((txid, key)) == true || IsPrepareSupersededByRow(key, txid, value) && !(forSweep && value.IsTombstone && IsAwaitedByBatch(key)),
                 });
             }
         }

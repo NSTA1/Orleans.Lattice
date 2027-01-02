@@ -1167,6 +1167,16 @@ internal interface IBPlusLeafGrain : IGrainWithGuidKey
     Task<LeafPendingMutationsPage> GetPendingMutationsForSlotsAndNextSiblingAsync(int[] sortedMovedSlots, int virtualShardCount);
 
     /// <summary>
+    /// What a leaf asks that still has the prepares of open batches for keys a division has moved here: whether a delete has removed
+    /// what they did. Of a change that is so if the key is deleted here and the batch is over for it, of a value if the delete is as new as its
+    /// prepare or newer (issue #7131).
+    /// </summary>
+    /// <param name="batches">The batches.</param>
+    /// <param name="keys">The key of each.</param>
+    /// <param name="valuesPreparedAt">The stamp of each prepared value, or <see langword="null"/> for a change of a counter, set or map.</param>
+    Task<List<bool>> AreRemovedByDeletesAsync(List<Guid> batches, List<string> keys, List<HybridLogicalClock?> valuesPreparedAt);
+
+    /// <summary>
     /// Drops every in-memory pending mutation of each id in
     /// <paramref name="transactionIds"/> on this leaf, without recording a
     /// transaction-registry decision and without surfacing prepared values, then
