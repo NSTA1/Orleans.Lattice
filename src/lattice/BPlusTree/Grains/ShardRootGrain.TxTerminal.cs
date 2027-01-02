@@ -197,6 +197,7 @@ internal sealed partial class ShardRootGrain
         var stageTagTenant = LatticeTenantLabel.ForTree(TreeId);
         var stageTagShard = new KeyValuePair<string, object?>(LatticeMetrics.TagShard, ShardIndex);
 
+        var unnamed = committed ? await KeysOfMirroredBatchWithoutValuesAsync(transactionId, committedValues) : null;
         var resolveStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
         var writer = ResolveCommitLogWriter();
         // Production dispatch brackets this terminal itself as one routing mutation.
@@ -457,6 +458,11 @@ internal sealed partial class ShardRootGrain
             await Task.WhenAll(leafFanOut, shadowForward);
             if (written is not null)
                 await MirrorRowsNewerThanTheirBatchAsync(written);
+            if (unnamed is not null)
+            {
+                await MirrorAppliedRowsAsync(unnamed, missing: MissingRow.Omit);
+                _rowsOwedToCopy?.Remove(transactionId);
+            }
         }
         finally
         {

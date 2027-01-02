@@ -426,6 +426,46 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// A tree that replicates is resized. A batch here writes the key (v) and another cluster's batch deletes it after that (B). Both end, in either order, before the sweep: the copy has the value, a resize copies
+    /// no deleted keys, and the end of the other cluster's batch does not say what it did (issue #7131). The key was deleted for good at the source, and came back after the resize.
+    /// </summary>
+    [Test]
+    public Task A_resized_copy_hears_of_a_delete_by_another_clusters_batch(
+        [Values("wvBcuf34|g>", "wvBc34uf|g>", "wvBcu3f4|g>", "wcvBuf34|g>", "wcvBuf3|g>4", "wcvBuf34!|g>")] string order) => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize: true, declared: LatticeMergeMode.LwwRegister, startsEmpty: true);
+        await StaysAsync(from, to, "m11k", null, opens: true);
+    });
+
+    /// <summary>The row after such an end does not arrive, so the end is told again, and once more after that. One that says that the batch was aborted leaves the value.</summary>
+    [Test]
+    public Task A_resized_copy_hears_of_it_when_the_end_is_told_again([Values] bool rowFailsFirst, [Values] bool isAborted) => OneTurnAtATimeAsync(async () =>
+    {
+        Dictionary<char, StoryBatch> batches = [];
+        var (from, to) = await CopyBesideBatchesAsync("wvBcuf", "m11k", isResize: true, declared: LatticeMergeMode.LwwRegister, startsEmpty: true, whenDone: made => batches = made);
+        var theirs = batches['4'];
+        using var origin = LatticeOriginContext.With("west");
+        await from.DecideAsync(theirs, committed: !isAborted);
+        if (rowFailsFirst && !isAborted)
+        {
+            to.BeforeCall = call =>
+            {
+                if (call != nameof(IShardRootGrain.MergeManyAsync))
+                    return;
+                to.BeforeCall = null;
+                throw new TimeoutException();
+            };
+            Assert.That(async () => await from.EndAsync(theirs, logs: false), Throws.InstanceOf<TimeoutException>());
+            Assert.That(to.BeforeCall, Is.Null, "the row was on its way");
+        }
+
+        await from.EndAsync(theirs, logs: false);
+        await from.EndAsync(theirs, logs: true);
+
+        await StaysAsync(from, to, "m11k", isAborted ? 4 : null, opens: true);
+    });
+
+    /// <summary>
     /// The end brings no value, as that of another cluster's batch. A row that was passed on before has named the batch as open (a), and the prepare is not at the new shard. The next row from there does not
     /// name it any more: nobody waits for the batch, also not after a snapshot (T) and an opening.
     /// </summary>
@@ -874,10 +914,17 @@ public partial class BPlusLeafGrainTests
                     }
 
                     break;
-                case '1':
+                // Another cluster's batch deletes the key. Its end, 4, does not say so.
+                case 'B':
+                    using (LatticeOriginContext.With("west"))
+                    using (LatticeHlcOverrideContext.With(HybridLogicalClock.Tick(await from.LeafOf((await from.Root.GetLeafIdForKeyAsync(key))!.Value).Grain.GetClockAsync())))
+                        await PrepareAsync("34", 4, isChange: false, isDelete: true);
+                    batches['4'].IsEndSilent = true;
+                    break;
+                case '1' or '3':
                     await from.DecideAsync(batches[step], committed: true);
                     break;
-                case '2':
+                case '2' or '4':
                     using (LatticeOriginContext.With("west"))
                         await EndAsync(batches[step]);
                     break;

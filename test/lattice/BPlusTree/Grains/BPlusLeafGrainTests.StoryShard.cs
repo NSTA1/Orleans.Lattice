@@ -47,6 +47,9 @@ public partial class BPlusLeafGrainTests
         internal HashSet<string> Deletes { get; } = [];
         internal Dictionary<string, HybridLogicalClock>? Stamps { get; set; }
         internal bool Committed { get; set; }
+
+        /// <summary>Whether its end says nothing but how it ended, as that of another cluster's batch.</summary>
+        internal bool IsEndSilent { get; set; }
     }
 
     /// <summary>
@@ -533,13 +536,13 @@ public partial class BPlusLeafGrainTests
         /// </summary>
         internal async Task<WalRecord?> EndAsync(StoryBatch batch, bool logs, StoryShard? movedTo = null)
         {
-            using var stamps = LatticeOriginalPrepareStampContext.With(batch.Committed ? batch.Stamps : null);
+            using var stamps = LatticeOriginalPrepareStampContext.With(batch is { Committed: true, IsEndSilent: false } ? batch.Stamps : null);
             using var changes = LatticeTerminalChangeContext.With(EndsBringChanges && batch.Committed && batch.Changes.Count > 0 ? new(batch.Changes) : null);
-            using var deletes = LatticeTerminalDeleteContext.With(batch.Committed && batch.Deletes.Count > 0 ? batch.Deletes.ToDictionary(static key => key, static _ => true) : null);
+            using var deletes = LatticeTerminalDeleteContext.With(batch is { Committed: true, IsEndSilent: false, Deletes.Count: > 0 } ? batch.Deletes.ToDictionary(static key => key, static _ => true) : null);
             WalRecord? end, movedEnd = null;
             if (movedTo is null)
             {
-                end = await Root.AppendTxTerminalAsync(batch.Id, batch.Committed, batch.Committed && EndsBringValues ? batch.Values : null, CancellationToken.None, inlineWalAppend: false);
+                end = await Root.AppendTxTerminalAsync(batch.Id, batch.Committed, batch is { Committed: true, IsEndSilent: false } && EndsBringValues ? batch.Values : null, CancellationToken.None, inlineWalAppend: false);
             }
             else if (!EndsBringValues)
             {

@@ -471,6 +471,7 @@ internal sealed partial class ShardRootGrain
                 $"Shard '{context.GrainId.Key}' is participating in shadow-forward operation '{sf.OperationId}'; refused ClearShadowForwardAsync under different operationId '{operationId}'.");
 
         state.State.ShadowForward = null;
+        _rowsOwedToCopy = null;
         await WriteShardStateAsync();
     }
 }

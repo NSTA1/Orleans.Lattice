@@ -156,6 +156,27 @@ internal sealed partial class ShardRootGrain
         return written;
     }
 
+    private Dictionary<Guid, HashSet<string>>? _rowsOwedToCopy;
+
+    /// <summary>
+    /// The keys that a committed batch has prepared here, if its end does not name them, as that of another cluster's batch in a tree that replicates. If such a batch deletes a key, and it ends before the sweep
+    /// of the copy comes, the copy hears of the delete from nobody and keeps what was passed on to it before. Call before the end is applied, and send the rows after it (issue #7131).
+    /// <see langword="null"/> if there are none, or the end names keys, or no resize mirror is active.
+    /// </summary>
+    private async Task<HashSet<string>?> KeysOfMirroredBatchWithoutValuesAsync(Guid transactionId, IReadOnlyDictionary<string, byte[]>? committedValues)
+    {
+        if (!HasShadowTarget() || !BPlusLeafGrain.SaysNoKeys(committedValues))
+            return null;
+        var prepared = await GetOriginalPrepareStampsAsync(transactionId, exhaustive: _affectedLeavesByTx?.ContainsKey(transactionId) != true);
+        // An end that is told again, since the rows did not arrive, finds the prepares gone.
+        var keys = _rowsOwedToCopy?.GetValueOrDefault(transactionId);
+        if (prepared.Count == 0)
+            return keys;
+        keys ??= (_rowsOwedToCopy ??= [])[transactionId] = new(StringComparer.Ordinal);
+        keys.UnionWith(prepared.Keys);
+        return keys;
+    }
+
     /// <summary>
     /// Call once a batch's end has been applied here and mirrored. If the key was written or changed directly while the batch was open, the row is newer than the prepare, and the end takes only
     /// a part out of it: what came before. The page of the copy may have been read before that, and the destination cannot tell from the row which part it is (issue #7131). So it gets what is
