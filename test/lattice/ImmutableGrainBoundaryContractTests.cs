@@ -93,6 +93,9 @@ public sealed class ImmutableGrainBoundaryContractTests : ImmutableGrainBoundary
             ["Orleans.Lattice.BPlusTree.Grains.LatticeQueueByteEntry"] = OpaquePayload,
             ["Orleans.Lattice.BPlusTree.Grains.WalShardShippingEntry"] = OpaquePayload,
             ["Orleans.Lattice.BPlusTree.LwwEntry"] = OpaquePayload,
+            // Issue #7131: a leaf builds the arrays fresh for each row, or hands out the shared empty ones. A receiver
+            // keeps the references in maps of its own for one copy, only searches the arrays, and filters into new ones.
+            ["Orleans.Lattice.BPlusTree.LwwEntryNotes"] = ReadModel,
             ["Orleans.Lattice.BPlusTree.OptimisticReadResult"] = OpaquePayload,
             ["Orleans.Lattice.BPlusTree.PendingMutationSnapshot"] = OpaquePayload,
             ["Orleans.Lattice.BPlusTree.State.LeafBaselinePendingEntry"] = OpaquePayload,
