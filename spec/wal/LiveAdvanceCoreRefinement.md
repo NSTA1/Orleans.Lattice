@@ -482,6 +482,15 @@ reason as the one above.
 
 ## Deliberate abstraction gaps
 
+- **A forward into a new leaf before its donor has closed (#7131).** `ForwardIntoL` is guarded by the donor's
+  pending close, and happens once. Production forwards earlier and more often: a write that is still being
+  logged when a division moves its key goes on to the new leaf at once, which logs it under its span's
+  generation, with the donor as its forwarder. Searched once, on 2 January 2027, and not part of the module:
+  the guard widened to an open hand-off window after the donor's narrow, any number of forwards, and two
+  writes of the donor instead of one. Clean in `FreeForwardIn` (1,358,582 states), and with the forward
+  switched on in `FreeLatch` (2,483,363), `FreeEpochOnly` (1,889,806), `FreeOtherLinkRaise` (3,120,404) and
+  `FreeSplitBirth` (10,234,256).
+  Production symbols: `BPlusLeafGrain.AppendMergedAsync`, `BPlusLeafGrain.AppendRelocatedAsync`, `BPlusLeafGrain.RelocateStrandedAsync`.
 - **A split whose donor has no read position (#7042).** `SplitCap` hands the sibling the donor's read
   position whatever it is, also -1 for "nothing read". Production does not: a sibling that starts at -1 would
   hold the whole log back (#3094). Where the donor has no position in a partition, was told none at its
