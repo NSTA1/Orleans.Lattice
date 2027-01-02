@@ -944,10 +944,14 @@ public partial class BPlusLeafGrainTests
                     await from.DecideAsync(batches['U'], committed: true);
                     await EndAsync(batches['F']);
                     break;
-                case 'q' or 'u':
+                // A third batch: K decides it, L ends it.
+                case 'j':
+                    await PrepareAsync("KL", 32, isChange: true);
+                    break;
+                case 'q' or 'u' or 'K':
                     await from.DecideAsync(batches[step], committed: true);
                     break;
-                case 'e' or 'f':
+                case 'e' or 'f' or 'L':
                     await EndAsync(batches[step]);
                     break;
                 // The end of q is on its way to the copy when that of u reaches the source.
