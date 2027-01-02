@@ -153,6 +153,19 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// What is known to be wrong, and is healed by the next page (issue #7131). A split reads its rows, both batches end, that of the value first, and then the rows come: the new shard adds the old row to the value, 14 for 6.
+    /// A split sends its rows three times, so it stays only if both end while the last page is on its way. A resize is right. If the first assertion fails because the copy is right, drop it and keep the 6.
+    /// </summary>
+    [Test]
+    public Task A_page_read_before_two_batches_ended_is_added_to_the_value_until_the_next_page_comes([Values] bool hasNextPage) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(hasNextPage && !isResize ? "c|v!pqgufe>g>" : "c|v!pqgufe>", "m11k", isResize, tellsAll: false);
+        if (isResize || hasNextPage)
+            await StaysAsync(from, to, "m11k", 6, opens: true);
+        else
+            Assert.That((await AmountAsync(from, "m11k"), await AmountAsync(to, "m11k")), Is.EqualTo((6, 14)), "the source and the copy");
+    });
+    /// <summary>
     /// The copy's leaf has logged its row anew when a batch ended, and opens. The row has still come from the other shard: what a caller does there after that, a delete (d) or an increase (a), arrives here.
     /// </summary>
     [Test]
