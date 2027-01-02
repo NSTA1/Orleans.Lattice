@@ -5858,7 +5858,7 @@ internal sealed partial class BPlusLeafGrain(
             var kindOfAnew = LatticeMergeMode.LwwRegister;
             HybridLogicalClock replaces = default;
             HybridLogicalClock? replacedAt = null;
-            var anew = joinCrdt && !stays ? MadeAnewFrom(key, under, incoming, notes, withEnds, isBehindSource: !isCrossShardMigration && notes.DeleteUnder(key) > ownDelete.GetValueOrDefault(), ref isOutdated, out kept, out kindOfAnew, out replaces) : null;
+            var anew = joinCrdt && !stays ? MadeAnewFrom(key, under, incoming, notes, withEnds, ownDelete, isBehindSource: !isCrossShardMigration && notes.DeleteUnder(key) > ownDelete.GetValueOrDefault(), ref isOutdated, out kept, out kindOfAnew, out replaces) : null;
             if (kept.Length > 0)
                 (lacking ??= new(StringComparer.Ordinal))[key] = kept;
             if (anew is { IsTombstone: false } && incoming.IsTombstone)

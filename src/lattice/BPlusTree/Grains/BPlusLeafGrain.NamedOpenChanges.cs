@@ -574,13 +574,13 @@ internal sealed partial class BPlusLeafGrain
     /// here since, and some of them were removed where the copy comes from. Kept are those of the batches the copy names, which it lacks, and those it cannot
     /// know yet. A copy that does not say it for this key keeps them all, as it can lack an open one: an old amount too many, not a confirmed one lost. A delete, and
     /// a copy of an older build, which says it for no key, keep those that are newer than what was deleted or written: the others had nearly always ended before,
-    /// and a deleted or replaced amount must not come back. <paramref name="isOutdated"/> says that the
+    /// and a deleted or replaced amount must not come back. <paramref name="stoodOn"/> is the delete or value that the row here stood on before. <paramref name="isOutdated"/> says that the
     /// row is older than what the copy stands on, and is cleared if the two are to be joined. <paramref name="isBehindSource"/> says that a resize copies the key, and that its source's row stands on
     /// something newer than the row here. <paramref name="replaces"/> is above the row that is here and below
     /// the new one: the log names it like a delete, so that an opening drops the old row too.
     /// </summary>
     private LwwValue<byte[]>? MadeAnewFrom(
-        string key, in LwwValue<byte[]> held, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes, HashSet<string>? withEnds, bool isBehindSource, ref bool isOutdated, out EndedChange[] kept, out LatticeMergeMode kind,
+        string key, in LwwValue<byte[]> held, in LwwValue<byte[]> copy, in SplitTransferScope.Notes notes, HashSet<string>? withEnds, HybridLogicalClock? stoodOn, bool isBehindSource, ref bool isOutdated, out EndedChange[] kept, out LatticeMergeMode kind,
         out HybridLogicalClock replaces)
     {
         var (named, copiedAt, keepsAll) = (NamedOpen(key, notes), copy.Timestamp, notes.SaysWhatIsOpen(key) && !copy.IsTombstone);
@@ -614,6 +614,11 @@ internal sealed partial class BPlusLeafGrain
             isOutdated = isOutdated && (!notes.SaysWhatIsOpen(key) || !IsAnyOverHere(key, named, withEnds));
             return null;
         }
+
+        // The row stood on the very delete or value that the copy names, before the copy came, and that one was raised here above what had ended before it. So nothing was removed there that is not gone here, and a change is not
+        // gone for having been prepared before that stamp. Made anew the row would lose what a caller has changed since, and the batch's value (issue #7131).
+        if (!isOutdated && !copy.IsTombstone && removed is not null && stoodOn == removed && _raisedByEnds?.TryGetValue(key, out var end) == true && end.Raised == removed)
+            return null;
 
         kept = Array.FindAll(ended.Changes, change => (named is null ? keepsAll || !(change.PreparedAt < removed) : named.Contains(change.Batch)) || change.PreparedAt >= copiedAt);
         var remaining = kept;

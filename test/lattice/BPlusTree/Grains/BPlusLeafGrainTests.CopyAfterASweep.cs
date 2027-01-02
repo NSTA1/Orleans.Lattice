@@ -201,6 +201,31 @@ public partial class BPlusLeafGrainTests
         Assert.That(await AmountAsync(to, "m11k"), Is.Null);
     });
     /// <summary>
+    /// A batch that deletes or replaces the key ends after the rows were read, and its end has removed the older copy here already. The rows that come then must not remove what stands on it: a caller's increase, and the batch's value.
+    /// </summary>
+    [TestCase("rcp|qgaufe>", 3)]
+    [TestCase("rcp|qgaufe>g>", 3)]
+    [TestCase("rcp|qgaufe>!", 3)]
+    [TestCase("cvp|qgaufe>", 7)]
+    [TestCase("cvp|aqgufe>", 7)]
+    [TestCase("cvp|aqgufe>g>", 7)]
+    public Task What_stands_on_a_delete_that_has_been_heard_of_outlives_rows_read_before_it(string order, int expected) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false);
+        await StaysAsync(from, to, "m11k", expected, opens: true);
+    });
+
+    /// <summary>
+    /// The row here stands on an older write (w) than the one that comes with the caller's increase, which stands on the batch's value. So what that value has replaced has to go. By split: a resize keeps the old write there, 55 (issue #7131).
+    /// </summary>
+    [Test]
+    public Task A_row_that_stood_on_an_older_write_loses_what_was_replaced_in_a_split() => OneTurnAtATimeAsync(async () =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync("cwvjpqK|uaLgfe>", "m11k", isResize: false, tellsAll: false);
+        await StaysAsync(from, to, "m11k", 39, opens: true);
+    });
+
+    /// <summary>
     /// What is known to be wrong, and is healed by the next page (issue #7131). A split reads its rows, both batches end, that of the value first, and then the rows come: the new shard adds the old row to the value, 14 for 6.
     /// A split sends its rows three times, so it stays only if both end while the last page is on its way. A resize is right. If the first assertion fails because the copy is right, drop it and keep the 6.
     /// </summary>
