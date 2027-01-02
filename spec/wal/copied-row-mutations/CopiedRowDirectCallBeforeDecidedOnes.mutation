@@ -1,0 +1,14 @@
+# Pairs with SourceIsRight.
+MODULE: CopiedRowDirectCallBeforeDecidedOnes
+TARGET: SourceIsRight
+CLASS: Invariant
+PERTURBS: Direct
+SUMMARY: a call without a batch is carried out before the batches that were decided earlier
+
+--- FIND
+    /\ LET ready == Ahead(call, source, clock)
+           now ==
+--- REPLACE
+    /\ LET ready == [leaf |-> source, clock |-> clock]
+           now ==
+--- END

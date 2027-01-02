@@ -27,6 +27,7 @@ cores in the product assembly, and a Coyote model that executes those cores.
 | [`WalBatchAtBirth.tla`](WalBatchAtBirth.tla) | A leaf that a division bears while an atomic batch on one of its keys is undecided (#7091): the batch's prepare below its birth, which no pin of the leaf keeps, trims, half-saved openings, the end of the batch, and a silo of v10.6.0. See [below](#walbatchatbirth). |
 | [`WalWaitingValue.tla`](WalWaitingValue.tla) | A batch's plain value or delete that is open while its key moves on from leaf to leaf (#7131): which of the changes that are over the new leaf passes over in the log, and which it takes in again because the value needs them. See [below](#walwaitingvalue). |
 | [`WalBatchDeletes.tla`](WalBatchDeletes.tla) | Atomic batches that delete a counter, set or map which other batches change (#7162): their ends in any order, writes and ordinary deletes between them, snapshots, openings, a leaf that reads its log again, and a key that moves to another leaf. See [below](#walbatchdeletes). |
+| [`WalCopiedRow.tla`](WalCopiedRow.tla) | A key that a resize or a shard move copies while atomic batches are open on it (#7131): what is passed on, the sweep of the older batches, a page that is late, the ends on both sides, and openings of the copy. See [below](#walcopiedrow). |
 | [`WalPositionBeyondEnd.tla`](WalPositionBeyondEnd.tla) | A leaf whose stored position lies beyond the end of its log (#7037), as an online resize of v10.6.0 could leave it (#7034): how it finds out, the correction of its pin, snapshot and row in three steps, stops between them, trims, and values that only the snapshot has. See [below](#walpositionbeyondend). |
 | [`WalRoutingFloor.tla`](WalRoutingFloor.tla) | The routing floor of the fenced live checkpoint advance (epic #5605): a tree's purge and re-creation keeping every write the purged incarnation admitted below the close the re-created incarnation's first initialisation records, and every live shard root's routing generation above its own floor - the per-initiator floors in the row and at the WAL, the claim where a floor is checked, the seam retry that never re-stamps (#5705), and the re-seed catch-up after a purge that finished on 10.2.0 (#5716). The third module promoted from the design draft. See [below](#walroutingfloor). |
 | [`WalBulkSwitch.tla`](WalBulkSwitch.tla) | The bulk switch of the fenced live checkpoint advance: a bulk append's leaf born from the old rightmost leaf's range - the birth hint stored with the switch's open token, the heads each chunk reads and the fence that folds its completed switches, the drain before the narrow, and the relocation of the rows the range held (copy, deliver, drop) - against a crash of the shard root, a drain past its deadline and a foreign record of the range the old leaf replays, with the hint capped at its read frontier. See [below](#walbulkswitch). |
@@ -79,6 +80,7 @@ and its mutations as the record each module took its own from.
 | `WalBatchAtBirth` | 5 | 0 | 17 | 26 | 20 | 19,509 |
 | `WalWaitingValue` | 3 | 0 | 9 | 14 | 10 | 106,383 |
 | `WalBatchDeletes` | 3 | 0 | 12 | 23 | 13 | 56,511 |
+| `WalCopiedRow` | 4 | 0 | 11 | 15 | 13 | 860,350 |
 | `WalPositionBeyondEnd` | 5 | 0 | 16 | 20 | 19 | 350,122 |
 | `WalRoutingFloor` | 3 | 1 | 14 | 21 | 16 | 28,956 |
 | `WalBulkSwitch` | 9 | 1 | 23 | 34 | 31 | 6,925,482 |
@@ -116,6 +118,7 @@ find 4,680,662 (`Free`), 2,386,428 (`FreeKeyMove`), 3,562,343 (`FreeSplitHint`),
 (`OnTheWay`) and 1,695,141 (`RouterStamp`) distinct states.
 `WalCarriedPrepares`'s `Two` variant finds 1,756,108. `WalBatchDeletes`'s variants find 367,155 (`EarlyEnd`), 25,806
 (`EarlyEndMovedRow`), 120,884 (`FourCalls`), 1,193,507 (`FourCallsSnapshot`), 424,462 (`LaggingSnapshot`) and 394,161 (`MovedRow`).
+`WalCopiedRow`'s variants find 774,040 (`Resize`) and 50,827 (`TwoDirectCalls`).
 `WalBulkSwitch` searches to depth 31, and its `Skip` variant finds 650,328 distinct
 states to depth 32.
 `WalLiveAdvanceComposite`'s actions are non-behavioural interface steps, which the five
@@ -242,6 +245,9 @@ distinct states to depth 21, about fifteen seconds on two workers.
 | `WalBatchDeletes.tla` / `.cfg` / `.manifest.json` | The module of atomic batches that delete, its TLC model with six variant configurations, and its manifest. |
 | [`batch-deletes-mutations/`](batch-deletes-mutations/) | One or more deliberate defects per property and per action of `WalBatchDeletes`. |
 | [`BatchDeletesRefinement.md`](BatchDeletesRefinement.md) | `WalBatchDeletes` mapped to production. |
+| `WalCopiedRow.tla` / `.cfg` / `.manifest.json` | The module of a key that is copied beside open batches, its TLC model with two variant configurations, and its manifest. |
+| [`copied-row-mutations/`](copied-row-mutations/) | One or more deliberate defects per property and per action of `WalCopiedRow`. |
+| [`CopiedRowRefinement.md`](CopiedRowRefinement.md) | `WalCopiedRow` mapped to production. |
 | `WalPositionBeyondEnd.tla` / `.cfg` / `.manifest.json` | The module of positions beyond the end of the log, its TLC model and its manifest. |
 | [`position-beyond-end-mutations/`](position-beyond-end-mutations/) | One or more deliberate defects per property and per action of `WalPositionBeyondEnd`. |
 | [`PositionBeyondEndRefinement.md`](PositionBeyondEndRefinement.md) | `WalPositionBeyondEnd` mapped to production. |
@@ -1010,6 +1016,39 @@ open delete: one order is wrong there, see the refinement note.
 
 ```powershell
 java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalBatchDeletes.cfg WalBatchDeletes.tla
+```
+
+## WalCopiedRow
+
+A resize and a shard move copy a key while callers go on, and atomic batches can be open on it. A row has one stamp for all that is in it. So the copy
+cannot tell by the row why an older change is not in it: because something removed it, or because its batch is still open. `WalCopiedRow` checks
+the three rules that answer this (#7131). A row goes with the names of the changes that are open at the source. The source applies the decided batches before it reads
+the row for the page. And when an end leaves the row newer than the batch's prepare, the source sends the row after the end.
+
+| Property | Kind | Meaning |
+|----------|------|---------|
+| `TypeOK` | Invariant | State stays well-typed. |
+| `SourceIsRight` | Invariant | When all decided batches have ended, the source shows the newest value and every change that nothing has removed, and nothing else. |
+| `CopyIsRight` | Invariant | So does the copy once it has the page, on the open leaf and after an opening at any moment. |
+| `WaitsForNothing` | Invariant | The copy waits for no batch by name whose end it has had. |
+
+### Defects on this path
+
+| Issue | Defect | Mutations |
+|-------|--------|-----------|
+| #7131 | A copied row did not say which changes were open, and the copy went by the stamps: a confirmed change was missing in the new shard, or one that had been removed came back. **Fixed**: the row names them. | `CopiedRowKeepsWhatIsSettled`, `CopiedRowNameOutlivesAValue`, `CopiedRowKeepsAnOldName` |
+| #7131 | A row was read while a decided batch was not applied yet. **Fixed**: the source applies it first. | `CopiedRowNamesADecidedBatch` |
+| #7131 | The copy worked out by itself what an end left of a row that was newer than the prepare. **Fixed**: the source sends the row after the end. | `CopiedRowSendsNoRowAfterAnEnd` |
+
+### What it covers, and what it does not
+
+It covers one key with two batches and one call without a batch, in a shard move and in a resize, or one batch and two such calls, with one opening of the copy. An end and the row
+that follows it are one step, and that row puts right what a missing name would leave out. So the model checks what the copy does with names, and not that it needs them. It has no abort, no
+division, no snapshot, and no call that reaches the new owner first. It goes by the prepares alone, which is the rule of trees that declare no kind.
+See the refinement note.
+
+```powershell
+java -cp C:\path\to\tla2tools.jar tlc2.TLC -config WalCopiedRow.cfg WalCopiedRow.tla
 ```
 
 ## WalPositionBeyondEnd

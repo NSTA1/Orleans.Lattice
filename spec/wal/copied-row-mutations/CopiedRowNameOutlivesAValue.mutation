@@ -1,0 +1,17 @@
+# Pairs with CopyIsRight.
+MODULE: CopiedRowNameOutlivesAValue
+TARGET: CopyIsRight
+CLASS: Invariant
+SUMMARY: a change known by name still counts when a value or delete that was prepared after it has ended
+
+--- FIND
+named |-> {n \in s.named \ {b} : At(c, n) > At(c, b)},
+--- REPLACE
+named |-> s.named \ {b},
+--- END
+
+--- FIND
+{b \in names \ (held \cup s.over \cup s.named) : ~\E v \in s.over : Removes(c, v) /\ At(c, v) > At(c, b)}
+--- REPLACE
+names \ (held \cup s.over \cup s.named)
+--- END

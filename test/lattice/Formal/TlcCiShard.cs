@@ -186,7 +186,7 @@ internal static class TlcCiShard
     /// <summary>Every base, variant and mutation of <c>WalDeleteOrder</c> and <c>WalCarriedPrepares</c> (epic #6938).</summary>
     public const string WalDeleteOrder = "TlcShardWalDeleteOrder";
 
-    /// <summary>Every base, variant and mutation of <c>WalTwoPhaseCommit</c>, <c>WalRangeDeleteWindow</c> and <c>WalBatchDeletes</c> (epics #6938 and #7131).</summary>
+    /// <summary>Every base, variant and mutation of <c>WalTwoPhaseCommit</c>, <c>WalRangeDeleteWindow</c>, <c>WalBatchDeletes</c> and <c>WalCopiedRow</c> (epics #6938 and #7131).</summary>
     public const string WalTwoPhaseCommit = "TlcShardWalTwoPhaseCommit";
 
     /// <summary>
@@ -786,7 +786,7 @@ internal static class TlcCiShard
             or "RebuildDivision" or "ResumedDivision" or "SecondDivision" => LeafDivision,
         "WalBatchAtBirth" or "WalBirthPosition" or "WalDivisionPosition" or "WalEmptyPin" or "WalPositionBeyondEnd" or "WalReopenPastGap" or "WalSnapshotStore" or "WalWaitingValue" => WalLeafPosition,
         "WalCarriedPrepares" or "WalDeleteOrder" => WalDeleteOrder,
-        "WalBatchDeletes" or "WalRangeDeleteWindow" or "WalTwoPhaseCommit" => WalTwoPhaseCommit,
+        "WalBatchDeletes" or "WalCopiedRow" or "WalRangeDeleteWindow" or "WalTwoPhaseCommit" => WalTwoPhaseCommit,
         _ => null,
     };
 

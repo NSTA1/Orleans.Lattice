@@ -1,0 +1,12 @@
+# Pairs with CopyIsRight.
+MODULE: CopiedRowOpeningReadsNoLog
+TARGET: CopyIsRight
+CLASS: Invariant
+PERTURBS: Reopen
+SUMMARY: the leaf of the copy opens without its log
+
+--- FIND
+    /\ copy' \in Openings
+--- REPLACE
+    /\ copy' \in {NewLeaf}
+--- END

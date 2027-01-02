@@ -1,0 +1,14 @@
+# Pairs with CopyIsRight.
+MODULE: CopiedRowPrepareIsNotPassedOn
+TARGET: CopyIsRight
+CLASS: Invariant
+PERTURBS: Prepare
+SUMMARY: a batch prepares while the copy is made, and the source does not pass it on
+
+--- FIND
+    /\ source' = [source EXCEPT !.held = @ \cup {Next1}]
+    /\ IF IsPassing
+--- REPLACE
+    /\ source' = [source EXCEPT !.held = @ \cup {Next1}]
+    /\ IF FALSE
+--- END
