@@ -1,6 +1,8 @@
+using Microsoft.Extensions.DependencyInjection;
 using Orleans.Lattice.BPlusTree;
 using Orleans.Lattice.BPlusTree.Grains;
 using Orleans.Lattice.Primitives;
+using Orleans.Serialization;
 
 namespace Orleans.Lattice.Tests.BPlusTree.Grains;
 
@@ -163,6 +165,40 @@ public partial class BPlusLeafGrainTests
     {
         var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false, startsEmpty: startsEmpty);
         await StaysAsync(from, to, "m11k", expected, opens: true);
+    });
+
+    /// <summary>
+    /// The last page of a key is read before a batch writes a plain value, and comes after that. It changes nothing and names no such batch, so the record of the row has to say what was added after the value. Without that an
+    /// opening takes the value for older than the row. An older batch's delete can be open beside it.
+    /// </summary>
+    [TestCase("c|g>gvapqeu>!f", 7)]
+    [TestCase("c|g>gvapqeu>f!", 7)]
+    [TestCase("cp|g>gvaqeu>!f", 5)]
+    [TestCase("ci|g>gvaplqeu>!fm", 7)]
+    [TestCase("ci|g>gvaplqeu>!mf", 7)]
+    [TestCase("ci|g>gvaplqeu>T!fm", 7)]
+    [TestCase("pc|g>gva>!qe", 11)]
+    [TestCase("pcg>gva>!|qe", 11)]
+    [TestCase("pcg>gva>|!qe", 11)]
+    [TestCase("cp|g>gva>!qe", 11)]
+    [TestCase("pci|g>gva>!qe", 11)]
+    [TestCase("cip|g>gva>!qe", 11)]
+    public Task A_batchs_value_is_not_lost_after_an_opening_because_a_late_page_does_not_name_it(string order, int expected) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false);
+        await StaysAsync(from, to, "m11k", expected, opens: true, isTrimmed: order.Contains('T'));
+    });
+
+    /// <summary>However many batches were prepared since the page was read, a store that takes 64 KiB for a record takes the row's.</summary>
+    [Test]
+    public Task The_record_of_a_row_that_a_late_page_leaves_is_no_larger_for_many_open_batches([Values(1, 1500)] int batches) => OneTurnAtATimeAsync(async () =>
+    {
+        var (_, to) = await CopyBesideBatchesAsync($"c|g>ga{new string('v', batches)}pqe>", "m11k", isResize: false, tellsAll: false);
+
+        var row = to.Wal.SelectMany(static log => log.Entries).Select(static entry => entry.Mutation).Last(static record => record is { Key: "m11k", IsMerge: true, IsPrepared: false });
+        using var services = new ServiceCollection().AddSerializer().BuildServiceProvider();
+        Assert.That(row.DeleteScope?.WhatStays, Is.Not.Null.And.Not.Empty, "precondition");
+        Assert.That(services.GetRequiredService<Serializer>().SerializeToArray(row), Has.Length.LessThan(64 * 1024));
     });
 
     /// <summary>

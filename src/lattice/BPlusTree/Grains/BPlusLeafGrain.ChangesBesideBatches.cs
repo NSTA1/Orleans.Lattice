@@ -386,12 +386,18 @@ internal sealed partial class BPlusLeafGrain
     /// <summary>As many of <paramref name="told"/> as <paramref name="left"/> bytes take, each with its key and about what its stamps need. An opening finds out what it can of the others.</summary>
     private static BatchOpenElsewhere[] Fitting(List<BatchOpenElsewhere> told, long left) => [.. told.Where(one =>
     {
-        var bytes = 96 + Encoding.UTF8.GetByteCount(one.Key) + (one.Under?.Value?.Length ?? 0) + (one.Added?.Value?.Length ?? 0);
+        var bytes = BytesOf(one);
         if (bytes > left)
             return false;
         left -= bytes;
         return true;
     })];
+
+    /// <summary>About what a record needs for <paramref name="one"/>.</summary>
+    private static long BytesOf(BatchOpenElsewhere one) => 96 + Encoding.UTF8.GetByteCount(one.Key) + (one.Under?.Value?.Length ?? 0) + (one.Added?.Value?.Length ?? 0);
+
+    /// <summary>About what it needs for a batch that it only names as open.</summary>
+    private const int BytesOfOpenBatch = 24;
 
     /// <summary>What <paramref name="beside"/> says of the row stamped <paramref name="on"/>, with one more change if there is <paramref name="also"/> one.</summary>
     private BatchOpenElsewhere? LeftBy(ChangesBeside beside, string key, (byte[] Delta, LatticeMergeMode Mode, long ExpiresAtTicks)? also, HybridLogicalClock on)

@@ -237,7 +237,8 @@ internal sealed partial class BPlusLeafGrain
     /// </summary>
     private WalRecord WithToldReplacements(in WalRecord record, in LwwValue<byte[]> sent, in SplitTransferScope.Notes notes)
     {
-        if (notes.OpenReplacements?.GetValueOrDefault(record.Key) is not { } told || record.IsTombstone != sent.IsTombstone || record is { IsTombstone: true, DeleteScope: null })
+        var told = notes.OpenReplacements?.GetValueOrDefault(record.Key) ?? [];
+        if ((told.Length == 0 && (_changesBeside is not { Count: > 0 } || !notes.SaysWhatIsOpen(record.Key))) || record.IsTombstone != sent.IsTombstone || record is { IsTombstone: true, DeleteScope: null })
             return record;
         var (key, stamp, kind) = (record.Key, record.Timestamp, notes.KindOf(record.Key) ?? Cache.GetMergeMode(record.Key));
         var isTheSame = (record.Value ?? []).AsSpan().SequenceEqual(sent.Value ?? []);
@@ -247,8 +248,24 @@ internal sealed partial class BPlusLeafGrain
         var mine = isTheSame && !isLate ? null : ListsBeforeCopy(key, notes);
         BatchOpenElsewhere[] open = [.. told.Where(one => IsOpenHere(one) || IsNotKnownHere(one)).Select(one => Said(one, mine?.Find(known => known.Batch == one.Batch)))
             .OfType<BatchOpenElsewhere>().Select(one => one.OnRow is null ? one : one with { OnRow = stamp })];
+        // A page that leaves the row as it is can have been read before a batch was prepared, and does not name it then. Only this leaf knows what came after that prepare, and an opening reads it here or not at all (issue #7131).
+        BatchOpenElsewhere[] unnamed = stamp > sent.Timestamp && RowNow(key) is { } now && now.Stamp == stamp && (record.Value ?? []).AsSpan().SequenceEqual(now.Value ?? [])
+            ? [.. (OpenReplacementsOf(key) ?? []).Where(own => !Array.Exists(told, one => one.Batch == own.Batch))
+                .Select(own => ListOf(own.Batch, key, own.Prepared) is { } known ? LeftBy(known, key, null, stamp) : null).OfType<BatchOpenElsewhere>()]
+            : [];
         // A record has to fit into one append with all it says.
-        return open.Length == 0 ? record : record with { DeleteScope = (record.DeleteScope ?? new()) with { WhatStays = WithinLimit([.. open], MaxRecordBytesWithWhatStays - (record.Value?.Length ?? 0)) } };
+        var left = MaxRecordBytesWithWhatStays - (record.Value?.Length ?? 0);
+        var said = WithinLimit([.. open], left)!;
+        if (unnamed.Length > 0)
+        {
+            // With a scope the record also says which changes are open: an opening takes one that it does not name for over. A page names few batches, but very many can be open here.
+            var scope = record.DeleteScope ?? WithNamedOpen(ScopeOfOpenBatches(key), key, notes);
+            var own = Fitting([.. unnamed], left - said.Sum(BytesOf) - (BytesOfOpenBatch * (scope.OpenBatches?.Length ?? 0)));
+            if (own.Length > 0)
+                return record with { DeleteScope = scope with { WhatStays = [.. said, .. own] } };
+        }
+
+        return said.Length == 0 ? record : record with { DeleteScope = (record.DeleteScope ?? new()) with { WhatStays = said } };
 
         BatchOpenElsewhere? Said(in BatchOpenElsewhere one, ChangesBeside? own) =>
             !isLate ? isSent ? one : JoinedWith(one, own, kind) ?? one with { OnRow = null }
