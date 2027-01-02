@@ -20,6 +20,7 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
 {
     private static readonly TimeSpan Limit = TimeSpan.FromSeconds(60);
     private const int LeafKeys = 4;
+    private const string DeclaredPrefix = "declared-";
     private TestCluster _cluster = null!;
 
     [OneTimeSetUp]
@@ -74,12 +75,13 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
 
     /// <summary>
     /// The key is deleted while its leaf still has it. Between the copy's two calls to that leaf, a division
-    /// takes the delete to the new one, and the leaf then shows the batch's value as live.
+    /// takes the delete to the new one. The old leaf must ask there before it shows the batch's value as live. In a tree
+    /// that declares no kind it also applies the batch first, since that is decided, so the value loses to the delete there.
     /// </summary>
     [Test]
-    public async Task A_key_deleted_after_the_batch_was_prepared_stays_deleted_when_its_leaf_divides_while_it_is_copied()
+    public async Task A_key_deleted_after_the_batch_was_prepared_stays_deleted_when_its_leaf_divides_while_it_is_copied([Values] bool isDeclared)
     {
-        var (id, tree, all) = await CreateOneShardAsync();
+        var (id, tree, all) = await CreateOneShardAsync(isDeclared);
         var (dividing, held) = await SecondLeafAsync(id);
         string[] keys = [all[0], held[^1]];
 
@@ -99,7 +101,8 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
         var range = await DivideAsync(dividing, held[0], ends: false);
         Assert.Multiple(async () =>
         {
-            Assert.That((await Leaf(dividing).GetPendingMutationsForSlotsAsync([0], 1)).Select(static prepare => prepare.SupersededByRow), Is.EqualTo(new[] { false }), "precondition: the delete has gone");
+            Assert.That((await Leaf(dividing).GetPendingMutationsForSlotsAsync([0], 1)).Select(static prepare => prepare.SupersededByRow), Is.EqualTo(new[] { true }), "the old leaf asks the new one, which has the delete");
+            Assert.That((await Leaf(dividing).GetLiveRawEntriesAndNextSiblingAsync()).Entries.Any(row => row.Key == keys[1]), Is.False, "nor does it show the value as live");
             Assert.That((await Leaf(range.NextSibling!.Value).GetRawEntryAsync(keys[1]))?.IsTombstone, Is.True, "precondition: the new leaf has it");
             Assert.That(string.CompareOrdinal(keys[1], range.KeyRange.HighKeyExclusive) < 0, Is.True, "precondition: the range is as before");
         });
@@ -305,9 +308,9 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
         return (keys, copy);
     }
 
-    private async Task<(string Id, ILattice Tree, string[] All)> CreateOneShardAsync()
+    private async Task<(string Id, ILattice Tree, string[] All)> CreateOneShardAsync(bool isDeclared = false)
     {
-        var id = $"open-batch-{Guid.NewGuid():N}";
+        var id = $"{(isDeclared ? DeclaredPrefix : "")}open-batch-{Guid.NewGuid():N}";
         await _cluster.GrainFactory.GetGrain<ILatticeRegistry>(LatticeConstants.RegistryTreeId)
             .RegisterAsync(id, new TreeRegistryEntry { ShardCount = 1, MaxLeafKeys = LeafKeys });
         var tree = _cluster.GrainFactory.GetGrain<ILattice>(id);
@@ -383,7 +386,13 @@ public sealed class OfflineSnapshotOfAnOpenBatchIntegrationTests
             siloBuilder.AddLattice((silo, name) => silo.AddMemoryGrainStorage(name));
             siloBuilder.UseInMemoryReminderService();
             siloBuilder.AddOutgoingGrainCallFilter<Hold>();
+            siloBuilder.Services.AddSingleton<ILatticeMergeModeResolver, DeclaredTrees>();
         }
+    }
+
+    private sealed class DeclaredTrees : ILatticeMergeModeResolver
+    {
+        public LatticeMergeMode? Resolve(string treeId) => treeId.StartsWith(DeclaredPrefix, StringComparison.Ordinal) ? LatticeMergeMode.LwwRegister : null;
     }
 
     /// <summary>Holds calls of the armed methods, made by the given kind of grain, until all are released.</summary>
