@@ -72,6 +72,17 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The leaf of the copy divides after the sweep, and the new one knows the batch only from what it was told at its birth. The batch is decided, a plain write replaces what it changed, and its end comes after that.
+    /// </summary>
+    [Test]
+    public Task A_plain_write_replaces_a_decided_change_also_if_the_leaf_of_the_copy_has_divided(
+        [Values("pc|hqgwe>", "cp|hqgwe>", "pc|hqwge>", "pc|hqgwe>!", "pjc|hqKgweL>", "pc|hT!qgwe>")] string order) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, maxLeafKeys: 6);
+        await StaysAsync(from, to, "m11k", 16, opens: true);
+    });
+
+    /// <summary>
     /// The same in a tree that declares a counter. The source passes the change on without its stamp, and the copy gives it one of its own. It ends before the
     /// key is deleted, and its end is read after the delete.
     /// </summary>

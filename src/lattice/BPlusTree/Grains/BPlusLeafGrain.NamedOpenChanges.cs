@@ -376,7 +376,7 @@ internal sealed partial class BPlusLeafGrain
     {
         // A silent delete as well: one of this build that finds a change open names it.
         var isWhole = IsWhole(key, copy with { IsTombstone = false }, notes);
-        if ((isWhole ? NoOpenChanges : NamedOpen(key, notes)) is not { } named || (_batchesByKey.Of(key) is null && _openElsewhere?.ContainsKey(key) != true && _changesPassedOver is not { Count: > 0 }))
+        if ((isWhole ? NoOpenChanges : NamedOpen(key, notes)) is not { } named || (_batchesByKey.Of(key) is null && _openElsewhere?.ContainsKey(key) != true && _changesPassedOver is not { Count: > 0 } && _preparesOpenElsewhere is not { Count: > 0 }))
             return null;
         var removed = isWhole ? copy.Timestamp : RemovedUpTo(key, copy, notes);
         // A silent row that this leaf has already, by the ends it has heard of itself, tells nothing of the others.
@@ -401,6 +401,13 @@ internal sealed partial class BPlusLeafGrain
 
         foreach (var batch in NamesOver(key, removed, copy.Timestamp, named, saysWhatIsOpen: NamedOpen(key, notes) is not null))
             (settled ??= []).Add(batch);
+        // Since a division of this shard the prepare that was passed on can be on the leaf before, and this one knows of it only what it was told at its birth.
+        foreach (var ((batch, of), told) in _preparesOpenElsewhere ?? [])
+        {
+            if (of == key && !told.Deletes && told.At < removed && !named.Contains(batch) && TryGetShadowedSagas(key, out var passedOn) && passedOn.Contains(batch) && settled?.Contains(batch) != true)
+                (settled ??= []).Add(batch);
+        }
+
         return settled;
     }
 
