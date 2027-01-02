@@ -143,6 +143,7 @@ public partial class BPlusLeafGrainTests
         "GetDeltaSinceAsync", "GetDeltaSinceAndNextSiblingAsync", "GetCacheRefreshAsync", "GetDeltaSinceForSlotsAndNextSiblingAsync",
         "GetPendingMutationsForSlotsAsync", "GetPendingMutationsForSlotsAndNextSiblingAsync",
         "GetOriginalPrepareStampsAsync",
+        "AreRemovedByDeletesAsync",
         "MergeEntriesAsync", "MergeEntriesStampedAsync", "MergeBulkSeedAsync", "MergeManyAsync", "MergeManyStampedAsync", "GetClockAsync", "GetClockAndNextSiblingAsync",
         // Digests and topology views computed FROM the projection.
         "GetProjectionDigestAsync", "GetProjectionDigestForRangeAsync",
