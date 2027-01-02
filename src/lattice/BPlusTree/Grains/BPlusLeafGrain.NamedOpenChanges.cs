@@ -622,6 +622,13 @@ internal sealed partial class BPlusLeafGrain
 
         kept = Array.FindAll(ended.Changes, change => (named is null ? keepsAll || !(change.PreparedAt < removed) : named.Contains(change.Batch)) || change.PreparedAt >= copiedAt);
         var remaining = kept;
+        // A copied delete that the row stands on already, and all that lies on it is still open there. The row says just that. Made anew it would get stamps of its own, and the other shard can give the same ones to something else.
+        if (copy.IsTombstone && stoodOn == copiedAt && kept.Length == ended.Changes.Length)
+        {
+            kept = [];
+            return null;
+        }
+
         // A delete that this leaf has not heard of removed the older copy too, as a batch's does whose end came without it from a silo of v10.6.0.
         var isBaseRemoved = ended.Copy.Stamp != default && ended.Copy.Stamp < removed && !copy.IsTombstone;
         if (!isOutdated && !isBaseRemoved && !(copy.IsTombstone && kept.Length > 0) && !ended.Changes.Any(change => change.PreparedAt < removed && !remaining.Contains(change)))

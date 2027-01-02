@@ -226,6 +226,19 @@ public partial class BPlusLeafGrainTests
     });
 
     /// <summary>
+    /// The key is deleted at the source, and a batch's change lies on that in the new shard. When another batch ends, the source sends the deleted row once more. It says nothing new, so the row there keeps its stamps. With stamps of its own it stood
+    /// on what the source had called something else, and a later delete removed nothing.
+    /// </summary>
+    [TestCase("vpiducq|lfeamg>")]
+    [TestCase("vpiducq|lfeam!g>")]
+    [TestCase("vpiducq|lfeamg>g>")]
+    public Task A_deleted_row_that_comes_once_more_changes_nothing(string order) => EachWayAsync(async isResize =>
+    {
+        var (from, to) = await CopyBesideBatchesAsync(order, "m11k", isResize, tellsAll: false);
+        await StaysAsync(from, to, "m11k", 1, opens: true);
+    });
+
+    /// <summary>
     /// What is known to be wrong, and is healed by the next page (issue #7131). A split reads its rows, both batches end, that of the value first, and then the rows come: the new shard adds the old row to the value, 14 for 6.
     /// A split sends its rows three times, so it stays only if both end while the last page is on its way. A resize is right. If the first assertion fails because the copy is right, drop it and keep the 6.
     /// </summary>
